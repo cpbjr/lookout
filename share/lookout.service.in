@@ -1,0 +1,12 @@
+[Unit]
+Description=Lookout, HQ for Hermes agents (keeps approvals coming while the window is closed)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=@CMAKE_INSTALL_FULL_BINDIR@/lookout --background
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

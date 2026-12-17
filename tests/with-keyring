@@ -1,0 +1,17 @@
+#!/bin/bash
+# Runs a command with a throwaway, unlocked gnome-keyring on the session bus,
+# so the keyring test talks to the real Secret Service. Use it inside
+# dbus-run-session: `dbus-run-session -- tests/with-keyring bin/test`.
+# Its keyring lives in a temp folder and goes when the command ends.
+set -euo pipefail
+
+if ! command -v gnome-keyring-daemon >/dev/null; then
+  exec "$@"
+fi
+
+data="$(mktemp -d)"
+trap 'rm -rf "$data"' EXIT
+export XDG_DATA_HOME="$data"
+# The password only unlocks this temp keyring.
+printf 'lookout-tests' | gnome-keyring-daemon --unlock --components=secrets --daemonize >/dev/null
+"$@"

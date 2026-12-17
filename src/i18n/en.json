@@ -1,0 +1,23 @@
+{
+  "%1 asks to run a command": "%1 asks to run a command",
+  "%1 is replying": "%1 is replying",
+  "%1 refused the username or password.": "%1 refused the username or password.",
+  "Approval %1": "Approval %1",
+  "Approval %1: %2": "Approval %1: %2",
+  "Approve once": "Approve once",
+  "Can't reach %1. Trying again.": "Can't reach %1. Trying again.",
+  "Close the window": "Close the window",
+  "Connected to %1": "Connected to %1",
+  "Connecting to %1": "Connecting to %1",
+  "Deny": "Deny",
+  "Go to the message box": "Go to the message box",
+  "Message": "Message",
+  "No gateway yet. Add one with lookout add-gateway in a terminal.": "No gateway yet. Add one with lookout add-gateway in a terminal.",
+  "Say something to %1.": "Say something to %1.",
+  "Send": "Send",
+  "Send the message": "Send the message",
+  "Show or hide the shortcuts": "Show or hide the shortcuts",
+  "Signing in to %1": "Signing in to %1",
+  "Try again": "Try again",
+  "Your keyring has no password for %1.": "Your keyring has no password for %1."
+}

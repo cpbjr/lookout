@@ -1,0 +1,699 @@
+#include <QDir>
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQuickItem>
+#include <QQuickStyle>
+#include <QQuickWindow>
+#include <QRegularExpression>
+#include <QTemporaryDir>
+#include <QtTest>
+
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QProcess>
+#include <QTcpServer>
+
+#include <csignal>
+#include <sys/prctl.h>
+#include <sys/stat.h>
+
+#include "backend.h"
+#include "controlserver.h"
+#include "notifier.h"
+#include "secretstore.h"
+#include "theme.h"
+#include "translator.h"
+
+namespace {
+
+bool write(const QString &path, const QByteArray &contents) {
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size();
+}
+
+int lines(const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll().count('\n') : 0;
+}
+
+// The window's item with this objectName. What a Repeater, ListView or Loader
+// makes isn't a QObject child of the window, so findChild never finds it; walk
+// the items instead. Popups aren't items: find those with findChild.
+QQuickItem *item(QQuickItem *from, const QString &name) {
+    for (auto *child : from->childItems()) {
+        if (child->objectName() == name)
+            return child;
+        if (auto *found = item(child, name))
+            return found;
+    }
+    return nullptr;
+}
+
+// A hyprctl that answers with response.json beside it and counts its calls.
+QString fakeHyprctl(const QString &directory) {
+    const QString command = directory + "/hyprctl";
+    write(command, "#!/bin/bash\necho >> '" + directory.toUtf8() + "/calls'\ncat '" + directory.toUtf8()
+                       + "/response.json'\n");
+    QFile::setPermissions(command, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    return command;
+}
+
+QJsonObject readCatalog(const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object() : QJsonObject();
+}
+
+// The placeholders in a text, sorted: %1 to %99, and the count (%n, %Ln).
+QStringList placeholders(const QString &text) {
+    static const QRegularExpression placeholder("%L?(?:[1-9][0-9]?|n)");
+    QStringList found;
+    for (auto it = placeholder.globalMatch(text); it.hasNext();)
+        found << it.next().captured();
+    found.sort();
+    return found;
+}
+
+// Every text the sources hand to qsTr() or tr(), and whether a call passes it
+// a count. It walks the code a token at a time, so a string never hides a
+// comment or the other way round, C++'s adjacent literals join, and QML's
+// single quotes count. A text that isn't a literal can't be in a catalog.
+QMap<QString, bool> translatables(const QString &folder, QStringList *problems) {
+    QMap<QString, bool> found;
+    for (const QFileInfo &info : QDir(folder).entryInfoList({"*.qml", "*.js", "*.cpp", "*.h"}, QDir::Files)) {
+        QFile file(info.filePath());
+        if (!file.open(QIODevice::ReadOnly))
+            continue;
+        const QString code = QString::fromUtf8(file.readAll());
+        qsizetype i = 0;
+        auto literal = [&](QString *text) {
+            const QChar quote = code[i++];
+            for (; i < code.size() && code[i] != quote; ++i) {
+                if (code[i] == '\\' && i + 1 < code.size()) {
+                    const QChar escaped = code[++i];
+                    const int digits = escaped == 'u' ? 4 : escaped == 'x' ? 2 : 0;
+                    bool hex = false;
+                    const ushort unit = code.mid(i + 1, digits).toUShort(&hex, 16);
+                    if (digits && hex) {
+                        *text += QChar(unit);
+                        i += digits;
+                    } else {
+                        *text += escaped == 'n' ? QChar('\n') : escaped == 't' ? QChar('\t') : escaped;
+                    }
+                } else {
+                    *text += code[i];
+                }
+            }
+            ++i;
+        };
+        auto skipSpace = [&] {
+            while (i < code.size() && code[i].isSpace())
+                ++i;
+        };
+        while (i < code.size()) {
+            const QChar c = code[i];
+            if (code.mid(i, 2) == "//") {
+                i = code.indexOf('\n', i);
+                if (i < 0)
+                    break;
+            } else if (code.mid(i, 2) == "/*") {
+                i = code.indexOf("*/", i + 2);
+                if (i < 0)
+                    break;
+                i += 2;
+            } else if (c == '"' || c == '\'') {
+                QString skipped;
+                literal(&skipped);
+            } else if (c.isLetter() || c == '_') {
+                const qsizetype start = i;
+                while (i < code.size() && (code[i].isLetterOrNumber() || code[i] == '_'))
+                    ++i;
+                const QString word = code.mid(start, i - start);
+                skipSpace();
+                if ((word != "qsTr" && word != "tr") || i >= code.size() || code[i] != '(')
+                    continue;
+                ++i;
+                skipSpace();
+                if (i >= code.size() || (code[i] != '"' && code[i] != '\'')) {
+                    *problems << info.fileName() + ": not a literal: " + code.mid(start, 40);
+                    continue;
+                }
+                QString text;
+                do {
+                    literal(&text);
+                    skipSpace();
+                } while (i < code.size() && code[i] == '"');
+                // The arguments after the text, to the call's closing parenthesis.
+                int depth = 0, commas = 0;
+                while (i < code.size()) {
+                    const QChar d = code[i];
+                    if (d == '"' || d == '\'') {
+                        QString skipped;
+                        literal(&skipped);
+                        continue;
+                    }
+                    if (d == '(' || d == '[' || d == '{')
+                        ++depth;
+                    else if ((d == ')' || d == ']' || d == '}') && depth-- == 0)
+                        break;
+                    else if (d == ',' && depth == 0)
+                        ++commas;
+                    ++i;
+                }
+                found[text] = found.value(text) || commas >= 2;
+            } else {
+                ++i;
+            }
+        }
+    }
+    return found;
+}
+
+// Lookout's fake Hermes gateway (tests/fixtures/gateways/chat-gateway.py) on a
+// free loopback port, with a one-off username and password.
+class Gateway {
+public:
+    Gateway() {
+        QTcpServer probe;
+        probe.listen(QHostAddress::LocalHost, 0);
+        port = probe.serverPort();
+        probe.close();
+        const QString credentials = dir.path() + "/credentials.json";
+        process.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+        // Gone with the test, even when the test crashes.
+        process.setChildProcessModifier([] { ::prctl(PR_SET_PDEATHSIG, SIGKILL); });
+        process.start("python3", {QFINDTESTDATA("fixtures/gateways/chat-gateway.py"), "--port", QString::number(port),
+                                  "--credentials", credentials});
+        for (int i = 0; i < 100 && !QFile::exists(credentials); ++i)
+            QTest::qWait(50);
+        QFile file(credentials);
+        if (file.open(QIODevice::ReadOnly)) {
+            const QJsonObject json = QJsonDocument::fromJson(file.readAll()).object();
+            url = QUrl(json.value("url").toString());
+            username = json.value("username").toString();
+            password = json.value("password").toString();
+        }
+    }
+    ~Gateway() {
+        process.kill();
+        process.waitForFinished(3000);
+    }
+    bool running() const { return process.state() == QProcess::Running && !password.isEmpty(); }
+    GatewayConfig config() const { return {"Test gateway", url, username}; }
+
+    // What the fake saw: password posts, prompts and approval answers.
+    QJsonObject state() {
+        QNetworkAccessManager network;
+        QUrl at = url;
+        at.setPath("/__fixture/state");
+        QNetworkReply *reply = network.get(QNetworkRequest(at));
+        QSignalSpy done(reply, &QNetworkReply::finished);
+        done.wait(5000);
+        const QJsonObject json = QJsonDocument::fromJson(reply->readAll()).object();
+        reply->deleteLater();
+        return json;
+    }
+
+    QTemporaryDir dir;
+    QProcess process;
+    quint16 port = 0;
+    QUrl url;
+    QString username;
+    QString password;
+};
+
+int mode(const QString &path) {
+    struct stat info {};
+    return ::stat(QFile::encodeName(path).constData(), &info) == 0 ? int(info.st_mode & 0777) : -1;
+}
+
+} // namespace
+
+class LookoutTests : public QObject {
+    Q_OBJECT
+
+private slots:
+    void initTestCase() { QQuickStyle::setStyle("Material"); }
+
+    void gatewaySignsInAndStreamsAReply() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.status(), QString("connected"), 10000);
+        QTRY_COMPARE(backend.botName(), QString("Hermes"));
+        QTRY_VERIFY(backend.ready() && !backend.busy());
+        QVERIFY(backend.send("  hello  "));
+        QVERIFY(backend.busy());
+        auto *messages = backend.messages();
+        QTRY_COMPARE_WITH_TIMEOUT(messages->count(), 2, 5000);
+        QTRY_VERIFY(!messages->at(1).streaming);
+        QCOMPARE(messages->at(0).kind, QString("user"));
+        QCOMPARE(messages->at(0).text, QString("hello"));
+        QCOMPARE(messages->at(1).kind, QString("assistant"));
+        QCOMPARE(messages->at(1).text, QString("Hello from the fake gateway. Lookout is streaming this reply."));
+        QVERIFY(!backend.busy());
+
+        const QJsonObject state = gateway.state();
+        QCOMPARE(state.value("passwordPosts").toInt(), 1);
+        QVERIFY(state.value("capabilities").toInt() >= 1);
+        QCOMPARE(state.value("prompts").toArray().at(0).toObject().value("text").toString(), QString("hello"));
+    }
+
+    void approvalsRoundTrip() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        QTemporaryDir dir;
+        // A stand-in for omarchy-notification-send that keeps its arguments.
+        const QString fake = dir.path() + "/notify";
+        write(fake, "#!/bin/bash\nprintf '%s\\n' \"$@\" > '" + dir.path().toUtf8() + "/notified'\n");
+        QFile::setPermissions(fake, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        Notifier notifier("/usr/bin/lookout");
+        notifier.setProgram(fake);
+        Backend backend(nullptr, &notifier);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.status(), QString("connected"), 10000);
+
+        // Approved from the window.
+        QTRY_VERIFY(backend.ready() && !backend.busy());
+        QVERIFY(backend.send("please approve this"));
+        auto *approvals = backend.approvals();
+        QTRY_COMPARE_WITH_TIMEOUT(approvals->count(), 1, 5000);
+        QCOMPARE(approvals->items().at(0).number, 1);
+        QCOMPARE(approvals->items().at(0).command, QString("rm -rf build/"));
+        QTRY_VERIFY(QFile::exists(dir.path() + "/notified"));
+        QFile notified(dir.path() + "/notified");
+        QVERIFY(notified.open(QIODevice::ReadOnly));
+        const QStringList arguments = QString::fromUtf8(notified.readAll()).split('\n', Qt::SkipEmptyParts);
+        QCOMPARE(arguments, Notifier::approvalArguments("/usr/bin/lookout", 1, "rm -rf build/", "Approve once", "Deny",
+                                                        "Test gateway asks to run a command"));
+        QVERIFY(backend.approve(1));
+        QCOMPARE(approvals->count(), 0);
+        auto *messages = backend.messages();
+        QTRY_COMPARE_WITH_TIMEOUT(messages->at(messages->count() - 1).text, QString("Approved once, so I ran it."), 5000);
+        QTRY_VERIFY(!backend.busy());
+
+        // Denied through the control socket's handler, as `lookout deny 2` would.
+        QTRY_VERIFY(backend.ready() && !backend.busy());
+        QVERIFY(backend.send("approve this one too"));
+        QTRY_COMPARE_WITH_TIMEOUT(approvals->count(), 1, 5000);
+        QCOMPARE(backend.control({{"command", "status"}}).value("approvals").toArray().at(0).toObject().value("number").toInt(), 2);
+        QCOMPARE(backend.control({{"command", "deny"}, {"number", 7}}).value("ok").toBool(), false);
+        QCOMPARE(backend.control({{"command", "deny"}, {"number", 2}}).value("ok").toBool(), true);
+        QTRY_COMPARE_WITH_TIMEOUT(messages->at(messages->count() - 1).text, QString("Denied, so I left it alone."), 5000);
+
+        const QJsonArray answers = gateway.state().value("answers").toArray();
+        QCOMPARE(answers.size(), 2);
+        QCOMPARE(answers.at(0).toObject().value("choice").toString(), QString("once"));
+        QCOMPARE(answers.at(1).toObject().value("choice").toString(), QString("deny"));
+        QCOMPARE(answers.at(0).toObject().value("via").toString(), QString("server-request"));
+    }
+
+    void aRefusedPasswordIsPostedOnce() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.client()->setRetryDelays(20, 40);
+        backend.start(gateway.config(), "not the password");
+        QTRY_COMPARE_WITH_TIMEOUT(backend.status(), QString("sign-in-failed"), 10000);
+        QTest::qWait(500);
+        QCOMPARE(backend.status(), QString("sign-in-failed"));
+        QCOMPARE(gateway.state().value("passwordPosts").toInt(), 1);
+    }
+
+    void anUnreachableGatewayIsTriedAgain() {
+        QTcpServer probe;
+        probe.listen(QHostAddress::LocalHost, 0);
+        const quint16 port = probe.serverPort();
+        probe.close();
+        Backend backend;
+        backend.client()->setRetryDelays(20, 40);
+        QSignalSpy changes(backend.client(), &GatewayClient::statusChanged);
+        backend.start({"Nowhere", QUrl(QString("http://127.0.0.1:%1").arg(port)), "someone"}, "secret");
+        QTRY_COMPARE_WITH_TIMEOUT(backend.status(), QString("unreachable"), 5000);
+        // It goes back to signing in, again and again, and never gives up as refused.
+        QTRY_VERIFY_WITH_TIMEOUT(changes.count() >= 6, 5000);
+        for (const auto &change : changes)
+            QVERIFY(change.at(0).value<GatewayClient::Status>() != GatewayClient::Status::SignInFailed);
+    }
+
+    void socketUrlFollowsTheGateway() {
+        QCOMPARE(GatewayClient::socketUrl(QUrl("https://hermes.example.net/hq/"), "a b"),
+                 QUrl("wss://hermes.example.net/hq/api/ws?ticket=a%20b"));
+        QCOMPARE(GatewayClient::socketUrl(QUrl("http://127.0.0.1:9400"), "t"), QUrl("ws://127.0.0.1:9400/api/ws?ticket=t"));
+    }
+
+    void controlSocketIsPrivateAndAnswers() {
+        QTemporaryDir dir;
+        const QString folder = dir.path() + "/runtime/lookout";
+        QVERIFY(QDir().mkpath(folder));
+        QFile::setPermissions(folder, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner | QFile::ReadGroup
+                                          | QFile::ExeGroup | QFile::ReadOther | QFile::ExeOther);
+        const QString path = folder + "/control.sock";
+        QJsonObject seen;
+        ControlServer server([&](const QJsonObject &request) {
+            seen = request;
+            return QJsonObject{{"ok", true}, {"status", "connected"}};
+        });
+        QString error;
+        QVERIFY2(server.listen(path, &error), qPrintable(error));
+        QCOMPARE(mode(folder), 0700);
+        QCOMPARE(mode(path), 0600);
+
+        // The client blocks, so the server answers from another thread's turn of the loop.
+        std::optional<QJsonObject> answer;
+        QThread *asker = QThread::create([&] { answer = ControlServer::ask(path, {{"command", "status"}}); });
+        asker->start();
+        QTRY_VERIFY(asker->isFinished());
+        delete asker;
+        QVERIFY(answer);
+        QCOMPARE(answer->value("status").toString(), QString("connected"));
+        QCOMPARE(seen.value("command").toString(), QString("status"));
+
+        // A second Lookout finds the first one there and stands aside.
+        bool listened = true;
+        QThread *other = QThread::create([&] {
+            ControlServer again([](const QJsonObject &) { return QJsonObject(); });
+            listened = again.listen(path, &error);
+        });
+        other->start();
+        QTRY_VERIFY(other->isFinished());
+        delete other;
+        QVERIFY(!listened);
+        QVERIFY(error.contains("already running"));
+
+        QVERIFY(!ControlServer::ask(dir.path() + "/nothing.sock", {{"command", "status"}}, 200));
+    }
+
+    void notifierKeepsTheCommandAsPlainText() {
+        // A command can look like an option; it must stay the body, never a button's words.
+        const QStringList arguments = Notifier::approvalArguments("/usr/bin/lookout", 3, "--exec rm -rf ~", "Approve once",
+                                                                  "Deny", "Home asks to run a command");
+        const int body = arguments.indexOf("--body-text");
+        QVERIFY(body >= 0);
+        QCOMPARE(arguments.at(body + 1), QString("--exec rm -rf ~"));
+        QCOMPARE(arguments.mid(arguments.indexOf("--action")),
+                 (QStringList{"--action", "Approve once", "/usr/bin/lookout", "approve", "3", "--action", "Deny",
+                              "/usr/bin/lookout", "deny", "3"}));
+        QVERIFY(!arguments.contains("--exec"));
+    }
+
+    void gatewaysFileHoldsNoSecret() {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/lookout/gateways.json";
+        QVERIFY(Backend::writeGateways(path, {{"Home", QUrl("https://hermes.example.net"), "chris"}}));
+        QCOMPARE(mode(path), 0600);
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QVERIFY(!file.readAll().contains("password"));
+        const QList<GatewayConfig> read = Backend::readGateways(path);
+        QCOMPARE(read.size(), 1);
+        QCOMPARE(read.first().url, QUrl("https://hermes.example.net"));
+
+        // With no password in the store, it waits for one and posts nothing.
+        MemorySecretStore secrets;
+        Backend backend(&secrets);
+        backend.start(read.first());
+        QCOMPARE(backend.status(), QString("no-password"));
+        secrets.store("Home", "x");
+        QCOMPARE(*secrets.lookup("Home"), QString("x"));
+        QVERIFY(secrets.remove("Home"));
+        QVERIFY(!secrets.lookup("Home"));
+    }
+
+    void keyringRoundTrip() {
+        if (!KeyringSecretStore::available()) {
+            // CI runs it under tests/with-keyring and must not skip it.
+            if (qEnvironmentVariableIsSet("LOOKOUT_REQUIRE_KEYRING"))
+                QFAIL("no Secret Service on this session's bus");
+            QSKIP("no Secret Service on this session's bus; run under tests/with-keyring");
+        }
+        KeyringSecretStore keyring;
+        const QString name = "lookout-test-" + QString::number(QCoreApplication::applicationPid());
+        QString error;
+        QVERIFY2(keyring.store(name, "s3cret", &error), qPrintable(error));
+        QCOMPARE(keyring.lookup(name).value_or(QString()), QString("s3cret"));
+        QVERIFY(keyring.remove(name));
+        QVERIFY(!keyring.lookup(name));
+    }
+
+    void themeFallsBack() {
+        QTemporaryDir dir;
+        Theme theme(dir.path());
+        QCOMPARE(theme.accent(), QColor("#FFD60A"));
+        QCOMPARE(theme.accentForeground(), QColor("black"));
+        QVERIFY(!theme.light());
+        QCOMPARE(theme.radius(), 0);
+    }
+
+    void themeReadsThePalette() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("theme"));
+        QVERIFY(write(dir.path() + "/theme/colors.toml", "mode = \"light\"\n"
+                                                         "theme_type = \"dark\"\n"
+                                                         "accent = \"#112233\"\n"
+                                                         "bg = #fafafa # paper\n"
+                                                         "foreground = '#202020'\n"
+                                                         "color1 = \"#aa0000\"\n"));
+
+        Theme theme(dir.path());
+        QCOMPARE(theme.accent(), QColor("#112233"));
+        QCOMPARE(theme.accentForeground(), QColor("white"));
+        QCOMPARE(theme.background(), QColor("#fafafa"));
+        QCOMPARE(theme.foreground(), QColor("#202020"));
+        QCOMPARE(theme.colors().value("red").value<QColor>(), QColor("#aa0000"));
+        QVERIFY(theme.light());
+    }
+
+    void themeAsksHyprlandAgainOnlyWhenItReloads() {
+        // The fake Hyprland lives outside the theme directory, whose changes
+        // the Theme also follows.
+        QTemporaryDir dir, hypr;
+        const QString command = fakeHyprctl(hypr.path());
+        QVERIFY(write(hypr.filePath("response.json"), "{\"int\":4}"));
+        QLocalServer events;
+        QVERIFY(events.listen(hypr.filePath("events.sock")));
+
+        // Once on start, and once more when the event socket connects.
+        Theme theme(dir.path(), nullptr, command, events.fullServerName());
+        QTRY_VERIFY(events.hasPendingConnections());
+        QLocalSocket *hyprland = events.nextPendingConnection();
+        QTRY_COMPARE(lines(hypr.filePath("calls")), 2);
+        QTRY_COMPARE(theme.radius(), 4);
+
+        QVERIFY(write(hypr.filePath("response.json"), "{\"int\":10}"));
+        QTest::qWait(300);
+        QCOMPARE(lines(hypr.filePath("calls")), 2);
+        // Events arrive in pieces; only a whole configreloaded line counts.
+        hyprland->write("activewindow>>kitty,~\nconfigrel");
+        hyprland->flush();
+        QTest::qWait(100);
+        QCOMPARE(lines(hypr.filePath("calls")), 2);
+        hyprland->write("oaded>>\n");
+        QTRY_COMPARE(theme.radius(), 10);
+        QCOMPARE(lines(hypr.filePath("calls")), 3);
+    }
+
+    void themeReachesHyprlandOnceItListens() {
+        QTemporaryDir dir, hypr;
+        const QString command = fakeHyprctl(hypr.path());
+        QVERIFY(write(hypr.filePath("response.json"), "{\"int\":4}"));
+        Theme theme(dir.path(), nullptr, command, hypr.filePath("events.sock"));
+        QTRY_COMPARE(theme.radius(), 4);
+
+        QVERIFY(write(hypr.filePath("response.json"), "{\"int\":8}"));
+        QLocalServer events;
+        QVERIFY(events.listen(hypr.filePath("events.sock")));
+        QTRY_VERIFY_WITH_TIMEOUT(events.hasPendingConnections(), 5000);
+        QTRY_COMPARE(theme.radius(), 8);
+    }
+
+    void translatorFallsBackToEnglish() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language", dir.path());
+        QCOMPARE(translator.language(), QString("en"));
+        QVERIFY(translator.translate("Main", "Save").isNull());
+    }
+
+    void translatorFollowsTheLanguageFile() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/language", "pt-BR\n"));
+        QVERIFY(write(dir.path() + "/pt.json", R"({"Save": "Guardar", "Open": "Abrir"})"));
+        QVERIFY(write(dir.path() + "/pt-BR.json", R"({"Save": "Salvar"})"));
+
+        Translator translator(dir.path() + "/language", dir.path());
+        QCOMPARE(translator.language(), QString("pt-BR"));
+        QCOMPARE(translator.translate("Main", "Save"), QString("Salvar"));
+        QCOMPARE(translator.translate("Main", "Open"), QString("Abrir"));
+        QVERIFY(translator.translate("Main", "Quit").isNull());
+    }
+
+    void translatorSeesAFirstPick() {
+        // Before the first pick there is no ~/.config/omarchy to watch.
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/da.json", R"({"Save": "Gem"})"));
+        Translator translator(dir.path() + "/omarchy/language", dir.path());
+        QVERIFY(QDir(dir.path()).mkpath("omarchy"));
+        QVERIFY(write(dir.path() + "/omarchy/language", "da\n"));
+        QTRY_COMPARE(translator.translate("Main", "Save"), QString("Gem"));
+    }
+
+    void translatorPicksPluralForms() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/language", "ru\n"));
+        QVERIFY(write(dir.path() + "/en.json", R"({"%n clips": {"one": "%n clip", "other": "%n clips"},
+                                                   "%n files": {"one": "%n file", "other": "%n files"}})"));
+        QVERIFY(write(dir.path() + "/ru.json", R"({"%n clips": {"one": "%n клип", "few": "%n клипа", "many": "%n клипов", "other": "%n клипа"}})"));
+
+        Translator translator(dir.path() + "/language", dir.path());
+        QCOMPARE(translator.translate("Main", "%n clips", nullptr, 21), QString("%n клип"));
+        QCOMPARE(translator.translate("Main", "%n clips", nullptr, 22), QString("%n клипа"));
+        QCOMPARE(translator.translate("Main", "%n clips", nullptr, 25), QString("%n клипов"));
+        // An untranslated counted string falls back to English, with English rules.
+        QCOMPARE(translator.translate("Main", "%n files", nullptr, 21), QString("%n files"));
+    }
+
+    void englishCatalogListsEveryString() {
+        // en.json is what translators work from: every text the sources
+        // translate is in it, as itself or, when counted, as its English
+        // plural forms, and nothing else is.
+        const QString sources = QFileInfo(QFINDTESTDATA("../src/Main.qml")).absolutePath();
+        QStringList problems;
+        const QMap<QString, bool> used = translatables(sources, &problems);
+        const QJsonObject english = readCatalog(sources + "/i18n/en.json");
+        for (auto it = used.begin(); it != used.end(); ++it) {
+            const QJsonValue value = english.value(it.key());
+            if (value.isUndefined())
+                problems << "missing from en.json: " + it.key();
+            else if (it.value() && (value.toObject().keys() != QStringList{"one", "other"}
+                                    || value.toObject().value("other").toString() != it.key()))
+                problems << "counted, so needs its one and other forms: " + it.key();
+            else if (!it.value() && value.toString() != it.key())
+                problems << "should be itself: " + it.key();
+        }
+        for (const QString &key : english.keys())
+            if (!used.contains(key))
+                problems << "in en.json but no source translates it: " + key;
+        QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
+    }
+
+    void catalogsMatchTheEnglishOne() {
+        // A catalog may lack a string (it shows in English meanwhile), but what
+        // it has translates something in en.json, with the same placeholders,
+        // and a counted string has every form its language uses.
+        const QString folder = QFileInfo(QFINDTESTDATA("../src/i18n/en.json")).absolutePath();
+        const QJsonObject english = readCatalog(folder + "/en.json");
+        QStringList problems;
+        for (const QFileInfo &file : QDir(folder).entryInfoList({"*.json"}, QDir::Files)) {
+            const QString code = file.completeBaseName();
+            const QJsonObject catalog = readCatalog(file.filePath());
+            if (catalog.isEmpty())
+                problems << code + ": not a JSON object, or empty";
+            // Some languages reach a form only at a million ("many" in French).
+            QSet<QString> categories{"other", Translator::pluralCategory(code, 1000000)};
+            for (long long n = 0; n <= 1000; ++n)
+                categories << Translator::pluralCategory(code, n);
+            for (auto it = catalog.begin(); it != catalog.end(); ++it) {
+                const QString where = code + ": " + it.key() + ": ";
+                const QJsonValue source = english.value(it.key());
+                if (source.isUndefined()) {
+                    problems << where + "not in en.json";
+                } else if (source.isString()) {
+                    if (!it.value().isString() || it.value().toString().isEmpty())
+                        problems << where + "needs a translation";
+                    else if (placeholders(it.value().toString()) != placeholders(it.key()))
+                        problems << where + "has other placeholders than the English";
+                } else {
+                    const QJsonObject forms = it.value().toObject();
+                    const QStringList wanted = placeholders(source.toObject().value("other").toString());
+                    for (const QString &category : categories)
+                        if (forms.value(category).toString().isEmpty())
+                            problems << where + "needs its " + category + " form";
+                    // A form other than "other" may say its number in words.
+                    for (auto form = forms.begin(); form != forms.end(); ++form) {
+                        const QStringList has = placeholders(form.value().toString());
+                        QStringList needed = wanted;
+                        if (form.key() != "other")
+                            needed.removeIf([&](const QString &p) { return p.endsWith('n') && !has.contains(p); });
+                        if (has != needed)
+                            problems << where + form.key() + " has other placeholders than the English";
+                    }
+                }
+            }
+        }
+        QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
+    }
+
+    void windowChatsAndAnswersApprovals() {
+        // A temp language and theme, so the test never depends on the desktop's.
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        // Before a gateway, the window says how to add one.
+        QVERIFY(item(window->contentItem(), "empty")->property("text").toString().contains("add-gateway"));
+
+        backend.start(gateway.config(), gateway.password);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.status(), QString("connected"), 10000);
+        QTRY_COMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Hermes"));
+        auto *composer = item(window->contentItem(), "composer");
+        QVERIFY(composer);
+        // Typed and sent with Enter, once the chat is open.
+        QTRY_VERIFY(backend.ready());
+        QTRY_VERIFY(composer->isEnabled());
+        composer->forceActiveFocus();
+        for (const char c : QByteArray("hello"))
+            QTest::keyClick(window, c);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.messages()->count(), 2, 5000);
+        QCOMPARE(composer->property("text").toString(), QString());
+
+        // The approval shows as a card, and its button answers it.
+        QTRY_VERIFY(backend.ready() && !backend.busy());
+        QVERIFY(backend.send("approve it"));
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "approve-1"), 5000);
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "approve-1"), "clicked"));
+        QTRY_COMPARE(backend.approvals()->count(), 0);
+        QTRY_VERIFY(!item(window->contentItem(), "approve-1"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.messages()->at(backend.messages()->count() - 1).text,
+                                  QString("Approved once, so I ran it."), 5000);
+
+        auto *help = window->findChild<QObject *>("help");
+        QTest::keyClick(window, Qt::Key_Slash, Qt::ControlModifier);
+        QTRY_VERIFY(help->property("opened").toBool());
+        // A Material popup animates out: `opened` drops at once, `visible` after.
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!help->property("visible").toBool());
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+};
+
+QTEST_MAIN(LookoutTests)
+#include "lookout_tests.moc"

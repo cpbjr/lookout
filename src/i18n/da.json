@@ -1,0 +1,23 @@
+{
+  "%1 asks to run a command": "%1 beder om at køre en kommando",
+  "%1 is replying": "%1 svarer",
+  "%1 refused the username or password.": "%1 afviste brugernavnet eller adgangskoden.",
+  "Approval %1": "Godkendelse %1",
+  "Approval %1: %2": "Godkendelse %1: %2",
+  "Approve once": "Godkend én gang",
+  "Can't reach %1. Trying again.": "Kan ikke nå %1. Prøver igen.",
+  "Close the window": "Luk vinduet",
+  "Connected to %1": "Forbundet til %1",
+  "Connecting to %1": "Forbinder til %1",
+  "Deny": "Afvis",
+  "Go to the message box": "Gå til beskedfeltet",
+  "Message": "Besked",
+  "No gateway yet. Add one with lookout add-gateway in a terminal.": "Ingen gateway endnu. Tilføj en med lookout add-gateway i en terminal.",
+  "Say something to %1.": "Skriv noget til %1.",
+  "Send": "Send",
+  "Send the message": "Send beskeden",
+  "Show or hide the shortcuts": "Vis eller skjul genvejene",
+  "Signing in to %1": "Logger ind på %1",
+  "Try again": "Prøv igen",
+  "Your keyring has no password for %1.": "Din nøglering har ingen adgangskode til %1."
+}

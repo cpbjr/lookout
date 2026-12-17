@@ -1,0 +1,47 @@
+cmake_minimum_required(VERSION 3.21)
+project(lookout VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Qml Quick QuickControls2 DBus WebSockets Test)
+# The keyring, through the Secret Service (gnome-keyring on Omarchy).
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(LIBSECRET REQUIRED IMPORTED_TARGET libsecret-1)
+
+# Everything but main.cpp, shared by the app and the tests, so each source
+# compiles once and a new file in src/ needs no line here.
+file(GLOB lookout_sources CONFIGURE_DEPENDS src/*.cpp src/*.h)
+list(REMOVE_ITEM lookout_sources ${CMAKE_SOURCE_DIR}/src/main.cpp)
+add_library(lookout_core STATIC ${lookout_sources})
+target_include_directories(lookout_core PUBLIC src)
+target_link_libraries(lookout_core PUBLIC
+  Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus Qt6::WebSockets
+  PkgConfig::LIBSECRET)
+target_compile_options(lookout_core PUBLIC -Wall -Wextra)
+
+add_executable(lookout src/main.cpp src/resources.qrc)
+target_link_libraries(lookout PRIVATE lookout_core)
+
+# The tests load the real Main.qml, so they carry the resources too.
+enable_testing()
+add_executable(lookout_tests tests/lookout_tests.cpp src/resources.qrc)
+target_link_libraries(lookout_tests PRIVATE lookout_core Qt6::Test)
+add_test(NAME lookout_tests COMMAND lookout_tests)
+set_tests_properties(lookout_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen TIMEOUT 300)
+
+# `cmake --install build --prefix ~/.local` puts the app in the launcher
+# before it is packaged; a package installs the same files under /usr.
+include(GNUInstallDirs)
+install(TARGETS lookout RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES share/lookout.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(FILES share/lookout.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+install(FILES LICENSE NOTICE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/lookout)
+# Keeps Lookout connected in the background, so approvals reach you as notifications.
+configure_file(share/lookout.service.in lookout.service @ONLY)
+install(FILES ${CMAKE_BINARY_DIR}/lookout.service DESTINATION lib/systemd/user)

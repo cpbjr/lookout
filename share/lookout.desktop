@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Lookout
+Comment=Chat with your Hermes agents and answer their approvals
+Exec=lookout
+Icon=lookout
+Terminal=false
+Categories=Network;Chat;
+StartupWMClass=lookout

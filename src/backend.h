@@ -1,0 +1,164 @@
+// Lookout: HQ for Hermes agents, as a native Omarchy app.
+// Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
+#pragma once
+
+#include <QAbstractListModel>
+#include <QJsonObject>
+#include <QList>
+#include <QObject>
+#include <QUrl>
+
+#include "gatewayclient.h"
+
+class Notifier;
+class SecretStore;
+
+struct GatewayConfig {
+    QString name;
+    QUrl url;
+    QString username;
+};
+
+// The chat: what was sent, and the bot's replies as they stream in.
+class MessageModel : public QAbstractListModel {
+    Q_OBJECT
+    Q_PROPERTY(int count READ count NOTIFY countChanged)
+
+public:
+    enum Role { KindRole = Qt::UserRole + 1, TextRole, StreamingRole };
+    struct Message {
+        QString kind; // "user", "assistant" or "error"
+        QString text;
+        bool streaming = false;
+    };
+
+    using QAbstractListModel::QAbstractListModel;
+    int rowCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : int(m_messages.size()); }
+    QVariant data(const QModelIndex &index, int role) const override;
+    QHash<int, QByteArray> roleNames() const override;
+    int count() const { return int(m_messages.size()); }
+
+    void append(const Message &message);
+    // The bot's reply in progress, if any.
+    int streamingRow() const;
+    void update(int row, const QString &text, bool streaming);
+    const Message &at(int row) const { return m_messages.at(row); }
+
+signals:
+    void countChanged();
+
+private:
+    QList<Message> m_messages;
+};
+
+// Commands waiting for a yes or no, numbered 1, 2, 3 for `lookout approve 2`.
+class ApprovalModel : public QAbstractListModel {
+    Q_OBJECT
+    Q_PROPERTY(int count READ count NOTIFY countChanged)
+
+public:
+    enum Role { NumberRole = Qt::UserRole + 1, CommandRole, DescriptionRole };
+    struct Approval {
+        int number = 0;
+        QJsonValue serverRequestId; // empty once the socket that asked has closed
+        QString requestId;
+        QString sessionId;
+        QString command;
+        QString description;
+    };
+
+    using QAbstractListModel::QAbstractListModel;
+    int rowCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : int(m_items.size()); }
+    QVariant data(const QModelIndex &index, int role) const override;
+    QHash<int, QByteArray> roleNames() const override;
+    int count() const { return int(m_items.size()); }
+
+    void append(const Approval &approval);
+    void removeAt(int row);
+    int rowOfNumber(int number) const;
+    int rowOfRequest(const QString &requestId) const;
+    int rowOfServerRequest(const QJsonValue &id) const;
+    Approval &operator[](int row) { return m_items[row]; }
+    const QList<Approval> &items() const { return m_items; }
+
+signals:
+    void countChanged();
+
+private:
+    QList<Approval> m_items;
+};
+
+// One gateway's chat and approvals, for the window, the command line and the
+// notification buttons alike.
+class Backend : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(QString status READ status NOTIFY statusChanged)
+    Q_PROPERTY(QString gatewayName READ gatewayName NOTIFY gatewayChanged)
+    Q_PROPERTY(QString botName READ botName NOTIFY botChanged)
+    Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+    // Signed in, with the chat open, so a message can go.
+    Q_PROPERTY(bool ready READ ready NOTIFY readyChanged)
+    Q_PROPERTY(QObject *messages READ messages CONSTANT)
+    Q_PROPERTY(QObject *approvals READ approvals CONSTANT)
+
+public:
+    explicit Backend(SecretStore *secrets = nullptr, Notifier *notifier = nullptr, QObject *parent = nullptr);
+    ~Backend() override;
+
+    // "no-gateway", "no-password", "signing-in", "connecting", "connected", "sign-in-failed" or "unreachable".
+    QString status() const;
+    QString gatewayName() const { return m_config.name; }
+    QString botName() const { return m_botName; }
+    bool busy() const { return m_busy; }
+    bool ready() const { return m_client.status() == GatewayClient::Status::Connected && !m_sessionId.isEmpty(); }
+    MessageModel *messages() { return &m_messages; }
+    ApprovalModel *approvals() { return &m_approvals; }
+    GatewayClient *client() { return &m_client; }
+
+    // Looks the password up in the keyring, then signs in.
+    void start(const GatewayConfig &config);
+    // For tests, which bring their own password.
+    void start(const GatewayConfig &config, const QString &password);
+
+    Q_INVOKABLE bool send(const QString &text);
+    Q_INVOKABLE bool approve(int number) { return answer(number, QStringLiteral("once")); }
+    Q_INVOKABLE bool deny(int number) { return answer(number, QStringLiteral("deny")); }
+    Q_INVOKABLE void reconnect();
+
+    // A request from the control socket: open, approve, deny or status.
+    QJsonObject control(const QJsonObject &request);
+
+    static QString configPath();
+    static QList<GatewayConfig> readGateways(const QString &path, QString *error = nullptr);
+    static bool writeGateways(const QString &path, const QList<GatewayConfig> &gateways, QString *error = nullptr);
+
+signals:
+    void statusChanged();
+    void gatewayChanged();
+    void botChanged();
+    void busyChanged();
+    void readyChanged();
+    void openRequested();
+
+private:
+    bool answer(int number, const QString &choice);
+    void onReady();
+    void onEvent(const QString &type, const QString &sessionId, const QJsonObject &payload);
+    void onServerRequest(const QJsonValue &id, const QString &method, const QJsonObject &params);
+    void addApproval(const QJsonValue &serverRequestId, const QJsonObject &params);
+    void setBusy(bool busy);
+    void syncPending();
+
+    SecretStore *m_secrets;
+    Notifier *m_notifier;
+    GatewayClient m_client;
+    MessageModel m_messages;
+    ApprovalModel m_approvals;
+    GatewayConfig m_config;
+    QString m_missing; // "no-gateway" or "no-password" before the client starts
+    QString m_profile = QStringLiteral("default");
+    QString m_sessionId;
+    QString m_botName;
+    bool m_busy = false;
+    int m_nextNumber = 1;
+};

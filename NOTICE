@@ -1,0 +1,57 @@
+Lookout
+Copyright (C) 2026 The Lookout authors
+
+Lookout is free software: you can redistribute it and/or modify it under the
+terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version. See LICENSE for the full text.
+
+Lookout is a ground-up rebuild of Hermes HQ (https://github.com/mrcharlesiv/hermes-hq-app)
+for Omarchy. It is not affiliated with Hermes HQ, Nous Research or Omarchy.
+
+-------------------------------------------------------------------------------
+Code from Hermes HQ (GNU GPL v3)
+-------------------------------------------------------------------------------
+
+tests/fixtures/gateways/fake-gateway.py is copied unchanged, apart from a short
+attribution note at the top, from Hermes HQ's
+windows/ci/fixtures/native-startup/fake-gateway.py at commit
+83273eb88c52e84c0de11e681126796bf1a56a96. Hermes HQ is licensed under the GNU
+GPL v3, the same license as Lookout. Lookout's gateway client follows the
+Hermes gateway protocol as HQ's fixtures and specs describe it; no other HQ
+source is copied.
+
+-------------------------------------------------------------------------------
+Starter files from Omarchy's app template (MIT)
+-------------------------------------------------------------------------------
+
+Lookout began from the scaffold in Omarchy's omarchy-make-app skill
+(https://github.com/basecamp/omarchy, default/agents/skills/omarchy-make-app).
+These files came from it, some since changed: bin/build, bin/test,
+.github/workflows/test.yml, CMakeLists.txt, share/lookout.desktop,
+share/lookout.svg, src/theme.h, src/theme.cpp, src/translator.h,
+src/translator.cpp, the window and help popup in src/Main.qml, the
+OMARCHY_LOOK block in src/main.cpp, and the theme, translator and catalog tests
+in tests/lookout_tests.cpp. They carry this license:
+
+  MIT License
+
+  Copyright (c) David Heinemeier Hansson
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.

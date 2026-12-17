@@ -1,0 +1,85 @@
+# Parity with Hermes HQ
+
+Lookout aims at everything HQ does, rebuilt for Omarchy. This is the feature map from the build plan as a checklist. Each row is **Not started**, **In progress** or **Done**, and a row is Done only when it works on Omarchy and its tests pass.
+
+The HQ sources name folders in HQ's `docs/spec/` and its app code, read 2026-12-17. Phases are the roadmap's: Phase 0 is the spike, v1 is Phases 0 to 2 (chats and approvals), and Phases 3 to 7 reach full parity.
+
+
+### Chat
+
+| Status | HQ feature | HQ source | Lookout on Omarchy | Phase |
+|---|---|---|---|---|
+| In progress: password sign-in to one gateway | Sign in with Nous, password or token, Connect, Tailscale, Hermes Cloud; several gateways | `01-transport-auth`, `3x-onboarding`, README | Same sign-in methods. Nous's loopback sign-in opens in your browser and returns to Lookout. A gateway switcher in the header. | 0 to 1 |
+| In progress: replies stream; no history cache or Stop yet | Chat history, streaming replies, Stop, instant open from cache | `03-chat-history`, `04-send-stream-stop`, `ARCHITECTURE.md` | History cached locally, so a chat paints before the gateway answers. Replies stream in as they arrive. | 1 |
+| Not started | Markdown, highlighted code, math, tables that open as a spreadsheet | README, `3x-transcript` | Qt's Markdown support, highlighted code and math, and tables with an open-as-sheet view. See "Libraries for the harder parts". | 1, tables 3 |
+| Not started | Tool steps in five styles, reasoning, subagents, goal and task chips | `1x-activity` | Collapsible tool rows with the same five styles, and an activity shelf above the composer. | 2 to 3 |
+| In progress: Approve once and Deny, in the window and in notifications | Approvals (Run, Reject, More, Approve once, Deny), folder and website approvals, questions, password prompts, approval modes | `1x-questions`, parity ledger | In the chat and in Omarchy notifications. Questions replace the composer, as in HQ. Password prompts use a masked field. | 2 |
+| In progress: approvals only | Notifications: reply ready, needs you, failed, background done, with scoped clearing | README, parity ledger (`notification.show` and `notification.clear`) | Omarchy notifications with action buttons, sent even with the window closed. | 2 |
+| Not started | Composer queue, steer, edit before sending, Send While Replying (Auto, Steer, Queue), slash commands | `3x-composer`, parity ledger | Same modes and rules. Ctrl+Enter queues, as in HQ's Windows app. | 3 |
+| Not started | Message actions: edit, regenerate, rewind, branch, react, reply, read aloud, find in chat | `1x-menus`, README | A menu on each message, plus keyboard shortcuts. | 3 |
+| Not started | Model menu: favourites, reasoning and fast modes, Usage and Limits, Model Prices | `1x-menus`, parity ledger | A model picker and a usage sheet. | 3 |
+| Not started | Attachments: photos, files, folders, links, drag and drop, generated images | `1x-attachments` | Drag and drop into the window, and the desktop's file picker through the portal. Generated images draw in the chat. | 3 |
+| Not started | Threads in a bot's chat | `3x-threads` | Same: a second session of the bot, drawn in place in the bot's chat. | 3 |
+| Not started | Group chats, hosted rooms | `3x-groups`, parity ledger | Same, from the gateway's group calls. | 3 |
+
+### Lists, pages and settings
+
+| Status | HQ feature | HQ source | Lookout on Omarchy | Phase |
+|---|---|---|---|---|
+| Not started | Bots list: pinned tiles, sections, hidden bots | `02-bots-sessions`, `3x-botslist` | Same, in a sidebar. | 3 |
+| Not started | Bot heads: dot-matrix moods, shapes, robots, pixels, emoji, photos | `02-bots-sessions`, `3x-photoheads` | Heads drawn in QML, with the same moods. | 3 |
+| Not started | Sessions: by date, bot chips, projects, full-text search, archive, chats from Telegram, Discord and Slack, imported Claude Code and Codex sessions | `3x-sessions`, README | Full-text search over the local cache, plus the gateway's own lists. | 3 |
+| Not started | Jobs (cron), job editor, Cron Inbox | `1x-pages`, `3x-jobs`, parity ledger | A Jobs page with run now, pause, edit and new. | 4 |
+| Not started | Kanban, Tasks, Goals | `1x-pages`, `docs/goals.md` | Pages for each. Tasks and Goals need HQ's push add-on on the gateway. | 4 |
+| Not started | Artifacts and live Tiles | `1x-pages`, README | An Artifacts page and pinned Tiles. | 4 |
+| Not started | Capabilities: Skills, Tools, MCP connectors, Plugins, Connect Apps | `3x-capabilities`, `1x-settings` | Same pages and actions. | 4 |
+| Not started | Settings, gateways, bot editing, New Bot, profiles, providers and sign-ins, delegation routing, vault, config issues | `1x-settings`, `3x-settings`, parity ledger | A Settings area with the same sections, plus search. | 4 |
+| Not started | More pages: Usage charts, Spawn Tree, Star Map, webhooks, Status and Maintenance (logs, restart, Update Hermes), messaging setup | `3x-morepages`, README | A More area with the same pages. | 4 |
+| In progress: status line and retry; no cache yet | Offline screen and reconnect | `3x-offline` | Lists draw from the local cache. A clear reason and next step when a gateway can't be reached. | 1 |
+| Not started | Diagnostics and performance logs | `3x-diagnostics` | A Diagnostics page and `lookout doctor`. | 4 |
+
+### The bot's computer
+
+| Status | HQ feature | HQ source | Lookout on Omarchy | Phase |
+|---|---|---|---|---|
+| Not started | Files, Changes (diffs) and session worktrees | README, parity ledger | A file browser and a diff view. | 5 |
+| Not started | Terminal with tabs and copy and paste | `docs/spec/terminal.md` | A terminal pane in the window. | 5 |
+| Not started | Shared browser: watch a bot's browser and take control | README, `docs/browser-workspace.md` | A live view in a pane. Needs HQ's browser add-on on the gateway. | 5 |
+| Not started | Browser beside a chat, for previews of local dev servers | `docs/browser-workspace.md` | Previews open as Chrome app windows beside Lookout. | 5 |
+| Not started | Bot Screen: watch and control the whole computer | `3x-screen` | A native VNC client in a pane, built from HQ's own spec for one. | 5 |
+| Not started | Presence: a bot's browser and screen use | `3x-presence` | A presence line in the chat and in the bar. | 5 |
+
+### Voice
+
+| Status | HQ feature | HQ source | Lookout on Omarchy | Phase |
+|---|---|---|---|---|
+| Not started | Voice memos: hold to record, cancel, lock | `1x-voice` | Recorded with Qt Multimedia. | 6 |
+| Not started | Talk, Read Aloud, dictation | `3x-talk` | Talk in the window. Speech in and out through the gateway's voice services or local models. | 6 |
+| Not started | Live Words | `3x-live-words` | Words as you speak, through a local speech model or the gateway. | 6 |
+| Not started | GPT-Live and Grok Live engines | `3x-gpt-live`, `3x-grok-live` | GPT-Live: audio goes from Lookout to OpenAI over WebRTC, and the key stays on the gateway, as in HQ's spec. Grok Live needs HQ's push add-on. **[Check]** HQ's spec says GPT-Live is built on a branch, not yet merged. | 6 |
+
+### Everything else
+
+| Status | HQ feature | HQ source | Lookout on Omarchy | Phase |
+|---|---|---|---|---|
+| Not started | Shopping cards, product page, Notify Me | `3x-shopping` | Same cards and pages. | 7 |
+| Not started | Phone Calls (beta) | `docs/phone-calls.md` | Same review step before anything dials. | 7 |
+| Not started | Travel, Briefs, Drafts, Insights, Coding, Open Quickly, Type to Chat | `App/` and `windows/src/HermesHQ.Windows/Features/` | Same areas. Open Quickly is Ctrl+K. | 7 |
+| In progress: follows the Omarchy theme live (from the template) | Looks: skins, Desktop Look, compact density, UI Scale, backgrounds | `3x-desktoplook`, README | Omarchy's theme, always. Density and scale follow Omarchy's text size setting. HQ's skins don't carry over, since Omarchy themes do that job. | 1 |
+| In progress: keyboard path to chat and approvals | Accessibility | `3x-a11y` | Accessible names on every control and a keyboard path to everything, checked each phase. | All |
+| Not started | Pins, list orders and settings that follow you between devices | README | Same, through the gateway. | 4 |
+
+## Omarchy acceptance checks
+
+Lookout is only done when it passes these on Omarchy. [docs/local-checks.md](docs/local-checks.md) says how to run the ones that need a real desktop.
+
+| Check | What it means | Phase 0 |
+|---|---|---|
+| O1 Native window | Opens from the launcher and the keybind; `hyprctl clients` shows `xwayland: 0`; up in well under half a second | To check locally |
+| O2 Input and clipboard | Typing, Omarchy's shortcuts, copy and paste in and out | To check locally |
+| O3 Notification approvals | Approve once and Deny in an Omarchy notification reach the gateway, window open or closed | First pass, to check locally |
+| O4 Keyring | Gateway passwords in gnome-keyring; nothing secret in `~/.config/lookout` or `~/.local/share/lookout` | Tested in CI against a real gnome-keyring; check locally |
+| O5 No listener | Nothing from Lookout in `ss -ltnp`; control socket 0600; service survives reboot and `kill -9` | Socket mode tested in CI |
+| O6 Theme and language | Theme and language changes apply live, light and right-to-left included | From the template; Phase 1 |
+| O7 Bar | Waybar widget with the waiting count and state | Phase 2 |
+| O8 Install and remove | Package, `lookout setup` and `teardown` | Phase 2 |

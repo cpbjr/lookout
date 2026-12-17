@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+"""A loopback stand-in for a Hermes gateway with one bot, one chat and one kind of approval, for Lookout's tests.
+
+It reuses fake-gateway.py (copied from Hermes HQ) for sign-in and the socket ticket, and replaces its WebSocket loop
+with one that speaks the parts of Hermes' JSON-RPC that Lookout's first phase uses. The shapes follow HQ's fixtures
+(build47-fixture-gateway.py and questions-gateway.py) and HQ's specs 04 and 1x-questions. Invented data only; it never
+talks to anything but the client on 127.0.0.1.
+
+  event gateway.ready                     sent when the socket opens
+  client.capabilities {server_requests}  remembered per socket
+  profiles.list                          one bot, "Hermes", with one chat
+  prompt.submit {session_id,text,profile}
+      streams message.start, message.delta x3, message.complete
+      a text containing "approve" first sends an `approval` server request for `rm -rf build/`,
+      waits for the answer (a result {"choice": ...} or approval.respond), then replies with what was chosen;
+      "approve later" waits 10 seconds before asking, so there's time to close the window first
+  approval.pending / approval.respond    the queue behind the server request
+  GET /__fixture/state                   password posts, prompts, approval answers (for the tests)
+
+  python3 tests/fixtures/gateways/chat-gateway.py --port 9400 --credentials /tmp/lookout-fixture.json
+"""
+import argparse
+import importlib.util
+import json
+import os
+import pathlib
+import secrets
+import socket
+import struct
+import sys
+import threading
+import time
+import uuid
+from http.server import ThreadingHTTPServer
+
+_spec = importlib.util.spec_from_file_location('fake_gateway', pathlib.Path(__file__).with_name('fake-gateway.py'))
+auth = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(auth)
+
+SESSION = 'c0ffee01'
+STORED = '20261217_120000_lookout01'
+LOCK = threading.Lock()
+STATE = {'prompts': [], 'answers': [], 'capabilities': 0}
+QUEUE = {}       # request_id -> entry
+SOCKETS = []
+
+
+class Entry:
+    def __init__(self):
+        self.request_id = uuid.uuid4().hex
+        self.srq = 'srq-' + uuid.uuid4().hex[:12]
+        self.choice = None
+        self.done = threading.Event()
+
+    def params(self):
+        return {'session_id': SESSION, 'request_id': self.request_id, 'command': 'rm -rf build/',
+                'description': 'recursive delete', 'pattern_key': 'recursive delete', 'allow_permanent': False,
+                'allow_session': False, 'smart_denied': True, 'choices': ['once', 'deny'], 'tool_name': 'terminal'}
+
+
+class Socket:
+    def __init__(self, connection):
+        self.connection = connection
+        self.lock = threading.Lock()
+        self.advertised = False
+
+    def send(self, payload):
+        body = json.dumps(payload).encode()
+        if len(body) < 126:
+            header = bytes([0x81, len(body)])
+        elif len(body) < 65536:
+            header = bytes([0x81, 126]) + struct.pack('>H', len(body))
+        else:
+            header = bytes([0x81, 127]) + struct.pack('>Q', len(body))
+        with self.lock:
+            self.connection.sendall(header + body)
+
+
+def broadcast(payload):
+    with LOCK:
+        live = list(SOCKETS)
+    for sock in live:
+        try:
+            sock.send(payload)
+        except OSError:
+            pass
+
+
+def emit(kind, payload=None):
+    broadcast({'jsonrpc': '2.0', 'method': 'event', 'params': {'type': kind, 'session_id': SESSION, 'payload': payload or {}}})
+
+
+def settle(entry, choice, how):
+    with LOCK:
+        if entry.done.is_set():
+            return 0
+        entry.choice = choice
+        QUEUE.pop(entry.request_id, None)
+        STATE['answers'].append({'request_id': entry.request_id, 'choice': choice, 'via': how})
+    entry.done.set()
+    if how == 'approval.respond':
+        emit('request.cancel', {'id': entry.srq, 'method': 'approval', 'reason': 'resolved'})
+    return 1
+
+
+def reply(text):
+    emit('message.start')
+    chunks = [text[i:i + 12] for i in range(0, len(text), 12)]
+    for chunk in chunks:
+        time.sleep(0.03)
+        emit('message.delta', {'text': chunk})
+    emit('message.complete', {'text': text, 'row_id': int(time.time())})
+
+
+def turn(text):
+    time.sleep(0.05)
+    if 'approve' in text.lower():
+        if 'later' in text.lower():
+            time.sleep(10)
+        entry = Entry()
+        with LOCK:
+            QUEUE[entry.request_id] = entry
+        broadcast({'jsonrpc': '2.0', 'id': entry.srq, 'method': 'approval', 'params': entry.params()})
+        if not entry.done.wait(30):
+            settle(entry, 'deny', 'timeout')
+            emit('request.cancel', {'id': entry.srq, 'method': 'approval', 'reason': 'timeout'})
+        reply('Approved once, so I ran it.' if entry.choice == 'once' else 'Denied, so I left it alone.')
+    else:
+        reply('Hello from the fake gateway. Lookout is streaming this reply.')
+
+
+def rpc(sock, method, params):
+    if method == 'client.capabilities':
+        sock.advertised = bool(params.get('server_requests'))
+        with LOCK:
+            STATE['capabilities'] += 1
+        return {'server_requests': ['approval'], 'declines_not_shown': True}
+    if method == 'gateway.ping':
+        return {'ok': True}
+    if method == 'profiles.list':
+        session = {'id': STORED, 'title': 'Hermes', 'profile': 'default', 'message_count': 0,
+                   'started_at': 1797508800, 'last_active': 1797508800}
+        return {'active': 'default', 'profiles': [{'name': 'default', 'is_active': True, 'model': 'fixture-model',
+                                                   'canonical_session': session, 'sessions': [session],
+                                                   'ui_meta': {'hermes-bots': {'display_name': 'Hermes'}}}]}
+    if method == 'session.resume':
+        return {'session_id': SESSION, 'resumed': STORED, 'messages': [], 'status': 'idle', 'running': False}
+    if method == 'prompt.submit':
+        if not isinstance(params.get('text'), str) or not params.get('session_id'):
+            raise ValueError('prompt.submit needs session_id and text')
+        with LOCK:
+            STATE['prompts'].append({'session_id': params['session_id'], 'text': params['text'], 'profile': params.get('profile')})
+        threading.Thread(target=turn, args=(params['text'],), daemon=True).start()
+        return {'status': 'streaming', 'user_row_id': len(STATE['prompts'])}
+    if method == 'approval.pending':
+        with LOCK:
+            return {'approvals': [e.params() for e in QUEUE.values()]}
+    if method == 'approval.respond':
+        with LOCK:
+            named = params.get('request_id')
+            target = [e for e in QUEUE.values() if e.request_id == named] if named else list(QUEUE.values())[:1]
+        return {'resolved': sum(settle(e, params.get('choice') or 'deny', 'approval.respond') for e in target)}
+    raise LookupError(method)
+
+
+def websocket(connection, key):
+    accept = auth.base64.b64encode(auth.hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
+    connection.sendall(('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+                        f'Sec-WebSocket-Accept: {accept}\r\n\r\n').encode())
+    sock = Socket(connection)
+    with LOCK:
+        SOCKETS.append(sock)
+
+    def read(count):
+        data = b''
+        while len(data) < count:
+            chunk = connection.recv(count - len(data))
+            if not chunk:
+                raise ConnectionError
+            data += chunk
+        return data
+
+    try:
+        sock.send({'jsonrpc': '2.0', 'method': 'event', 'params': {'type': 'gateway.ready', 'payload': {'heartbeat': True}}})
+        while True:
+            first, second = read(2)
+            opcode, length = first & 0x0F, second & 0x7F
+            if length == 126:
+                length = struct.unpack('>H', read(2))[0]
+            elif length == 127:
+                length = struct.unpack('>Q', read(8))[0]
+            mask = read(4) if second & 0x80 else b'\0\0\0\0'
+            data = bytes(b ^ mask[i % 4] for i, b in enumerate(read(length)))
+            if opcode == 8:
+                connection.sendall(b'\x88\x00')
+                return
+            if opcode == 9:
+                connection.sendall(bytes([0x8A, len(data)]) + data)
+                continue
+            try:
+                frame = json.loads(data)
+            except ValueError:
+                continue
+            if not isinstance(frame, dict):
+                continue
+            if 'method' not in frame and 'id' in frame:
+                # The answer to a server request: settle the approval it belongs to.
+                with LOCK:
+                    entry = next((e for e in QUEUE.values() if e.srq == frame['id']), None)
+                if entry is not None and isinstance(frame.get('result'), dict):
+                    settle(entry, frame['result'].get('choice') or 'deny', 'server-request')
+                continue
+            if 'id' not in frame:
+                continue
+            answer = {'jsonrpc': '2.0', 'id': frame['id']}
+            try:
+                answer['result'] = rpc(sock, frame['method'], frame.get('params') or {})
+            except LookupError:
+                answer['error'] = {'code': -32601, 'message': 'not in this fake gateway'}
+            except ValueError as error:
+                answer['error'] = {'code': 4000, 'message': str(error)}
+            sock.send(answer)
+    except (ConnectionError, OSError):
+        return
+    finally:
+        with LOCK:
+            if sock in SOCKETS:
+                SOCKETS.remove(sock)
+
+
+auth.websocket = websocket
+
+
+def handler(gateway):
+    base = auth.handler(gateway)
+
+    class Handler(base):
+        def do_GET(self):
+            if self.path.split('?')[0] == '/__fixture/state':
+                with LOCK, gateway.lock:
+                    state = dict(STATE, passwordPosts=gateway.counts['passwordPosts'], logins=gateway.counts['logins'],
+                                 pending=len(QUEUE))
+                return self.reply(200, state)
+            return super().do_GET()
+
+    return Handler
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--port', type=int, required=True)
+    parser.add_argument('--credentials', required=True, help='where to write the one-off username and password (0600)')
+    args = parser.parse_args()
+    username, password = 'lookout-' + secrets.token_hex(3), secrets.token_urlsafe(12)
+    gateway = auth.Gateway(username, password, True, None)
+    with ThreadingHTTPServer(('127.0.0.1', args.port), handler(gateway)) as server:
+        fd = os.open(args.credentials, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, 'w') as handle:
+            json.dump({'url': f'http://127.0.0.1:{args.port}', 'username': username, 'password': password}, handle)
+        print(f'chat gateway on 127.0.0.1:{args.port}', flush=True)
+        server.serve_forever()
+
+
+if __name__ == '__main__':
+    sys.exit(main())

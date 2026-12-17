@@ -1,0 +1,42 @@
+# Lookout
+
+Lookout is [Hermes HQ](https://github.com/mrcharlesiv/hermes-hq-app) rebuilt as a native [Omarchy](https://omarchy.org) app: chat with your Hermes agents and answer their approvals, in a Wayland window or straight from an Omarchy notification.
+
+It's built the way Omarchy's own apps are: one C++ and Qt Quick program, started from Omarchy's app template, following the Omarchy theme and language live. The goal is everything HQ does. [PARITY.md](PARITY.md) tracks where each HQ feature stands.
+
+**Status: Phase 0, a working spike.** It signs in to one gateway with a password, streams a chat, and shows approvals in the window and as notifications with Approve once and Deny. Not ready for daily use yet.
+
+## Build and test
+
+On Omarchy (Arch), with the dependencies:
+
+```bash
+sudo pacman -S --needed base-devel cmake qt6-base qt6-declarative qt6-websockets qt6-svg qt6-wayland libsecret gnome-keyring python
+bin/build
+dbus-run-session -- tests/with-keyring bin/test
+```
+
+`tests/with-keyring` gives the tests a throwaway keyring, so they never touch yours. The tests run against Lookout's fake Hermes gateway in `tests/fixtures/gateways/`, never a real one.
+
+## Use it
+
+```bash
+cmake --install build --prefix ~/.local
+lookout add-gateway Home https://your-gateway.example USERNAME   # asks for the password, which goes to your keyring
+lookout                                                         # the window
+lookout --background                                            # no window; approvals come as notifications
+lookout status
+lookout approve 1        # or: lookout deny 1
+```
+
+`share/lookout.service.in` becomes a systemd user unit that keeps `lookout --background` running. [docs/local-checks.md](docs/local-checks.md) walks through installing it and the checks that need a real Omarchy desktop.
+
+## Where things live
+
+- Gateways: `~/.config/lookout/gateways.json` (name, address and username only, mode 0600).
+- Passwords: your keyring, through the Secret Service (gnome-keyring on Omarchy). Never on disk.
+- Control socket: `$XDG_RUNTIME_DIR/lookout/control.sock`, mode 0600. It's how the command line and the notification buttons reach the running app. Lookout opens no network port.
+
+## License
+
+GPL v3 or later (see [LICENSE](LICENSE)). [NOTICE](NOTICE) credits the fake gateway copied from Hermes HQ (GPL v3) and the starter files from Omarchy's app template (MIT). Lookout is not affiliated with Hermes HQ, Nous Research or Omarchy.
