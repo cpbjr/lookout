@@ -254,6 +254,11 @@ private:
     // Settles a prompt that is on its way: gone once sent, back on its card if it couldn't be.
     void promptSent(int number, bool sent);
     QString sessionFor(const QString &gateway) const;
+    // What was answered, by gateway and request id, with the socket the answer went out on. A list the
+    // gateway built before it read the answer can still name the request; on that socket it's ignored,
+    // and on a later one the answer never arrived, so the request shows again (spec 1x, §2.3).
+    void noteAnswered(const QString &gateway, const QJsonValue &id);
+    bool answeredHere(const QString &gateway, const QJsonValue &id);
     void setBusy(bool busy);
     void syncPending(const QString &gateway);
     void onApprovalEvent(const QString &gateway, const QString &type, const QJsonObject &payload);
@@ -270,6 +275,7 @@ private:
     PromptModel m_prompts;
     QHash<QString, QTimer *> m_probeTimers;
     QSet<QString> m_probing;
+    QHash<QString, int> m_answered;
     GatewayConfig m_config;
     QString m_missing; // "no-gateway" or "no-password" before the client starts
     QString m_cachePath; // empty until someone asks for a transcript on disk

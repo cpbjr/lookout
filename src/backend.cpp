@@ -486,7 +486,8 @@ void Backend::syncPending(const QString &gateway) {
         for (const QJsonValue &value : result.toObject().value("approvals").toArray()) {
             const QJsonObject params = value.toObject();
             live.insert(params.value("request_id").toString());
-            if (m_approvals.rowOfRequest(gateway, params.value("request_id").toString()) < 0)
+            if (m_approvals.rowOfRequest(gateway, params.value("request_id").toString()) < 0
+                && !answeredHere(gateway, params.value("request_id")))
                 addApproval(gateway, QJsonValue(), params);
         }
         // Answered elsewhere, or withdrawn, while we were away.
@@ -715,11 +716,13 @@ void Backend::settleInterrupted(const QString &text, const QString &status) {
 }
 
 void Backend::onServerRequest(const QString &gateway, const QJsonValue &id, const QString &method, const QJsonObject &params) {
+    if (answeredHere(gateway, id))
+        return;
     if (PromptModel::shown(method)) {
         addPrompt(gateway, id, method, params);
         return;
     }
-    if (method != QLatin1String("approval"))
+    if (method != QLatin1String("approval") || answeredHere(gateway, params.value("request_id")))
         return;
     const int row = m_approvals.rowOfRequest(gateway, params.value("request_id").toString());
     if (row >= 0)
@@ -844,6 +847,29 @@ bool Backend::asking() const {
     });
 }
 
+void Backend::noteAnswered(const QString &gateway, const QJsonValue &id) {
+    GatewayClient *client = clientFor(gateway);
+    if (!client || !id.isString() || id.toString().isEmpty())
+        return;
+    if (m_answered.size() > 256)
+        m_answered.clear();
+    m_answered.insert(gateway + QLatin1Char('\n') + id.toString(), client->epoch());
+}
+
+bool Backend::answeredHere(const QString &gateway, const QJsonValue &id) {
+    if (!id.isString())
+        return false;
+    const QString key = gateway + QLatin1Char('\n') + id.toString();
+    const auto found = m_answered.constFind(key);
+    if (found == m_answered.cend())
+        return false;
+    GatewayClient *client = clientFor(gateway);
+    if (client && client->epoch() == found.value())
+        return true;
+    m_answered.remove(key);
+    return false;
+}
+
 QString Backend::sessionFor(const QString &gateway) const {
     if (gateway == m_config.name)
         return m_sessionId;
@@ -858,6 +884,7 @@ void Backend::promptSent(int number, bool sent) {
     if (row < 0)
         return;
     if (sent) {
+        noteAnswered(m_prompts[row].gateway, m_prompts[row].id);
         m_prompts.removeAt(row);
         return;
     }
@@ -877,6 +904,7 @@ bool Backend::answerPrompt(int number, const QString &value) {
         answer.remove(QRegularExpression(QStringLiteral("[\\s-]")));
     if (!client || !client->respond(m_prompts[row].id, QJsonObject{{"value", answer}}))
         return false;
+    noteAnswered(m_prompts[row].gateway, m_prompts[row].id);
     m_prompts.removeAt(row);
     return true;
 }
@@ -893,6 +921,7 @@ bool Backend::saveLogin(int number, const QString &identifier, const QString &pa
                                       .toJson(QJsonDocument::Compact));
     if (!client || !client->respond(m_prompts[row].id, QJsonObject{{"value", value}}))
         return false;
+    noteAnswered(m_prompts[row].gateway, m_prompts[row].id);
     m_prompts.removeAt(row);
     return true;
 }
@@ -904,6 +933,7 @@ bool Backend::skipQuestions(int number) {
     GatewayClient *client = clientFor(m_prompts[row].gateway);
     if (!client || !client->respond(m_prompts[row].id, QJsonObject{}))
         return false;
+    noteAnswered(m_prompts[row].gateway, m_prompts[row].id);
     m_prompts.removeAt(row);
     return true;
 }
@@ -1091,6 +1121,8 @@ bool Backend::answer(int number, const QString &choice) {
         client->call(QStringLiteral("approval.respond"),
                      QJsonObject{{"session_id", approval.sessionId}, {"profile", profileFor(approval.gateway)},
                                  {"choice", choice}, {"all", false}, {"request_id", approval.requestId}});
+    noteAnswered(approval.gateway, approval.requestId);
+    noteAnswered(approval.gateway, approval.serverRequestId);
     m_approvals.removeAt(row);
     return true;
 }

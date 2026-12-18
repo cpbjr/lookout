@@ -477,6 +477,7 @@ void GatewayClient::handleText(const QString &text) {
             const QString type = params.value("type").toString();
             if (type == QLatin1String("gateway.ready") && m_status != Status::Connected) {
                 m_declinesNotShown = false; // the mark belongs to this socket
+                ++m_epoch;
                 call(QStringLiteral("client.capabilities"), QJsonObject{{"server_requests", true}},
                      [this](const QJsonValue &result, const QJsonObject &) {
                          m_declinesNotShown = result.toObject().value("declines_not_shown").toBool();

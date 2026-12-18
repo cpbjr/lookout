@@ -838,6 +838,9 @@ private slots:
         // Answered from Home's window, it reaches Work, and Work's turn goes on.
         QVERIFY(backend.approve(approvals->items().first().number));
         QCOMPARE(approvals->count(), 0);
+        // A list of what waits that Work built before it read the answer doesn't bring the approval back.
+        QTest::qWait(1000);
+        QCOMPARE(approvals->count(), 0);
         QTRY_VERIFY_WITH_TIMEOUT(elsewhere.messages()->count() >= 2
                                      && elsewhere.messages()->at(elsewhere.messages()->count() - 1).text
                                             == QString("Approved once, so I ran it."), 5000);

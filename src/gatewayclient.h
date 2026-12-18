@@ -65,6 +65,8 @@ public:
     // When the next try is due; invalid while a try is running, or when none is waiting.
     QDateTime nextRetry() const { return m_nextRetry; }
     QUrl base() const { return m_base; }
+    // Counts the sockets that have come up, so an answer can be tied to the socket that carried it.
+    int epoch() const { return m_epoch; }
 
     // Returns the request id, or -1 when not connected (the callback then runs at once with an error).
     int call(const QString &method, const QJsonObject &params, Callback callback = {});
@@ -141,6 +143,7 @@ private:
     bool m_declinesNotShown = false; // from client.capabilities: whether a 4404 decline is counted
     std::function<bool()> m_tailscaleUp = &GatewayClient::tailscaleUp;
     int m_nextId = 1;
+    int m_epoch = 0;
     QHash<int, Callback> m_pending;
     QSet<QString> m_serverMethods;
 };
