@@ -25,6 +25,7 @@ talks to anything but the client on 127.0.0.1.
   "use tools" thinks, says a word, runs two commands and reads a file, edits one with a diff, updates its to-do list,
       then replies; the stored rows hold the same turn: reasoning, tool_calls, the tool rows, the reply
   GET /api/config                        the display section: show_reasoning (POST /__fixture/display changes it)
+  "fail please" starts a reply and ends it with an error frame
   POST /__fixture/settle                 settles the oldest open question or prompt as another client would: no event
   POST /__fixture/cancel                 withdraws it, with request.cancel
   session.interrupt {session_id,profile}
@@ -289,6 +290,15 @@ def turn(text):
 def run_turn(text):
     time.sleep(0.05)
     lowered = text.lower()
+    if 'fail please' in lowered:
+        # A turn the provider ends: a word or two, then an error frame, as Hermes sends one.
+        emit('message.start')
+        emit('message.delta', {'text': 'Partly'})
+        TURN['partial'] = 'Partly'
+        time.sleep(0.05)
+        RUNNING.clear()
+        emit('error', {'message': 'The model provider is out of credits.'})
+        return
     if 'use tools' in lowered:
         tools_turn()
         return

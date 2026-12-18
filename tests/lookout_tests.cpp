@@ -1111,8 +1111,8 @@ private slots:
         QFile notified(dir.path() + "/notified");
         QVERIFY(notified.open(QIODevice::ReadOnly));
         const QStringList arguments = QString::fromUtf8(notified.readAll()).split('\n', Qt::SkipEmptyParts);
-        QCOMPARE(arguments, Notifier::approvalArguments("/usr/bin/lookout", 1, "rm -rf build/", "Approve once", "Deny",
-                                                        "Test gateway asks to run a command"));
+        QCOMPARE(arguments, QStringList{"-p"} + Notifier::approvalArguments("/usr/bin/lookout", 1, "rm -rf build/", "Approve once", "Deny",
+                                                                            "Test gateway asks to run a command"));
         QVERIFY(backend.approve(1));
         QCOMPARE(approvals->count(), 0);
         auto *messages = backend.messages();
@@ -1210,7 +1210,7 @@ private slots:
         QFile notified(dir.path() + "/notified");
         QVERIFY(notified.open(QIODevice::ReadOnly));
         QCOMPARE(QString::fromUtf8(notified.readAll()).split('\n', Qt::SkipEmptyParts),
-                 Notifier::promptArguments("/usr/bin/lookout", "Test gateway asks for a password", "Open"));
+                 QStringList{"-p"} + Notifier::promptArguments("/usr/bin/lookout", "Test gateway asks for a password", "Open"));
         QCOMPARE(prompts->items().first().params.value("command").toString(), QString("apt update"));
         QVERIFY(backend.answerPrompt(number, "hunter2"));
         QCOMPARE(prompts->count(), 0);
@@ -1487,6 +1487,77 @@ private slots:
         backend.reconnect();
         QTRY_VERIFY_WITH_TIMEOUT(backend.ready(), 10000);
         QTRY_COMPARE_WITH_TIMEOUT(kinds(), QStringList({"text", "run", "run", "text"}), 5000);
+    }
+
+    void notificationsComeAndGo() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        // A stand-in for omarchy-notification-send that keeps each call's arguments and answers an id.
+        QTemporaryDir dir;
+        QDir().mkpath(dir.path() + "/calls");
+        const QString fake = dir.path() + "/notify";
+        write(fake, "#!/bin/bash\nn=$(ls '" + dir.path().toUtf8() + "/calls' | wc -l)\nprintf '%s\\n' \"$@\" > '"
+                        + dir.path().toUtf8() + "/calls/'$n\necho $((n + 100))\n");
+        QFile::setPermissions(fake, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        const auto call = [&](int n) {
+            QFile file(dir.path() + "/calls/" + QString::number(n));
+            return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()).split('\n', Qt::SkipEmptyParts) : QStringList();
+        };
+        const auto calls = [&] { return int(QDir(dir.path() + "/calls").entryList(QDir::Files).size()); };
+        QList<uint> closed;
+        Notifier notifier("/usr/bin/lookout");
+        notifier.setProgram(fake);
+        notifier.setCloser([&](uint id) { closed << id; });
+        Backend backend(nullptr, &notifier);
+        backend.setAttentive(false);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready(), 10000);
+        auto *messages = backend.messages();
+
+        // A reply while you're away: who and its first words, with a button that opens the window.
+        QVERIFY(backend.send("hello"));
+        QTRY_COMPARE_WITH_TIMEOUT(calls(), 1, 5000);
+        QCOMPARE(call(0), QStringList{"-p"} + Notifier::messageArguments("/usr/bin/lookout", "Hermes",
+                                                                          "Hello from the fake gateway. Lookout is streaming this reply.",
+                                                                          "Open", false));
+        // The next replaces it, and coming back to the window takes it away.
+        QTRY_VERIFY(backend.ready() && !backend.busy());
+        QTest::qWait(300); // the first id is back
+        QVERIFY(backend.send("hello again"));
+        QTRY_COMPARE_WITH_TIMEOUT(calls(), 2, 5000);
+        QCOMPARE(call(1).mid(0, 3), QStringList({"-p", "-r", "100"}));
+        QTest::qWait(300);
+        backend.setAttentive(true);
+        QCOMPARE(closed, QList<uint>{101});
+
+        // An approval's notification goes once it's answered, here or anywhere.
+        QVERIFY(backend.send("approve it"));
+        QTRY_COMPARE_WITH_TIMEOUT(calls(), 3, 5000);
+        QCOMPARE(call(2).value(1), QString("--app-name"));
+        QTest::qWait(300);
+        QVERIFY(backend.approve(backend.approvals()->items().first().number));
+        QCOMPARE(closed, QList<uint>({101, 102}));
+
+        // A prompt withdrawn by the gateway takes its notification with it.
+        QTRY_VERIFY(backend.ready() && !backend.busy());
+        QVERIFY(backend.send("a secret"));
+        QTRY_COMPARE_WITH_TIMEOUT(calls(), 4, 5000);
+        QTest::qWait(300);
+        QVERIFY(!gateway.post("/__fixture/cancel").isEmpty());
+        QTRY_COMPARE(closed, QList<uint>({101, 102, 103}));
+
+        // A failed turn: what came stays, the reason follows in the chat, and a notification says so.
+        QTRY_VERIFY(backend.ready() && !backend.busy());
+        backend.setAttentive(false);
+        QVERIFY(backend.send("fail please"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+        QCOMPARE(messages->at(messages->count() - 2).text, QString("Partly"));
+        QCOMPARE(messages->at(messages->count() - 1).kind, QString("error"));
+        QCOMPARE(messages->at(messages->count() - 1).text, QString("The model provider is out of credits."));
+        QTRY_COMPARE_WITH_TIMEOUT(calls(), 5, 5000);
+        QCOMPARE(call(4), QStringList{"-p"} + Notifier::messageArguments("/usr/bin/lookout", "Hermes",
+                                                                          "Couldn't finish: The model provider is out of credits.",
+                                                                          "Open", true));
     }
 
     void aRefusedPasswordIsPostedOnce() {

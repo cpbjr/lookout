@@ -48,6 +48,8 @@
   "Connecting to %1": "Connecting to %1",
   "Connecting…": "Connecting…",
   "Could not send your answer": "Could not send your answer",
+  "Couldn't finish this reply": "Couldn't finish this reply",
+  "Couldn't finish: %1": "Couldn't finish: %1",
   "Delegated %1": "Delegated %1",
   "Delegated %n tasks": {
     "one": "Delegated %n task",
@@ -103,6 +105,7 @@
   "Loading skill %1": "Loading skill %1",
   "Master password": "Master password",
   "Message": "Message",
+  "New reply": "New reply",
   "Next": "Next",
   "No details were kept for this step.": "No details were kept for this step.",
   "No gateway yet. Add one with lookout add-gateway in a terminal.": "No gateway yet. Add one with lookout add-gateway in a terminal.",

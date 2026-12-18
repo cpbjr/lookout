@@ -201,6 +201,9 @@ public:
     void setGatewaysPath(const QString &path);
     // Keeps every other saved gateway connected too, for its approvals. Off until set; main.cpp sets it.
     void setWatchOthers(bool watch);
+    // Whether you're looking at the window. While you aren't, a finished reply or a failed turn comes as
+    // a notification too; once you are, those notifications go. On until main.cpp says otherwise.
+    void setAttentive(bool attentive);
 
     // A request from the control socket: open, approve, deny or status.
     QJsonObject control(const QJsonObject &request);
@@ -289,6 +292,7 @@ private:
     QSet<QString> m_probing;
     QHash<QString, int> m_answered;
     QElapsedTimer m_thinking; // since the reasoning in progress began
+    bool m_attentive = true;
     GatewayConfig m_config;
     QString m_missing; // "no-gateway" or "no-password" before the client starts
     QString m_cachePath; // empty until someone asks for a transcript on disk

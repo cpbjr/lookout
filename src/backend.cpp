@@ -226,6 +226,16 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     }
     connect(&m_client, &GatewayClient::event, this, &Backend::onEvent);
     connect(&m_prompts, &PromptModel::countChanged, this, &Backend::askingChanged);
+    // Whatever takes an approval or a prompt away, an answer here or elsewhere or a withdrawal, takes its
+    // notification too.
+    connect(&m_approvals, &QAbstractItemModel::rowsAboutToBeRemoved, this, [this](const QModelIndex &, int first, int last) {
+        for (int row = first; m_notifier && row <= last; ++row)
+            m_notifier->clear(QStringLiteral("approval:%1").arg(m_approvals[row].number));
+    });
+    connect(&m_prompts, &QAbstractItemModel::rowsAboutToBeRemoved, this, [this](const QModelIndex &, int first, int last) {
+        for (int row = first; m_notifier && row <= last; ++row)
+            m_notifier->clear(QStringLiteral("prompt:%1").arg(m_prompts[row].number));
+    });
     connect(this, &Backend::gatewayChanged, this, &Backend::askingChanged);
     connect(&m_client, &GatewayClient::serverRequest, this,
             [this](const QJsonValue &id, const QString &method, const QJsonObject &params) {
@@ -698,6 +708,8 @@ void Backend::onEvent(const QString &type, const QString &sessionId, const QJson
         m_stopPending = false;
         setBusy(false);
         saveCache();
+        if (m_notifier && !m_attentive && !text.isEmpty())
+            m_notifier->reply(m_config.name, m_botName, text);
     } else if (type == QLatin1String("session.info")) {
         if (!payload.value("running").toBool(true)) {
             if (m_interrupted) {
@@ -718,7 +730,18 @@ void Backend::onEvent(const QString &type, const QString &sessionId, const QJson
         static const QRegularExpression cancelled(
             QStringLiteral("^(Turn cancelled|Session no longer running) before the agent was ready"),
             QRegularExpression::CaseInsensitiveOption);
-        if (cancelled.match(payload.value("message").toString()).hasMatch()) {
+        const QString message = payload.value("message").toString();
+        if (!cancelled.match(message).hasMatch() && m_busy && !m_interrupted && !message.isEmpty()) {
+            // The turn failed: what it said so far stays, and why follows it.
+            sealReply();
+            m_messages.append({QStringLiteral("error"), message, false});
+            m_stopPending = false;
+            m_awaitingStart = false;
+            setBusy(false);
+            saveCache();
+            if (m_notifier && !m_attentive)
+                m_notifier->failed(m_config.name, m_botName, message);
+        } else if (cancelled.match(message).hasMatch()) {
             if (m_interrupted) {
                 settleStopped();
             } else {
@@ -908,7 +931,7 @@ void Backend::addPrompt(const QString &gateway, const QJsonValue &id, const QStr
     prompt.questions = questions;
     m_prompts.append(prompt);
     if (m_notifier)
-        m_notifier->prompt(gateway, method);
+        m_notifier->prompt(prompt.number, gateway, method);
 }
 
 void Backend::applyOpenRequests(const QString &gateway, const QString &sessionId, const QJsonObject &result) {
@@ -1159,6 +1182,14 @@ QString Backend::profileFor(const QString &gateway) const {
         if (watch->name() == gateway)
             return watch->profile();
     return QStringLiteral("default");
+}
+
+void Backend::setAttentive(bool attentive) {
+    m_attentive = attentive;
+    if (attentive && m_notifier) {
+        m_notifier->clearAll(QStringLiteral("reply:"));
+        m_notifier->clearAll(QStringLiteral("failed:"));
+    }
 }
 
 void Backend::setWatchOthers(bool watch) {

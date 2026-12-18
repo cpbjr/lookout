@@ -48,6 +48,8 @@
   "Connecting to %1": "Forbinder til %1",
   "Connecting…": "Forbinder…",
   "Could not send your answer": "Dit svar kunne ikke sendes",
+  "Couldn't finish this reply": "Kunne ikke gøre svaret færdigt",
+  "Couldn't finish: %1": "Kunne ikke gøre færdig: %1",
   "Delegated %1": "Uddelegerede %1",
   "Delegated %n tasks": {
     "one": "Uddelegerede %n opgave",
@@ -103,6 +105,7 @@
   "Loading skill %1": "Indlæser færdigheden %1",
   "Master password": "Hovedadgangskode",
   "Message": "Besked",
+  "New reply": "Nyt svar",
   "Next": "Næste",
   "No details were kept for this step.": "Der blev ikke gemt detaljer for dette trin.",
   "No gateway yet. Add one with lookout add-gateway in a terminal.": "Ingen gateway endnu. Tilføj en med lookout add-gateway i en terminal.",
