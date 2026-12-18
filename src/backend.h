@@ -42,6 +42,7 @@ public:
     // The bot's reply in progress, if any.
     int streamingRow() const;
     void update(int row, const QString &text, bool streaming);
+    void remove(int row);
     const Message &at(int row) const { return m_messages.at(row); }
 
 signals:
@@ -121,6 +122,8 @@ public:
     void start(const GatewayConfig &config, const QString &password);
 
     Q_INVOKABLE bool send(const QString &text);
+    // Ends the reply in progress: sealed here now, and stopped on the gateway.
+    Q_INVOKABLE bool stop();
     Q_INVOKABLE bool approve(int number) { return answer(number, QStringLiteral("once")); }
     Q_INVOKABLE bool deny(int number) { return answer(number, QStringLiteral("deny")); }
     Q_INVOKABLE void reconnect();
@@ -142,6 +145,8 @@ signals:
 
 private:
     bool answer(int number, const QString &choice);
+    void interrupt();
+    void sealReply();
     void onReady();
     void onEvent(const QString &type, const QString &sessionId, const QJsonObject &payload);
     void onServerRequest(const QJsonValue &id, const QString &method, const QJsonObject &params);
@@ -160,5 +165,9 @@ private:
     QString m_sessionId;
     QString m_botName;
     bool m_busy = false;
+    // A stop was asked for: this turn's frames are dropped until it ends (HQ's spec 04, §5.1).
+    bool m_interrupted = false;
+    // The gateway was still starting the agent, so the stop has to be asked for again.
+    bool m_stopPending = false;
     int m_nextNumber = 1;
 };

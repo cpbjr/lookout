@@ -264,6 +264,45 @@ private slots:
         QCOMPARE(state.value("prompts").toArray().at(0).toObject().value("text").toString(), QString("hello"));
     }
 
+    void stopEndsTheReply() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.status(), QString("connected"), 10000);
+        QTRY_VERIFY(backend.ready() && !backend.busy());
+
+        QVERIFY(backend.send("hello"));
+        auto *messages = backend.messages();
+        QTRY_VERIFY_WITH_TIMEOUT(messages->count() == 2 && messages->at(1).streaming, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!messages->at(1).text.isEmpty(), 5000);
+
+        QVERIFY(backend.stop());
+        QVERIFY(!backend.busy());
+        QVERIFY(!messages->at(1).streaming);
+        const QString partial = messages->at(1).text;
+
+        // The rest of the turn arrives after the stop and is dropped: no row appears and the text stays put.
+        QTest::qWait(500);
+        QCOMPARE(messages->count(), 2);
+        QCOMPARE(messages->at(1).text, partial);
+        QVERIFY(!backend.busy());
+
+        const QJsonArray interrupts = gateway.state().value("interrupts").toArray();
+        QCOMPARE(interrupts.size(), 1);
+        QCOMPARE(interrupts.at(0).toObject().value("session_id").toString(), QString("c0ffee01"));
+        QCOMPARE(interrupts.at(0).toObject().value("profile").toString(), QString("default"));
+
+        // Nothing is running now, so there is nothing to stop.
+        QVERIFY(!backend.stop());
+
+        // The next message streams as usual, so the stop did not leave the chat stuck.
+        QVERIFY(backend.send("again"));
+        QTRY_COMPARE_WITH_TIMEOUT(messages->count(), 4, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!messages->at(3).streaming, 5000);
+        QCOMPARE(messages->at(3).text, QString("Hello from the fake gateway. Lookout is streaming this reply."));
+    }
+
     void approvalsRoundTrip() {
         Gateway gateway;
         QVERIFY(gateway.running());

@@ -15,7 +15,10 @@ talks to anything but the client on 127.0.0.1.
       waits for the answer (a result {"choice": ...} or approval.respond), then replies with what was chosen;
       "approve later" waits 10 seconds before asking, so there's time to close the window first
   approval.pending / approval.respond    the queue behind the server request
-  GET /__fixture/state                   password posts, prompts, approval answers (for the tests)
+  session.interrupt {session_id,profile}
+      stops the turn in flight: it ends with message.complete {text: <the part sent so far>, status: "interrupted"},
+      as the real gateway ends a stopped turn, and the call answers {"status": "interrupted"}
+  GET /__fixture/state                   password posts, prompts, approval answers, interrupts (for the tests)
 
   python3 tests/fixtures/gateways/chat-gateway.py --port 9400 --credentials /tmp/lookout-fixture.json
 """
@@ -40,9 +43,10 @@ _spec.loader.exec_module(auth)
 SESSION = 'c0ffee01'
 STORED = '20261217_120000_lookout01'
 LOCK = threading.Lock()
-STATE = {'prompts': [], 'answers': [], 'capabilities': 0}
+STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': []}
 QUEUE = {}       # request_id -> entry
 SOCKETS = []
+TURN = {'cancel': threading.Event(), 'partial': ''}   # the turn in flight, as far as it has streamed
 
 
 class Entry:
@@ -104,15 +108,24 @@ def settle(entry, choice, how):
 
 
 def reply(text):
+    if TURN['cancel'].is_set():
+        emit('message.complete', {'text': '', 'status': 'interrupted'})
+        return
     emit('message.start')
+    TURN['partial'] = ''
     chunks = [text[i:i + 12] for i in range(0, len(text), 12)]
     for chunk in chunks:
         time.sleep(0.03)
+        if TURN['cancel'].is_set():
+            emit('message.complete', {'text': TURN['partial'], 'status': 'interrupted'})
+            return
         emit('message.delta', {'text': chunk})
-    emit('message.complete', {'text': text, 'row_id': int(time.time())})
+        TURN['partial'] += chunk
+    emit('message.complete', {'text': text})
 
 
 def turn(text):
+    TURN['cancel'].clear()
     time.sleep(0.05)
     if 'approve' in text.lower():
         if 'later' in text.lower():
@@ -152,6 +165,11 @@ def rpc(sock, method, params):
             STATE['prompts'].append({'session_id': params['session_id'], 'text': params['text'], 'profile': params.get('profile')})
         threading.Thread(target=turn, args=(params['text'],), daemon=True).start()
         return {'status': 'streaming', 'user_row_id': len(STATE['prompts'])}
+    if method == 'session.interrupt':
+        with LOCK:
+            STATE['interrupts'].append({'session_id': params.get('session_id'), 'profile': params.get('profile')})
+        TURN['cancel'].set()
+        return {'status': 'interrupted'}
     if method == 'approval.pending':
         with LOCK:
             return {'approvals': [e.params() for e in QUEUE.values()]}

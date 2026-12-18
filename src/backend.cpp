@@ -7,6 +7,7 @@
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QStandardPaths>
 
@@ -51,6 +52,15 @@ void MessageModel::update(int row, const QString &text, bool streaming) {
     m_messages[row].text = text;
     m_messages[row].streaming = streaming;
     emit dataChanged(index(row), index(row), {TextRole, StreamingRole});
+}
+
+void MessageModel::remove(int row) {
+    if (row < 0 || row >= m_messages.size())
+        return;
+    beginRemoveRows({}, row, row);
+    m_messages.removeAt(row);
+    endRemoveRows();
+    emit countChanged();
 }
 
 // ApprovalModel
@@ -245,6 +255,9 @@ bool Backend::send(const QString &text) {
     const QString trimmed = text.trimmed();
     if (trimmed.isEmpty() || !ready() || m_busy)
         return false;
+    // A new message is a new turn, so whatever the last stop left behind is done.
+    m_interrupted = false;
+    m_stopPending = false;
     m_messages.append({QStringLiteral("user"), trimmed, false});
     setBusy(true);
     m_client.call(QStringLiteral("prompt.submit"),
@@ -258,14 +271,56 @@ bool Backend::send(const QString &text) {
     return true;
 }
 
+bool Backend::stop() {
+    if (!m_busy || m_sessionId.isEmpty())
+        return false;
+    // Sealed here first, as HQ does: the gateway takes a moment to end the turn, and the composer
+    // should come back the moment someone presses Stop.
+    sealReply();
+    m_interrupted = true;
+    setBusy(false);
+    interrupt();
+    return true;
+}
+
+void Backend::interrupt() {
+    m_client.call(QStringLiteral("session.interrupt"),
+                  QJsonObject{{"session_id", m_sessionId}, {"profile", m_profile}},
+                  [this](const QJsonValue &, const QJsonObject &error) {
+                      // 5032: the agent was still starting, so nothing was cancelled. Ask again when
+                      // the turn starts, and keep dropping its frames until then.
+                      if (error.value("code").toInt() == 5032)
+                          m_stopPending = true;
+                  });
+}
+
+void Backend::sealReply() {
+    const int row = m_messages.streamingRow();
+    if (row < 0)
+        return;
+    if (m_messages.at(row).text.isEmpty())
+        m_messages.remove(row); // A bubble with nothing in it is not worth keeping.
+    else
+        m_messages.update(row, m_messages.at(row).text, false);
+}
+
 void Backend::onEvent(const QString &type, const QString &sessionId, const QJsonObject &payload) {
     if (!sessionId.isEmpty() && !m_sessionId.isEmpty() && sessionId != m_sessionId)
         return;
     if (type == QLatin1String("message.start")) {
+        if (m_stopPending) {
+            // The agent is ready now, so the stop the gateway refused will land this time.
+            m_stopPending = false;
+            interrupt();
+        }
+        if (m_interrupted)
+            return;
         setBusy(true);
         if (m_messages.streamingRow() < 0)
             m_messages.append({QStringLiteral("assistant"), QString(), true});
     } else if (type == QLatin1String("message.delta")) {
+        if (m_interrupted)
+            return;
         int row = m_messages.streamingRow();
         if (row < 0) {
             m_messages.append({QStringLiteral("assistant"), QString(), true});
@@ -273,13 +328,41 @@ void Backend::onEvent(const QString &type, const QString &sessionId, const QJson
         }
         m_messages.update(row, m_messages.at(row).text + payload.value("text").toString(), true);
     } else if (type == QLatin1String("message.complete")) {
-        const int row = m_messages.streamingRow();
+        // A stopped turn ends with the part it had already sent, and that part belongs in the bubble
+        // the stop sealed. A completed reply is never dropped, even when a stop did not reach it.
         const QString text = payload.value("text").toString();
+        const int row = m_messages.streamingRow();
+        const int last = m_messages.count() - 1;
         if (row >= 0)
             m_messages.update(row, text.isEmpty() ? m_messages.at(row).text : text, false);
+        else if (m_interrupted && last >= 0 && m_messages.at(last).kind == QLatin1String("assistant"))
+            m_messages.update(last, text.isEmpty() ? m_messages.at(last).text : text, false);
         else if (!text.isEmpty())
             m_messages.append({QStringLiteral("assistant"), text, false});
+        m_interrupted = false;
+        m_stopPending = false;
         setBusy(false);
+    } else if (type == QLatin1String("session.info")) {
+        if (!payload.value("running").toBool(true)) {
+            m_stopPending = false;
+            if (m_interrupted) {
+                // The turn went without a message.complete of its own: settle where it stands.
+                m_interrupted = false;
+                sealReply();
+            }
+            setBusy(false);
+        }
+    } else if (type == QLatin1String("error")) {
+        // Stopping a turn before the agent was ready ends here, and it is a stop, not a failure.
+        static const QRegularExpression cancelled(
+            QStringLiteral("^(Turn cancelled|Session no longer running) before the agent was ready"),
+            QRegularExpression::CaseInsensitiveOption);
+        if (cancelled.match(payload.value("message").toString()).hasMatch()) {
+            m_interrupted = false;
+            m_stopPending = false;
+            sealReply();
+            setBusy(false);
+        }
     } else if (type == QLatin1String("request.cancel")) {
         m_approvals.removeAt(m_approvals.rowOfServerRequest(payload.value("id")));
     } else if (type == QLatin1String("approval.cancelled")) {
