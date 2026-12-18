@@ -34,6 +34,7 @@ lookout approve 1        # or: lookout deny 1
 ## Where things live
 
 - Gateways: `~/.config/lookout/gateways.json` (name, address and username only, mode 0600).
+- Transcripts: `~/.local/share/lookout/transcripts/<gateway>.json` (the newest 40 messages of the chat, mode 0600, so it paints before the gateway answers).
 - Passwords: your keyring, through the Secret Service (gnome-keyring on Omarchy). Never on disk.
 - Control socket: `$XDG_RUNTIME_DIR/lookout/control.sock`, mode 0600. It's how the command line and the notification buttons reach the running app. Lookout opens no network port.
 

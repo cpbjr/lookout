@@ -192,6 +192,7 @@ int main(int argc, char *argv[]) {
     KeyringSecretStore keyring;
     Notifier notifier(QCoreApplication::applicationFilePath());
     Backend backend(&keyring, &notifier);
+    backend.setCachePath(Backend::cachePath());
 
     ControlServer control([&backend](const QJsonObject &request) { return backend.control(request); });
     QString error;

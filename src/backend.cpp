@@ -14,6 +14,22 @@
 #include "notifier.h"
 #include "secretstore.h"
 
+namespace {
+// The newest messages kept for a chat: enough to fill a window in HQ's sizing (spec 03, §7.2.1).
+constexpr int CacheMessages = 40;
+
+// A gateway's name, safe to put in a file name.
+QString cacheFile(const QString &directory, const QString &gateway) {
+    QString name;
+    for (const QChar character : gateway)
+        name += character.isLetterOrNumber() || character == QLatin1Char('-') || character == QLatin1Char('_')
+                    ? character : QLatin1Char('-');
+    if (name.isEmpty())
+        name = QStringLiteral("gateway");
+    return directory + QLatin1Char('/') + name + QStringLiteral(".json");
+}
+} // namespace
+
 // MessageModel
 
 QVariant MessageModel::data(const QModelIndex &index, int role) const {
@@ -186,6 +202,8 @@ void Backend::start(const GatewayConfig &config) {
     if (!password) {
         m_config = config;
         m_missing = QStringLiteral("no-password");
+        // Even without a password, the chat that was here last time is worth showing.
+        paintCache();
         emit gatewayChanged();
         emit statusChanged();
         return;
@@ -197,6 +215,8 @@ void Backend::start(const GatewayConfig &config, const QString &password) {
     m_client.stop();
     m_config = config;
     m_missing.clear();
+    // Before the socket: the last transcript is what the window has to show if this takes a while.
+    paintCache();
     m_client.setEndpoint(config.url, config.username, password);
     emit gatewayChanged();
     m_client.start();
@@ -276,6 +296,7 @@ bool Backend::send(const QString &text) {
     if (trimmed.isEmpty() || !ready() || m_busy)
         return false;
     m_messages.append({QStringLiteral("user"), trimmed, false});
+    saveCache();
     setBusy(true);
     if (m_interrupted) {
         // The stopped turn is still ending on the gateway. Sent now, the message would become a
@@ -341,6 +362,7 @@ bool Backend::stop() {
         m_held.clear();
         m_heldRow = -1;
         setBusy(false);
+        saveCache();
         return true;
     }
     // Sealed here first, as HQ does: the gateway takes a moment to end the turn, and the composer
@@ -423,6 +445,7 @@ void Backend::onEvent(const QString &type, const QString &sessionId, const QJson
             m_messages.append({QStringLiteral("assistant"), text, false});
         m_stopPending = false;
         setBusy(false);
+        saveCache();
     } else if (type == QLatin1String("session.info")) {
         if (!payload.value("running").toBool(true)) {
             if (m_interrupted) {
@@ -436,6 +459,7 @@ void Backend::onEvent(const QString &type, const QString &sessionId, const QJson
                 sealReply();
                 setBusy(false);
             }
+            saveCache();
         }
     } else if (type == QLatin1String("error")) {
         // Stopping a turn before the agent was ready ends here, and it is a stop, not a failure.
@@ -452,6 +476,7 @@ void Backend::onEvent(const QString &type, const QString &sessionId, const QJson
                 sealReply();
                 setBusy(false);
             }
+            saveCache();
         }
     } else if (type == QLatin1String("request.cancel")) {
         m_approvals.removeAt(m_approvals.rowOfServerRequest(payload.value("id")));
@@ -476,6 +501,7 @@ void Backend::settleInterrupted(const QString &text, const QString &status) {
         }
     }
     settleStopped();
+    saveCache();
 }
 
 void Backend::onServerRequest(const QJsonValue &id, const QString &method, const QJsonObject &params) {
@@ -543,6 +569,45 @@ QJsonObject Backend::control(const QJsonObject &request) {
 
 QString Backend::configPath() {
     return QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + QStringLiteral("/lookout/gateways.json");
+}
+
+QString Backend::cachePath() {
+    // One chat per gateway today, so its transcript is one file named for the gateway. HQ's several
+    // chats per bot (spec 03) will want a file per session under this directory.
+    return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/lookout/transcripts");
+}
+
+// The last transcript paints first: the gateway may be slow, away or gone, and a chat that shows
+// what was already said is still worth something.
+void Backend::paintCache() {
+    if (m_cachePath.isEmpty() || m_config.name.isEmpty() || m_messages.count() > 0)
+        return;
+    QFile file(cacheFile(m_cachePath, m_config.name));
+    if (!file.open(QIODevice::ReadOnly))
+        return;
+    for (const QJsonValue &value : QJsonDocument::fromJson(file.readAll()).object().value("messages").toArray()) {
+        const QJsonObject entry = value.toObject();
+        const QString kind = entry.value("kind").toString();
+        const QString text = entry.value("text").toString();
+        if (!kind.isEmpty() && !text.isEmpty())
+            m_messages.append({kind, text, false});
+    }
+}
+
+// Written once a turn has something worth keeping, never for every delta.
+void Backend::saveCache() {
+    if (m_cachePath.isEmpty() || m_config.name.isEmpty())
+        return;
+    QJsonArray messages;
+    for (int row = qMax(0, m_messages.count() - CacheMessages); row < m_messages.count(); ++row)
+        messages.append(QJsonObject{{"kind", m_messages.at(row).kind}, {"text", m_messages.at(row).text}});
+    QDir().mkpath(m_cachePath);
+    QSaveFile file(cacheFile(m_cachePath, m_config.name));
+    if (!file.open(QIODevice::WriteOnly))
+        return;
+    file.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
+    file.write(QJsonDocument(QJsonObject{{"gateway", m_config.name}, {"messages", messages}}).toJson());
+    file.commit();
 }
 
 QList<GatewayConfig> Backend::readGateways(const QString &path, QString *error) {

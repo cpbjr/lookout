@@ -1,5 +1,7 @@
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocalServer>
@@ -301,6 +303,64 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(messages->count(), 4, 5000);
         QTRY_VERIFY_WITH_TIMEOUT(!messages->at(3).streaming, 5000);
         QCOMPARE(messages->at(3).text, QString("Hello from the fake gateway. Lookout is streaming this reply."));
+    }
+
+    void cachePaintsTheChatBeforeTheGatewayAnswers() {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/transcripts";
+        QVERIFY(QDir().mkpath(path));
+        // A transcript kept from the last run, in the file's own shape.
+        const QJsonObject saved{{"gateway", "Test gateway"},
+                                {"messages", QJsonArray{QJsonObject{{"kind", "user"}, {"text", "hello"}},
+                                                        QJsonObject{{"kind", "assistant"},
+                                                                    {"text", "Hello from the fake gateway."}}}}};
+        const QString cache = path + "/Test-gateway.json";
+        {
+            QFile file(cache);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(QJsonDocument(saved).toJson());
+        }
+        QFile::setPermissions(cache, QFile::ReadOwner | QFile::WriteOwner);
+
+        // A gateway that will never answer: the words still come up, at once.
+        Backend backend;
+        backend.setCachePath(path);
+        backend.start({"Test gateway", QUrl("http://127.0.0.1:9"), "user"}, "password");
+        QCOMPARE(backend.messages()->count(), 2);
+        QCOMPARE(backend.messages()->at(0).kind, QString("user"));
+        QCOMPARE(backend.messages()->at(0).text, QString("hello"));
+        QCOMPARE(backend.messages()->at(1).text, QString("Hello from the fake gateway."));
+        QVERIFY(!backend.messages()->at(1).streaming);
+        QVERIFY(!backend.ready());
+    }
+
+    void aTurnKeepsItsTranscriptOnDisk() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        QTemporaryDir dir;
+        Backend backend;
+        backend.setCachePath(dir.path() + "/transcripts");
+        backend.start(gateway.config(), gateway.password);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.status(), QString("connected"), 10000);
+        QTRY_VERIFY(backend.ready() && !backend.busy());
+        QVERIFY(backend.send("hello"));
+        auto *messages = backend.messages();
+        QTRY_COMPARE_WITH_TIMEOUT(messages->count(), 2, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!messages->at(1).streaming, 5000);
+
+        const QString cache = dir.path() + "/transcripts/Test-gateway.json";
+        QFile file(cache);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray contents = file.readAll();
+        const QJsonArray kept = QJsonDocument::fromJson(contents).object().value("messages").toArray();
+        QCOMPARE(kept.size(), 2);
+        QCOMPARE(kept.at(0).toObject().value("text").toString(), QString("hello"));
+        QCOMPARE(kept.at(1).toObject().value("kind").toString(), QString("assistant"));
+        QCOMPARE(kept.at(1).toObject().value("text").toString(),
+                 QString("Hello from the fake gateway. Lookout is streaming this reply."));
+        // A transcript is private: owner only, and no password anywhere near it.
+        QCOMPARE(QFileInfo(cache).permissions() & (QFile::ReadGroup | QFile::ReadOther), QFile::Permissions());
+        QVERIFY(!contents.contains(gateway.password.toUtf8()));
     }
 
     void aMessageSentRightAfterStopWaitsForTheStoppedTurn() {
