@@ -344,7 +344,7 @@ QList<Entry> fromRows(const QJsonArray &rows) {
         if (notices.contains(kind)) {
             const QString text = noticeText(kind, row);
             if (!text.isEmpty())
-                entries.append({QStringLiteral("notice"), text, {}});
+                entries.append(Entry{QStringLiteral("notice"), text, {}});
             inTurn = false;
             continue;
         }
@@ -352,7 +352,7 @@ QList<Entry> fromRows(const QJsonArray &rows) {
             const QString text = cleanUserText(rowText(row));
             // A background heartbeat the gateway once stored as a user row.
             if (!text.isEmpty() && !text.startsWith(QLatin1String("[Background process")))
-                entries.append({QStringLiteral("user"), text, {}});
+                entries.append(Entry{QStringLiteral("user"), text, {}});
             inTurn = false;
         } else if (role == QLatin1String("assistant")) {
             const QString text = rowText(row).trimmed();
@@ -364,7 +364,7 @@ QList<Entry> fromRows(const QJsonArray &rows) {
             if (text.isEmpty() && calls.isEmpty() && reasoning.trimmed().isEmpty())
                 continue;
             if (!inTurn || entries.isEmpty())
-                entries.append({QStringLiteral("assistant"), QString(), {}});
+                entries.append(Entry{QStringLiteral("assistant"), QString(), {}});
             inTurn = true;
             Entry &turn = entries.last();
             if (!reasoning.trimmed().isEmpty())

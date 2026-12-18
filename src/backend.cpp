@@ -418,7 +418,7 @@ void Backend::readHistory() {
             m_rows = page.value("messages").toArray();
             QList<MessageModel::Message> messages;
             for (const Transcript::Entry &entry : Transcript::fromRows(m_rows))
-                messages.append({entry.kind, entry.text, false, entry.steps});
+                messages.append(MessageModel::Message{entry.kind, entry.text, false, entry.steps});
             m_messages.reset(messages);
             m_historyEntries = int(messages.size());
             m_liveRows = 0;
@@ -491,7 +491,7 @@ void Backend::loadOlder() {
                     m_messages.setSteps(0, seam.steps);
             }
             for (int i = added - 1; i >= 0; --i)
-                m_messages.insert(0, {entries.at(i).kind, entries.at(i).text, false, entries.at(i).steps});
+                m_messages.insert(0, MessageModel::Message{entries.at(i).kind, entries.at(i).text, false, entries.at(i).steps});
             m_historyEntries = int(entries.size());
             m_rows = all;
         }
@@ -1425,7 +1425,7 @@ void Backend::paintCache() {
         const QString text = entry.value("text").toString();
         const QJsonArray steps = entry.value("steps").toArray();
         if (!kind.isEmpty() && (!text.isEmpty() || !steps.isEmpty()))
-            m_messages.append({kind, text, false, steps});
+            m_messages.append(MessageModel::Message{kind, text, false, steps});
     }
 }
 
