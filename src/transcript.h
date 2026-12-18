@@ -12,11 +12,13 @@ namespace Transcript {
 struct Entry {
     QString kind; // "user", "assistant" or "notice"
     QString text;
+    QJsonArray steps = {}; // an assistant turn's tool calls and thoughts (see steps.h)
 };
 
 // The stored rows of a chat (GET /api/sessions/{id}/messages) as the chat shows them, folded as HQ
 // does (spec 03, §6.3): one entry per user row, one per assistant turn however many rows it took,
-// a line for the notices HQ shows, and nothing for hidden rows or tool output. Tool steps come later.
+// a line for the notices HQ shows, and nothing for hidden rows. A turn's reasoning and tool calls, with
+// the tool rows that answer them, become its steps, placed between the words they came between.
 QList<Entry> fromRows(const QJsonArray &rows);
 
 // A reply's Markdown made ready for Qt's GitHub-flavoured renderer, as HQ shows it (spec 03, §9):

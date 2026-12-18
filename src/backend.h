@@ -32,11 +32,12 @@ class MessageModel : public QAbstractListModel {
     Q_PROPERTY(int count READ count NOTIFY countChanged)
 
 public:
-    enum Role { KindRole = Qt::UserRole + 1, TextRole, StreamingRole, MarkdownRole };
+    enum Role { KindRole = Qt::UserRole + 1, TextRole, StreamingRole, MarkdownRole, PartsRole };
     struct Message {
         QString kind; // "user", "assistant", "notice" or "error"
         QString text;
         bool streaming = false;
+        QJsonArray steps = {}; // an assistant turn's tool calls and thoughts (steps.h)
     };
 
     using QAbstractListModel::QAbstractListModel;
@@ -49,6 +50,9 @@ public:
     // The bot's reply in progress, if any.
     int streamingRow() const;
     void update(int row, const QString &text, bool streaming);
+    void setSteps(int row, const QJsonArray &steps);
+    // The gateway's display.show_reasoning: when off, thoughts aren't drawn.
+    void setShowReasoning(bool show);
     void remove(int row);
     void insert(int row, const Message &message);
     // Everything at once, as when the gateway's stored transcript replaces what was painted.
@@ -60,6 +64,7 @@ signals:
 
 private:
     QList<Message> m_messages;
+    bool m_showReasoning = true;
 };
 
 // Commands waiting for a yes or no, numbered 1, 2, 3 for `lookout approve 2`.
@@ -240,6 +245,13 @@ private:
     void leaveGateway();
     void forgetTurn();
     void onEvent(const QString &type, const QString &sessionId, const QJsonObject &payload);
+    // The reply in progress, started if the turn hasn't drawn one yet: its steps go on it.
+    int liveRow();
+    void onStep(const QString &type, const QJsonObject &payload);
+    // A thought still running ends when the reply's words or a tool call start.
+    void endThought(int row);
+    // The gateway's display settings that change what the chat draws (spec 1x-activity, §2.3).
+    void readDisplayConfig();
     void onServerRequest(const QString &gateway, const QJsonValue &id, const QString &method, const QJsonObject &params);
     void addApproval(const QString &gateway, const QJsonValue &serverRequestId, const QJsonObject &params);
     void addPrompt(const QString &gateway, const QJsonValue &id, const QString &method, const QJsonObject &params);
@@ -276,6 +288,7 @@ private:
     QHash<QString, QTimer *> m_probeTimers;
     QSet<QString> m_probing;
     QHash<QString, int> m_answered;
+    QElapsedTimer m_thinking; // since the reasoning in progress began
     GatewayConfig m_config;
     QString m_missing; // "no-gateway" or "no-password" before the client starts
     QString m_cachePath; // empty until someone asks for a transcript on disk

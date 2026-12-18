@@ -1,4 +1,8 @@
 {
+  "%1 + %n more commands": {
+    "one": "%1 + %n more command",
+    "other": "%1 + %n more commands"
+  },
   "%1 Needs a Key": "%1 Needs a Key",
   "%1 asks for a login": "%1 asks for a login",
   "%1 asks for a password": "%1 asks for a password",
@@ -12,7 +16,22 @@
   "%1 reached a sign-in page at %2 and has no login for it. Enter it once here. It is encrypted on this computer and filled into the page without %3 ever seeing the password.": "%1 reached a sign-in page at %2 and has no login for it. Enter it once here. It is encrypted on this computer and filled into the page without %3 ever seeing the password.",
   "%1 refused the username or password.": "%1 refused the username or password.",
   "%1 wants to sign in to a site with a login saved in %2. Enter your master password to unlock it for this session. It goes straight to %2 on this computer and is never stored or shown to %3.": "%1 wants to sign in to a site with a login saved in %2. Enter your master password to unlock it for this session. It goes straight to %2 on this computer and is never stored or shown to %3.",
+  "%1 · %2 s": "%1 · %2 s",
+  "%n tool calls failed": {
+    "one": "%n tool call failed",
+    "other": "%n tool calls failed"
+  },
   "Administrator Password": "Administrator Password",
+  "Analyzed %1": "Analyzed %1",
+  "Analyzed %n images": {
+    "one": "Analyzed %n image",
+    "other": "Analyzed %n images"
+  },
+  "Analyzing %1": "Analyzing %1",
+  "Analyzing %n images": {
+    "one": "Analyzing %n image",
+    "other": "Analyzing %n images"
+  },
   "Approval %1": "Approval %1",
   "Approval %1: %2": "Approval %1: %2",
   "Approve once": "Approve once",
@@ -20,41 +39,132 @@
   "Can't reach %1. Trying again.": "Can't reach %1. Trying again.",
   "Can't reach Hermes": "Can't reach Hermes",
   "Can't verify Hermes": "Can't verify Hermes",
+  "Changes": "Changes",
   "Choose any that apply.": "Choose any that apply.",
   "Close the window": "Close the window",
   "Code": "Code",
+  "Command": "Command",
   "Connected to %1": "Connected to %1",
   "Connecting to %1": "Connecting to %1",
   "Connecting…": "Connecting…",
   "Could not send your answer": "Could not send your answer",
+  "Delegated %1": "Delegated %1",
+  "Delegated %n tasks": {
+    "one": "Delegated %n task",
+    "other": "Delegated %n tasks"
+  },
+  "Delegating %1": "Delegating %1",
+  "Delegating %n tasks": {
+    "one": "Delegating %n task",
+    "other": "Delegating %n tasks"
+  },
   "Deny": "Deny",
   "Don't Save": "Don't Save",
   "Don't Send": "Don't Send",
+  "Edited %1": "Edited %1",
+  "Edited %n files": {
+    "one": "Edited %n file",
+    "other": "Edited %n files"
+  },
+  "Editing %1": "Editing %1",
+  "Editing %n files": {
+    "one": "Editing %n file",
+    "other": "Editing %n files"
+  },
   "Email or username": "Email or username",
   "Enter Code": "Enter Code",
+  "Error": "Error",
+  "Error output": "Error output",
+  "Exit code": "Exit code",
+  "Explored %1": "Explored %1",
+  "Explored %n files": {
+    "one": "Explored %n file",
+    "other": "Explored %n files"
+  },
+  "Exploring %1": "Exploring %1",
+  "Exploring %n files": {
+    "one": "Exploring %n file",
+    "other": "Exploring %n files"
+  },
+  "Failed": "Failed",
   "From %1": "From %1",
   "Go to the message box": "Go to the message box",
   "Hermes is busy": "Hermes is busy",
   "Hermes isn't accepting this address": "Hermes isn't accepting this address",
   "Hermes isn't answering": "Hermes isn't answering",
   "Hermes no longer accepts connections at the saved address. On the computer running Hermes, check HERMES_DASHBOARD_PUBLIC_URL in ~/.hermes/.env. Lookout keeps trying.": "Hermes no longer accepts connections at the saved address. On the computer running Hermes, check HERMES_DASHBOARD_PUBLIC_URL in ~/.hermes/.env. Lookout keeps trying.",
+  "Input": "Input",
   "It's limiting sign-ins right now. Lookout will try again shortly.": "It's limiting sign-ins right now. Lookout will try again shortly.",
   "Keep Locked": "Keep Locked",
+  "Listed skills": "Listed skills",
+  "Listing skills": "Listing skills",
+  "Loaded skill %1": "Loaded skill %1",
   "Loading earlier messages…": "Loading earlier messages…",
+  "Loading skill %1": "Loading skill %1",
   "Master password": "Master password",
   "Message": "Message",
   "Next": "Next",
+  "No details were kept for this step.": "No details were kept for this step.",
   "No gateway yet. Add one with lookout add-gateway in a terminal.": "No gateway yet. Add one with lookout add-gateway in a terminal.",
   "Open": "Open",
+  "Opened %1": "Opened %1",
+  "Opened %n pages": {
+    "one": "Opened %n page",
+    "other": "Opened %n pages"
+  },
+  "Opening %1": "Opening %1",
+  "Opening %n pages": {
+    "one": "Opening %n page",
+    "other": "Opening %n pages"
+  },
+  "Output": "Output",
   "Password": "Password",
   "Password Manager": "Password Manager",
+  "Performed %n browser actions": {
+    "one": "Performed %n browser action",
+    "other": "Performed %n browser actions"
+  },
+  "Performing %n browser actions": {
+    "one": "Performing %n browser action",
+    "other": "Performing %n browser actions"
+  },
   "Question": "Question",
   "Question %1 of %2": "Question %1 of %2",
+  "Ran %1": "Ran %1",
+  "Ran %n commands": {
+    "one": "Ran %n command",
+    "other": "Ran %n commands"
+  },
+  "Read %1": "Read %1",
+  "Read %n pages": {
+    "one": "Read %n page",
+    "other": "Read %n pages"
+  },
+  "Reading %1": "Reading %1",
+  "Reading %n pages": {
+    "one": "Reading %n page",
+    "other": "Reading %n pages"
+  },
   "Recommended": "Recommended",
   "Review the command before entering your sudo password. Your password is sent to %1 to run it and kept for this session.": "Review the command before entering your sudo password. Your password is sent to %1 to run it and kept for this session.",
+  "Running %1": "Running %1",
+  "Running %n commands": {
+    "one": "Running %n command",
+    "other": "Running %n commands"
+  },
   "Save Your %1 Login?": "Save Your %1 Login?",
   "Save and Sign In": "Save and Sign In",
   "Say something to %1.": "Say something to %1.",
+  "Searched %1": "Searched %1",
+  "Searched %n queries": {
+    "one": "Searched %n query",
+    "other": "Searched %n queries"
+  },
+  "Searching %1": "Searching %1",
+  "Searching %n queries": {
+    "one": "Searching %n query",
+    "other": "Searching %n queries"
+  },
   "Send": "Send",
   "Send the message": "Send the message",
   "Sending…": "Sending…",
@@ -71,9 +181,13 @@
   "The computer running Hermes may be asleep or on another network. Lookout keeps trying.": "The computer running Hermes may be asleep or on another network. Lookout keeps trying.",
   "The saved address answered, but not as Hermes. Lookout keeps trying. Check the computer running Hermes, or add the gateway again with its current address.": "The saved address answered, but not as Hermes. Lookout keeps trying. Check the computer running Hermes, or add the gateway again with its current address.",
   "The site": "The site",
+  "Thinking": "Thinking",
   "This Site": "This Site",
   "This computer doesn't trust the HTTPS certificate of the computer running Hermes. Lookout keeps trying. If this goes on, add the gateway again with an address it can trust.": "This computer doesn't trust the HTTPS certificate of the computer running Hermes. Lookout keeps trying. If this goes on, add the gateway again with an address it can trust.",
   "This computer isn't connected to a network. Lookout reconnects as soon as it is.": "This computer isn't connected to a network. Lookout reconnects as soon as it is.",
+  "Thought": "Thought",
+  "Thought briefly": "Thought briefly",
+  "Thought for %1 s": "Thought for %1 s",
   "Try again": "Try again",
   "Trying again in %1 s": "Trying again in %1 s",
   "Turn on Tailscale": "Turn on Tailscale",
@@ -81,6 +195,16 @@
   "Type your answer…": "Type your answer…",
   "Unlock": "Unlock",
   "Unlock %1": "Unlock %1",
+  "Used %1": "Used %1",
+  "Used %n tools": {
+    "one": "Used %n tool",
+    "other": "Used %n tools"
+  },
+  "Using %1": "Using %1",
+  "Using %n tools": {
+    "one": "Using %n tool",
+    "other": "Using %n tools"
+  },
   "Verification Code for %1": "Verification Code for %1",
   "You're offline": "You're offline",
   "Your Nous sign-in for %1 has ended. Run lookout sign-in %1 in a terminal to sign in again.": "Your Nous sign-in for %1 has ended. Run lookout sign-in %1 in a terminal to sign in again.",

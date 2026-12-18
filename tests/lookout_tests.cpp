@@ -28,6 +28,7 @@
 #include <sys/stat.h>
 
 #include "backend.h"
+#include "steps.h"
 #include "controlserver.h"
 #include "notifier.h"
 #include "secretstore.h"
@@ -1347,6 +1348,147 @@ private slots:
         QCOMPARE(prompts->count(), 0);
     }
 
+    void stepsReadLikeHQ() {
+        // English, with its one and other forms.
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        const auto tool = [](const QString &name, const QJsonObject &args, const QString &status = "done") {
+            return QJsonObject{{"type", "tool"}, {"at", 0}, {"id", name}, {"name", name}, {"args", args}, {"status", status}};
+        };
+        const QJsonObject status = tool("terminal", {{"command", "git status"}});
+        const QJsonObject test = tool("terminal", {{"command", "cd app && npm test | tail -5"}});
+        const QJsonObject read = tool("read_file", {{"path", "/home/me/app/src/app.ts"}});
+        QCOMPARE(Steps::summarize({status, test, read}, false), QString("Ran 2 commands, explored app.ts"));
+        QCOMPARE(Steps::summarize({status}, false), QString("Ran 1 command"));
+        QCOMPARE(Steps::summarize({tool("terminal", {{"command", "git status"}}, "running")}, true), QString("Running git status"));
+        QCOMPARE(Steps::summarize({read, tool("terminal", {{"command", "ls"}}, "running")}, true), QString("Explored app.ts, running ls"));
+        QCOMPARE(Steps::summarize({tool("web_search", {{"query", "qt markdown"}}), tool("web_extract", {{"urls", QJsonArray{"https://doc.qt.io/a", "https://doc.qt.io/b"}}})}, false),
+                 QString("Searched “qt markdown”, read 2 pages"));
+        QCOMPARE(Steps::summarize({status, tool("terminal", {{"command", "false"}}, "failed")}, false),
+                 QString("Ran 2 commands, 1 tool call failed"));
+        QCOMPARE(Steps::shellTitle("cd app && npm test | tail -5"), QString("npm test"));
+        QCOMPARE(Steps::shellTitle("git add . && git commit -m 'a; b' && git push"), QString("git add . + 2 more commands"));
+        QCOMPARE(Steps::shellTitle("ls > out.txt 2>&1"), QString("ls"));
+
+        // A reply in pieces: the thought, the words, the run, the edit on its own, the words; the to-do
+        // update draws nothing.
+        const QString text = "Let me look.\n\nFixed it.";
+        QJsonObject edit = tool("patch", {{"path", "src/app.ts"}});
+        edit.insert("at", 12);
+        edit.insert("diff", "┊ review diff\n@@ -1 +1 @@\n-a\n+b");
+        QJsonObject later = test;
+        later.insert("at", 12);
+        later.insert("output", "1 failing");
+        later.insert("exit", 1);
+        QJsonObject todo = tool("todo", {});
+        todo.insert("at", 12);
+        QJsonObject first = status;
+        first.insert("at", 12);
+        const QJsonArray steps{Steps::thought("Checking", 0, false), first, later, edit, todo};
+        const QVariantList parts = Steps::parts(text, steps, false);
+        QStringList kinds;
+        for (const QVariant &part : parts)
+            kinds << part.toMap().value("kind").toString();
+        QCOMPARE(kinds, QStringList({"thought", "text", "run", "run", "text"}));
+        QCOMPARE(parts.at(0).toMap().value("title").toString(), QString("Thought"));
+        QCOMPARE(parts.at(1).toMap().value("text").toString(), QString("Let me look."));
+        QCOMPARE(parts.at(2).toMap().value("title").toString(), QString("Ran 2 commands"));
+        const QVariantList run = parts.at(2).toMap().value("steps").toList();
+        QCOMPARE(run.size(), 2);
+        QCOMPARE(run.at(1).toMap().value("title").toString(), QString("Ran npm test"));
+        QStringList labels;
+        for (const QVariant &section : run.at(1).toMap().value("sections").toList())
+            labels << section.toMap().value("label").toString();
+        QCOMPARE(labels, QStringList({"Command", "Output", "Exit code"}));
+        QCOMPARE(parts.at(3).toMap().value("title").toString(), QString("Edited app.ts"));
+        const QVariantMap changes = parts.at(3).toMap().value("steps").toList().first().toMap().value("sections").toList().first().toMap();
+        QCOMPARE(changes.value("label").toString(), QString("Changes"));
+        QCOMPARE(changes.value("text").toString(), QString("@@ -1 +1 @@\n-a\n+b"));
+        // Nothing but text, or a to-do update, needs no pieces.
+        QVERIFY(Steps::parts(text, {todo}, false).isEmpty());
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void historyKeepsATurnsSteps() {
+        const QJsonArray rows{
+            QJsonObject{{"id", 1}, {"role", "user"}, {"content", "fix the test"}},
+            QJsonObject{{"id", 2}, {"role", "assistant"}, {"content", "Let me look."}, {"reasoning", "Checking the repo"},
+                        {"tool_calls", QJsonArray{QJsonObject{{"id", "c1"}, {"function", QJsonObject{{"name", "terminal"},
+                                                                                                     {"arguments", R"({"command":"npm test"})"}}}},
+                                                  QJsonObject{{"id", "c2"}, {"function", QJsonObject{{"name", "patch"},
+                                                                                                     {"arguments", R"({"path":"src/app.ts"})"}}}}}}},
+            QJsonObject{{"id", 3}, {"role", "tool"}, {"tool_call_id", "c1"}, {"content", R"({"stdout":"","stderr":"1 failing","exit_code":1})"}},
+            QJsonObject{{"id", 4}, {"role", "tool"}, {"tool_call_id", "c2"}, {"content", R"({"success": false, "error": "no match"})"},
+                        {"display_metadata", R"({"tool_result_metadata":{"inline_diff":"@@ -1 +1 @@\n-a\n+b"}})"}},
+            QJsonObject{{"id", 5}, {"role", "assistant"}, {"content", "It still fails."}},
+            QJsonObject{{"id", 6}, {"role", "user"}, {"content", "ok"}},
+            // A turn that only updated its to-do list shows nothing.
+            QJsonObject{{"id", 7}, {"role", "assistant"}, {"content", ""},
+                        {"tool_calls", QJsonArray{QJsonObject{{"id", "c3"}, {"function", QJsonObject{{"name", "todo"}}}}}}},
+            QJsonObject{{"id", 8}, {"role", "tool"}, {"tool_call_id", "c3"}, {"content", "{}"}}};
+        const QList<Transcript::Entry> entries = Transcript::fromRows(rows);
+        QCOMPARE(entries.size(), 3);
+        const Transcript::Entry &turn = entries.at(1);
+        QCOMPARE(turn.text, QString("Let me look.\n\nIt still fails."));
+        QCOMPARE(turn.steps.size(), 3);
+        QCOMPARE(turn.steps.at(0).toObject().value("type").toString(), QString("thought"));
+        const QJsonObject command = turn.steps.at(1).toObject();
+        QCOMPARE(command.value("at").toInt(), 12);
+        QCOMPARE(command.value("status").toString(), QString("done"));
+        QCOMPARE(command.value("stderr").toString(), QString("1 failing"));
+        QCOMPARE(command.value("exit").toInt(), 1);
+        const QJsonObject edit = turn.steps.at(2).toObject();
+        QCOMPARE(edit.value("status").toString(), QString("failed"));
+        QCOMPARE(edit.value("error").toString(), QString("no match"));
+        QCOMPARE(edit.value("diff").toString(), QString("@@ -1 +1 @@\n-a\n+b"));
+    }
+
+    void liveStepsComeInBetweenTheWords() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready(), 10000);
+        auto *messages = backend.messages();
+        const auto kinds = [&] {
+            QStringList found;
+            for (const QVariant &part : messages->data(messages->index(messages->count() - 1), MessageModel::PartsRole).toList())
+                found << part.toMap().value("kind").toString();
+            return found;
+        };
+        const auto part = [&](int i) {
+            return messages->data(messages->index(messages->count() - 1), MessageModel::PartsRole).toList().value(i).toMap();
+        };
+
+        QVERIFY(backend.send("use tools please"));
+        // While it thinks, the row says so.
+        QTRY_VERIFY_WITH_TIMEOUT(kinds() == QStringList({"thought"}), 5000);
+        QCOMPARE(part(0).value("title").toString(), QString("Thinking"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 8000);
+        QCOMPARE(kinds(), QStringList({"thought", "text", "run", "run", "text"}));
+        QVERIFY(part(0).value("title").toString().startsWith("Thought"));
+        QCOMPARE(part(0).value("text").toString(), QString("Checking the repo"));
+        QCOMPARE(part(1).value("text").toString(), QString("Let me look."));
+        QCOMPARE(part(2).value("title").toString(), QString("Ran 2 commands, explored app.ts · 2 s"));
+        QCOMPARE(part(3).value("title").toString(), QString("Edited app.ts"));
+        QCOMPARE(part(4).value("text").toString(), QString("Fixed it."));
+        QCOMPARE(messages->at(messages->count() - 1).text, QString("Let me look.\n\nFixed it."));
+
+        // Read back from the gateway's rows, the turn draws the same, without the times it took.
+        backend.reconnect();
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready(), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(kinds(), QStringList({"thought", "text", "run", "run", "text"}), 5000);
+        QCOMPARE(part(0).value("title").toString(), QString("Thought"));
+        QCOMPARE(part(2).value("title").toString(), QString("Ran 2 commands, explored app.ts"));
+
+        // With the gateway's reasoning display off, thoughts aren't drawn.
+        gateway.post("/__fixture/display", {{"show_reasoning", false}});
+        backend.reconnect();
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready(), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(kinds(), QStringList({"text", "run", "run", "text"}), 5000);
+    }
+
     void aRefusedPasswordIsPostedOnce() {
         Gateway gateway;
         QVERIFY(gateway.running());
@@ -1772,6 +1914,22 @@ private slots:
         QCOMPARE(locks.at(1).toObject().value("answer").toString(), QString(R"(["Lint","docs too"])"));
         QCOMPARE(locks.at(2).toObject().value("answer").toString(), QString("v2"));
         QTRY_VERIFY(item(window->contentItem(), "composerRow")->isVisible());
+
+        // Tool steps: a quiet row for the run that opens to its steps, and a step opens its details.
+        QTRY_VERIFY(backend.ready() && !backend.busy());
+        QVERIFY(backend.send("use tools"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 8000);
+        const QString last = QString::number(backend.messages()->count() - 1);
+        QTRY_VERIFY(item(window->contentItem(), "steps-" + last + "-2"));
+        auto *runRow = item(window->contentItem(), "steps-" + last + "-2");
+        QVERIFY(QMetaObject::invokeMethod(runRow, "clicked"));
+        QTRY_VERIFY(item(window->contentItem(), "steps-" + last + "-2-step-1"));
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "steps-" + last + "-2-step-1"), "clicked"));
+        auto *details = window->findChild<QObject *>("stepDetails");
+        QTRY_VERIFY(details->property("opened").toBool());
+        QCOMPARE(window->findChild<QObject *>("stepDetailsTitle")->property("text").toString(), QString("Ran npm test"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!details->property("visible").toBool());
 
         auto *help = window->findChild<QObject *>("help");
         QTest::keyClick(window, Qt::Key_Slash, Qt::ControlModifier);

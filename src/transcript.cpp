@@ -2,6 +2,10 @@
 // Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
 #include "transcript.h"
 
+#include "steps.h"
+
+#include <algorithm>
+
 #include <QHash>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -313,12 +317,34 @@ QList<Entry> fromRows(const QJsonArray &rows) {
         const QJsonObject row = value.toObject();
         const QString role = row.value("role").toString();
         const QString kind = row.value("display_kind").toString();
-        if (kind == QLatin1String("hidden") || role == QLatin1String("tool"))
+        if (kind == QLatin1String("hidden"))
             continue;
+        if (role == QLatin1String("tool")) {
+            // The output of a call the turn made: it goes on that call's step.
+            if (!inTurn || entries.isEmpty())
+                continue;
+            QJsonArray &steps = entries.last().steps;
+            const QString id = row.value("tool_call_id").toString();
+            int match = -1;
+            for (int i = 0; i < steps.size() && match < 0; ++i) {
+                const QJsonObject step = steps.at(i).toObject();
+                if (step.value("status").toString() == QLatin1String("pending") && step.value("id").toString() == id)
+                    match = i;
+            }
+            QJsonObject step = match >= 0 ? steps.at(match).toObject()
+                                          : Steps::stored(QJsonObject{{"id", id}, {"tool_name", row.value("tool_name")}},
+                                                          int(entries.last().text.size()));
+            Steps::storedResult(step, row);
+            if (match >= 0)
+                steps.replace(match, step);
+            else
+                steps.append(step);
+            continue;
+        }
         if (notices.contains(kind)) {
             const QString text = noticeText(kind, row);
             if (!text.isEmpty())
-                entries.append({QStringLiteral("notice"), text});
+                entries.append({QStringLiteral("notice"), text, {}});
             inTurn = false;
             continue;
         }
@@ -326,20 +352,48 @@ QList<Entry> fromRows(const QJsonArray &rows) {
             const QString text = cleanUserText(rowText(row));
             // A background heartbeat the gateway once stored as a user row.
             if (!text.isEmpty() && !text.startsWith(QLatin1String("[Background process")))
-                entries.append({QStringLiteral("user"), text});
+                entries.append({QStringLiteral("user"), text, {}});
             inTurn = false;
         } else if (role == QLatin1String("assistant")) {
             const QString text = rowText(row).trimmed();
-            if (text.isEmpty())
-                continue; // tool calls only; the turn goes on
-            if (inTurn && !entries.isEmpty())
-                entries.last().text += QStringLiteral("\n\n") + text;
-            else
-                entries.append({QStringLiteral("assistant"), text});
+            QString reasoning = row.value("display_reasoning").toString();
+            for (const char *key : {"reasoning", "reasoning_content", "reasoning_details"})
+                if (reasoning.trimmed().isEmpty() && row.value(QLatin1String(key)).isString())
+                    reasoning = row.value(QLatin1String(key)).toString();
+            const QJsonArray calls = row.value("tool_calls").toArray();
+            if (text.isEmpty() && calls.isEmpty() && reasoning.trimmed().isEmpty())
+                continue;
+            if (!inTurn || entries.isEmpty())
+                entries.append({QStringLiteral("assistant"), QString(), {}});
             inTurn = true;
+            Entry &turn = entries.last();
+            if (!reasoning.trimmed().isEmpty())
+                turn.steps.append(Steps::thought(reasoning, int(turn.text.size()), false));
+            if (!text.isEmpty())
+                turn.text += (turn.text.isEmpty() ? QString() : QStringLiteral("\n\n")) + text;
+            for (const QJsonValue &call : calls)
+                turn.steps.append(Steps::stored(call.toObject(), int(turn.text.size())));
         }
     }
-    return entries;
+    QList<Entry> shown;
+    for (Entry &entry : entries) {
+        // A call no tool row answered: the turn stopped first, so the step reads done.
+        for (int i = 0; i < entry.steps.size(); ++i) {
+            QJsonObject step = entry.steps.at(i).toObject();
+            if (step.value("status").toString() == QLatin1String("pending")) {
+                step.insert("status", "done");
+                entry.steps.replace(i, step);
+            }
+        }
+        // A turn of nothing but a to-do update shows nothing.
+        if (entry.kind == QLatin1String("assistant") && entry.text.isEmpty()
+            && std::all_of(entry.steps.cbegin(), entry.steps.cend(), [](const QJsonValue &s) {
+                   return Steps::hidden(s.toObject()) || s.toObject().value("type").toString() == QLatin1String("thought");
+               }))
+            continue;
+        shown.append(entry);
+    }
+    return shown;
 }
 
 QString prepareMarkdown(const QString &text) {

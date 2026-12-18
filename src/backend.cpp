@@ -17,6 +17,7 @@
 
 #include "notifier.h"
 #include "secretstore.h"
+#include "steps.h"
 #include "transcript.h"
 
 namespace {
@@ -46,12 +47,21 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const {
     case TextRole: return message.text;
     case StreamingRole: return message.streaming;
     case MarkdownRole: return message.kind == QLatin1String("assistant") ? Transcript::prepareMarkdown(message.text) : message.text;
+    case PartsRole: {
+        if (message.steps.isEmpty())
+            return QVariantList();
+        QJsonArray steps;
+        for (const QJsonValue &step : message.steps)
+            if (m_showReasoning || step.toObject().value("type").toString() != QLatin1String("thought"))
+                steps.append(step);
+        return Steps::parts(message.text, steps, message.streaming);
+    }
     default: return {};
     }
 }
 
 QHash<int, QByteArray> MessageModel::roleNames() const {
-    return {{KindRole, "kind"}, {TextRole, "text"}, {StreamingRole, "streaming"}, {MarkdownRole, "markdown"}};
+    return {{KindRole, "kind"}, {TextRole, "text"}, {StreamingRole, "streaming"}, {MarkdownRole, "markdown"}, {PartsRole, "parts"}};
 }
 
 void MessageModel::reset(const QList<Message> &messages) {
@@ -80,7 +90,22 @@ void MessageModel::update(int row, const QString &text, bool streaming) {
         return;
     m_messages[row].text = text;
     m_messages[row].streaming = streaming;
-    emit dataChanged(index(row), index(row), {TextRole, StreamingRole, MarkdownRole});
+    emit dataChanged(index(row), index(row), {TextRole, StreamingRole, MarkdownRole, PartsRole});
+}
+
+void MessageModel::setSteps(int row, const QJsonArray &steps) {
+    if (row < 0 || row >= m_messages.size())
+        return;
+    m_messages[row].steps = steps;
+    emit dataChanged(index(row), index(row), {PartsRole});
+}
+
+void MessageModel::setShowReasoning(bool show) {
+    if (show == m_showReasoning)
+        return;
+    m_showReasoning = show;
+    if (!m_messages.isEmpty())
+        emit dataChanged(index(0), index(int(m_messages.size()) - 1), {PartsRole});
 }
 
 void MessageModel::remove(int row) {
@@ -361,6 +386,7 @@ void Backend::onReady() {
                 applyOpenRequests(m_config.name, m_sessionId, result);
             }
             readHistory();
+            readDisplayConfig();
             syncPending(m_config.name);
         });
     });
@@ -392,7 +418,7 @@ void Backend::readHistory() {
             m_rows = page.value("messages").toArray();
             QList<MessageModel::Message> messages;
             for (const Transcript::Entry &entry : Transcript::fromRows(m_rows))
-                messages.append({entry.kind, entry.text, false});
+                messages.append({entry.kind, entry.text, false, entry.steps});
             m_messages.reset(messages);
             m_historyEntries = int(messages.size());
             m_liveRows = 0;
@@ -461,9 +487,11 @@ void Backend::loadOlder() {
                 const Transcript::Entry &seam = entries.at(added);
                 if (m_messages.at(0).text != seam.text)
                     m_messages.update(0, seam.text, false);
+                if (m_messages.at(0).steps != seam.steps)
+                    m_messages.setSteps(0, seam.steps);
             }
             for (int i = added - 1; i >= 0; --i)
-                m_messages.insert(0, {entries.at(i).kind, entries.at(i).text, false});
+                m_messages.insert(0, {entries.at(i).kind, entries.at(i).text, false, entries.at(i).steps});
             m_historyEntries = int(entries.size());
             m_rows = all;
         }
@@ -602,7 +630,9 @@ int Backend::sealReply() {
     const int row = m_messages.streamingRow();
     if (row < 0)
         return -1;
-    if (m_messages.at(row).text.isEmpty()) {
+    const QJsonArray &steps = m_messages.at(row).steps;
+    const bool stepsShown = std::any_of(steps.cbegin(), steps.cend(), [](const QJsonValue &s) { return !Steps::hidden(s.toObject()); });
+    if (m_messages.at(row).text.isEmpty() && !stepsShown) {
         m_messages.remove(row); // A bubble with nothing in it is not worth keeping.
         return -1;
     }
@@ -630,10 +660,18 @@ void Backend::onEvent(const QString &type, const QString &sessionId, const QJson
         setBusy(true);
         if (m_messages.streamingRow() < 0)
             m_messages.append({QStringLiteral("assistant"), QString(), true});
+    } else if (type == QLatin1String("tool.start") || type == QLatin1String("tool.complete")
+               || type == QLatin1String("reasoning.delta") || type == QLatin1String("reasoning.available")) {
+        if (m_interrupted)
+            return;
+        m_awaitingStart = false;
+        setBusy(true);
+        onStep(type, payload);
     } else if (type == QLatin1String("message.delta")) {
         if (m_interrupted)
             return;
         m_awaitingStart = false;
+        endThought(m_messages.streamingRow());
         int row = m_messages.streamingRow();
         if (row < 0) {
             m_messages.append({QStringLiteral("assistant"), QString(), true});
@@ -650,6 +688,7 @@ void Backend::onEvent(const QString &type, const QString &sessionId, const QJson
         }
         m_awaitingStart = false;
         const int row = m_messages.streamingRow();
+        endThought(row);
         if (row >= 0)
             m_messages.update(row, text.isEmpty() ? m_messages.at(row).text : text, false);
         else if (!text.isEmpty())
@@ -713,6 +752,93 @@ void Backend::settleInterrupted(const QString &text, const QString &status) {
     }
     settleStopped();
     saveCache();
+}
+
+int Backend::liveRow() {
+    int row = m_messages.streamingRow();
+    if (row < 0) {
+        m_messages.append({QStringLiteral("assistant"), QString(), true});
+        row = m_messages.count() - 1;
+    }
+    return row;
+}
+
+void Backend::onStep(const QString &type, const QJsonObject &payload) {
+    const int row = liveRow();
+    QJsonArray steps = m_messages.at(row).steps;
+    const int at = int(m_messages.at(row).text.size());
+    if (type.startsWith(QLatin1String("reasoning."))) {
+        const QString text = payload.value("text").toString();
+        QJsonObject last = steps.isEmpty() ? QJsonObject() : steps.last().toObject();
+        const bool going = last.value("type").toString() == QLatin1String("thought") && last.value("live").toBool();
+        if (type == QLatin1String("reasoning.delta")) {
+            if (going) {
+                last.insert("text", last.value("text").toString() + text);
+                steps.replace(steps.size() - 1, last);
+            } else {
+                steps.append(Steps::thought(text, at, true));
+                m_thinking.start();
+            }
+        } else if (going) {
+            // A finished block of reasoning, as a provider that doesn't stream it sends.
+            last.insert("text", text);
+            steps.replace(steps.size() - 1, last);
+        } else {
+            steps.append(Steps::thought(text, at, false));
+        }
+        m_messages.setSteps(row, steps);
+        return;
+    }
+    endThought(row);
+    steps = m_messages.at(row).steps;
+    const QString id = payload.value("tool_id").toString();
+    int match = -1;
+    for (int i = int(steps.size()) - 1; i >= 0 && match < 0; --i) {
+        const QJsonObject step = steps.at(i).toObject();
+        if (step.value("type").toString() == QLatin1String("tool") && !id.isEmpty() && step.value("id").toString() == id
+            && step.value("status").toString() == QLatin1String("running"))
+            match = i;
+    }
+    if (type == QLatin1String("tool.start")) {
+        if (match < 0)
+            steps.append(Steps::started(payload, at));
+    } else {
+        QJsonObject step = match >= 0 ? steps.at(match).toObject() : Steps::started(payload, at);
+        Steps::completed(step, payload);
+        if (match >= 0)
+            steps.replace(match, step);
+        else
+            steps.append(step);
+    }
+    m_messages.setSteps(row, steps);
+}
+
+void Backend::endThought(int row) {
+    if (row < 0 || row >= m_messages.count() || m_messages.at(row).steps.isEmpty())
+        return;
+    QJsonArray steps = m_messages.at(row).steps;
+    QJsonObject last = steps.last().toObject();
+    if (last.value("type").toString() != QLatin1String("thought") || !last.value("live").toBool())
+        return;
+    last.insert("live", false);
+    if (m_thinking.isValid())
+        last.insert("seconds", m_thinking.elapsed() / 1000.0);
+    steps.replace(steps.size() - 1, last);
+    m_messages.setSteps(row, steps);
+}
+
+void Backend::readDisplayConfig() {
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), m_profile);
+    const QString gateway = m_config.name;
+    m_client.get(QStringLiteral("/api/config"), query, [this, gateway](int status, const QByteArray &body) {
+        if (status != 200 || gateway != m_config.name)
+            return;
+        // Absent means on; false, "false" or 0 means off.
+        const QJsonValue show = QJsonDocument::fromJson(body).object().value("display").toObject().value("show_reasoning");
+        const bool off = show == QJsonValue(false) || show == QJsonValue(0) || show.toString().compare(QLatin1String("false"), Qt::CaseInsensitive) == 0;
+        m_messages.setShowReasoning(!off);
+    });
 }
 
 void Backend::onServerRequest(const QString &gateway, const QJsonValue &id, const QString &method, const QJsonObject &params) {
@@ -1297,8 +1423,9 @@ void Backend::paintCache() {
         const QJsonObject entry = value.toObject();
         const QString kind = entry.value("kind").toString();
         const QString text = entry.value("text").toString();
-        if (!kind.isEmpty() && !text.isEmpty())
-            m_messages.append({kind, text, false});
+        const QJsonArray steps = entry.value("steps").toArray();
+        if (!kind.isEmpty() && (!text.isEmpty() || !steps.isEmpty()))
+            m_messages.append({kind, text, false, steps});
     }
 }
 
@@ -1307,8 +1434,16 @@ void Backend::saveCache() {
     if (m_cachePath.isEmpty() || m_config.name.isEmpty())
         return;
     QJsonArray messages;
-    for (int row = qMax(0, m_messages.count() - CacheMessages); row < m_messages.count(); ++row)
-        messages.append(QJsonObject{{"kind", m_messages.at(row).kind}, {"text", m_messages.at(row).text}});
+    for (int row = qMax(0, m_messages.count() - CacheMessages); row < m_messages.count(); ++row) {
+        QJsonObject entry{{"kind", m_messages.at(row).kind}, {"text", m_messages.at(row).text}};
+        // A turn's steps are kept without their outputs, which the gateway still has.
+        QJsonArray steps;
+        for (const QJsonValue &step : m_messages.at(row).steps)
+            steps.append(Steps::withoutOutput(step.toObject()));
+        if (!steps.isEmpty())
+            entry.insert("steps", steps);
+        messages.append(entry);
+    }
     QDir().mkpath(m_cachePath);
     QSaveFile file(cacheFile(m_cachePath, m_config.name));
     if (!file.open(QIODevice::WriteOnly))

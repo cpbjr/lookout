@@ -293,10 +293,14 @@ ApplicationWindow {
 
                 delegate: Item {
                     id: row
+                    required property int index
                     required property string kind
                     required property string text
                     required property string markdown
                     required property bool streaming
+                    // A reply with tool steps or thoughts, in pieces: its words with the steps between them.
+                    required property var parts
+                    readonly property bool stepped: parts.length > 0
                     width: chat.width
                     implicitHeight: bubble.height
 
@@ -307,15 +311,74 @@ ApplicationWindow {
                         anchors.right: mine ? parent.right : undefined
                         anchors.left: mine || notice ? undefined : parent.left
                         anchors.horizontalCenter: notice ? parent.horizontalCenter : undefined
-                        width: Math.min(body.implicitWidth + 24, row.width * 0.8)
-                        height: body.implicitHeight + 16
+                        width: row.stepped ? row.width * 0.8 : Math.min(body.implicitWidth + 24, row.width * 0.8)
+                        height: (row.stepped ? pieces.implicitHeight : body.implicitHeight) + 16
                         radius: theme.radius
                         color: mine ? theme.colors.selection : "transparent"
                         border.color: row.kind === "error" ? theme.colors.red : "transparent"
 
+                        ColumnLayout {
+                            id: pieces
+                            visible: row.stepped
+                            anchors.fill: parent
+                            anchors.margins: 8
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 12
+                            spacing: 4
+                            Repeater {
+                                model: row.stepped ? row.parts : []
+                                delegate: Loader {
+                                    id: piece
+                                    required property var modelData
+                                    required property int index
+                                    Layout.fillWidth: true
+                                    sourceComponent: modelData.kind === "text" ? replyPiece : stepPiece
+                                    Component {
+                                        id: stepPiece
+                                        StepRun {
+                                            part: piece.modelData
+                                            name: "steps-" + row.index + "-" + piece.index
+                                            onOpenStep: step => stepDetails.show(step)
+                                        }
+                                    }
+                                    Component {
+                                        id: replyPiece
+                                        TextEdit {
+                                            id: words
+                                            text: piece.modelData.markdown
+                                            textFormat: TextEdit.MarkdownText
+                                            wrapMode: TextEdit.Wrap
+                                            readOnly: true
+                                            selectByMouse: true
+                                            selectByKeyboard: true
+                                            color: theme.foreground
+                                            selectionColor: theme.accent
+                                            selectedTextColor: theme.accentForeground
+                                            font: win.font
+                                            onTextChanged: Qt.callLater(() => theme.styleReply(words.textDocument))
+                                            Component.onCompleted: theme.styleReply(words.textDocument)
+                                            Connections {
+                                                target: theme
+                                                function onChanged() { theme.styleReply(words.textDocument) }
+                                            }
+                                            onLinkActivated: link => {
+                                                if (/^https?:\/\//i.test(link))
+                                                    Qt.openUrlExternally(link)
+                                            }
+                                            HoverHandler {
+                                                enabled: words.hoveredLink.length > 0
+                                                cursorShape: Qt.PointingHandCursor
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         // Selectable, so a reply can be copied out (O2).
                         TextEdit {
                             id: body
+                            visible: !row.stepped
                             anchors.fill: parent
                             anchors.margins: 8
                             anchors.leftMargin: 12
@@ -525,6 +588,91 @@ ApplicationWindow {
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
+                }
+            }
+        }
+    }
+
+    // A step's details: its command or input, what it printed, and how it ended (spec 03, §8.8).
+    Popup {
+        id: stepDetails
+        objectName: "stepDetails"
+        property var step: ({})
+        function show(value) {
+            step = value
+            open()
+        }
+        anchors.centerIn: parent
+        focus: true
+        width: Math.min(parent.width - 48, 720)
+        height: Math.min(parent.height - 48, detailsColumn.implicitHeight + 32)
+        modal: true
+        padding: 16
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        ScrollView {
+            id: detailsScroll
+            anchors.fill: parent
+            contentWidth: availableWidth
+            ColumnLayout {
+                id: detailsColumn
+                width: detailsScroll.availableWidth
+                spacing: 8
+                RowLayout {
+                    Layout.fillWidth: true
+                    Label {
+                        objectName: "stepDetailsTitle"
+                        Layout.fillWidth: true
+                        text: stepDetails.step.title || ""
+                        font.bold: true
+                        wrapMode: Text.Wrap
+                        textFormat: Text.PlainText
+                    }
+                    Label {
+                        visible: !!stepDetails.step.failed
+                        text: qsTr("Failed")
+                        color: theme.colors.red
+                    }
+                }
+                Repeater {
+                    model: stepDetails.step.sections || []
+                    delegate: ColumnLayout {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        spacing: 4
+                        Label {
+                            text: modelData.label
+                            color: theme.colors.muted
+                        }
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: sectionText.implicitHeight + 16
+                            radius: theme.radius
+                            color: theme.colors.selection
+                            TextEdit {
+                                id: sectionText
+                                anchors.fill: parent
+                                anchors.margins: 8
+                                text: modelData.text
+                                textFormat: TextEdit.PlainText
+                                wrapMode: TextEdit.WrapAnywhere
+                                readOnly: true
+                                selectByMouse: true
+                                color: theme.foreground
+                                selectionColor: theme.accent
+                                selectedTextColor: theme.accentForeground
+                                font.family: modelData.code ? "monospace" : win.font.family
+                            }
+                        }
+                    }
+                }
+                Label {
+                    visible: (stepDetails.step.sections || []).length === 0
+                    text: qsTr("No details were kept for this step.")
+                    color: theme.colors.muted
                 }
             }
         }

@@ -22,6 +22,9 @@ talks to anything but the client on 127.0.0.1.
       the lock that empties `remaining` settles it; a response frame settles the rest ({} skips a clarify).
   session.resume and session.events.since list what still waits as open_requests (resume: only when any)
   "read the terminal" and "set me up" send terminal.read and setup_choose, and the state keeps the errors they get
+  "use tools" thinks, says a word, runs two commands and reads a file, edits one with a diff, updates its to-do list,
+      then replies; the stored rows hold the same turn: reasoning, tool_calls, the tool rows, the reply
+  GET /api/config                        the display section: show_reasoning (POST /__fixture/display changes it)
   POST /__fixture/settle                 settles the oldest open question or prompt as another client would: no event
   POST /__fixture/cancel                 withdraws it, with request.cancel
   session.interrupt {session_id,profile}
@@ -77,6 +80,7 @@ STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'his
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': []}
 QUEUE = {}       # request_id -> entry
 ASKS = {}        # srq id -> Ask, the questions and prompts still waiting
+DISPLAY = {'show_reasoning': True, 'tool_progress': 'all'}   # GET /api/config's display section
 SOCKETS = []
 MODE = {}        # set by /__fixture/mode: how the sign-in and ticket answer instead
 NOUS = {'on': False, 'ttl': 300, 'deny': False, 'codes': {}, 'access': {}, 'refresh': {}, 'spent': set(),
@@ -201,10 +205,46 @@ def settle(entry, choice, how):
     return 1
 
 
-def store(role, text):
+def store(role, text, **extra):
     with LOCK:
-        HISTORY.append({'id': (HISTORY[-1]['id'] + 1) if HISTORY else 1, 'session_id': STORED, 'role': role,
-                        'content': text, 'timestamp': time.time()})
+        HISTORY.append(dict({'id': (HISTORY[-1]['id'] + 1) if HISTORY else 1, 'session_id': STORED, 'role': role,
+                             'content': text, 'timestamp': time.time()}, **extra))
+
+
+TOOLS = [('call_1', 'terminal', {'command': 'git status', 'timeout': 30}, {'stdout': 'On branch main\n', 'stderr': '', 'exit_code': 0}),
+         ('call_2', 'terminal', {'command': 'npm test', 'timeout': 300}, {'stdout': '', 'stderr': '1 failing', 'exit_code': 1}),
+         ('call_3', 'read_file', {'path': '/home/me/app/src/app.ts'}, {'content': 'export {}'}),
+         ('call_4', 'patch', {'path': '/home/me/app/src/app.ts', 'old': 'a', 'new': 'b'}, {'success': True}),
+         ('call_5', 'todo', {'todos': [{'id': '1', 'content': 'Fix the test', 'status': 'completed'}]}, {'todos': []})]
+DIFF = '┊ review diff\na/src/app.ts → b/src/app.ts\n@@ -1 +1 @@\n-a\n+b'
+
+
+def tools_turn():
+    emit('message.start')
+    for word in ('Checking ', 'the repo'):
+        time.sleep(0.05)
+        emit('reasoning.delta', {'text': word})
+    time.sleep(0.1)
+    emit('message.delta', {'text': 'Let me look.'})
+    TURN['partial'] = 'Let me look.'
+    for tool_id, name, args, result in TOOLS:
+        time.sleep(0.05)
+        emit('tool.start', {'tool_id': tool_id, 'name': name, 'context': args.get('command') or args.get('path', ''), 'args': args})
+        time.sleep(0.05)
+        complete = {'tool_id': tool_id, 'name': name, 'args': args, 'duration_s': 0.6, 'result': result}
+        if name == 'patch':
+            complete['inline_diff'] = DIFF
+        emit('tool.complete', complete)
+    time.sleep(0.05)
+    emit('message.delta', {'text': '\n\nFixed it.'})
+    RUNNING.clear()
+    store('assistant', 'Let me look.', reasoning='Checking the repo',
+          tool_calls=[{'id': t, 'type': 'function', 'function': {'name': n, 'arguments': json.dumps(a)}} for t, n, a, _ in TOOLS])
+    for tool_id, name, _, result in TOOLS:
+        extra = {'display_metadata': {'tool_result_metadata': {'inline_diff': DIFF}}} if name == 'patch' else {}
+        store('tool', json.dumps(result), tool_call_id=tool_id, tool_name=name, **extra)
+    store('assistant', 'Fixed it.')
+    emit('message.complete', {'text': 'Let me look.\n\nFixed it.'})
 
 
 def stopped():
@@ -249,6 +289,9 @@ def turn(text):
 def run_turn(text):
     time.sleep(0.05)
     lowered = text.lower()
+    if 'use tools' in lowered:
+        tools_turn()
+        return
     if 'read the terminal' in lowered or 'set me up' in lowered:
         # A desktop pane's request, and one nobody shows: each answered with an error, or not at all.
         ask('terminal.read' if 'terminal' in lowered else 'setup_choose', {}, wait=1.5)
@@ -489,6 +532,11 @@ def handler(gateway):
                     NOUS['spent'].add(token)
                     NOUS['refreshes'] += 1
                     return self.reply(200, self.mint())
+            if path == '/__fixture/display':
+                body = self.rfile.read(int(self.headers.get('Content-Length') or 0))
+                with LOCK:
+                    DISPLAY.update(json.loads(body or b'{}'))
+                return self.reply(200, dict(DISPLAY))
             if path in ('/__fixture/settle', '/__fixture/cancel'):
                 self.rfile.read(int(self.headers.get('Content-Length') or 0))
                 with LOCK:
@@ -555,6 +603,11 @@ def handler(gateway):
                         state['nous'] = {k: NOUS[k] for k in ('exchanges', 'refreshes', 'revoked', 'bearer_reads')}
                 return self.reply(200, state)
             path = self.path.split('?')[0]
+            if path == '/api/config':
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                with LOCK:
+                    return self.reply(200, {'model': 'fixture-model', 'display': dict(DISPLAY)})
             if path.startswith('/api/sessions/') and path.endswith('/messages'):
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})

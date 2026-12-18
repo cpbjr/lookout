@@ -1,4 +1,8 @@
 {
+  "%1 + %n more commands": {
+    "one": "%1 + %n kommando mere",
+    "other": "%1 + %n kommandoer mere"
+  },
   "%1 Needs a Key": "%1 skal bruge en nøgle",
   "%1 asks for a login": "%1 beder om et login",
   "%1 asks for a password": "%1 beder om en adgangskode",
@@ -12,7 +16,22 @@
   "%1 reached a sign-in page at %2 and has no login for it. Enter it once here. It is encrypted on this computer and filled into the page without %3 ever seeing the password.": "%1 er nået til en loginside på %2 og har intet login til den. Skriv det én gang her. Det krypteres på denne computer og udfyldes på siden, uden at %3 nogensinde ser adgangskoden.",
   "%1 refused the username or password.": "%1 afviste brugernavnet eller adgangskoden.",
   "%1 wants to sign in to a site with a login saved in %2. Enter your master password to unlock it for this session. It goes straight to %2 on this computer and is never stored or shown to %3.": "%1 vil logge ind på et websted med et login, der er gemt i %2. Skriv din hovedadgangskode for at låse det op i denne session. Den går direkte til %2 på denne computer og bliver aldrig gemt eller vist for %3.",
+  "%1 · %2 s": "%1 · %2 s",
+  "%n tool calls failed": {
+    "one": "%n værktøjskald mislykkedes",
+    "other": "%n værktøjskald mislykkedes"
+  },
   "Administrator Password": "Administratoradgangskode",
+  "Analyzed %1": "Analyserede %1",
+  "Analyzed %n images": {
+    "one": "Analyserede %n billede",
+    "other": "Analyserede %n billeder"
+  },
+  "Analyzing %1": "Analyserer %1",
+  "Analyzing %n images": {
+    "one": "Analyserer %n billede",
+    "other": "Analyserer %n billeder"
+  },
   "Approval %1": "Godkendelse %1",
   "Approval %1: %2": "Godkendelse %1: %2",
   "Approve once": "Godkend én gang",
@@ -20,41 +39,132 @@
   "Can't reach %1. Trying again.": "Kan ikke nå %1. Prøver igen.",
   "Can't reach Hermes": "Kan ikke nå Hermes",
   "Can't verify Hermes": "Kan ikke bekræfte Hermes",
+  "Changes": "Ændringer",
   "Choose any that apply.": "Vælg alle, der passer.",
   "Close the window": "Luk vinduet",
   "Code": "Kode",
+  "Command": "Kommando",
   "Connected to %1": "Forbundet til %1",
   "Connecting to %1": "Forbinder til %1",
   "Connecting…": "Forbinder…",
   "Could not send your answer": "Dit svar kunne ikke sendes",
+  "Delegated %1": "Uddelegerede %1",
+  "Delegated %n tasks": {
+    "one": "Uddelegerede %n opgave",
+    "other": "Uddelegerede %n opgaver"
+  },
+  "Delegating %1": "Uddelegerer %1",
+  "Delegating %n tasks": {
+    "one": "Uddelegerer %n opgave",
+    "other": "Uddelegerer %n opgaver"
+  },
   "Deny": "Afvis",
   "Don't Save": "Gem ikke",
   "Don't Send": "Send ikke",
+  "Edited %1": "Redigerede %1",
+  "Edited %n files": {
+    "one": "Redigerede %n fil",
+    "other": "Redigerede %n filer"
+  },
+  "Editing %1": "Redigerer %1",
+  "Editing %n files": {
+    "one": "Redigerer %n fil",
+    "other": "Redigerer %n filer"
+  },
   "Email or username": "E-mail eller brugernavn",
   "Enter Code": "Indtast kode",
+  "Error": "Fejl",
+  "Error output": "Fejloutput",
+  "Exit code": "Afslutningskode",
+  "Explored %1": "Udforskede %1",
+  "Explored %n files": {
+    "one": "Udforskede %n fil",
+    "other": "Udforskede %n filer"
+  },
+  "Exploring %1": "Udforsker %1",
+  "Exploring %n files": {
+    "one": "Udforsker %n fil",
+    "other": "Udforsker %n filer"
+  },
+  "Failed": "Mislykkedes",
   "From %1": "Fra %1",
   "Go to the message box": "Gå til beskedfeltet",
   "Hermes is busy": "Hermes har travlt",
   "Hermes isn't accepting this address": "Hermes tager ikke imod denne adresse",
   "Hermes isn't answering": "Hermes svarer ikke",
   "Hermes no longer accepts connections at the saved address. On the computer running Hermes, check HERMES_DASHBOARD_PUBLIC_URL in ~/.hermes/.env. Lookout keeps trying.": "Hermes tager ikke længere imod forbindelser på den gemte adresse. Tjek HERMES_DASHBOARD_PUBLIC_URL i ~/.hermes/.env på computeren, der kører Hermes. Lookout bliver ved med at prøve.",
+  "Input": "Input",
   "It's limiting sign-ins right now. Lookout will try again shortly.": "Den begrænser logins lige nu. Lookout prøver igen om lidt.",
   "Keep Locked": "Hold låst",
+  "Listed skills": "Viste færdigheder",
+  "Listing skills": "Viser færdigheder",
+  "Loaded skill %1": "Indlæste færdigheden %1",
   "Loading earlier messages…": "Henter tidligere beskeder…",
+  "Loading skill %1": "Indlæser færdigheden %1",
   "Master password": "Hovedadgangskode",
   "Message": "Besked",
   "Next": "Næste",
+  "No details were kept for this step.": "Der blev ikke gemt detaljer for dette trin.",
   "No gateway yet. Add one with lookout add-gateway in a terminal.": "Ingen gateway endnu. Tilføj en med lookout add-gateway i en terminal.",
   "Open": "Åbn",
+  "Opened %1": "Åbnede %1",
+  "Opened %n pages": {
+    "one": "Åbnede %n side",
+    "other": "Åbnede %n sider"
+  },
+  "Opening %1": "Åbner %1",
+  "Opening %n pages": {
+    "one": "Åbner %n side",
+    "other": "Åbner %n sider"
+  },
+  "Output": "Output",
   "Password": "Adgangskode",
   "Password Manager": "Adgangskodeadministrator",
+  "Performed %n browser actions": {
+    "one": "Udførte %n browserhandling",
+    "other": "Udførte %n browserhandlinger"
+  },
+  "Performing %n browser actions": {
+    "one": "Udfører %n browserhandling",
+    "other": "Udfører %n browserhandlinger"
+  },
   "Question": "Spørgsmål",
   "Question %1 of %2": "Spørgsmål %1 af %2",
+  "Ran %1": "Kørte %1",
+  "Ran %n commands": {
+    "one": "Kørte %n kommando",
+    "other": "Kørte %n kommandoer"
+  },
+  "Read %1": "Læste %1",
+  "Read %n pages": {
+    "one": "Læste %n side",
+    "other": "Læste %n sider"
+  },
+  "Reading %1": "Læser %1",
+  "Reading %n pages": {
+    "one": "Læser %n side",
+    "other": "Læser %n sider"
+  },
   "Recommended": "Anbefalet",
   "Review the command before entering your sudo password. Your password is sent to %1 to run it and kept for this session.": "Gennemgå kommandoen, før du skriver din sudo-adgangskode. Adgangskoden sendes til %1 for at køre den og gemmes i denne session.",
+  "Running %1": "Kører %1",
+  "Running %n commands": {
+    "one": "Kører %n kommando",
+    "other": "Kører %n kommandoer"
+  },
   "Save Your %1 Login?": "Gem dit login til %1?",
   "Save and Sign In": "Gem og log ind",
   "Say something to %1.": "Skriv noget til %1.",
+  "Searched %1": "Søgte efter %1",
+  "Searched %n queries": {
+    "one": "Søgte efter %n forespørgsel",
+    "other": "Søgte efter %n forespørgsler"
+  },
+  "Searching %1": "Søger efter %1",
+  "Searching %n queries": {
+    "one": "Søger efter %n forespørgsel",
+    "other": "Søger efter %n forespørgsler"
+  },
   "Send": "Send",
   "Send the message": "Send beskeden",
   "Sending…": "Sender…",
@@ -71,9 +181,13 @@
   "The computer running Hermes may be asleep or on another network. Lookout keeps trying.": "Computeren, der kører Hermes, sover måske eller er på et andet netværk. Lookout bliver ved med at prøve.",
   "The saved address answered, but not as Hermes. Lookout keeps trying. Check the computer running Hermes, or add the gateway again with its current address.": "Den gemte adresse svarede, men ikke som Hermes. Lookout bliver ved med at prøve. Tjek computeren, der kører Hermes, eller tilføj gatewayen igen med dens nuværende adresse.",
   "The site": "Webstedet",
+  "Thinking": "Tænker",
   "This Site": "dette websted",
   "This computer doesn't trust the HTTPS certificate of the computer running Hermes. Lookout keeps trying. If this goes on, add the gateway again with an address it can trust.": "Denne computer stoler ikke på HTTPS-certifikatet fra computeren, der kører Hermes. Lookout bliver ved med at prøve. Fortsætter det, så tilføj gatewayen igen med en adresse, den kan stole på.",
   "This computer isn't connected to a network. Lookout reconnects as soon as it is.": "Denne computer er ikke forbundet til et netværk. Lookout genopretter forbindelsen, så snart den er.",
+  "Thought": "Tænkte",
+  "Thought briefly": "Tænkte kort",
+  "Thought for %1 s": "Tænkte i %1 s",
   "Try again": "Prøv igen",
   "Trying again in %1 s": "Prøver igen om %1 s",
   "Turn on Tailscale": "Slå Tailscale til",
@@ -81,6 +195,16 @@
   "Type your answer…": "Skriv dit svar…",
   "Unlock": "Lås op",
   "Unlock %1": "Lås %1 op",
+  "Used %1": "Brugte %1",
+  "Used %n tools": {
+    "one": "Brugte %n værktøj",
+    "other": "Brugte %n værktøjer"
+  },
+  "Using %1": "Bruger %1",
+  "Using %n tools": {
+    "one": "Bruger %n værktøj",
+    "other": "Bruger %n værktøjer"
+  },
   "Verification Code for %1": "Bekræftelseskode til %1",
   "You're offline": "Du er offline",
   "Your Nous sign-in for %1 has ended. Run lookout sign-in %1 in a terminal to sign in again.": "Dit Nous-login til %1 er udløbet. Kør lookout sign-in %1 i en terminal for at logge ind igen.",
