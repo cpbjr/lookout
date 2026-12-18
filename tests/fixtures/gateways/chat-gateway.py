@@ -21,6 +21,9 @@ talks to anything but the client on 127.0.0.1.
       turn, and the call answers {"status": "interrupted"}
   Turns run one at a time, and each ends with session.info {running: false}, as on the real gateway. A prompt that
   arrives while a turn runs waits for it; the state records that it came mid-turn, and whether it was queued.
+  GET /api/sessions/<stored id>/messages?profile=&limit=&order=latest|oldest
+      the chat's stored rows (one per message sent, one per reply that said something), on the signed-in session,
+      as HQ's core route answers it; --history FILE starts the chat with the rows in FILE
   GET /__fixture/state                   password posts, prompts, approval answers, interrupts (for the tests)
 
   python3 tests/fixtures/gateways/chat-gateway.py --port 9400 --credentials /tmp/lookout-fixture.json
@@ -38,6 +41,7 @@ import threading
 import time
 import uuid
 from http.server import ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
 
 _spec = importlib.util.spec_from_file_location('fake_gateway', pathlib.Path(__file__).with_name('fake-gateway.py'))
 auth = importlib.util.module_from_spec(_spec)
@@ -46,9 +50,10 @@ _spec.loader.exec_module(auth)
 SESSION = 'c0ffee01'
 STORED = '20261217_120000_lookout01'
 LOCK = threading.Lock()
-STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': []}
+STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0}
 QUEUE = {}       # request_id -> entry
 SOCKETS = []
+HISTORY = []     # the chat's stored rows, as the gateway's database keeps them
 TURN = {'cancel': threading.Event(), 'partial': '', 'unwind': 0.3}   # the turn in flight, as far as it has streamed
 RUNNING = threading.Event()   # a turn is running
 SERIAL = threading.Lock()     # one turn at a time
@@ -112,9 +117,17 @@ def settle(entry, choice, how):
     return 1
 
 
+def store(role, text):
+    with LOCK:
+        HISTORY.append({'id': (HISTORY[-1]['id'] + 1) if HISTORY else 1, 'session_id': STORED, 'role': role,
+                        'content': text, 'timestamp': time.time()})
+
+
 def stopped():
     time.sleep(TURN['unwind'])   # the agent takes a moment to unwind
     RUNNING.clear()
+    if TURN['partial']:
+        store('assistant', TURN['partial'])
     emit('message.complete', {'text': TURN['partial'], 'status': 'interrupted'})
 
 
@@ -133,6 +146,7 @@ def reply(text):
         emit('message.delta', {'text': chunk})
         TURN['partial'] += chunk
     RUNNING.clear()
+    store('assistant', text)
     emit('message.complete', {'text': text})
 
 
@@ -187,6 +201,7 @@ def rpc(sock, method, params):
         with LOCK:
             STATE['prompts'].append({'session_id': params['session_id'], 'text': params['text'], 'profile': params.get('profile'),
                                      'queued': bool(params.get('queued')), 'mid_turn': RUNNING.is_set()})
+        store('user', params['text'])
         threading.Thread(target=turn, args=(params['text'],), daemon=True).start()
         return {'status': 'streaming', 'user_row_id': len(STATE['prompts'])}
     if method == 'session.interrupt':
@@ -283,6 +298,22 @@ def handler(gateway):
                     state = dict(STATE, passwordPosts=gateway.counts['passwordPosts'], logins=gateway.counts['logins'],
                                  pending=len(QUEUE))
                 return self.reply(200, state)
+            path = self.path.split('?')[0]
+            if path.startswith('/api/sessions/') and path.endswith('/messages'):
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                if path != f'/api/sessions/{STORED}/messages':
+                    return self.reply(404, {'detail': 'Session not found'})
+                query = parse_qs(urlsplit(self.path).query)
+                order = query.get('order', ['latest'])[0]
+                limit = min(int(query.get('limit', ['500'])[0]), 500)
+                with LOCK:
+                    rows = HISTORY[-limit:] if order == 'latest' else HISTORY[:limit]
+                with LOCK:
+                    STATE['history_reads'] += 1
+                return self.reply(200, {'session_id': STORED, 'profile': query.get('profile', ['default'])[0],
+                                        'messages': rows,
+                                        'pagination': {'limit': limit, 'offset': 0, 'order': order, 'returned': len(rows)}})
             return super().do_GET()
 
     return Handler
@@ -292,7 +323,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--port', type=int, required=True)
     parser.add_argument('--credentials', required=True, help='where to write the one-off username and password (0600)')
+    parser.add_argument('--history', help='a JSON file of stored rows the chat starts with')
     args = parser.parse_args()
+    if args.history:
+        with open(args.history) as handle:
+            HISTORY.extend(json.load(handle))
     username, password = 'lookout-' + secrets.token_hex(3), secrets.token_urlsafe(12)
     gateway = auth.Gateway(username, password, True, None)
     with ThreadingHTTPServer(('127.0.0.1', args.port), handler(gateway)) as server:

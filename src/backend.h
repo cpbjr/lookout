@@ -27,9 +27,9 @@ class MessageModel : public QAbstractListModel {
     Q_PROPERTY(int count READ count NOTIFY countChanged)
 
 public:
-    enum Role { KindRole = Qt::UserRole + 1, TextRole, StreamingRole };
+    enum Role { KindRole = Qt::UserRole + 1, TextRole, StreamingRole, MarkdownRole };
     struct Message {
-        QString kind; // "user", "assistant" or "error"
+        QString kind; // "user", "assistant", "notice" or "error"
         QString text;
         bool streaming = false;
     };
@@ -46,6 +46,8 @@ public:
     void update(int row, const QString &text, bool streaming);
     void remove(int row);
     void insert(int row, const Message &message);
+    // Everything at once, as when the gateway's stored transcript replaces what was painted.
+    void reset(const QList<Message> &messages);
     const Message &at(int row) const { return m_messages.at(row); }
 
 signals:
@@ -114,7 +116,10 @@ public:
     QString gatewayName() const { return m_config.name; }
     QString botName() const { return m_botName; }
     bool busy() const { return m_busy; }
-    bool ready() const { return m_client.status() == GatewayClient::Status::Connected && !m_sessionId.isEmpty(); }
+    // Signed in, the chat bound, and its stored history read (or found unreadable).
+    bool ready() const {
+        return m_client.status() == GatewayClient::Status::Connected && !m_sessionId.isEmpty() && m_historyRead;
+    }
     MessageModel *messages() { return &m_messages; }
     ApprovalModel *approvals() { return &m_approvals; }
     GatewayClient *client() { return &m_client; }
@@ -165,6 +170,7 @@ private:
     void paintCache();
     void saveCache();
     void onReady();
+    void readHistory();
     void onEvent(const QString &type, const QString &sessionId, const QJsonObject &payload);
     void onServerRequest(const QJsonValue &id, const QString &method, const QJsonObject &params);
     void addApproval(const QJsonValue &serverRequestId, const QJsonObject &params);
@@ -181,6 +187,8 @@ private:
     QString m_cachePath; // empty until someone asks for a transcript on disk
     QString m_profile = QStringLiteral("default");
     QString m_sessionId;
+    QString m_storedId; // the chat's durable id, for its stored history
+    bool m_historyRead = false;
     QString m_botName;
     bool m_busy = false;
     // A stop was asked for: this turn's frames are dropped until it ends (HQ's spec 04, §5.1).

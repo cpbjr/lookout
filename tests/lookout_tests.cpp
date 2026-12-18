@@ -28,6 +28,7 @@
 #include "controlserver.h"
 #include "notifier.h"
 #include "secretstore.h"
+#include "transcript.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -179,7 +180,8 @@ QMap<QString, bool> translatables(const QString &folder, QStringList *problems) 
 // free loopback port, with a one-off username and password.
 class Gateway {
 public:
-    Gateway() {
+    // history: stored rows the chat starts with, as the gateway's database would hold them.
+    explicit Gateway(const QJsonArray &history = {}) {
         QTcpServer probe;
         probe.listen(QHostAddress::LocalHost, 0);
         port = probe.serverPort();
@@ -188,8 +190,16 @@ public:
         process.setProcessChannelMode(QProcess::ForwardedErrorChannel);
         // Gone with the test, even when the test crashes.
         process.setChildProcessModifier([] { ::prctl(PR_SET_PDEATHSIG, SIGKILL); });
-        process.start("python3", {QFINDTESTDATA("fixtures/gateways/chat-gateway.py"), "--port", QString::number(port),
-                                  "--credentials", credentials});
+        QStringList arguments{QFINDTESTDATA("fixtures/gateways/chat-gateway.py"), "--port", QString::number(port),
+                              "--credentials", credentials};
+        if (!history.isEmpty()) {
+            QFile rows(dir.path() + "/history.json");
+            rows.open(QIODevice::WriteOnly);
+            rows.write(QJsonDocument(history).toJson());
+            rows.close();
+            arguments << "--history" << rows.fileName();
+        }
+        process.start("python3", arguments);
         for (int i = 0; i < 100 && !QFile::exists(credentials); ++i)
             QTest::qWait(50);
         QFile file(credentials);
@@ -447,6 +457,97 @@ private slots:
         QCOMPARE(gateway.state().value("prompts").toArray().size(), 1);
         QCOMPARE(gateway.state().value("interrupts").toArray().size(), 1);
         QCOMPARE(messages->count(), 2);
+    }
+
+    void historyFoldsLikeHQ() {
+        const QJsonArray rows{
+            QJsonObject{{"id", 1}, {"role", "user"}, {"content", "what's in build/?\n\n--- Attached Context ---\n@file:x"}},
+            QJsonObject{{"id", 2}, {"role", "assistant"}, {"content", ""},
+                        {"tool_calls", QJsonArray{QJsonObject{{"id", "c1"}, {"function", QJsonObject{{"name", "ls"}}}}}}},
+            QJsonObject{{"id", 3}, {"role", "tool"}, {"tool_call_id", "c1"}, {"content", "{\"stdout\":\"a.o\"}"}},
+            QJsonObject{{"id", 4}, {"role", "assistant"}, {"content", "Just a.o."}},
+            QJsonObject{{"id", 5}, {"role", "assistant"}, {"content", "Want it gone?"}},
+            QJsonObject{{"id", 6}, {"role", "user"}, {"content", "[System: note]"}, {"display_kind", "hidden"}},
+            QJsonObject{{"id", 7}, {"role", "system"}, {"content", ""}, {"display_kind", "model_switch"}},
+            QJsonObject{{"id", 8}, {"role", "user"},
+                        {"content", QJsonArray{QJsonObject{{"type", "text"}, {"text", "yes"}}}}},
+            QJsonObject{{"id", 9}, {"role", "assistant"}, {"content", "Gone."},
+                        {"display_content", "Gone, and the folder is empty."}},
+            QJsonObject{{"id", 10}, {"role", "assistant"}, {"content", "Out of credits"}, {"display_kind", "failed_turn"}}};
+        const QList<Transcript::Entry> entries = Transcript::fromRows(rows);
+        QCOMPARE(entries.size(), 6);
+        QCOMPARE(entries.at(0).kind, QString("user"));
+        QCOMPARE(entries.at(0).text, QString("what's in build/?"));
+        // One turn, however many rows: the tool call and its output fold away, the words join.
+        QCOMPARE(entries.at(1).kind, QString("assistant"));
+        QCOMPARE(entries.at(1).text, QString("Just a.o.\n\nWant it gone?"));
+        QCOMPARE(entries.at(2).kind, QString("notice"));
+        QCOMPARE(entries.at(2).text, QString("Model changed"));
+        QCOMPARE(entries.at(3).text, QString("yes"));
+        QCOMPARE(entries.at(4).text, QString("Gone, and the folder is empty."));
+        QCOMPARE(entries.at(5).kind, QString("notice"));
+        QCOMPARE(entries.at(5).text, QString("Out of credits"));
+    }
+
+    void markdownKeepsLineBreaksAndLeavesCodeAlone() {
+        using Transcript::prepareMarkdown;
+        const QString lineBreak(QChar(QChar::LineSeparator));
+        QCOMPARE(prepareMarkdown("one\ntwo"), "one" + lineBreak + "two");
+        QCOMPARE(prepareMarkdown("intro\n- a\n- b"), QString("intro\n- a\n- b"));
+        QCOMPARE(prepareMarkdown("| a | b |\n|---|---|"), QString("| a | b |\n|---|---|"));
+        QCOMPARE(prepareMarkdown("Title\n==="), QString("Title\n==="));
+        QCOMPARE(prepareMarkdown("one\n\ntwo"), QString("one\n\ntwo"));
+        QCOMPARE(prepareMarkdown("```sh\nls\npwd\n```"), QString("```sh\nls\npwd\n```"));
+        QCOMPARE(prepareMarkdown("<think>\nhmm\n</think>\nHello"), QString("Hello"));
+        QCOMPARE(prepareMarkdown("<think>hmm</think>\nHello"), QString("Hello"));
+        // Inside code, a think tag is code.
+        QCOMPARE(prepareMarkdown("```\n<think>\n```"), QString("```\n<think>\n```"));
+    }
+
+    void storedHistoryReplacesTheCachedPaint() {
+        const QJsonArray rows{QJsonObject{{"id", 1}, {"role", "user"}, {"content", "from the gateway"}},
+                              QJsonObject{{"id", 2}, {"role", "assistant"}, {"content", "**Stored** reply"}}};
+        Gateway gateway(rows);
+        QVERIFY(gateway.running());
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/transcripts";
+        QVERIFY(QDir().mkpath(path));
+        {
+            QFile file(path + "/Test-gateway.json");
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(QJsonDocument(QJsonObject{{"messages", QJsonArray{QJsonObject{{"kind", "user"},
+                                                                                       {"text", "stale"}}}}}).toJson());
+        }
+        Backend backend;
+        backend.setCachePath(path);
+        backend.start(gateway.config(), gateway.password);
+        auto *messages = backend.messages();
+        QCOMPARE(messages->count(), 1);
+        QCOMPARE(messages->at(0).text, QString("stale"));
+
+        // The composer opens only once the stored rows have replaced the paint.
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready(), 10000);
+        QCOMPARE(messages->count(), 2);
+        QCOMPARE(messages->at(0).text, QString("from the gateway"));
+        QCOMPARE(messages->at(1).kind, QString("assistant"));
+        QCOMPARE(messages->data(messages->index(1), MessageModel::MarkdownRole).toString(), QString("**Stored** reply"));
+        QCOMPARE(gateway.state().value("history_reads").toInt(), 1);
+
+        // And the cache now holds what the gateway does.
+        QFile file(path + "/Test-gateway.json");
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QJsonArray kept = QJsonDocument::fromJson(file.readAll()).object().value("messages").toArray();
+        QCOMPARE(kept.size(), 2);
+        QCOMPARE(kept.at(0).toObject().value("text").toString(), QString("from the gateway"));
+
+        // A turn lands in the gateway's rows too, so the next open reads it back.
+        QVERIFY(backend.send("hello"));
+        QTRY_VERIFY_WITH_TIMEOUT(messages->count() == 4 && !messages->at(3).streaming, 5000);
+        Backend again;
+        again.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(again.ready(), 10000);
+        QCOMPARE(again.messages()->count(), 4);
+        QCOMPARE(again.messages()->at(3).text, QString("Hello from the fake gateway. Lookout is streaming this reply."));
     }
 
     void approvalsRoundTrip() {

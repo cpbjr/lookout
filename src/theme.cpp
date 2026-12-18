@@ -1,5 +1,9 @@
 // Theme watching follows Omacut (MIT, David Heinemeier Hansson).
 #include "theme.h"
+#include "replystyle.h"
+
+#include <QQuickTextDocument>
+#include <QTextDocument>
 
 #include <QDir>
 #include <QFile>
@@ -211,4 +215,22 @@ void Theme::reload() {
         m_light = light;
         emit changed();
     }
+}
+
+void Theme::styleReply(QObject *textDocument) const {
+    auto *quick = qobject_cast<QQuickTextDocument *>(textDocument);
+    if (!quick)
+        return;
+    const QColor fg = foreground(), bg = background();
+    // A panel just off the background, light or dark: an eighth of the way to the text colour.
+    const QColor panel = QColor::fromRgbF(bg.redF() + (fg.redF() - bg.redF()) / 8, bg.greenF() + (fg.greenF() - bg.greenF()) / 8,
+                                          bg.blueF() + (fg.blueF() - bg.blueF()) / 8);
+    QTextDocument *document = quick->textDocument();
+    // Styling changes the document, which tells the window its text changed; this keeps that from
+    // coming round again when nothing new needs styling.
+    const QString key = document->toPlainText() + QLatin1Char('\x1f') + accent().name() + panel.name();
+    if (document->property("lookoutStyled").toString() == key)
+        return;
+    ::styleReply(document, accent(), panel, 8);
+    document->setProperty("lookoutStyled", key);
 }

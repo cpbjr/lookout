@@ -11,6 +11,7 @@
 #include <QSet>
 #include <QTimer>
 #include <QUrl>
+#include <QUrlQuery>
 #include <QWebSocket>
 #include <functional>
 
@@ -50,6 +51,10 @@ public:
     // Returns the request id, or -1 when not connected (the callback then runs at once with an error).
     int call(const QString &method, const QJsonObject &params, Callback callback = {});
     void respond(const QJsonValue &id, const QJsonObject &result);
+    // A REST read on the signed-in session, such as a chat's stored messages. The callback gets the
+    // HTTP status (0 when the gateway could not be reached) and the body. Dropped, unanswered, by stop().
+    using GetCallback = std::function<void(int status, const QByteArray &body)>;
+    void get(const QString &path, const QUrlQuery &query, GetCallback callback);
     void respondError(const QJsonValue &id, int code, const QString &message);
 
     static QUrl socketUrl(const QUrl &base, const QString &ticket);
@@ -74,6 +79,7 @@ private:
     QNetworkAccessManager m_network;
     QWebSocket m_socket;
     QPointer<QNetworkReply> m_reply;
+    QList<QPointer<QNetworkReply>> m_reads;
     QTimer m_retry;
     QUrl m_base;
     QString m_username;

@@ -64,6 +64,14 @@ void GatewayClient::stop() {
         m_reply->abort();
         m_reply->deleteLater();
     }
+    for (const QPointer<QNetworkReply> &read : std::as_const(m_reads)) {
+        if (!read)
+            continue;
+        read->disconnect(this);
+        read->abort();
+        read->deleteLater();
+    }
+    m_reads.clear();
     if (m_socket.state() != QAbstractSocket::UnconnectedState)
         m_socket.abort();
     failPending(QStringLiteral("stopped"));
@@ -77,6 +85,20 @@ void GatewayClient::setStatus(Status status, const QString &error) {
         return;
     m_status = status;
     emit statusChanged(status);
+}
+
+void GatewayClient::get(const QString &path, const QUrlQuery &query, GetCallback callback) {
+    QUrl url = endpoint(path);
+    url.setQuery(query);
+    QNetworkReply *reply = m_network.get(QNetworkRequest(url));
+    m_reads.append(reply);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, callback = std::move(callback)] {
+        m_reads.removeAll(reply);
+        reply->deleteLater();
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (callback)
+            callback(status, reply->readAll());
+    });
 }
 
 QUrl GatewayClient::endpoint(const QString &path) const {

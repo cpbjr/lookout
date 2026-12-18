@@ -9,10 +9,12 @@
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QUrlQuery>
 #include <QStandardPaths>
 
 #include "notifier.h"
 #include "secretstore.h"
+#include "transcript.h"
 
 namespace {
 // The newest messages kept for a chat: enough to fill a window in HQ's sizing (spec 03, §7.2.1).
@@ -40,12 +42,20 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const {
     case KindRole: return message.kind;
     case TextRole: return message.text;
     case StreamingRole: return message.streaming;
+    case MarkdownRole: return message.kind == QLatin1String("assistant") ? Transcript::prepareMarkdown(message.text) : message.text;
     default: return {};
     }
 }
 
 QHash<int, QByteArray> MessageModel::roleNames() const {
-    return {{KindRole, "kind"}, {TextRole, "text"}, {StreamingRole, "streaming"}};
+    return {{KindRole, "kind"}, {TextRole, "text"}, {StreamingRole, "streaming"}, {MarkdownRole, "markdown"}};
+}
+
+void MessageModel::reset(const QList<Message> &messages) {
+    beginResetModel();
+    m_messages = messages;
+    endResetModel();
+    emit countChanged();
 }
 
 void MessageModel::append(const Message &message) {
@@ -67,7 +77,7 @@ void MessageModel::update(int row, const QString &text, bool streaming) {
         return;
     m_messages[row].text = text;
     m_messages[row].streaming = streaming;
-    emit dataChanged(index(row), index(row), {TextRole, StreamingRole});
+    emit dataChanged(index(row), index(row), {TextRole, StreamingRole, MarkdownRole});
 }
 
 void MessageModel::remove(int row) {
@@ -162,6 +172,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_held.clear();
             m_heldRow = -1;
             m_stoppedRow = -1;
+            m_historyRead = false; // read again once back, since the chat may have moved on meanwhile
             setBusy(false);
             // The socket that asked is gone; the gateway still holds the
             // approval, and approval.respond answers it once we're back.
@@ -259,15 +270,58 @@ void Backend::onReady() {
         m_botName = display.isEmpty() ? m_profile : display;
         emit botChanged();
         const QString stored = chosen.value("canonical_session").toObject().value("id").toString();
-        QJsonObject params{{"profile", m_profile}};
+        // HQ's one resume (spec 03, §3.1.1): the call only binds the live session, and the transcript is
+        // read over REST, which is the authority on what the chat holds.
+        QJsonObject params{{"profile", m_profile}, {"cols", 96}, {"source", "desktop"},
+                           {"defer_history", true}, {"omit_messages", true}};
         if (!stored.isEmpty())
             params.insert("session_id", stored);
-        m_client.call(QStringLiteral("session.resume"), params, [this](const QJsonValue &resumed, const QJsonObject &failed) {
-            if (failed.isEmpty())
-                m_sessionId = resumed.toObject().value("session_id").toString();
-            emit readyChanged();
+        m_client.call(QStringLiteral("session.resume"), params,
+                      [this, stored](const QJsonValue &resumed, const QJsonObject &failed) {
+            if (failed.isEmpty()) {
+                const QJsonObject result = resumed.toObject();
+                m_sessionId = result.value("session_id").toString();
+                m_storedId = stored;
+                for (const char *key : {"stored_session_id", "resumed"})
+                    if (m_storedId.isEmpty())
+                        m_storedId = result.value(QLatin1String(key)).toString();
+            }
+            readHistory();
             syncPending();
         });
+    });
+}
+
+// The newest page of the chat's stored rows replaces what was painted from the cache (spec 03, §0).
+// The composer opens once it has, so a message sent now can't be painted over.
+void Backend::readHistory() {
+    const auto done = [this] {
+        m_historyRead = true;
+        emit readyChanged();
+    };
+    if (m_storedId.isEmpty() || m_sessionId.isEmpty()) {
+        done();
+        return;
+    }
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), m_profile);
+    query.addQueryItem(QStringLiteral("limit"), QStringLiteral("24"));
+    query.addQueryItem(QStringLiteral("order"), QStringLiteral("latest"));
+    query.addQueryItem(QStringLiteral("include_compacted"), QStringLiteral("true"));
+    const QString path = QStringLiteral("/api/sessions/%1/messages").arg(QString::fromUtf8(QUrl::toPercentEncoding(m_storedId)));
+    m_client.get(path, query, [this, done](int status, const QByteArray &body) {
+        const QJsonObject page = QJsonDocument::fromJson(body).object();
+        // A page is the newest rows only if the gateway says so; an older one that ignores order sends
+        // the oldest, and those would paint the wrong end of the chat.
+        const bool latest = page.value("pagination").toObject().value("order").toString() == QLatin1String("latest");
+        if (status == 200 && latest && !m_busy && m_messages.streamingRow() < 0) {
+            QList<MessageModel::Message> messages;
+            for (const Transcript::Entry &entry : Transcript::fromRows(page.value("messages").toArray()))
+                messages.append({entry.kind, entry.text, false});
+            m_messages.reset(messages);
+            saveCache();
+        }
+        done();
     });
 }
 

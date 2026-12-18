@@ -41,6 +41,9 @@ public:
     };
     static Palette readThemeColors(const QString &path);
 
+    // Sets a reply drawn from Markdown in this theme: block gaps, accent links, code on a panel.
+    Q_INVOKABLE void styleReply(QObject *textDocument) const;
+
 signals:
     void changed();
 

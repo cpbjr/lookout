@@ -184,6 +184,7 @@ ApplicationWindow {
                     id: row
                     required property string kind
                     required property string text
+                    required property string markdown
                     required property bool streaming
                     width: chat.width
                     implicitHeight: bubble.height
@@ -191,8 +192,10 @@ ApplicationWindow {
                     Rectangle {
                         id: bubble
                         readonly property bool mine: row.kind === "user"
+                        readonly property bool notice: row.kind === "notice"
                         anchors.right: mine ? parent.right : undefined
-                        anchors.left: mine ? undefined : parent.left
+                        anchors.left: mine || notice ? undefined : parent.left
+                        anchors.horizontalCenter: notice ? parent.horizontalCenter : undefined
                         width: Math.min(body.implicitWidth + 24, row.width * 0.8)
                         height: body.implicitHeight + 16
                         radius: theme.radius
@@ -206,13 +209,32 @@ ApplicationWindow {
                             anchors.margins: 8
                             anchors.leftMargin: 12
                             anchors.rightMargin: 12
-                            text: row.text.length > 0 ? row.text : (row.streaming ? "…" : "")
-                            textFormat: TextEdit.PlainText
+                            // Replies are Markdown, drawn by Qt's GitHub-flavoured renderer; what you typed stays as typed.
+                            readonly property bool rich: row.kind === "assistant" && row.text.length > 0
+                            text: rich ? row.markdown : (row.text.length > 0 ? row.text : (row.streaming ? "…" : ""))
+                            textFormat: rich ? TextEdit.MarkdownText : TextEdit.PlainText
                             wrapMode: TextEdit.Wrap
                             readOnly: true
                             selectByMouse: true
                             selectByKeyboard: true
-                            color: row.kind === "error" ? theme.colors.red : theme.foreground
+                            color: row.kind === "error" ? theme.colors.red
+                                 : bubble.notice ? theme.colors.muted : theme.foreground
+                            horizontalAlignment: bubble.notice ? TextEdit.AlignHCenter : TextEdit.AlignLeft
+                            // Links in a reply open in your browser; nothing else is followed.
+                            onTextChanged: if (rich) Qt.callLater(() => theme.styleReply(body.textDocument))
+                            Component.onCompleted: if (rich) theme.styleReply(body.textDocument)
+                            Connections {
+                                target: theme
+                                function onChanged() { if (body.rich) theme.styleReply(body.textDocument) }
+                            }
+                            onLinkActivated: link => {
+                                if (/^https?:\/\//i.test(link))
+                                    Qt.openUrlExternally(link)
+                            }
+                            HoverHandler {
+                                enabled: body.hoveredLink.length > 0
+                                cursorShape: Qt.PointingHandCursor
+                            }
                             selectionColor: theme.accent
                             selectedTextColor: theme.accentForeground
                             font: win.font
