@@ -20,6 +20,7 @@
   "Hermes isn't answering": "Hermes svarer ikke",
   "Hermes no longer accepts connections at the saved address. On the computer running Hermes, check HERMES_DASHBOARD_PUBLIC_URL in ~/.hermes/.env. Lookout keeps trying.": "Hermes tager ikke længere imod forbindelser på den gemte adresse. Tjek HERMES_DASHBOARD_PUBLIC_URL i ~/.hermes/.env på computeren, der kører Hermes. Lookout bliver ved med at prøve.",
   "It's limiting sign-ins right now. Lookout will try again shortly.": "Den begrænser logins lige nu. Lookout prøver igen om lidt.",
+  "Loading earlier messages…": "Henter tidligere beskeder…",
   "Message": "Besked",
   "No gateway yet. Add one with lookout add-gateway in a terminal.": "Ingen gateway endnu. Tilføj en med lookout add-gateway i en terminal.",
   "Say something to %1.": "Skriv noget til %1.",

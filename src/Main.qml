@@ -67,8 +67,10 @@ ApplicationWindow {
     }
 
     function sendComposer() {
-        if (backend.send(composer.text))
+        if (backend.send(composer.text)) {
             composer.clear()
+            chat.following = true
+        }
     }
 
     Shortcut { sequence: "Ctrl+/"; onActivated: help.opened ? help.close() : help.open() }
@@ -261,7 +263,29 @@ ApplicationWindow {
                 clip: true
                 spacing: 10
                 model: backend.messages
-                onCountChanged: Qt.callLater(positionViewAtEnd)
+                // Follows new messages while you're at the end; scrolled up, it stays where you are.
+                property bool following: true
+                onCountChanged: if (following) Qt.callLater(positionViewAtEnd)
+                onMovementEnded: following = atYEnd
+                // At the top, the page before it is read and put above (spec 03, §5).
+                function readOlder() {
+                    if (count > 0 && backend.hasOlder && !backend.loadingOlder && (atYBeginning || contentHeight <= height))
+                        backend.loadOlder()
+                }
+                onAtYBeginningChanged: readOlder()
+                onContentHeightChanged: Qt.callLater(readOlder)
+                Connections {
+                    target: backend
+                    function onOlderChanged() { Qt.callLater(chat.readOlder) }
+                }
+                header: Label {
+                    width: chat.width
+                    height: backend.loadingOlder ? implicitHeight + 12 : 0
+                    visible: backend.loadingOlder
+                    horizontalAlignment: Text.AlignHCenter
+                    color: theme.colors.muted
+                    text: qsTr("Loading earlier messages…")
+                }
 
                 delegate: Item {
                     id: row

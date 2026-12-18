@@ -367,13 +367,85 @@ void Backend::readHistory() {
         // the oldest, and those would paint the wrong end of the chat.
         const bool latest = page.value("pagination").toObject().value("order").toString() == QLatin1String("latest");
         if (status == 200 && latest && !m_busy && m_messages.streamingRow() < 0) {
+            m_rows = page.value("messages").toArray();
             QList<MessageModel::Message> messages;
-            for (const Transcript::Entry &entry : Transcript::fromRows(page.value("messages").toArray()))
+            for (const Transcript::Entry &entry : Transcript::fromRows(m_rows))
                 messages.append({entry.kind, entry.text, false});
             m_messages.reset(messages);
+            m_historyEntries = int(messages.size());
+            m_liveRows = 0;
+            // A full page means the gateway may hold more before it.
+            m_hasOlder = page.value("pagination").toObject().value("returned").toInt(int(m_rows.size())) >= 24;
+            emit olderChanged();
             saveCache();
         }
         done();
+    });
+}
+
+void Backend::loadOlder() {
+    if (!m_hasOlder || m_loadingOlder || !ready() || m_rows.isEmpty())
+        return;
+    m_loadingOlder = true;
+    emit olderChanged();
+    // Offsets count back from the newest stored row, and turns here have stored rows since the first
+    // page, so the page reaches a little either side, and the oldest row shown is where it joins.
+    constexpr int Page = 120, Slack = 10;
+    const int offset = qMax(0, int(m_rows.size()) + m_liveRows - Slack);
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), m_profile);
+    query.addQueryItem(QStringLiteral("limit"), QString::number(Page + 2 * Slack));
+    query.addQueryItem(QStringLiteral("offset"), QString::number(offset));
+    query.addQueryItem(QStringLiteral("order"), QStringLiteral("latest"));
+    query.addQueryItem(QStringLiteral("include_compacted"), QStringLiteral("true"));
+    const QString path = QStringLiteral("/api/sessions/%1/messages").arg(QString::fromUtf8(QUrl::toPercentEncoding(m_storedId)));
+    const QString gateway = m_config.name;
+    m_client.get(path, query, [this, gateway](int status, const QByteArray &body) {
+        m_loadingOlder = false;
+        const QJsonObject page = QJsonDocument::fromJson(body).object();
+        const QJsonArray rows = page.value("messages").toArray();
+        if (status != 200 || gateway != m_config.name || m_rows.isEmpty()) {
+            emit olderChanged();
+            return;
+        }
+        // Keep only the rows before the oldest one shown; with no such row in the page there's a gap
+        // that can't be placed, so no more is read.
+        const QJsonValue join = m_rows.first().toObject().value("id");
+        int at = -1;
+        for (int i = 0; i < rows.size(); ++i)
+            if (rows.at(i).toObject().value("id") == join)
+                at = i;
+        if (at < 0) {
+            m_hasOlder = false;
+            emit olderChanged();
+            return;
+        }
+        QJsonArray all;
+        for (int i = 0; i < at; ++i)
+            all.append(rows.at(i));
+        for (const QJsonValue &row : std::as_const(m_rows))
+            all.append(row);
+        m_hasOlder = at > 0 && rows.size() >= page.value("pagination").toObject().value("limit").toInt(int(rows.size()));
+        if (at == 0) {
+            emit olderChanged();
+            return;
+        }
+        // The rows fold again as one, since a turn can run across the seam: what's new goes on top,
+        // and the message at the seam takes its whole text.
+        const QList<Transcript::Entry> entries = Transcript::fromRows(all);
+        const int added = int(entries.size()) - m_historyEntries;
+        if (added >= 0 && m_historyEntries <= m_messages.count()) {
+            if (added < int(entries.size()) && m_historyEntries > 0) {
+                const Transcript::Entry &seam = entries.at(added);
+                if (m_messages.at(0).text != seam.text)
+                    m_messages.update(0, seam.text, false);
+            }
+            for (int i = added - 1; i >= 0; --i)
+                m_messages.insert(0, {entries.at(i).kind, entries.at(i).text, false});
+            m_historyEntries = int(entries.size());
+            m_rows = all;
+        }
+        emit olderChanged();
     });
 }
 
@@ -426,6 +498,7 @@ void Backend::submit(const QString &text, bool queued) {
         params.insert("queued", true); // Held for the next turn, never a correction of this one.
     m_awaitingStart = true;
     m_armed.start();
+    ++m_liveRows; // the gateway stores the message as a row
     m_client.call(QStringLiteral("prompt.submit"), params, [this](const QJsonValue &, const QJsonObject &error) {
         if (error.isEmpty())
             return;
@@ -553,6 +626,8 @@ void Backend::onEvent(const QString &type, const QString &sessionId, const QJson
             m_messages.update(row, text.isEmpty() ? m_messages.at(row).text : text, false);
         else if (!text.isEmpty())
             m_messages.append({QStringLiteral("assistant"), text, false});
+        if (!text.isEmpty())
+            ++m_liveRows; // and the reply as another
         m_stopPending = false;
         setBusy(false);
         saveCache();
@@ -851,6 +926,12 @@ void Backend::leaveGateway() {
     m_sessionId.clear();
     m_storedId.clear();
     m_historyRead = false;
+    m_rows = {};
+    m_historyEntries = 0;
+    m_liveRows = 0;
+    m_hasOlder = false;
+    m_loadingOlder = false;
+    emit olderChanged();
     m_botName.clear();
     m_profile = QStringLiteral("default");
     m_messages.reset({});

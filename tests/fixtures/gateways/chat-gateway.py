@@ -21,7 +21,7 @@ talks to anything but the client on 127.0.0.1.
       turn, and the call answers {"status": "interrupted"}
   Turns run one at a time, and each ends with session.info {running: false}, as on the real gateway. A prompt that
   arrives while a turn runs waits for it; the state records that it came mid-turn, and whether it was queued.
-  GET /api/sessions/<stored id>/messages?profile=&limit=&order=latest|oldest
+  GET /api/sessions/<stored id>/messages?profile=&limit=&offset=&order=latest|oldest
       the chat's stored rows (one per message sent, one per reply that said something), on the signed-in session,
       as HQ's core route answers it; --history FILE starts the chat with the rows in FILE
   POST /__fixture/mode {"status": N, "body": "...", "retry_after": S}
@@ -336,13 +336,18 @@ def handler(gateway):
                 query = parse_qs(urlsplit(self.path).query)
                 order = query.get('order', ['latest'])[0]
                 limit = min(int(query.get('limit', ['500'])[0]), 500)
+                offset = int(query.get('offset', ['0'])[0])
                 with LOCK:
-                    rows = HISTORY[-limit:] if order == 'latest' else HISTORY[:limit]
+                    if order == 'latest':   # offset counts back from the newest row; still oldest first
+                        end = max(0, len(HISTORY) - offset)
+                        rows = HISTORY[max(0, end - limit):end]
+                    else:
+                        rows = HISTORY[offset:offset + limit]
                 with LOCK:
                     STATE['history_reads'] += 1
                 return self.reply(200, {'session_id': STORED, 'profile': query.get('profile', ['default'])[0],
                                         'messages': rows,
-                                        'pagination': {'limit': limit, 'offset': 0, 'order': order, 'returned': len(rows)}})
+                                        'pagination': {'limit': limit, 'offset': offset, 'order': order, 'returned': len(rows)}})
             return super().do_GET()
 
     return Handler

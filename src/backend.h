@@ -4,6 +4,7 @@
 
 #include <QAbstractListModel>
 #include <QElapsedTimer>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QList>
 #include <QObject>
@@ -112,6 +113,9 @@ class Backend : public QObject {
     Q_PROPERTY(QString offlineReason READ offlineReason NOTIFY retryChanged)
     // When the next try is due, in milliseconds since the epoch; 0 while a try runs or none waits.
     Q_PROPERTY(qint64 retryAt READ retryAt NOTIFY retryChanged)
+    // The gateway holds older messages than the chat shows, and whether a page of them is on its way.
+    Q_PROPERTY(bool hasOlder READ hasOlder NOTIFY olderChanged)
+    Q_PROPERTY(bool loadingOlder READ loadingOlder NOTIFY olderChanged)
     Q_PROPERTY(QString botName READ botName NOTIFY botChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     // Signed in, with the chat open, so a message can go.
@@ -130,6 +134,8 @@ public:
     QString gatewayAddress() const;
     QString offlineReason() const;
     qint64 retryAt() const;
+    bool hasOlder() const { return m_hasOlder; }
+    bool loadingOlder() const { return m_loadingOlder; }
     QString botName() const { return m_botName; }
     bool busy() const { return m_busy; }
     // Signed in, the chat bound, and its stored history read (or found unreadable).
@@ -156,6 +162,8 @@ public:
     // Tries an unreachable gateway now, as Try Again, a return to the window or the network coming
     // back do. At most once a second, so a flapping network can't spin it.
     Q_INVOKABLE void retryNow();
+    // Reads the page of stored messages before the oldest one shown, and puts it above (spec 03, §5).
+    Q_INVOKABLE void loadOlder();
     // Moves the chat to another saved gateway: the one in use is left, and the new one is remembered
     // as the one to open with. False for a name that isn't saved.
     Q_INVOKABLE bool use(const QString &name);
@@ -184,6 +192,7 @@ signals:
     void gatewayChanged();
     void gatewaysChanged();
     void retryChanged();
+    void olderChanged();
     void botChanged();
     void busyChanged();
     void readyChanged();
@@ -232,6 +241,11 @@ private:
     QString m_sessionId;
     QString m_storedId; // the chat's durable id, for its stored history
     bool m_historyRead = false;
+    QJsonArray m_rows;          // the stored rows the chat's history came from, oldest first
+    int m_historyEntries = 0;   // how many of the chat's messages, from the top, those rows make
+    int m_liveRows = 0;         // rows the gateway has stored since, from turns in this window
+    bool m_hasOlder = false;
+    bool m_loadingOlder = false;
     QString m_botName;
     bool m_busy = false;
     // A stop was asked for: this turn's frames are dropped until it ends (HQ's spec 04, §5.1).

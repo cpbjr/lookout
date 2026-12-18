@@ -20,6 +20,7 @@
   "Hermes isn't answering": "Hermes isn't answering",
   "Hermes no longer accepts connections at the saved address. On the computer running Hermes, check HERMES_DASHBOARD_PUBLIC_URL in ~/.hermes/.env. Lookout keeps trying.": "Hermes no longer accepts connections at the saved address. On the computer running Hermes, check HERMES_DASHBOARD_PUBLIC_URL in ~/.hermes/.env. Lookout keeps trying.",
   "It's limiting sign-ins right now. Lookout will try again shortly.": "It's limiting sign-ins right now. Lookout will try again shortly.",
+  "Loading earlier messages…": "Loading earlier messages…",
   "Message": "Message",
   "No gateway yet. Add one with lookout add-gateway in a terminal.": "No gateway yet. Add one with lookout add-gateway in a terminal.",
   "Say something to %1.": "Say something to %1.",

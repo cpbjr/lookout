@@ -880,6 +880,40 @@ private slots:
         QVERIFY(at.charFormat().foreground().color() != colors.keyword);
     }
 
+    void olderHistoryComesInAboveAndJoinsAtTheSeam() {
+        // Sixty stored rows; the turn at ids 36 to 38 runs across the first page's edge.
+        QJsonArray rows;
+        for (int id = 1; id <= 60; ++id) {
+            const bool user = id % 2 == 1 && id != 37;
+            rows.append(QJsonObject{{"id", id}, {"role", user ? "user" : "assistant"}, {"content", QString("row %1").arg(id)}});
+        }
+        Gateway gateway(rows);
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready(), 10000);
+        auto *messages = backend.messages();
+        QCOMPARE(messages->at(0).text, QString("row 37\n\nrow 38")); // the newest 24 rows start mid-turn
+        QVERIFY(backend.hasOlder());
+
+        backend.loadOlder();
+        QVERIFY(backend.loadingOlder());
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.loadingOlder(), 5000);
+        QCOMPARE(messages->count(), 58);
+        QCOMPARE(messages->at(0).text, QString("row 1"));
+        int seam = -1;
+        for (int i = 0; i < messages->count(); ++i)
+            if (messages->at(i).text.startsWith("row 36"))
+                seam = i;
+        QVERIFY(seam >= 0);
+        QCOMPARE(messages->at(seam).text, QString("row 36\n\nrow 37\n\nrow 38"));
+        QCOMPARE(messages->at(seam + 1).text, QString("row 39"));
+        QCOMPARE(messages->at(messages->count() - 1).text, QString("row 60"));
+        QVERIFY(!backend.hasOlder()); // the gateway has nothing before row 1
+        backend.loadOlder();
+        QVERIFY(!backend.loadingOlder());
+    }
+
     void approvalsRoundTrip() {
         Gateway gateway;
         QVERIFY(gateway.running());
