@@ -1051,11 +1051,12 @@ QList<GatewayConfig> Backend::readGateways(const QString &path, QString *error) 
 
 bool Backend::writeGateways(const QString &path, const QList<GatewayConfig> &gateways, QString *error) {
     QJsonArray list;
-    for (const GatewayConfig &config : gateways)
+    for (const GatewayConfig &config : gateways) {
         QJsonObject entry{{"name", config.name}, {"url", config.url.toString()}, {"username", config.username}};
         if (config.kind != QLatin1String("password"))
             entry.insert("kind", config.kind); // a password gateway, the usual kind, says nothing
         list.append(entry);
+    }
     QDir().mkpath(QFileInfo(path).absolutePath());
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) {
