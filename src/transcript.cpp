@@ -2,6 +2,7 @@
 // Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
 #include "transcript.h"
 
+#include <QHash>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
@@ -88,7 +89,220 @@ bool joinsPrevious(const QString &previous, const QString &line) {
     return !startsBlock.match(line).hasMatch() && !endsBlock.match(previous).hasMatch();
 }
 
+
+// TeX as Unicode: letters and symbols by name, ^ and _ as raised and lowered characters where Unicode
+// has them, and \frac and \sqrt inline.
+namespace tex {
+
+const QHash<QString, QString> &symbols() {
+    static const QHash<QString, QString> table{
+        {"alpha", "α"}, {"beta", "β"}, {"gamma", "γ"}, {"delta", "δ"}, {"epsilon", "ε"}, {"varepsilon", "ε"},
+        {"zeta", "ζ"}, {"eta", "η"}, {"theta", "θ"}, {"vartheta", "ϑ"}, {"iota", "ι"}, {"kappa", "κ"},
+        {"lambda", "λ"}, {"mu", "μ"}, {"nu", "ν"}, {"xi", "ξ"}, {"pi", "π"}, {"varpi", "ϖ"}, {"rho", "ρ"},
+        {"sigma", "σ"}, {"tau", "τ"}, {"upsilon", "υ"}, {"phi", "φ"}, {"varphi", "φ"}, {"chi", "χ"},
+        {"psi", "ψ"}, {"omega", "ω"}, {"Gamma", "Γ"}, {"Delta", "Δ"}, {"Theta", "Θ"}, {"Lambda", "Λ"},
+        {"Xi", "Ξ"}, {"Pi", "Π"}, {"Sigma", "Σ"}, {"Upsilon", "Υ"}, {"Phi", "Φ"}, {"Psi", "Ψ"}, {"Omega", "Ω"},
+        {"cdot", "·"}, {"times", "×"}, {"div", "÷"}, {"pm", "±"}, {"mp", "∓"}, {"le", "≤"}, {"leq", "≤"},
+        {"ge", "≥"}, {"geq", "≥"}, {"ne", "≠"}, {"neq", "≠"}, {"approx", "≈"}, {"equiv", "≡"}, {"sim", "∼"},
+        {"propto", "∝"}, {"infty", "∞"}, {"to", "→"}, {"rightarrow", "→"}, {"leftarrow", "←"},
+        {"Rightarrow", "⇒"}, {"Leftarrow", "⇐"}, {"leftrightarrow", "↔"}, {"Leftrightarrow", "⇔"},
+        {"implies", "⇒"}, {"iff", "⇔"}, {"mapsto", "↦"}, {"in", "∈"}, {"notin", "∉"}, {"ni", "∋"},
+        {"subset", "⊂"}, {"subseteq", "⊆"}, {"supset", "⊃"}, {"supseteq", "⊇"}, {"cup", "∪"}, {"cap", "∩"},
+        {"emptyset", "∅"}, {"varnothing", "∅"}, {"forall", "∀"}, {"exists", "∃"}, {"neg", "¬"}, {"lnot", "¬"},
+        {"land", "∧"}, {"wedge", "∧"}, {"lor", "∨"}, {"vee", "∨"}, {"partial", "∂"}, {"nabla", "∇"},
+        {"sum", "∑"}, {"prod", "∏"}, {"int", "∫"}, {"iint", "∬"}, {"oint", "∮"}, {"ldots", "…"},
+        {"cdots", "⋯"}, {"dots", "…"}, {"circ", "∘"}, {"degree", "°"}, {"angle", "∠"}, {"perp", "⊥"},
+        {"parallel", "∥"}, {"mid", "∣"}, {"langle", "⟨"}, {"rangle", "⟩"}, {"lfloor", "⌊"}, {"rfloor", "⌋"},
+        {"lceil", "⌈"}, {"rceil", "⌉"}, {"hbar", "ℏ"}, {"ell", "ℓ"}, {"Re", "ℜ"}, {"Im", "ℑ"},
+        {"aleph", "ℵ"}, {"star", "⋆"}, {"ast", "∗"}, {"bullet", "•"}, {"prime", "′"}, {"sqrt", "√"},
+        {"quad", "  "}, {"qquad", "    "}, {",", " "}, {";", " "}, {":", " "}, {"!", ""}, {" ", " "},
+        {"{", "{"}, {"}", "}"}, {"$", "$"}, {"%", "%"}, {"&", "&"}, {"#", "#"}, {"_", "_"},
+        {"lim", "lim"}, {"sin", "sin"}, {"cos", "cos"}, {"tan", "tan"}, {"log", "log"}, {"ln", "ln"},
+        {"exp", "exp"}, {"max", "max"}, {"min", "min"}, {"det", "det"}, {"mod", "mod"},
+    };
+    return table;
+}
+
+QChar raised(QChar c) {
+    static const QHash<QChar, QChar> table{
+        {'0', u'⁰'}, {'1', u'¹'}, {'2', u'²'}, {'3', u'³'}, {'4', u'⁴'}, {'5', u'⁵'}, {'6', u'⁶'}, {'7', u'⁷'},
+        {'8', u'⁸'}, {'9', u'⁹'}, {'+', u'⁺'}, {'-', u'⁻'}, {'=', u'⁼'}, {'(', u'⁽'}, {')', u'⁾'}, {'n', u'ⁿ'},
+        {'i', u'ⁱ'}, {'a', u'ᵃ'}, {'b', u'ᵇ'}, {'c', u'ᶜ'}, {'d', u'ᵈ'}, {'e', u'ᵉ'}, {'k', u'ᵏ'}, {'m', u'ᵐ'},
+        {'o', u'ᵒ'}, {'p', u'ᵖ'}, {'t', u'ᵗ'}, {'x', u'ˣ'}, {'y', u'ʸ'}, {'T', u'ᵀ'}};
+    return table.value(c);
+}
+
+QChar lowered(QChar c) {
+    static const QHash<QChar, QChar> table{
+        {'0', u'₀'}, {'1', u'₁'}, {'2', u'₂'}, {'3', u'₃'}, {'4', u'₄'}, {'5', u'₅'}, {'6', u'₆'}, {'7', u'₇'},
+        {'8', u'₈'}, {'9', u'₉'}, {'+', u'₊'}, {'-', u'₋'}, {'=', u'₌'}, {'(', u'₍'}, {')', u'₎'}, {'a', u'ₐ'},
+        {'e', u'ₑ'}, {'i', u'ᵢ'}, {'j', u'ⱼ'}, {'k', u'ₖ'}, {'n', u'ₙ'}, {'o', u'ₒ'}, {'t', u'ₜ'}, {'x', u'ₓ'}};
+    return table.value(c);
+}
+
+struct Reader {
+    const QString &s;
+    int at = 0;
+    bool done() const { return at >= s.size(); }
+};
+
+QString group(Reader &r);
+QString expression(Reader &r, QChar until);
+
+// One argument: a {group}, a \command, or a single character.
+QString argument(Reader &r) {
+    while (!r.done() && r.s.at(r.at).isSpace())
+        ++r.at;
+    if (r.done())
+        return {};
+    if (r.s.at(r.at) == '{')
+        return group(r);
+    return expression(r, QChar(0xFFFF)); // one token
+}
+
+QString group(Reader &r) {
+    ++r.at; // {
+    QString inside = expression(r, '}');
+    if (!r.done())
+        ++r.at; // }
+    return inside;
+}
+
+QString wrapped(const QString &part) {
+    return part.size() <= 1 ? part : QStringLiteral("(") + part + QStringLiteral(")");
+}
+
+QString script(const QString &part, bool up) {
+    QString out;
+    for (const QChar c : part) {
+        const QChar mapped = up ? raised(c) : lowered(c);
+        if (mapped.isNull())
+            return (up ? QStringLiteral("^") : QStringLiteral("_")) + wrapped(part);
+        out += mapped;
+    }
+    return out;
+}
+
+// Reads until the closing character (or, with U+FFFF, one token only).
+QString expression(Reader &r, QChar until) {
+    const bool single = until == QChar(0xFFFF);
+    QString out;
+    while (!r.done()) {
+        const QChar c = r.s.at(r.at);
+        if (!single && c == until)
+            break;
+        if (c == '{') {
+            out += group(r);
+        } else if (c == '}') {
+            ++r.at; // stray
+        } else if (c == '^' || c == '_') {
+            ++r.at;
+            out += script(argument(r), c == '^');
+        } else if (c == '\\') {
+            ++r.at;
+            QString name;
+            if (!r.done() && !r.s.at(r.at).isLetter()) {
+                name = r.s.at(r.at++);
+            } else {
+                while (!r.done() && r.s.at(r.at).isLetter())
+                    name += r.s.at(r.at++);
+            }
+            if (name == QLatin1String("frac") || name == QLatin1String("dfrac") || name == QLatin1String("tfrac")) {
+                const QString top = argument(r), bottom = argument(r);
+                out += wrapped(top) + QStringLiteral("⁄") + wrapped(bottom);
+            } else if (name == QLatin1String("sqrt")) {
+                out += QStringLiteral("√") + wrapped(argument(r));
+            } else if (name == QLatin1String("text") || name == QLatin1String("mathrm") || name == QLatin1String("mathbf")
+                       || name == QLatin1String("mathit") || name == QLatin1String("operatorname")
+                       || name == QLatin1String("textbf") || name == QLatin1String("mathsf") || name == QLatin1String("boldsymbol")) {
+                out += argument(r);
+            } else if (name == QLatin1String("left") || name == QLatin1String("right") || name == QLatin1String("big")
+                       || name == QLatin1String("Big") || name == QLatin1String("displaystyle")) {
+                // sizes only
+            } else if (symbols().contains(name)) {
+                out += symbols().value(name);
+            } else {
+                out += QLatin1Char('\\') + name; // a command Lookout doesn't know shows as written
+            }
+        } else {
+            out += c;
+            ++r.at;
+        }
+        if (single)
+            break;
+    }
+    return out;
+}
+
+} // namespace tex
+
+// Markdown's own characters in math are escaped, so a_1 * b doesn't turn italic halfway.
+QString escapeMarkdown(const QString &text) {
+    QString out;
+    for (const QChar c : text) {
+        if (QStringLiteral("\\*_`[]<>#|~").contains(c))
+            out += QLatin1Char('\\');
+        out += c;
+    }
+    return out;
+}
+
+QString mathSpan(const QString &tex) {
+    const QString unicode = texToUnicode(tex).trimmed();
+    return unicode.isEmpty() ? QString() : QStringLiteral("*") + escapeMarkdown(unicode) + QStringLiteral("*");
+}
+
+// Inline $…$ in one line of prose: an opening $ is followed by something other than a space, a closing
+// $ comes after something other than a space and isn't followed by a digit, and \$ is a dollar sign.
+// Code spans are left as they are.
+QString inlineMath(const QString &line) {
+    QString out;
+    int i = 0;
+    while (i < line.size()) {
+        const QChar c = line.at(i);
+        if (c == '`') {
+            const int end = line.indexOf('`', i + 1);
+            const int stop = end < 0 ? line.size() : end + 1;
+            out += line.mid(i, stop - i);
+            i = stop;
+            continue;
+        }
+        if (c == '\\' && i + 1 < line.size() && line.at(i + 1) == '$') {
+            out += QStringLiteral("\\$");
+            i += 2;
+            continue;
+        }
+        if (c == '$' && i + 1 < line.size() && !line.at(i + 1).isSpace() && line.at(i + 1) != '$') {
+            int end = i + 1;
+            while (end < line.size()) {
+                if (line.at(end) == '\\') {
+                    end += 2;
+                    continue;
+                }
+                if (line.at(end) == '$')
+                    break;
+                ++end;
+            }
+            const bool closes = end < line.size() && !line.at(end - 1).isSpace()
+                             && !(end + 1 < line.size() && line.at(end + 1).isDigit());
+            if (closes) {
+                out += mathSpan(line.mid(i + 1, end - i - 1));
+                i = end + 1;
+                continue;
+            }
+        }
+        out += c;
+        ++i;
+    }
+    return out;
+}
+
 } // namespace
+
+QString texToUnicode(const QString &tex) {
+    tex::Reader reader{tex};
+    return tex::expression(reader, QChar());
+}
 
 QList<Entry> fromRows(const QJsonArray &rows) {
     static const QStringList notices{"model_switch",  "async_delegation_complete", "process_complete",
@@ -167,6 +381,25 @@ QString prepareMarkdown(const QString &text) {
             out.append(line);
             continue;
         }
+        if (!inFence && line.trimmed().startsWith(QLatin1String("$$"))) {
+            // Display math, on its own lines or one: a paragraph of its own.
+            QString tex = line.trimmed().mid(2);
+            while (!tex.contains(QLatin1String("$$")) && i + 1 < lines.size())
+                tex += QLatin1Char(' ') + lines.at(++i).trimmed();
+            const int close = tex.indexOf(QLatin1String("$$"));
+            const QString after = close >= 0 ? tex.mid(close + 2).trimmed() : QString();
+            if (close >= 0)
+                tex.truncate(close);
+            if (!out.isEmpty() && !out.last().trimmed().isEmpty())
+                out.append(QString());
+            out.append(mathSpan(tex));
+            out.append(QString());
+            if (!after.isEmpty())
+                out.append(inlineMath(after));
+            continue;
+        }
+        if (!inFence)
+            line = inlineMath(line);
         // A single newline in prose is a line break, as in HQ. Markdown's own hard break makes Qt start a
         // new block, which draws as a paragraph, so the next line joins this one after a Unicode line
         // separator instead: Qt breaks the line there and the paragraph stays one.

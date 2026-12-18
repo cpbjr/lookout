@@ -21,6 +21,12 @@ QList<Entry> fromRows(const QJsonArray &rows);
 
 // A reply's Markdown made ready for Qt's GitHub-flavoured renderer, as HQ shows it (spec 03, §9):
 // a single newline is a line break, and <think> blocks are left out. Code is never touched.
+// Math between $…$ or $$…$$ becomes Unicode in italics, so x^2 reads as x² and \alpha as α. A
+// dollar sign followed by a digit, or written as \$, stays a dollar sign. Fractions and roots read
+// inline, as (a)/(b) and √(x); there is no layout of stacked fractions or matrices.
 QString prepareMarkdown(const QString &text);
+
+// TeX as Unicode, as prepareMarkdown uses it.
+QString texToUnicode(const QString &tex);
 
 } // namespace Transcript

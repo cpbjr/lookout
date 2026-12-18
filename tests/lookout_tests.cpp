@@ -1029,6 +1029,26 @@ private slots:
         QCOMPARE(gateway.state().value("nous").toObject().value("refreshes").toInt(), 1);
     }
 
+    void mathReadsAsUnicode() {
+        using Transcript::texToUnicode;
+        QCOMPARE(texToUnicode("x^2 + y_1"), QString("x² + y₁"));
+        QCOMPARE(texToUnicode("\\alpha \\le \\beta"), QString("α ≤ β"));
+        QCOMPARE(texToUnicode("\\frac{a+b}{2}"), QString("(a+b)⁄2"));
+        QCOMPARE(texToUnicode("\\sqrt{x}"), QString("√x"));
+        QCOMPARE(texToUnicode("e^{i\\pi} = -1"), QString("e^(iπ) = -1")); // π has no raised form
+        QCOMPARE(texToUnicode("\\sum_{i=1}^{n} i"), QString("∑ᵢ₌₁ⁿ i"));
+        QCOMPARE(texToUnicode("\\text{rate} \\times 3"), QString("rate × 3"));
+
+        using Transcript::prepareMarkdown;
+        QCOMPARE(prepareMarkdown("Area is $\\pi r^2$ here."), QString("Area is *π r²* here."));
+        // Money stays money: a digit after the closing $, a space after the opening one, or \$.
+        QCOMPARE(prepareMarkdown("It costs $5 and $10."), QString("It costs $5 and $10."));
+        QCOMPARE(prepareMarkdown("Pay \\$3 now"), QString("Pay \\$3 now"));
+        QCOMPARE(prepareMarkdown("Code `$x$` stays"), QString("Code `$x$` stays"));
+        QCOMPARE(prepareMarkdown("Before\n$$\na_1 * b\n$$\nAfter"), QString("Before\n\n*a₁ \\* b*\n\nAfter"));
+        QCOMPARE(prepareMarkdown("```\n$x$\n```"), QString("```\n$x$\n```"));
+    }
+
     void approvalsRoundTrip() {
         Gateway gateway;
         QVERIFY(gateway.running());
