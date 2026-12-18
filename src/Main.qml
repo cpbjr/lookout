@@ -77,7 +77,30 @@ ApplicationWindow {
         }
     }
 
-    Shortcut { sequence: "Ctrl+/"; onActivated: help.opened ? help.close() : help.open() }
+    // Typing in a field, ? is a question mark; anywhere else it shows the shortcuts.
+    readonly property bool typing: activeFocusItem !== null && activeFocusItem.hasOwnProperty("cursorPosition")
+    function toggleHelp() { help.opened ? help.close() : help.open() }
+    Shortcut { sequence: "Ctrl+/"; onActivated: win.toggleHelp() }
+    Shortcut { sequence: "?"; enabled: !win.typing; onActivated: win.toggleHelp() }
+    Shortcut {
+        objectName: "stopShortcut"
+        sequence: "Esc"
+        enabled: backend.busy && backend.ready
+        onActivated: backend.stop()
+    }
+    // The oldest approval, answered from the keyboard. Two hands on purpose, so it isn't pressed by chance.
+    Shortcut {
+        sequence: "Ctrl+Shift+A"
+        enabled: backend.approvals.count > 0
+        onActivated: backend.approveOldest()
+    }
+    Shortcut {
+        sequence: "Ctrl+Shift+D"
+        enabled: backend.approvals.count > 0
+        onActivated: backend.denyOldest()
+    }
+    Shortcut { sequence: "Ctrl+End"; onActivated: { chat.following = true; chat.positionViewAtEnd() } }
+    Shortcut { sequence: "Ctrl+Home"; onActivated: { chat.following = false; chat.positionViewAtBeginning() } }
     Shortcut { sequence: "Ctrl+W"; onActivated: win.close() }
     Shortcut { sequence: "Ctrl+L"; onActivated: composer.forceActiveFocus() }
     Shortcut {
@@ -699,9 +722,14 @@ ApplicationWindow {
             Repeater {
                 model: [
                     { keys: "Enter", action: qsTr("Send the message") },
+                    { keys: "Esc", action: qsTr("Stop the reply") },
                     { keys: "Ctrl+L", action: qsTr("Go to the message box") },
+                    { keys: "Ctrl+Shift+A", action: qsTr("Approve the oldest command once") },
+                    { keys: "Ctrl+Shift+D", action: qsTr("Deny the oldest command") },
+                    { keys: "Ctrl+End", action: qsTr("Go to the newest message") },
+                    { keys: "Ctrl+Home", action: qsTr("Go to the oldest message shown") },
                     { keys: "Ctrl+G", action: qsTr("Switch to another gateway") },
-                    { keys: "Ctrl+/", action: qsTr("Show or hide the shortcuts") },
+                    { keys: "?", action: qsTr("Show or hide the shortcuts") },
                     { keys: "Ctrl+W", action: qsTr("Close the window") }
                 ]
                 delegate: RowLayout {
@@ -709,7 +737,7 @@ ApplicationWindow {
                     spacing: 24
 
                     Label {
-                        Layout.preferredWidth: 72
+                        Layout.preferredWidth: 112
                         text: modelData.keys
                         color: theme.accent
                         font.bold: true

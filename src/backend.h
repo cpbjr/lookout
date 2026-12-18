@@ -175,6 +175,9 @@ public:
     void setSettleTimeout(int milliseconds) { m_settleTimer.setInterval(milliseconds); }
     Q_INVOKABLE bool approve(int number) { return answer(number, QStringLiteral("once")); }
     Q_INVOKABLE bool deny(int number) { return answer(number, QStringLiteral("deny")); }
+    // The approval that has waited longest, as the keyboard answers it.
+    Q_INVOKABLE bool approveOldest() { return m_approvals.count() > 0 && approve(m_approvals.items().first().number); }
+    Q_INVOKABLE bool denyOldest() { return m_approvals.count() > 0 && deny(m_approvals.items().first().number); }
     // A prompt for a value (sudo, secret, vault.unlock_prompt, vault.code): what was typed, or "" to
     // decline. False, with the prompt kept, when the gateway that asked isn't connected.
     Q_INVOKABLE bool answerPrompt(int number, const QString &value);

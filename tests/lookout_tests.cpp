@@ -2060,6 +2060,27 @@ private slots:
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
 
+        // In the message box, ? is a question mark; outside it, it shows the shortcuts.
+        composer->forceActiveFocus();
+        QTest::keyClick(window, '?');
+        QCOMPARE(composer->property("text").toString(), QString("?"));
+        QVERIFY(!help->property("opened").toBool());
+        QVERIFY(QMetaObject::invokeMethod(composer, "clear"));
+        item(window->contentItem(), "botName")->forceActiveFocus();
+        QTest::keyClick(window, '?');
+        QTRY_VERIFY(help->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!help->property("visible").toBool());
+
+        // The oldest approval, from the keyboard.
+        QTRY_VERIFY(backend.ready() && !backend.busy());
+        QVERIFY(backend.send("approve by keyboard"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.approvals()->count(), 1, 5000);
+        QTest::keyClick(window, Qt::Key_D, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_COMPARE(backend.approvals()->count(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.messages()->at(backend.messages()->count() - 1).text,
+                                  QString("Denied, so I left it alone."), 5000);
+
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }
