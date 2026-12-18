@@ -16,8 +16,11 @@ talks to anything but the client on 127.0.0.1.
       "approve later" waits 10 seconds before asking, so there's time to close the window first
   approval.pending / approval.respond    the queue behind the server request
   session.interrupt {session_id,profile}
-      stops the turn in flight: it ends with message.complete {text: <the part sent so far>, status: "interrupted"},
-      as the real gateway ends a stopped turn, and the call answers {"status": "interrupted"}
+      stops the turn in flight: after a moment to unwind (0.3 s, or 1.5 s when the prompt says "slow stop") it ends
+      with message.complete {text: <the part sent so far>, status: "interrupted"}, as the real gateway ends a stopped
+      turn, and the call answers {"status": "interrupted"}
+  Turns run one at a time, and each ends with session.info {running: false}, as on the real gateway. A prompt that
+  arrives while a turn runs waits for it; the state records that it came mid-turn, and whether it was queued.
   GET /__fixture/state                   password posts, prompts, approval answers, interrupts (for the tests)
 
   python3 tests/fixtures/gateways/chat-gateway.py --port 9400 --credentials /tmp/lookout-fixture.json
@@ -46,7 +49,9 @@ LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': []}
 QUEUE = {}       # request_id -> entry
 SOCKETS = []
-TURN = {'cancel': threading.Event(), 'partial': ''}   # the turn in flight, as far as it has streamed
+TURN = {'cancel': threading.Event(), 'partial': '', 'unwind': 0.3}   # the turn in flight, as far as it has streamed
+RUNNING = threading.Event()   # a turn is running
+SERIAL = threading.Lock()     # one turn at a time
 
 
 class Entry:
@@ -107,25 +112,43 @@ def settle(entry, choice, how):
     return 1
 
 
+def stopped():
+    time.sleep(TURN['unwind'])   # the agent takes a moment to unwind
+    RUNNING.clear()
+    emit('message.complete', {'text': TURN['partial'], 'status': 'interrupted'})
+
+
 def reply(text):
+    TURN['partial'] = ''
     if TURN['cancel'].is_set():
-        emit('message.complete', {'text': '', 'status': 'interrupted'})
+        stopped()
         return
     emit('message.start')
-    TURN['partial'] = ''
     chunks = [text[i:i + 12] for i in range(0, len(text), 12)]
     for chunk in chunks:
         time.sleep(0.03)
         if TURN['cancel'].is_set():
-            emit('message.complete', {'text': TURN['partial'], 'status': 'interrupted'})
+            stopped()
             return
         emit('message.delta', {'text': chunk})
         TURN['partial'] += chunk
+    RUNNING.clear()
     emit('message.complete', {'text': text})
 
 
 def turn(text):
-    TURN['cancel'].clear()
+    with SERIAL:
+        RUNNING.set()
+        TURN['cancel'].clear()
+        TURN['unwind'] = 1.5 if 'slow stop' in text.lower() else 0.3
+        try:
+            run_turn(text)
+        finally:
+            RUNNING.clear()
+            emit('session.info', {'running': False})
+
+
+def run_turn(text):
     time.sleep(0.05)
     if 'approve' in text.lower():
         if 'later' in text.lower():
@@ -162,7 +185,8 @@ def rpc(sock, method, params):
         if not isinstance(params.get('text'), str) or not params.get('session_id'):
             raise ValueError('prompt.submit needs session_id and text')
         with LOCK:
-            STATE['prompts'].append({'session_id': params['session_id'], 'text': params['text'], 'profile': params.get('profile')})
+            STATE['prompts'].append({'session_id': params['session_id'], 'text': params['text'], 'profile': params.get('profile'),
+                                     'queued': bool(params.get('queued')), 'mid_turn': RUNNING.is_set()})
         threading.Thread(target=turn, args=(params['text'],), daemon=True).start()
         return {'status': 'streaming', 'user_row_id': len(STATE['prompts'])}
     if method == 'session.interrupt':
