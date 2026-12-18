@@ -27,6 +27,9 @@ lookout                                                         # the window
 lookout --background                                            # no window; approvals come as notifications
 lookout status
 lookout approve 1        # or: lookout deny 1
+lookout gateways         # with more than one saved: * marks the one in use
+lookout use Work         # move to another; Ctrl+G or the name in the header does the same in the window
+lookout remove-gateway Work                                     # also takes its password out of the keyring
 ```
 
 `share/lookout.service.in` becomes a systemd user unit that keeps `lookout --background` running. [docs/local-checks.md](docs/local-checks.md) walks through installing it and the checks that need a real Omarchy desktop.

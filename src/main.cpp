@@ -6,6 +6,9 @@
 // `lookout approve N`       answers approval N with "once"; `lookout deny N` refuses it
 // `lookout status [--json]` the connection and what's waiting
 // `lookout add-gateway NAME URL USERNAME` saves a gateway; the password comes on stdin and goes to the keyring
+// `lookout gateways`        the saved gateways, the one in use marked
+// `lookout use NAME`        moves to another saved gateway
+// `lookout remove-gateway NAME` forgets a gateway and takes its password out of the keyring
 
 #include <QCoreApplication>
 #include <QGuiApplication>
@@ -20,7 +23,9 @@
 #include <QTextStream>
 #include <QTimer>
 #include <QUrl>
+#include <algorithm>
 #include <memory>
+#include <optional>
 
 #include <termios.h>
 #include <unistd.h>
@@ -49,13 +54,17 @@ QTextStream &err() {
 int usage(int code) {
     (code ? err() : out())
         << "Usage: lookout [open | --background | approve N | deny N | status [--json] |\n"
-           "               add-gateway NAME URL USERNAME | --help | --version]\n"
+           "               add-gateway NAME URL USERNAME | gateways | use NAME | remove-gateway NAME |\n"
+           "               --help | --version]\n"
            "\n"
            "  open           open the window, or bring the running one forward (the default)\n"
            "  --background   stay connected with no window; approvals arrive as notifications\n"
            "  approve N      run approval N once     deny N   refuse it\n"
            "  status         the gateway connection and the approvals waiting\n"
            "  add-gateway    save a gateway; type its password on stdin, it goes to the keyring\n"
+           "  gateways       list the saved gateways; * marks the one in use\n"
+           "  use            move to another saved gateway\n"
+           "  remove-gateway forget a gateway and take its password out of the keyring\n"
         << Qt::flush;
     return code;
 }
@@ -78,6 +87,11 @@ QString readSecret() {
         err() << "\n" << Qt::flush;
     }
     return line;
+}
+
+// Tells a running Lookout something; nothing when none is running.
+std::optional<QJsonObject> tellRunning(const QJsonObject &request) {
+    return ControlServer::ask(ControlServer::defaultPath(), request, 3000);
 }
 
 int addGateway(const QStringList &args) {
@@ -109,6 +123,78 @@ int addGateway(const QStringList &args) {
         return 1;
     }
     out() << "Saved " << config.name << ". The password is in your keyring, not on disk.\n" << Qt::flush;
+    tellRunning({{"command", "reload"}});
+    return 0;
+}
+
+int listGateways() {
+    QString error;
+    const QList<GatewayConfig> gateways = Backend::readGateways(Backend::configPath(), &error);
+    if (!error.isEmpty()) {
+        err() << "lookout: " << error << "\n";
+        return 1;
+    }
+    if (gateways.isEmpty()) {
+        out() << "No gateways saved. Add one with `lookout add-gateway NAME URL USERNAME`.\n" << Qt::flush;
+        return 0;
+    }
+    for (int i = 0; i < gateways.size(); ++i)
+        out() << (i == 0 ? "* " : "  ") << gateways[i].name << "  " << gateways[i].url.toString() << "  "
+              << gateways[i].username << "\n";
+    out() << Qt::flush;
+    return 0;
+}
+
+int useGateway(const QStringList &args) {
+    if (args.size() != 3)
+        return usage(2);
+    const QString name = args[2];
+    // A running Lookout moves its chat over and remembers the choice itself.
+    if (const auto answer = tellRunning({{"command", "use"}, {"name", name}})) {
+        if (!answer->value("ok").toBool()) {
+            err() << "lookout: " << answer->value("error").toString() << "\n";
+            return 1;
+        }
+        out() << "Using " << name << ".\n" << Qt::flush;
+        return 0;
+    }
+    QString error;
+    QList<GatewayConfig> gateways = Backend::readGateways(Backend::configPath(), &error);
+    const auto found = std::find_if(gateways.begin(), gateways.end(), [&](const GatewayConfig &g) { return g.name == name; });
+    if (found == gateways.end()) {
+        err() << "lookout: no gateway is saved as " << name << "\n";
+        return 1;
+    }
+    const GatewayConfig config = *found;
+    gateways.erase(found);
+    gateways.prepend(config);
+    if (!Backend::writeGateways(Backend::configPath(), gateways, &error)) {
+        err() << "lookout: can't write " << Backend::configPath() << ": " << error << "\n";
+        return 1;
+    }
+    out() << "Lookout will use " << name << " when it starts.\n" << Qt::flush;
+    return 0;
+}
+
+int removeGateway(const QStringList &args) {
+    if (args.size() != 3)
+        return usage(2);
+    const QString name = args[2];
+    QString error;
+    QList<GatewayConfig> gateways = Backend::readGateways(Backend::configPath(), &error);
+    if (gateways.removeIf([&](const GatewayConfig &g) { return g.name == name; }) == 0) {
+        err() << "lookout: no gateway is saved as " << name << "\n";
+        return 1;
+    }
+    if (!Backend::writeGateways(Backend::configPath(), gateways, &error)) {
+        err() << "lookout: can't write " << Backend::configPath() << ": " << error << "\n";
+        return 1;
+    }
+    KeyringSecretStore keyring;
+    if (!keyring.remove(name, &error) && !error.isEmpty())
+        err() << "lookout: warning: the keyring kept the password: " << error << "\n";
+    tellRunning({{"command", "reload"}});
+    out() << "Removed " << name << ".\n" << Qt::flush;
     return 0;
 }
 
@@ -153,6 +239,12 @@ int cli(int argc, char *argv[]) {
     }
     if (command == "add-gateway")
         return addGateway(args);
+    if (command == "gateways")
+        return listGateways();
+    if (command == "use")
+        return useGateway(args);
+    if (command == "remove-gateway")
+        return removeGateway(args);
     if (command == "status")
         return ask({{"command", "status"}}, args.value(2) == "--json");
     if (command == "approve" || command == "deny") {
@@ -193,6 +285,7 @@ int main(int argc, char *argv[]) {
     Notifier notifier(QCoreApplication::applicationFilePath());
     Backend backend(&keyring, &notifier);
     backend.setCachePath(Backend::cachePath());
+    backend.setGatewaysPath(Backend::configPath());
 
     ControlServer control([&backend](const QJsonObject &request) { return backend.control(request); });
     QString error;
@@ -200,7 +293,10 @@ int main(int argc, char *argv[]) {
         err() << "lookout: no control socket (" << error << "), so notification buttons and `lookout approve` won't reach this window\n"
               << Qt::flush;
 
+    error.clear();
     const QList<GatewayConfig> gateways = Backend::readGateways(Backend::configPath(), &error);
+    if (!error.isEmpty())
+        err() << "lookout: " << error << "\n" << Qt::flush;
     if (!gateways.isEmpty())
         backend.start(gateways.first());
 

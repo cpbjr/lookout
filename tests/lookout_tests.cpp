@@ -550,6 +550,82 @@ private slots:
         QCOMPARE(again.messages()->at(3).text, QString("Hello from the fake gateway. Lookout is streaming this reply."));
     }
 
+    void switchingGatewaysMovesTheChat() {
+        Gateway first, second;
+        QVERIFY(first.running() && second.running());
+        GatewayConfig home = first.config(), work = second.config();
+        home.name = "Home";
+        work.name = "Work";
+        MemorySecretStore secrets;
+        secrets.store("Home", first.password);
+        secrets.store("Work", second.password);
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/gateways.json";
+        QVERIFY(Backend::writeGateways(path, {home, work}));
+
+        Backend backend(&secrets);
+        backend.setGatewaysPath(path);
+        QCOMPARE(backend.gateways(), QStringList({"Home", "Work"}));
+        backend.start(home);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready(), 10000);
+        QVERIFY(backend.send("hello"));
+        auto *messages = backend.messages();
+        QTRY_VERIFY_WITH_TIMEOUT(messages->count() == 2 && !messages->at(1).streaming, 5000);
+
+        // To Work: Home's chat leaves with it, and Work is the one Lookout opens with from now on.
+        QVERIFY(!backend.use("Nowhere"));
+        QVERIFY(backend.use("Work"));
+        QCOMPARE(backend.gatewayName(), QString("Work"));
+        QCOMPARE(messages->count(), 0);
+        QVERIFY(!backend.ready());
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready(), 10000);
+        QCOMPARE(messages->count(), 0);
+        QCOMPARE(backend.gateways(), QStringList({"Work", "Home"}));
+        QCOMPARE(Backend::readGateways(path).first().name, QString("Work"));
+        QVERIFY(backend.send("hi work"));
+        QTRY_VERIFY_WITH_TIMEOUT(messages->count() == 2 && !messages->at(1).streaming, 5000);
+        QCOMPARE(second.state().value("prompts").toArray().size(), 1);
+        QCOMPARE(first.state().value("prompts").toArray().size(), 1);
+
+        // Back to Home, through the control socket's command: its chat comes back from its own history.
+        QVERIFY(backend.control({{"command", "use"}, {"name", "Home"}}).value("ok").toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready(), 10000);
+        QCOMPARE(messages->count(), 2);
+        QCOMPARE(messages->at(0).text, QString("hello"));
+        QVERIFY(!backend.control({{"command", "use"}, {"name", "Nowhere"}}).value("ok").toBool());
+    }
+
+    void removingTheGatewayInUseMovesToTheNext() {
+        Gateway first, second;
+        QVERIFY(first.running() && second.running());
+        GatewayConfig home = first.config(), work = second.config();
+        home.name = "Home";
+        work.name = "Work";
+        MemorySecretStore secrets;
+        secrets.store("Home", first.password);
+        secrets.store("Work", second.password);
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/gateways.json";
+        QVERIFY(Backend::writeGateways(path, {home, work}));
+        Backend backend(&secrets);
+        backend.setGatewaysPath(path);
+        backend.start(home);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready(), 10000);
+
+        // As `lookout remove-gateway Home` leaves the file, then tells the running app.
+        QVERIFY(Backend::writeGateways(path, {work}));
+        QVERIFY(backend.control({{"command", "reload"}}).value("ok").toBool());
+        QCOMPARE(backend.gatewayName(), QString("Work"));
+        QCOMPARE(backend.gateways(), QStringList({"Work"}));
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready(), 10000);
+
+        // And with none left, Lookout says so instead of holding on to a gateway that's gone.
+        QVERIFY(Backend::writeGateways(path, {}));
+        backend.reloadGateways();
+        QCOMPARE(backend.status(), QString("no-gateway"));
+        QVERIFY(!backend.ready());
+    }
+
     void approvalsRoundTrip() {
         Gateway gateway;
         QVERIFY(gateway.running());

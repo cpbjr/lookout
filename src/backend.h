@@ -100,6 +100,8 @@ class Backend : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
     Q_PROPERTY(QString gatewayName READ gatewayName NOTIFY gatewayChanged)
+    // Every saved gateway by name, the one in use first.
+    Q_PROPERTY(QStringList gateways READ gateways NOTIFY gatewaysChanged)
     Q_PROPERTY(QString botName READ botName NOTIFY botChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     // Signed in, with the chat open, so a message can go.
@@ -114,6 +116,7 @@ public:
     // "no-gateway", "no-password", "signing-in", "connecting", "connected", "sign-in-failed" or "unreachable".
     QString status() const;
     QString gatewayName() const { return m_config.name; }
+    QStringList gateways() const;
     QString botName() const { return m_botName; }
     bool busy() const { return m_busy; }
     // Signed in, the chat bound, and its stored history read (or found unreadable).
@@ -137,6 +140,14 @@ public:
     Q_INVOKABLE bool approve(int number) { return answer(number, QStringLiteral("once")); }
     Q_INVOKABLE bool deny(int number) { return answer(number, QStringLiteral("deny")); }
     Q_INVOKABLE void reconnect();
+    // Moves the chat to another saved gateway: the one in use is left, and the new one is remembered
+    // as the one to open with. False for a name that isn't saved.
+    Q_INVOKABLE bool use(const QString &name);
+    // Reads the saved gateways again, as after `lookout add-gateway` or `remove-gateway`. If the one in
+    // use is gone, the chat moves to the first that's left.
+    void reloadGateways();
+    // Where the saved gateways are, so a switch is remembered. Off until set; main.cpp sets it.
+    void setGatewaysPath(const QString &path);
 
     // A request from the control socket: open, approve, deny or status.
     QJsonObject control(const QJsonObject &request);
@@ -153,6 +164,7 @@ public:
 signals:
     void statusChanged();
     void gatewayChanged();
+    void gatewaysChanged();
     void botChanged();
     void busyChanged();
     void readyChanged();
@@ -171,6 +183,9 @@ private:
     void saveCache();
     void onReady();
     void readHistory();
+    // Leaves the gateway in use: the socket, its chat, its approvals and any turn in flight.
+    void leaveGateway();
+    void forgetTurn();
     void onEvent(const QString &type, const QString &sessionId, const QJsonObject &payload);
     void onServerRequest(const QJsonValue &id, const QString &method, const QJsonObject &params);
     void addApproval(const QJsonValue &serverRequestId, const QJsonObject &params);
@@ -185,6 +200,8 @@ private:
     GatewayConfig m_config;
     QString m_missing; // "no-gateway" or "no-password" before the client starts
     QString m_cachePath; // empty until someone asks for a transcript on disk
+    QString m_gatewaysPath; // empty until someone asks for switches to be remembered
+    QList<GatewayConfig> m_saved; // what m_gatewaysPath holds
     QString m_profile = QStringLiteral("default");
     QString m_sessionId;
     QString m_storedId; // the chat's durable id, for its stored history

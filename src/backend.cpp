@@ -2,6 +2,8 @@
 // Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
 #include "backend.h"
 
+#include <algorithm>
+
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -164,16 +166,8 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     connect(&m_client, &GatewayClient::statusChanged, this, [this](GatewayClient::Status status) {
         if (status != GatewayClient::Status::Connected) {
             // Whatever turn was running or ending went with the socket, and so did a held message.
-            m_settleTimer.stop();
-            m_interrupted = false;
-            m_stopPending = false;
-            m_heldQueued = false;
-            m_awaitingStart = false;
-            m_held.clear();
-            m_heldRow = -1;
-            m_stoppedRow = -1;
+            forgetTurn();
             m_historyRead = false; // read again once back, since the chat may have moved on meanwhile
-            setBusy(false);
             // The socket that asked is gone; the gateway still holds the
             // approval, and approval.respond answers it once we're back.
             for (int row = 0; row < m_approvals.count(); ++row)
@@ -611,6 +605,16 @@ QJsonObject Backend::control(const QJsonObject &request) {
             return {{"ok", false}, {"error", QStringLiteral("not connected to the gateway, so nothing was sent")}};
         return {{"ok", true}};
     }
+    if (command == QLatin1String("use")) {
+        const QString name = request.value("name").toString();
+        if (!use(name))
+            return {{"ok", false}, {"error", QStringLiteral("no gateway is saved as %1").arg(name)}};
+        return {{"ok", true}, {"gateway", m_config.name}};
+    }
+    if (command == QLatin1String("reload")) {
+        reloadGateways();
+        return {{"ok", true}, {"gateway", m_config.name}};
+    }
     if (command == QLatin1String("status")) {
         QJsonArray waiting;
         for (const ApprovalModel::Approval &approval : m_approvals.items())
@@ -619,6 +623,89 @@ QJsonObject Backend::control(const QJsonObject &request) {
                 {"error", m_client.lastError()}};
     }
     return {{"ok", false}, {"error", QStringLiteral("unknown command")}};
+}
+
+QStringList Backend::gateways() const {
+    QStringList names;
+    for (const GatewayConfig &config : m_saved)
+        names.append(config.name);
+    return names;
+}
+
+void Backend::setGatewaysPath(const QString &path) {
+    m_gatewaysPath = path;
+    m_saved = readGateways(path);
+    emit gatewaysChanged();
+}
+
+void Backend::reloadGateways() {
+    if (m_gatewaysPath.isEmpty())
+        return;
+    m_saved = readGateways(m_gatewaysPath);
+    emit gatewaysChanged();
+    const bool kept = std::any_of(m_saved.cbegin(), m_saved.cend(),
+                                  [this](const GatewayConfig &config) { return config.name == m_config.name; });
+    if (kept)
+        return;
+    leaveGateway();
+    if (m_saved.isEmpty()) {
+        m_config = {};
+        m_missing = QStringLiteral("no-gateway");
+        emit gatewayChanged();
+        emit statusChanged();
+        emit readyChanged();
+    } else {
+        start(m_saved.first());
+    }
+}
+
+bool Backend::use(const QString &name) {
+    if (!m_gatewaysPath.isEmpty())
+        m_saved = readGateways(m_gatewaysPath);
+    const auto found = std::find_if(m_saved.begin(), m_saved.end(),
+                                    [&](const GatewayConfig &config) { return config.name == name; });
+    if (found == m_saved.end())
+        return false;
+    const GatewayConfig config = *found;
+    // The first saved gateway is the one Lookout opens with, so a switch moves it to the front.
+    m_saved.erase(found);
+    m_saved.prepend(config);
+    if (!m_gatewaysPath.isEmpty())
+        writeGateways(m_gatewaysPath, m_saved);
+    emit gatewaysChanged();
+    if (config.name == m_config.name && config.url == m_config.url && config.username == m_config.username)
+        return true;
+    leaveGateway();
+    start(config);
+    return true;
+}
+
+void Backend::forgetTurn() {
+    m_settleTimer.stop();
+    m_interrupted = false;
+    m_stopPending = false;
+    m_heldQueued = false;
+    m_awaitingStart = false;
+    m_held.clear();
+    m_heldRow = -1;
+    m_stoppedRow = -1;
+    setBusy(false);
+}
+
+void Backend::leaveGateway() {
+    m_client.stop();
+    forgetTurn();
+    m_sessionId.clear();
+    m_storedId.clear();
+    m_historyRead = false;
+    m_botName.clear();
+    m_profile = QStringLiteral("default");
+    m_messages.reset({});
+    // Approvals belong to the gateway that asked; that gateway keeps them, and they come back with it.
+    while (m_approvals.count() > 0)
+        m_approvals.removeAt(0);
+    emit botChanged();
+    emit readyChanged();
 }
 
 QString Backend::configPath() {

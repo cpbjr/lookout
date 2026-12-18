@@ -43,6 +43,11 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+/"; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequence: "Ctrl+W"; onActivated: win.close() }
     Shortcut { sequence: "Ctrl+L"; onActivated: composer.forceActiveFocus() }
+    Shortcut {
+        sequence: "Ctrl+G"
+        enabled: backend.gateways.length > 1
+        onActivated: gatewayMenu.opened ? gatewayMenu.close() : gatewayMenu.open()
+    }
 
     Item {
         anchors.fill: parent
@@ -78,6 +83,43 @@ ApplicationWindow {
                     text: win.statusText()
                     color: theme.colors.muted
                     elide: Text.ElideRight
+                }
+                // With more than one gateway saved, the one in use opens a menu of the others.
+                Button {
+                    id: gatewaySwitcher
+                    objectName: "gatewaySwitcher"
+                    visible: backend.gateways.length > 1
+                    text: backend.gatewayName + "  ▾"
+                    font.capitalization: Font.MixedCase
+                    flat: true
+                    onClicked: gatewayMenu.open()
+
+                    Menu {
+                        id: gatewayMenu
+                        objectName: "gatewayMenu"
+                        x: gatewaySwitcher.width - width
+                        y: gatewaySwitcher.height
+                        background: Rectangle {
+                            implicitWidth: 200
+                            color: theme.background
+                            border.color: theme.colors.selection
+                            radius: theme.radius
+                        }
+
+                        Instantiator {
+                            model: backend.gateways
+                            delegate: MenuItem {
+                                required property string modelData
+                                objectName: "gateway-" + modelData
+                                text: modelData
+                                checkable: true
+                                checked: modelData === backend.gatewayName
+                                onTriggered: backend.use(modelData)
+                            }
+                            onObjectAdded: (index, object) => gatewayMenu.insertItem(index, object)
+                            onObjectRemoved: (index, object) => gatewayMenu.removeItem(object)
+                        }
+                    }
                 }
                 Button {
                     objectName: "retryButton"
@@ -319,6 +361,7 @@ ApplicationWindow {
                 model: [
                     { keys: "Enter", action: qsTr("Send the message") },
                     { keys: "Ctrl+L", action: qsTr("Go to the message box") },
+                    { keys: "Ctrl+G", action: qsTr("Switch to another gateway") },
                     { keys: "Ctrl+/", action: qsTr("Show or hide the shortcuts") },
                     { keys: "Ctrl+W", action: qsTr("Close the window") }
                 ]
