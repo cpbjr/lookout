@@ -264,6 +264,131 @@ private slots:
         QCOMPARE(state.value("prompts").toArray().at(0).toObject().value("text").toString(), QString("hello"));
     }
 
+    void stopEndsTheReply() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.status(), QString("connected"), 10000);
+        QTRY_VERIFY(backend.ready() && !backend.busy());
+
+        QVERIFY(backend.send("hello"));
+        auto *messages = backend.messages();
+        QTRY_VERIFY_WITH_TIMEOUT(messages->count() == 2 && messages->at(1).streaming, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!messages->at(1).text.isEmpty(), 5000);
+
+        QVERIFY(backend.stop());
+        QVERIFY(!backend.busy());
+        QVERIFY(!messages->at(1).streaming);
+        const QString partial = messages->at(1).text;
+
+        // The rest of the turn arrives after the stop and is dropped: no row appears and the text stays put.
+        QTest::qWait(500);
+        QCOMPARE(messages->count(), 2);
+        QCOMPARE(messages->at(1).text, partial);
+        QVERIFY(!backend.busy());
+
+        const QJsonArray interrupts = gateway.state().value("interrupts").toArray();
+        QCOMPARE(interrupts.size(), 1);
+        QCOMPARE(interrupts.at(0).toObject().value("session_id").toString(), QString("c0ffee01"));
+        QCOMPARE(interrupts.at(0).toObject().value("profile").toString(), QString("default"));
+
+        // Nothing is running now, so there is nothing to stop.
+        QVERIFY(!backend.stop());
+
+        // The next message streams as usual, so the stop did not leave the chat stuck.
+        QVERIFY(backend.send("again"));
+        QTRY_COMPARE_WITH_TIMEOUT(messages->count(), 4, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!messages->at(3).streaming, 5000);
+        QCOMPARE(messages->at(3).text, QString("Hello from the fake gateway. Lookout is streaming this reply."));
+    }
+
+    void aMessageSentRightAfterStopWaitsForTheStoppedTurn() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.status(), QString("connected"), 10000);
+        QTRY_VERIFY(backend.ready() && !backend.busy());
+
+        QVERIFY(backend.send("hello"));
+        auto *messages = backend.messages();
+        QTRY_VERIFY_WITH_TIMEOUT(messages->count() == 2 && !messages->at(1).text.isEmpty(), 5000);
+        QVERIFY(backend.stop());
+        const QString partial = messages->at(1).text;
+
+        // Sent while the gateway is still ending the stopped turn: shown at once, sent once it has ended.
+        QVERIFY(backend.send("again"));
+        QVERIFY(backend.busy());
+        QCOMPARE(messages->count(), 3);
+        QCOMPARE(messages->at(2).text, QString("again"));
+
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && messages->count() == 4, 5000);
+        QCOMPARE(messages->at(1).text, partial);
+        QCOMPARE(messages->at(3).kind, QString("assistant"));
+        QCOMPARE(messages->at(3).text, QString("Hello from the fake gateway. Lookout is streaming this reply."));
+        QTest::qWait(300);
+        QCOMPARE(messages->count(), 4);
+
+        // It went out after the stopped turn ended, as a turn of its own and not a correction of that one.
+        const QJsonArray prompts = gateway.state().value("prompts").toArray();
+        QCOMPARE(prompts.size(), 2);
+        QVERIFY(!prompts.at(1).toObject().value("mid_turn").toBool());
+        QVERIFY(!prompts.at(1).toObject().value("queued").toBool());
+    }
+
+    void aHeldMessageGoesQueuedIfTheStopIsSlow() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.setSettleTimeout(200);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.status(), QString("connected"), 10000);
+        QTRY_VERIFY(backend.ready() && !backend.busy());
+
+        // This turn takes 1.5 seconds to end after Stop, longer than the 200 ms the held message waits.
+        QVERIFY(backend.send("slow stop"));
+        auto *messages = backend.messages();
+        QTRY_VERIFY_WITH_TIMEOUT(messages->count() == 2 && !messages->at(1).text.isEmpty(), 5000);
+        QVERIFY(backend.stop());
+        const QString partial = messages->at(1).text;
+        QVERIFY(backend.send("again"));
+
+        QTRY_VERIFY_WITH_TIMEOUT(gateway.state().value("prompts").toArray().size() == 2, 3000);
+        const QJsonObject held = gateway.state().value("prompts").toArray().at(1).toObject();
+        QVERIFY(held.value("queued").toBool());
+        QVERIFY(held.value("mid_turn").toBool());
+
+        // The stopped turn's last frame still lands in its own bubble, and the queued turn streams after it.
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && messages->count() == 4, 8000);
+        QVERIFY(messages->at(1).text.startsWith(partial));
+        QCOMPARE(messages->at(2).text, QString("again"));
+        QCOMPARE(messages->at(3).text, QString("Hello from the fake gateway. Lookout is streaming this reply."));
+    }
+
+    void stopDropsAMessageStillWaiting() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.status(), QString("connected"), 10000);
+        QTRY_VERIFY(backend.ready() && !backend.busy());
+
+        QVERIFY(backend.send("slow stop"));
+        auto *messages = backend.messages();
+        QTRY_VERIFY_WITH_TIMEOUT(messages->count() == 2 && !messages->at(1).text.isEmpty(), 5000);
+        QVERIFY(backend.stop());
+        QVERIFY(backend.send("never mind"));
+        QVERIFY(backend.stop());
+        QVERIFY(!backend.busy());
+        QCOMPARE(messages->count(), 2);
+
+        QTest::qWait(2500);
+        QCOMPARE(gateway.state().value("prompts").toArray().size(), 1);
+        QCOMPARE(gateway.state().value("interrupts").toArray().size(), 1);
+        QCOMPARE(messages->count(), 2);
+    }
+
     void approvalsRoundTrip() {
         Gateway gateway;
         QVERIFY(gateway.running());

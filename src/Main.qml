@@ -249,11 +249,12 @@ ApplicationWindow {
                 Button {
                     id: sendButton
                     objectName: "sendButton"
-                    text: qsTr("Send")
+                    // One button either way: Stop while a reply runs, Send once it is done.
+                    text: backend.busy ? qsTr("Stop") : qsTr("Send")
                     highlighted: true
-                    enabled: backend.ready && !backend.busy && composer.text.trim().length > 0
+                    enabled: backend.busy ? backend.ready : backend.ready && composer.text.trim().length > 0
                     focusPolicy: Qt.NoFocus
-                    onClicked: win.sendComposer()
+                    onClicked: backend.busy ? backend.stop() : win.sendComposer()
                     background: Rectangle {
                         implicitWidth: 80
                         implicitHeight: 36
