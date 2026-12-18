@@ -4,4 +4,9 @@ set -euo pipefail
 # Arguments go to ctest, so `bin/test -V` shows every Qt test function as it runs.
 root="$(cd "$(dirname "$0")/.." && pwd)"
 "$root/bin/build"
-QT_QPA_PLATFORM=offscreen ctest --test-dir "$root/build" --output-on-failure --no-tests=error "$@"
+# No platform theme: with one, Qt asks the desktop portal for the colour scheme,
+# and on dbus-run-session's throwaway bus that starts a second portal stack. It
+# takes over /run/user/1000/doc from the real document portal, and its Hyprland
+# backend segfaults on the way out.
+QT_QPA_PLATFORM=offscreen QT_QPA_PLATFORMTHEME=none \
+  ctest --test-dir "$root/build" --output-on-failure --no-tests=error "$@"
