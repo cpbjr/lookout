@@ -1049,6 +1049,24 @@ private slots:
         QCOMPARE(prepareMarkdown("```\n$x$\n```"), QString("```\n$x$\n```"));
     }
 
+    void aTailnetGatewayWaitsForTailscale() {
+        QVERIFY(GatewayClient::tailnetOnly(QUrl("http://100.101.102.103:9119")));
+        QVERIFY(GatewayClient::tailnetOnly(QUrl("http://hermes.tail1234.ts.net")));
+        QVERIFY(GatewayClient::tailnetOnly(QUrl("http://[fd7a:115c:a1e0::1]:9119")));
+        QVERIFY(!GatewayClient::tailnetOnly(QUrl("https://hermes.tail1234.ts.net"))); // HTTPS is never held back
+        QVERIFY(!GatewayClient::tailnetOnly(QUrl("http://192.168.1.20:9119")));
+
+        // With Tailscale off, nothing goes out; the client waits and says why.
+        bool up = false;
+        GatewayClient client;
+        client.setTailscaleProbe([&] { return up; });
+        client.setEndpoint(QUrl("http://100.101.102.103:9"), "user", "password");
+        client.start();
+        QCOMPARE(client.status(), GatewayClient::Status::Unreachable);
+        QCOMPARE(client.reason(), QString("tailscale-off"));
+        QVERIFY(client.nextRetry().isValid());
+    }
+
     void approvalsRoundTrip() {
         Gateway gateway;
         QVERIFY(gateway.running());

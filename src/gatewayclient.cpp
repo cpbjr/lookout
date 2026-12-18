@@ -2,7 +2,9 @@
 // Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
 #include "gatewayclient.h"
 
+#include <QHostAddress>
 #include <QJsonDocument>
+#include <QNetworkInterface>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QUrlQuery>
@@ -151,6 +153,29 @@ void GatewayClient::setRetryDelays(int firstMs, int maxMs) {
         m_ladder.append(qMin(wait, maxMs));
 }
 
+bool GatewayClient::tailnetOnly(const QUrl &url) {
+    if (url.scheme() != QLatin1String("http"))
+        return false;
+    const QString host = url.host().toLower();
+    if (host.endsWith(QLatin1String(".ts.net")))
+        return true;
+    const QHostAddress address(host);
+    return address.isInSubnet(QHostAddress(QStringLiteral("100.64.0.0")), 10)
+        || address.isInSubnet(QHostAddress(QStringLiteral("fd7a:115c:a1e0::")), 48);
+}
+
+bool GatewayClient::tailscaleUp() {
+    for (const QNetworkInterface &interface : QNetworkInterface::allInterfaces()) {
+        if (!(interface.flags() & QNetworkInterface::IsUp) || (interface.flags() & QNetworkInterface::IsLoopBack))
+            continue;
+        for (const QNetworkAddressEntry &entry : interface.addressEntries())
+            if (entry.ip().isInSubnet(QHostAddress(QStringLiteral("100.64.0.0")), 10)
+                || entry.ip().isInSubnet(QHostAddress(QStringLiteral("fd7a:115c:a1e0::")), 48))
+                return true;
+    }
+    return false;
+}
+
 void GatewayClient::dial() {
     m_nextRetry = {};
     emit retryChanged();
@@ -260,7 +285,18 @@ QUrl GatewayClient::socketUrl(const QUrl &base, const QString &ticket) {
     return url;
 }
 
+bool GatewayClient::admitted(bool needsSignIn) {
+    if (!tailnetOnly(m_base) || m_tailscaleUp())
+        return true;
+    m_reason = QStringLiteral("tailscale-off");
+    setStatus(Status::Unreachable, QStringLiteral("Tailscale is off, and the gateway is only reached through it"));
+    scheduleRetry(needsSignIn);
+    return false;
+}
+
 void GatewayClient::signIn() {
+    if (!admitted(true))
+        return;
     if (m_nous) {
         checkNousSession(false);
         return;
@@ -296,6 +332,8 @@ void GatewayClient::signIn() {
 }
 
 void GatewayClient::requestTicket(bool freshSignIn) {
+    if (!admitted(false))
+        return;
     setStatus(Status::Connecting);
     QNetworkRequest request(endpoint(QStringLiteral("/api/auth/ws-ticket")));
     request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));

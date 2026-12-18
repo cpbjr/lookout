@@ -37,6 +37,8 @@
   "This computer isn't connected to a network. Lookout reconnects as soon as it is.": "This computer isn't connected to a network. Lookout reconnects as soon as it is.",
   "Try again": "Try again",
   "Trying again in %1 s": "Trying again in %1 s",
+  "Turn on Tailscale": "Turn on Tailscale",
+  "Turn on Tailscale to reach the computer running Hermes. Lookout reconnects as soon as it's on.": "Turn on Tailscale to reach the computer running Hermes. Lookout reconnects as soon as it's on.",
   "You're offline": "You're offline",
   "Your Nous sign-in for %1 has ended. Run lookout sign-in %1 in a terminal to sign in again.": "Your Nous sign-in for %1 has ended. Run lookout sign-in %1 in a terminal to sign in again.",
   "Your keyring has no password for %1.": "Your keyring has no password for %1."

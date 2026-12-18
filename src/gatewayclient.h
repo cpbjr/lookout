@@ -76,6 +76,14 @@ public:
     void respondError(const QJsonValue &id, int code, const QString &message);
 
     static QUrl socketUrl(const QUrl &base, const QString &ticket);
+    // A plain-http gateway on a Tailscale address (100.64.0.0/10, fd7a:115c:a1e0::/48, or a *.ts.net
+    // name) is reached only through Tailscale, so nothing is sent toward it while Tailscale is off
+    // (HQ's spec 01, §2.5). HTTPS gateways are never held back.
+    static bool tailnetOnly(const QUrl &url);
+    // Tailscale is up when some interface other than loopback holds a tailnet address.
+    static bool tailscaleUp();
+    // For tests: how Tailscale's state is read.
+    void setTailscaleProbe(std::function<bool()> probe) { m_tailscaleUp = std::move(probe); }
 
 signals:
     void statusChanged(GatewayClient::Status status);
@@ -92,6 +100,8 @@ private:
     void openSocket(const QString &ticket);
     void scheduleRetry(bool needsSignIn, int retryAfterMs = 0);
     void dial();
+    // False, with a retry waiting, when nothing may go toward the gateway now (Tailscale is off).
+    bool admitted(bool needsSignIn);
     void checkNousSession(bool renewed);
     // One renewal at a time; each caller hears whether it worked.
     void renewNous(std::function<void(bool ok)> then);
@@ -127,6 +137,7 @@ private:
     std::optional<NousTokens> m_nous;
     bool m_renewing = false;
     QList<std::function<void(bool)>> m_afterRenewal;
+    std::function<bool()> m_tailscaleUp = &GatewayClient::tailscaleUp;
     int m_nextId = 1;
     QHash<int, Callback> m_pending;
     QSet<QString> m_serverMethods;

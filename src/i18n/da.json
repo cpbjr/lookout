@@ -37,6 +37,8 @@
   "This computer isn't connected to a network. Lookout reconnects as soon as it is.": "Denne computer er ikke forbundet til et netværk. Lookout genopretter forbindelsen, så snart den er.",
   "Try again": "Prøv igen",
   "Trying again in %1 s": "Prøver igen om %1 s",
+  "Turn on Tailscale": "Slå Tailscale til",
+  "Turn on Tailscale to reach the computer running Hermes. Lookout reconnects as soon as it's on.": "Slå Tailscale til for at nå computeren, der kører Hermes. Lookout genopretter forbindelsen, så snart den er slået til.",
   "You're offline": "Du er offline",
   "Your Nous sign-in for %1 has ended. Run lookout sign-in %1 in a terminal to sign in again.": "Dit Nous-login til %1 er udløbet. Kør lookout sign-in %1 i en terminal for at logge ind igen.",
   "Your keyring has no password for %1.": "Din nøglering har ingen adgangskode til %1."

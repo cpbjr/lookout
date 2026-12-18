@@ -41,6 +41,7 @@ ApplicationWindow {
     function offlineTitle(reason) {
         switch (reason) {
         case "network": return qsTr("You're offline")
+        case "tailscale-off": return qsTr("Turn on Tailscale")
         case "timeout": return qsTr("Hermes isn't answering")
         case "tls": return qsTr("Can't verify Hermes")
         case "rate-limited": return qsTr("Hermes is busy")
@@ -51,6 +52,7 @@ ApplicationWindow {
     function offlineRecovery(reason) {
         switch (reason) {
         case "network": return qsTr("This computer isn't connected to a network. Lookout reconnects as soon as it is.")
+        case "tailscale-off": return qsTr("Turn on Tailscale to reach the computer running Hermes. Lookout reconnects as soon as it's on.")
         case "tls": return qsTr("This computer doesn't trust the HTTPS certificate of the computer running Hermes. Lookout keeps trying. If this goes on, add the gateway again with an address it can trust.")
         case "rate-limited": return qsTr("It's limiting sign-ins right now. Lookout will try again shortly.")
         case "host-rejected": return qsTr("Hermes no longer accepts connections at the saved address. On the computer running Hermes, check HERMES_DASHBOARD_PUBLIC_URL in ~/.hermes/.env. Lookout keeps trying.")
