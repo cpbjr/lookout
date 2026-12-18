@@ -40,6 +40,11 @@
 
 namespace {
 
+QByteArray read(const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
 bool write(const QString &path, const QByteArray &contents) {
     QFile file(path);
     return file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size();
@@ -1558,6 +1563,52 @@ private slots:
         QCOMPARE(call(4), QStringList{"-p"} + Notifier::messageArguments("/usr/bin/lookout", "Hermes",
                                                                           "Couldn't finish: The model provider is out of credits.",
                                                                           "Open", true));
+    }
+
+    void theBarKnowsWhatWaits() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/lookout/bar.json";
+        const auto bar = [&] {
+            QFile file(path);
+            return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object() : QJsonObject();
+        };
+        {
+            Backend backend;
+            backend.setBarPath(path);
+            backend.start(gateway.config(), gateway.password);
+            QTRY_COMPARE_WITH_TIMEOUT(bar().value("connected").toInt(), 1, 10000);
+            QCOMPARE(bar(), QJsonObject({{"running", true}, {"waiting", 0}, {"gateways", 1}, {"connected", 1}}));
+            QCOMPARE(mode(path), 0600);
+            // An approval and a prompt both count as waiting.
+            QTRY_VERIFY(backend.ready());
+            QVERIFY(backend.send("approve it"));
+            QTRY_COMPARE_WITH_TIMEOUT(bar().value("waiting").toInt(), 1, 5000);
+            QVERIFY(backend.approve(backend.approvals()->items().first().number));
+            QTRY_COMPARE_WITH_TIMEOUT(bar().value("waiting").toInt(), 0, 5000);
+            backend.client()->stop();
+            QTRY_COMPARE_WITH_TIMEOUT(bar().value("connected").toInt(), 0, 5000);
+        }
+        // Gone with Lookout, so the bar shows it isn't running.
+        QVERIFY(!QFile::exists(path));
+    }
+
+    void theBarPluginIsWellFormed() {
+        const QString folder = QFINDTESTDATA("../share/omarchy-plugin/lookout.bar");
+        QVERIFY(!folder.isEmpty());
+        const QJsonObject manifest = QJsonDocument::fromJson(read(folder + "/manifest.json")).object();
+        QCOMPARE(manifest.value("id").toString(), QString("lookout.bar"));
+        QCOMPARE(manifest.value("entryPoints").toObject().value("barWidget").toString(), QString("BarWidget.qml"));
+        QVERIFY(QFile::exists(folder + "/BarWidget.qml"));
+        // Every language has the English strings, and nothing else.
+        const QStringList english = QJsonDocument::fromJson(read(folder + "/i18n/en.json")).object().keys();
+        QVERIFY(!english.isEmpty());
+        for (const QString &file : QDir(folder + "/i18n").entryList({"*.json"}))
+            QCOMPARE(QJsonDocument::fromJson(read(folder + "/i18n/" + file)).object().keys(), english);
+        // What it shows comes from a file, so its words are plain text, never markup.
+        const QString qml = QString::fromUtf8(read(folder + "/BarWidget.qml"));
+        QVERIFY(!qml.contains("RichText") && !qml.contains("StyledText"));
     }
 
     void aRefusedPasswordIsPostedOnce() {

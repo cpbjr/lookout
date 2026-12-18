@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "lookout.bar",
+  "name": "Lookout",
+  "version": "0.2.0",
+  "author": "The Lookout authors",
+  "description": "What your Hermes agents are waiting on, and whether Lookout reaches them",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": {
+    "displayName": "Lookout",
+    "description": "What your Hermes agents are waiting on, and whether Lookout reaches them",
+    "category": "Tools",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

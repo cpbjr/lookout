@@ -58,3 +58,5 @@ install(FILES LICENSE NOTICE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/looko
 # Keeps Lookout connected in the background, so approvals reach you as notifications.
 configure_file(share/lookout.service.in lookout.service @ONLY)
 install(FILES ${CMAKE_BINARY_DIR}/lookout.service DESTINATION lib/systemd/user)
+# The bar widget, which `lookout setup` puts in ~/.config/omarchy/plugins and on the bar.
+install(DIRECTORY share/omarchy-plugin/lookout.bar DESTINATION ${CMAKE_INSTALL_DATADIR}/lookout/omarchy-plugin)

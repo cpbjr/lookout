@@ -226,6 +226,16 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     }
     connect(&m_client, &GatewayClient::event, this, &Backend::onEvent);
     connect(&m_prompts, &PromptModel::countChanged, this, &Backend::askingChanged);
+    // The bar is told a moment after things settle, not on every change.
+    m_barTimer.setSingleShot(true);
+    m_barTimer.setInterval(150);
+    connect(&m_barTimer, &QTimer::timeout, this, &Backend::writeBar);
+    for (QAbstractItemModel *model : {static_cast<QAbstractItemModel *>(&m_approvals), static_cast<QAbstractItemModel *>(&m_prompts)}) {
+        connect(model, &QAbstractItemModel::rowsInserted, &m_barTimer, qOverload<>(&QTimer::start));
+        connect(model, &QAbstractItemModel::rowsRemoved, &m_barTimer, qOverload<>(&QTimer::start));
+    }
+    connect(this, &Backend::statusChanged, &m_barTimer, qOverload<>(&QTimer::start));
+    connect(this, &Backend::gatewaysChanged, &m_barTimer, qOverload<>(&QTimer::start));
     // Whatever takes an approval or a prompt away, an answer here or elsewhere or a withdrawal, takes its
     // notification too.
     connect(&m_approvals, &QAbstractItemModel::rowsAboutToBeRemoved, this, [this](const QModelIndex &, int first, int last) {
@@ -244,6 +254,8 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
 }
 
 Backend::~Backend() {
+    if (!m_barPath.isEmpty())
+        QFile::remove(m_barPath);
     // The clients' pending calls finish as they stop, and they reach into the models.
     m_client.stop();
     qDeleteAll(std::exchange(m_watches, {}));
@@ -1192,9 +1204,41 @@ void Backend::setAttentive(bool attentive) {
     }
 }
 
+void Backend::setBarPath(const QString &path) {
+    m_barPath = path;
+    writeBar();
+}
+
+QJsonObject Backend::barState() const {
+    int gateways = 0, connected = 0;
+    if (!m_config.name.isEmpty()) {
+        ++gateways;
+        connected += m_missing.isEmpty() && m_client.status() == GatewayClient::Status::Connected;
+    }
+    for (GatewayWatch *watch : m_watches) {
+        ++gateways;
+        connected += watch->client().status() == GatewayClient::Status::Connected;
+    }
+    return {{"running", true}, {"waiting", m_approvals.count() + m_prompts.count()}, {"gateways", gateways},
+            {"connected", connected}};
+}
+
+void Backend::writeBar() {
+    if (m_barPath.isEmpty())
+        return;
+    QDir().mkpath(QFileInfo(m_barPath).absolutePath());
+    QSaveFile file(m_barPath);
+    if (!file.open(QIODevice::WriteOnly))
+        return;
+    file.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
+    file.write(QJsonDocument(barState()).toJson(QJsonDocument::Compact));
+    file.commit();
+}
+
 void Backend::setWatchOthers(bool watch) {
     m_watchOthers = watch;
     syncWatches();
+    m_barTimer.start();
 }
 
 // Every saved gateway but the one in the window is watched, when its password is in the keyring, so
@@ -1237,6 +1281,7 @@ void Backend::syncWatches() {
         connect(&watch->client(), &GatewayClient::statusChanged, this, [this, name](GatewayClient::Status status) {
             if (status != GatewayClient::Status::Connected)
                 forgetServerRequests(name);
+            m_barTimer.start();
         });
         connect(&watch->client(), &GatewayClient::nousTokensChanged, this, [this, name](const NousTokens &tokens) {
             if (m_secrets)

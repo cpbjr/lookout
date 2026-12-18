@@ -1,0 +1,6 @@
+{
+  "tooltip.connected": "Lookout is connected. Nothing waits for you.",
+  "tooltip.offline": "Lookout can't reach %1 of %2 gateways",
+  "tooltip.stopped": "Lookout isn't running. Click to open it.",
+  "tooltip.waiting": { "one": "%1 thing waits for you in Lookout", "other": "%1 things wait for you in Lookout" }
+}

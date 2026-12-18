@@ -14,6 +14,8 @@
 
 #include <QCoreApplication>
 #include <QEventLoop>
+#include <QFileInfo>
+#include <QSocketNotifier>
 #include <QProcess>
 #include <QGuiApplication>
 #include <QIcon>
@@ -31,6 +33,8 @@
 #include <memory>
 #include <optional>
 
+#include <csignal>
+#include <sys/socket.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -358,6 +362,22 @@ int main(int argc, char *argv[]) {
         return cli(argc, argv);
 
     QGuiApplication app(argc, argv);
+    // systemd stops the service with SIGTERM: Lookout quits as if closed, so the bar is told and the
+    // control socket goes. The handler only writes a byte; the event loop does the rest.
+    static int quitPipe[2] = {-1, -1};
+    if (::socketpair(AF_UNIX, SOCK_STREAM, 0, quitPipe) == 0) {
+        struct sigaction action {};
+        action.sa_handler = [](int) {
+            const char byte = 1;
+            [[maybe_unused]] const ssize_t written = ::write(quitPipe[0], &byte, 1);
+        };
+        sigemptyset(&action.sa_mask);
+        action.sa_flags = SA_RESTART;
+        ::sigaction(SIGTERM, &action, nullptr);
+        ::sigaction(SIGINT, &action, nullptr);
+        auto *quitting = new QSocketNotifier(quitPipe[1], QSocketNotifier::Read, &app);
+        QObject::connect(quitting, &QSocketNotifier::activated, &app, &QCoreApplication::quit);
+    }
     // A Lookout already running gets the window instead.
     if (!background && ControlServer::ask(ControlServer::defaultPath(), {{"command", "open"}}, 500))
         return 0;
@@ -397,6 +417,8 @@ int main(int argc, char *argv[]) {
         backend.start(gateways.first());
     // The other saved gateways stay connected too, so their approvals reach you as well.
     backend.setWatchOthers(true);
+    // What the bar widget shows, next to the control socket.
+    backend.setBarPath(QFileInfo(ControlServer::defaultPath()).absolutePath() + QStringLiteral("/bar.json"));
 
     std::unique_ptr<QQmlApplicationEngine> engine;
     auto window = [&engine]() -> QQuickWindow * {

@@ -1,0 +1,6 @@
+{
+  "tooltip.connected": "Lookout er forbundet. Intet venter på dig.",
+  "tooltip.offline": "Lookout kan ikke nå %1 af %2 gateways",
+  "tooltip.stopped": "Lookout kører ikke. Klik for at åbne den.",
+  "tooltip.waiting": { "one": "%1 ting venter på dig i Lookout", "other": "%1 ting venter på dig i Lookout" }
+}
