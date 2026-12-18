@@ -68,7 +68,8 @@ public:
 
     // Returns the request id, or -1 when not connected (the callback then runs at once with an error).
     int call(const QString &method, const QJsonObject &params, Callback callback = {});
-    void respond(const QJsonValue &id, const QJsonObject &result);
+    // False, with nothing sent, while no socket is up.
+    bool respond(const QJsonValue &id, const QJsonObject &result);
     // A REST read on the signed-in session, such as a chat's stored messages. The callback gets the
     // HTTP status (0 when the gateway could not be reached) and the body. Dropped, unanswered, by stop().
     using GetCallback = std::function<void(int status, const QByteArray &body)>;
@@ -137,6 +138,7 @@ private:
     std::optional<NousTokens> m_nous;
     bool m_renewing = false;
     QList<std::function<void(bool)>> m_afterRenewal;
+    bool m_declinesNotShown = false; // from client.capabilities: whether a 4404 decline is counted
     std::function<bool()> m_tailscaleUp = &GatewayClient::tailscaleUp;
     int m_nextId = 1;
     QHash<int, Callback> m_pending;

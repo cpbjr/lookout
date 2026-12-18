@@ -279,6 +279,21 @@ public:
         reply->deleteLater();
     }
 
+    // A fixture route that takes a POST, such as /__fixture/settle.
+    QJsonObject post(const QString &path, const QJsonObject &body = {}) {
+        QNetworkAccessManager network;
+        QUrl at = url;
+        at.setPath(path);
+        QNetworkRequest request(at);
+        request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+        QNetworkReply *reply = network.post(request, QJsonDocument(body).toJson());
+        QSignalSpy done(reply, &QNetworkReply::finished);
+        done.wait(5000);
+        const QJsonObject json = QJsonDocument::fromJson(reply->readAll()).object();
+        reply->deleteLater();
+        return json;
+    }
+
     QTemporaryDir dir;
     QProcess process;
     quint16 port = 0;
@@ -1116,6 +1131,219 @@ private slots:
         QCOMPARE(answers.at(0).toObject().value("via").toString(), QString("server-request"));
     }
 
+    void questionsAreAnsweredOneLockAtATime() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready(), 10000);
+        auto *prompts = backend.prompts();
+        auto *messages = backend.messages();
+
+        QVERIFY(backend.send("ask me before you deploy"));
+        QTRY_COMPARE_WITH_TIMEOUT(prompts->count(), 1, 5000);
+        const PromptModel::Prompt asked = prompts->items().first();
+        QCOMPARE(asked.method, QString("clarify"));
+        QCOMPARE(asked.questions.size(), 3);
+        const QJsonObject first = asked.questions.at(0).toObject();
+        QCOMPARE(first.value("choices").toArray().at(0).toObject().value("label").toString(), QString("main"));
+        QVERIFY(first.value("choices").toArray().at(0).toObject().value("recommended").toBool());
+        QVERIFY(asked.questions.at(1).toObject().value("multi").toBool());
+        QVERIFY(asked.questions.at(2).toObject().value("choices").toArray().isEmpty());
+        // The window's chat names its session when it asks for queued approvals, as Hermes requires.
+        QTRY_VERIFY(!gateway.state().value("pending_params").toArray().isEmpty());
+        for (const QJsonValue &params : gateway.state().value("pending_params").toArray())
+            QCOMPARE(params.toObject().value("session_id").toString(), QString("c0ffee01"));
+
+        // A pick, a pick plus typed words, and one left blank: three locks in order, the last settling it.
+        QVERIFY(backend.answerQuestions(asked.number, {"main", R"(["Lint","skip the changelog"])", QVariant()}));
+        QVERIFY(!backend.answerQuestions(asked.number, {"staging"})); // no second answer while one is on its way
+        QTRY_COMPARE_WITH_TIMEOUT(prompts->count(), 0, 5000);
+        const QJsonArray locks = gateway.state().value("locks").toArray();
+        QCOMPARE(locks.size(), 3);
+        QCOMPARE(locks.at(0).toObject().value("answer").toString(), QString("main"));
+        QCOMPARE(locks.at(1).toObject().value("answer").toString(), QString(R"(["Lint","skip the changelog"])"));
+        QVERIFY(locks.at(2).toObject().value("answer").isNull());
+        QTRY_VERIFY_WITH_TIMEOUT(messages->at(messages->count() - 1).text.contains("\"q0\": \"main\""), 5000);
+
+        // Skipped: one response with no answers cancels them all.
+        QTRY_VERIFY(backend.ready() && !backend.busy());
+        QVERIFY(backend.send("ask me again"));
+        QTRY_COMPARE_WITH_TIMEOUT(prompts->count(), 1, 5000);
+        QVERIFY(backend.skipQuestions(prompts->items().first().number));
+        QCOMPARE(prompts->count(), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(messages->at(messages->count() - 1).text.contains("cancelled"), 5000);
+        QCOMPARE(gateway.state().value("settled").toArray().last().toObject().value("via").toString(), QString("response"));
+    }
+
+    void promptsForValuesGoStraightToTheGateway() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        QTemporaryDir dir;
+        const QString fake = dir.path() + "/notify";
+        write(fake, "#!/bin/bash\nprintf '%s\\n' \"$@\" > '" + dir.path().toUtf8() + "/notified'\n");
+        QFile::setPermissions(fake, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        Notifier notifier("/usr/bin/lookout");
+        notifier.setProgram(fake);
+        Backend backend(nullptr, &notifier);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready(), 10000);
+        auto *prompts = backend.prompts();
+        auto *messages = backend.messages();
+        const auto settled = [&] { return gateway.state().value("settled").toArray().last().toObject(); };
+        const auto ask = [&](const QString &text, const QString &method) {
+            if (!QTest::qWaitFor([&] { return backend.ready() && !backend.busy(); }, 5000) || !backend.send(text))
+                return -1;
+            if (!QTest::qWaitFor([&] { return prompts->count() == 1; }, 5000) || prompts->items().first().method != method)
+                return -1;
+            return prompts->items().first().number;
+        };
+
+        // The sudo password: the notification only opens the window, and the password goes as typed.
+        int number = ask("run it with sudo", "sudo");
+        QVERIFY(number > 0);
+        QTRY_VERIFY(QFile::exists(dir.path() + "/notified"));
+        QFile notified(dir.path() + "/notified");
+        QVERIFY(notified.open(QIODevice::ReadOnly));
+        QCOMPARE(QString::fromUtf8(notified.readAll()).split('\n', Qt::SkipEmptyParts),
+                 Notifier::promptArguments("/usr/bin/lookout", "Test gateway asks for a password", "Open"));
+        QCOMPARE(prompts->items().first().params.value("command").toString(), QString("apt update"));
+        QVERIFY(backend.answerPrompt(number, "hunter2"));
+        QCOMPARE(prompts->count(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(settled().value("outcome").toString(), QString("hunter2"), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(messages->at(messages->count() - 1).text, QString("sudo came back with a value."), 5000);
+        // The status names what waits, never what it asks.
+        QVERIFY(!backend.control({{"command", "status"}}).contains("params"));
+
+        // A login to save goes as one JSON string, the name trimmed.
+        number = ask("save login for the shop", "vault.save_login");
+        QVERIFY(number > 0);
+        QVERIFY(!backend.answerPrompt(number, "wrong kind"));
+        QVERIFY(backend.saveLogin(number, "  me@example.com ", "pa ss"));
+        QTRY_COMPARE_WITH_TIMEOUT(QJsonDocument::fromJson(settled().value("outcome").toString().toUtf8()).object(),
+                                  QJsonObject({{"identifier", "me@example.com"}, {"password", "pa ss"}}), 5000);
+
+        // A code loses its spaces and dashes.
+        number = ask("verify code please", "vault.code");
+        QVERIFY(number > 0);
+        QVERIFY(backend.answerPrompt(number, "123 4-56"));
+        QTRY_COMPARE_WITH_TIMEOUT(settled().value("outcome").toString(), QString("123456"), 5000);
+
+        // Keep Locked sends nothing typed.
+        number = ask("unlock the vault", "vault.unlock_prompt");
+        QVERIFY(number > 0);
+        QVERIFY(backend.answerPrompt(number, ""));
+        QTRY_COMPARE_WITH_TIMEOUT(messages->at(messages->count() - 1).text, QString("vault.unlock_prompt came back empty."), 5000);
+
+        // A pane Lookout hasn't got is declined with 4404, which leaves it to a desktop that has; a request
+        // nobody shows is refused at once.
+        QTRY_VERIFY(backend.ready() && !backend.busy());
+        QVERIFY(backend.send("read the terminal"));
+        QTRY_VERIFY(backend.ready() && !backend.busy());
+        QVERIFY(backend.send("set me up"));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("errors").toArray().size(), 2, 8000);
+        const QJsonArray errors = gateway.state().value("errors").toArray();
+        QCOMPARE(errors.at(0).toObject().value("method").toString(), QString("terminal.read"));
+        QCOMPARE(errors.at(0).toObject().value("code").toInt(), 4404);
+        QCOMPARE(errors.at(1).toObject().value("code").toInt(), -32601);
+        QCOMPARE(errors.at(1).toObject().value("message").toString(), QString("no handler for server request: setup_choose"));
+        QCOMPARE(prompts->count(), 0);
+    }
+
+    void promptsLeaveWhenSettledElsewhere() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready(), 10000);
+        auto *prompts = backend.prompts();
+
+        // Answered from another client: no event says so, but the turn moves on, and the gateway's list
+        // of what still waits no longer has it.
+        QVERIFY(backend.send("I need a secret"));
+        QTRY_COMPARE_WITH_TIMEOUT(prompts->count(), 1, 5000);
+        QCOMPARE(prompts->items().first().params.value("env_var").toString(), QString("GITHUB_TOKEN"));
+        QVERIFY(!gateway.post("/__fixture/settle").isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(prompts->count(), 0, 5000);
+        QVERIFY(gateway.state().value("probes").toInt() >= 1);
+
+        // Withdrawn: request.cancel takes it away.
+        QTRY_VERIFY(backend.ready() && !backend.busy());
+        QVERIFY(backend.send("another secret"));
+        QTRY_COMPARE_WITH_TIMEOUT(prompts->count(), 1, 5000);
+        QVERIFY(!gateway.post("/__fixture/cancel").isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(prompts->count(), 0, 5000);
+
+        // Through a reconnect a prompt stays, keeps its number, and is answered on the new socket.
+        QTRY_VERIFY(backend.ready() && !backend.busy());
+        QVERIFY(backend.send("sudo again"));
+        QTRY_COMPARE_WITH_TIMEOUT(prompts->count(), 1, 5000);
+        const int number = prompts->items().first().number;
+        backend.client()->stop();
+        QVERIFY(!backend.answerPrompt(number, "too soon")); // offline: nothing is sent, and the card stays
+        QCOMPARE(prompts->count(), 1);
+        backend.reconnect();
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready(), 10000);
+        QCOMPARE(prompts->count(), 1);
+        QCOMPARE(prompts->items().first().number, number);
+        QVERIFY(backend.answerPrompt(number, "hunter2"));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("settled").toArray().last().toObject().value("outcome").toString(),
+                                  QString("hunter2"), 5000);
+
+        // Settled while Lookout was away: the resume's list doesn't name it, so it goes.
+        QTRY_VERIFY(backend.ready() && !backend.busy());
+        QVERIFY(backend.send("sudo once more"));
+        QTRY_COMPARE_WITH_TIMEOUT(prompts->count(), 1, 5000);
+        backend.client()->stop();
+        QVERIFY(!gateway.post("/__fixture/settle").isEmpty());
+        QCOMPARE(prompts->count(), 1);
+        backend.reconnect();
+        QTRY_COMPARE_WITH_TIMEOUT(prompts->count(), 0, 10000);
+    }
+
+    void promptsFromWatchedGatewaysReachTheWindow() {
+        Gateway first, second;
+        QVERIFY(first.running() && second.running());
+        GatewayConfig home = first.config(), work = second.config();
+        home.name = "Home";
+        work.name = "Work";
+        MemorySecretStore secrets;
+        secrets.store("Home", first.password);
+        secrets.store("Work", second.password);
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/gateways.json";
+        QVERIFY(Backend::writeGateways(path, {home, work}));
+
+        // Work's chat asks before Lookout runs, so only the resume's open_requests can bring it.
+        Backend elsewhere;
+        elsewhere.start(work, second.password);
+        QTRY_VERIFY_WITH_TIMEOUT(elsewhere.ready(), 10000);
+        QVERIFY(elsewhere.send("unlock the vault"));
+        QTRY_COMPARE_WITH_TIMEOUT(elsewhere.prompts()->count(), 1, 5000);
+
+        Backend backend(&secrets);
+        backend.setGatewaysPath(path);
+        backend.start(home);
+        backend.setWatchOthers(true);
+        auto *prompts = backend.prompts();
+        QTRY_COMPARE_WITH_TIMEOUT(prompts->count(), 1, 10000);
+        QCOMPARE(prompts->items().first().gateway, QString("Work"));
+        QCOMPARE(prompts->items().first().method, QString("vault.unlock_prompt"));
+        QVERIFY(backend.answerPrompt(prompts->items().first().number, "correct horse"));
+        QTRY_COMPARE_WITH_TIMEOUT(elsewhere.messages()->at(elsewhere.messages()->count() - 1).text,
+                                  QString("vault.unlock_prompt came back with a value."), 5000);
+        // The other client's card went with the turn.
+        QTRY_COMPARE_WITH_TIMEOUT(elsewhere.prompts()->count(), 0, 5000);
+
+        // Questions from a watched gateway lock under its own profile.
+        QTRY_VERIFY(elsewhere.ready() && !elsewhere.busy());
+        QVERIFY(elsewhere.send("ask me something"));
+        QTRY_COMPARE_WITH_TIMEOUT(prompts->count(), 1, 5000);
+        QVERIFY(backend.answerQuestions(prompts->items().first().number, {"staging", QVariant(), "v2"}));
+        QTRY_VERIFY_WITH_TIMEOUT(elsewhere.messages()->at(elsewhere.messages()->count() - 1).text.contains("\"q2\": \"v2\""), 5000);
+        QCOMPARE(prompts->count(), 0);
+    }
+
     void aRefusedPasswordIsPostedOnce() {
         Gateway gateway;
         QVERIFY(gateway.running());
@@ -1485,6 +1713,62 @@ private slots:
         QTRY_VERIFY(!item(window->contentItem(), "approve-1"));
         QTRY_COMPARE_WITH_TIMEOUT(backend.messages()->at(backend.messages()->count() - 1).text,
                                   QString("Approved once, so I ran it."), 5000);
+
+        // A password prompt is a card with a masked field; Send is live once something is typed.
+        QTRY_VERIFY(backend.ready() && !backend.busy());
+        QVERIFY(backend.send("sudo, please"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.prompts()->count(), 1, 5000);
+        QString n = QString::number(backend.prompts()->items().first().number);
+        QTRY_VERIFY(item(window->contentItem(), "promptField-" + n));
+        auto *field = item(window->contentItem(), "promptField-" + n);
+        QCOMPARE(field->property("echoMode").toInt(), 2); // TextInput.Password
+        QCOMPARE(item(window->contentItem(), "promptTitle-" + n)->property("text").toString(), QString("Administrator Password"));
+        QCOMPARE(item(window->contentItem(), "promptCommand-" + n)->property("text").toString(), QString("apt update"));
+        QVERIFY(!item(window->contentItem(), "promptSend-" + n)->isEnabled());
+        field->forceActiveFocus();
+        for (const char c : QByteArray("hunter2"))
+            QTest::keyClick(window, c);
+        QTRY_VERIFY(item(window->contentItem(), "promptSend-" + n)->isEnabled());
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(backend.prompts()->count(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("settled").toArray().last().toObject().value("outcome").toString(),
+                                  QString("hunter2"), 5000);
+
+        // Questions: a page each, picks and typed words, and Send on the last page.
+        QTRY_VERIFY(backend.ready() && !backend.busy());
+        QVERIFY(backend.send("ask me first"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.prompts()->count(), 1, 5000);
+        n = QString::number(backend.prompts()->items().first().number);
+        QTRY_VERIFY(item(window->contentItem(), "choice-" + n + "-0-1"));
+        QCOMPARE(item(window->contentItem(), "promptTitle-" + n)->property("text").toString(), QString("Question 1 of 3"));
+        // The questions stand in for the composer while they wait.
+        QTRY_VERIFY(!item(window->contentItem(), "composerRow")->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "choice-" + n + "-0-1"), "clicked"));
+        QTRY_VERIFY(item(window->contentItem(), "choice-" + n + "-0-1")->property("checked").toBool());
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "questionNext-" + n), "clicked"));
+        QTRY_COMPARE(item(window->contentItem(), "promptTitle-" + n)->property("text").toString(), QString("Question 2 of 3"));
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "choice-" + n + "-1-1"), "clicked"));
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "questionOther-" + n + "-1"), "clicked"));
+        auto *other = item(window->contentItem(), "questionText-" + n + "-1");
+        QTRY_VERIFY(other->isVisible());
+        other->forceActiveFocus();
+        for (const char c : QByteArray("docs too"))
+            QTest::keyClick(window, c);
+        QTest::keyClick(window, Qt::Key_Return); // to the last page
+        QTRY_COMPARE(item(window->contentItem(), "promptTitle-" + n)->property("text").toString(), QString("Question 3 of 3"));
+        auto *open = item(window->contentItem(), "questionText-" + n + "-2");
+        QTRY_VERIFY(open->isVisible());
+        open->forceActiveFocus();
+        for (const char c : QByteArray("v2"))
+            QTest::keyClick(window, c);
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "questionNext-" + n), "clicked"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.prompts()->count(), 0, 5000);
+        const QJsonArray locks = gateway.state().value("locks").toArray();
+        QCOMPARE(locks.size(), 3);
+        QCOMPARE(locks.at(0).toObject().value("answer").toString(), QString("staging"));
+        QCOMPARE(locks.at(1).toObject().value("answer").toString(), QString(R"(["Lint","docs too"])"));
+        QCOMPARE(locks.at(2).toObject().value("answer").toString(), QString("v2"));
+        QTRY_VERIFY(item(window->contentItem(), "composerRow")->isVisible());
 
         auto *help = window->findChild<QObject *>("help");
         QTest::keyClick(window, Qt::Key_Slash, Qt::ControlModifier);

@@ -448,9 +448,11 @@ int GatewayClient::call(const QString &method, const QJsonObject &params, Callba
     return id;
 }
 
-void GatewayClient::respond(const QJsonValue &id, const QJsonObject &result) {
-    if (m_socket.state() == QAbstractSocket::ConnectedState)
-        send(QJsonObject{{"jsonrpc", "2.0"}, {"id", id}, {"result", result}});
+bool GatewayClient::respond(const QJsonValue &id, const QJsonObject &result) {
+    if (m_socket.state() != QAbstractSocket::ConnectedState)
+        return false;
+    send(QJsonObject{{"jsonrpc", "2.0"}, {"id", id}, {"result", result}});
+    return true;
 }
 
 void GatewayClient::respondError(const QJsonValue &id, int code, const QString &message) {
@@ -474,7 +476,11 @@ void GatewayClient::handleText(const QString &text) {
         if (method == QLatin1String("event")) {
             const QString type = params.value("type").toString();
             if (type == QLatin1String("gateway.ready") && m_status != Status::Connected) {
-                call(QStringLiteral("client.capabilities"), QJsonObject{{"server_requests", true}});
+                m_declinesNotShown = false; // the mark belongs to this socket
+                call(QStringLiteral("client.capabilities"), QJsonObject{{"server_requests", true}},
+                     [this](const QJsonValue &result, const QJsonObject &) {
+                         m_declinesNotShown = result.toObject().value("declines_not_shown").toBool();
+                     });
                 m_rung = 0;
                 m_extraDial = false;
                 m_reason.clear();
@@ -483,10 +489,18 @@ void GatewayClient::handleText(const QString &text) {
             }
             emit event(type, params.value("session_id").toString(), params.value("payload").toObject());
         } else if (frame.contains("id")) {
+            // The first answer settles a request for every client attached, the desktop's and the phone's
+            // too, and any error but 4404 counts as an answer (HQ's spec 1x-questions, §2.7). So a request
+            // Lookout shows goes up, one for a window's pane Lookout hasn't got is declined with 4404 only
+            // when the gateway says such declines are counted, and only one nobody shows is refused.
+            static const QSet<QString> panes{"terminal.read", "preview.read", "window.read", "preview.act", "tour"};
             if (m_serverMethods.contains(method))
                 emit serverRequest(frame.value("id"), method, params);
-            else
-                respondError(frame.value("id"), -32601, QStringLiteral("Lookout doesn't handle %1").arg(method));
+            else if (panes.contains(method)) {
+                if (m_declinesNotShown)
+                    respondError(frame.value("id"), 4404, QStringLiteral("This window is not showing the session."));
+            } else
+                respondError(frame.value("id"), -32601, QStringLiteral("no handler for server request: %1").arg(method));
         }
         return;
     }

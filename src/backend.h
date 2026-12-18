@@ -13,6 +13,7 @@
 
 #include "gatewayclient.h"
 #include "gatewaywatch.h"
+#include "prompts.h"
 
 class Notifier;
 class SecretStore;
@@ -126,6 +127,10 @@ class Backend : public QObject {
     Q_PROPERTY(bool ready READ ready NOTIFY readyChanged)
     Q_PROPERTY(QObject *messages READ messages CONSTANT)
     Q_PROPERTY(QObject *approvals READ approvals CONSTANT)
+    // Questions and prompts for a password, a key, a login or a code (HQ's spec 1x-questions).
+    Q_PROPERTY(QObject *prompts READ prompts CONSTANT)
+    // The window's own bot is asking questions, so they take the composer's place (spec 1x, §4.3).
+    Q_PROPERTY(bool asking READ asking NOTIFY askingChanged)
 
 public:
     explicit Backend(SecretStore *secrets = nullptr, Notifier *notifier = nullptr, QObject *parent = nullptr);
@@ -149,6 +154,8 @@ public:
     }
     MessageModel *messages() { return &m_messages; }
     ApprovalModel *approvals() { return &m_approvals; }
+    PromptModel *prompts() { return &m_prompts; }
+    bool asking() const;
     GatewayClient *client() { return &m_client; }
 
     // Looks the password up in the keyring, then signs in.
@@ -163,6 +170,16 @@ public:
     void setSettleTimeout(int milliseconds) { m_settleTimer.setInterval(milliseconds); }
     Q_INVOKABLE bool approve(int number) { return answer(number, QStringLiteral("once")); }
     Q_INVOKABLE bool deny(int number) { return answer(number, QStringLiteral("deny")); }
+    // A prompt for a value (sudo, secret, vault.unlock_prompt, vault.code): what was typed, or "" to
+    // decline. False, with the prompt kept, when the gateway that asked isn't connected.
+    Q_INVOKABLE bool answerPrompt(int number, const QString &value);
+    // vault.save_login: the login to save and sign in with.
+    Q_INVOKABLE bool saveLogin(int number, const QString &identifier, const QString &password);
+    // A clarify's answers, one per question in order: a string, or null for one left unanswered. Each
+    // goes up with clarify.lock, and the last lock settles the question.
+    Q_INVOKABLE bool answerQuestions(int number, const QVariantList &answers);
+    // Skips all of a clarify's questions.
+    Q_INVOKABLE bool skipQuestions(int number);
     Q_INVOKABLE void reconnect();
     // Tries an unreachable gateway now, as Try Again, a return to the window or the network coming
     // back do. At most once a second, so a flapping network can't spin it.
@@ -202,6 +219,9 @@ signals:
     void busyChanged();
     void readyChanged();
     void openRequested();
+    // An answer to a prompt couldn't be sent; its card is back, as it was.
+    void promptFailed(int number);
+    void askingChanged();
 
 private:
     bool answer(int number, const QString &choice);
@@ -222,6 +242,18 @@ private:
     void onEvent(const QString &type, const QString &sessionId, const QJsonObject &payload);
     void onServerRequest(const QString &gateway, const QJsonValue &id, const QString &method, const QJsonObject &params);
     void addApproval(const QString &gateway, const QJsonValue &serverRequestId, const QJsonObject &params);
+    void addPrompt(const QString &gateway, const QJsonValue &id, const QString &method, const QJsonObject &params);
+    // A resume's or probe's open_requests: the gateway's word on which requests of the chat still wait.
+    // Those listed are shown (again), and prompts of that chat it no longer lists were answered elsewhere.
+    void applyOpenRequests(const QString &gateway, const QString &sessionId, const QJsonObject &result);
+    // Asks the gateway which requests still wait, a moment after the chat moved on: another client may
+    // have answered one, and no event says so (spec 1x, §3.5).
+    void scheduleProbe(const QString &gateway, const QString &type, const QJsonObject &payload);
+    void probe(const QString &gateway);
+    void lockAnswers(int number, QList<QPair<QString, QJsonValue>> locks, bool filledRemaining);
+    // Settles a prompt that is on its way: gone once sent, back on its card if it couldn't be.
+    void promptSent(int number, bool sent);
+    QString sessionFor(const QString &gateway) const;
     void setBusy(bool busy);
     void syncPending(const QString &gateway);
     void onApprovalEvent(const QString &gateway, const QString &type, const QJsonObject &payload);
@@ -235,6 +267,9 @@ private:
     GatewayClient m_client;
     MessageModel m_messages;
     ApprovalModel m_approvals;
+    PromptModel m_prompts;
+    QHash<QString, QTimer *> m_probeTimers;
+    QSet<QString> m_probing;
     GatewayConfig m_config;
     QString m_missing; // "no-gateway" or "no-password" before the client starts
     QString m_cachePath; // empty until someone asks for a transcript on disk

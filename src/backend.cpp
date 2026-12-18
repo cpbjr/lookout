@@ -161,7 +161,9 @@ int ApprovalModel::rowOfServerRequest(const QString &gateway, const QJsonValue &
 Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     : QObject(parent), m_secrets(secrets), m_notifier(notifier), m_messages(this), m_approvals(this),
       m_missing(QStringLiteral("no-gateway")) {
-    m_client.setServerRequestMethods({QStringLiteral("approval")});
+    m_client.setServerRequestMethods({QStringLiteral("approval"), QStringLiteral("clarify"), QStringLiteral("sudo"),
+                                      QStringLiteral("secret"), QStringLiteral("vault.unlock_prompt"),
+                                      QStringLiteral("vault.save_login"), QStringLiteral("vault.code")});
     m_settleTimer.setSingleShot(true);
     m_settleTimer.setInterval(6000);
     connect(&m_settleTimer, &QTimer::timeout, this, &Backend::sendHeldQueued);
@@ -198,6 +200,8 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         });
     }
     connect(&m_client, &GatewayClient::event, this, &Backend::onEvent);
+    connect(&m_prompts, &PromptModel::countChanged, this, &Backend::askingChanged);
+    connect(this, &Backend::gatewayChanged, this, &Backend::askingChanged);
     connect(&m_client, &GatewayClient::serverRequest, this,
             [this](const QJsonValue &id, const QString &method, const QJsonObject &params) {
                 onServerRequest(m_config.name, id, method, params);
@@ -354,6 +358,7 @@ void Backend::onReady() {
                 for (const char *key : {"stored_session_id", "resumed"})
                     if (m_storedId.isEmpty())
                         m_storedId = result.value(QLatin1String(key)).toString();
+                applyOpenRequests(m_config.name, m_sessionId, result);
             }
             readHistory();
             syncPending(m_config.name);
@@ -470,7 +475,11 @@ void Backend::syncPending(const QString &gateway) {
     GatewayClient *client = clientFor(gateway);
     if (!client)
         return;
-    client->call(QStringLiteral("approval.pending"), {}, [this, gateway](const QJsonValue &result, const QJsonObject &error) {
+    const QString session = sessionFor(gateway);
+    if (session.isEmpty())
+        return;
+    const QJsonObject params{{"session_id", session}, {"profile", profileFor(gateway)}};
+    client->call(QStringLiteral("approval.pending"), params, [this, gateway](const QJsonValue &result, const QJsonObject &error) {
         if (!error.isEmpty())
             return;
         QSet<QString> live;
@@ -603,6 +612,7 @@ int Backend::sealReply() {
 void Backend::onEvent(const QString &type, const QString &sessionId, const QJsonObject &payload) {
     if (!sessionId.isEmpty() && !m_sessionId.isEmpty() && sessionId != m_sessionId)
         return;
+    scheduleProbe(m_config.name, type, payload);
     if (type == QLatin1String("message.start")) {
         if (m_stopPending) {
             // The agent is ready now, so the stop the gateway refused will land this time.
@@ -705,6 +715,10 @@ void Backend::settleInterrupted(const QString &text, const QString &status) {
 }
 
 void Backend::onServerRequest(const QString &gateway, const QJsonValue &id, const QString &method, const QJsonObject &params) {
+    if (PromptModel::shown(method)) {
+        addPrompt(gateway, id, method, params);
+        return;
+    }
     if (method != QLatin1String("approval"))
         return;
     const int row = m_approvals.rowOfRequest(gateway, params.value("request_id").toString());
@@ -715,8 +729,12 @@ void Backend::onServerRequest(const QString &gateway, const QJsonValue &id, cons
 }
 
 void Backend::onApprovalEvent(const QString &gateway, const QString &type, const QJsonObject &payload) {
-    if (type == QLatin1String("request.cancel"))
+    if (gateway != m_config.name)
+        scheduleProbe(gateway, type, payload);
+    if (type == QLatin1String("request.cancel")) {
         m_approvals.removeAt(m_approvals.rowOfServerRequest(gateway, payload.value("id")));
+        m_prompts.removeAt(m_prompts.rowOfId(gateway, payload.value("id")));
+    }
     else if (type == QLatin1String("approval.cancelled"))
         m_approvals.removeAt(m_approvals.rowOfRequest(gateway, payload.value("request_id").toString()));
 }
@@ -727,6 +745,232 @@ void Backend::forgetServerRequests(const QString &gateway) {
     for (int row = 0; row < m_approvals.count(); ++row)
         if (m_approvals[row].gateway == gateway)
             m_approvals[row].serverRequestId = QJsonValue();
+}
+
+void Backend::addPrompt(const QString &gateway, const QJsonValue &id, const QString &method, const QJsonObject &params) {
+    const int row = m_prompts.rowOfId(gateway, id);
+    QJsonArray questions;
+    if (method == QLatin1String("clarify")) {
+        questions = PromptModel::normalisedQuestions(params);
+        if (questions.isEmpty()) {
+            // Nothing that can be asked: skipped at once, as HQ does (spec 1x, §2.3).
+            if (GatewayClient *client = clientFor(gateway))
+                client->respond(id, QJsonObject{});
+            m_prompts.removeAt(row);
+            return;
+        }
+    }
+    if (row >= 0) {
+        // Delivered again (a reconnect's replay): the card keeps what was typed and takes the new params.
+        PromptModel::Prompt &prompt = m_prompts[row];
+        prompt.params = params;
+        if (method == QLatin1String("clarify"))
+            prompt.questions = questions;
+        m_prompts.touch(row);
+        return;
+    }
+    PromptModel::Prompt prompt;
+    prompt.number = m_nextNumber++;
+    prompt.gateway = gateway;
+    prompt.id = id;
+    prompt.method = method;
+    prompt.sessionId = params.value("session_id").toString();
+    prompt.params = params;
+    prompt.questions = questions;
+    m_prompts.append(prompt);
+    if (m_notifier)
+        m_notifier->prompt(gateway, method);
+}
+
+void Backend::applyOpenRequests(const QString &gateway, const QString &sessionId, const QJsonObject &result) {
+    QSet<QString> listed;
+    for (const QJsonValue &value : result.value("open_requests").toArray()) {
+        const QJsonObject request = value.toObject();
+        const QJsonValue id = request.value("id");
+        if (!id.isString())
+            continue;
+        listed.insert(id.toString());
+        onServerRequest(gateway, id, request.value("method").toString(), request.value("params").toObject());
+    }
+    // A missing key means none is open. Everything shown came in before this answer did, so one it
+    // doesn't list was settled somewhere else. One whose answer is on its way settles itself.
+    for (int row = m_prompts.count() - 1; row >= 0; --row) {
+        const PromptModel::Prompt &prompt = m_prompts[row];
+        if (prompt.gateway != gateway || prompt.sending || listed.contains(prompt.id.toString()))
+            continue;
+        if (sessionId.isEmpty() || prompt.sessionId.isEmpty() || prompt.sessionId == sessionId)
+            m_prompts.removeAt(row);
+    }
+}
+
+void Backend::scheduleProbe(const QString &gateway, const QString &type, const QJsonObject &payload) {
+    static const QSet<QString> movedOn{QStringLiteral("message.start"), QStringLiteral("message.complete"),
+                                       QStringLiteral("tool.complete")};
+    const bool ended = type == QLatin1String("session.info") && !payload.value("running").toBool(true);
+    if (!movedOn.contains(type) && !ended)
+        return;
+    if (!std::any_of(m_prompts.items().cbegin(), m_prompts.items().cend(),
+                     [&](const PromptModel::Prompt &p) { return p.gateway == gateway; }))
+        return;
+    QTimer *&timer = m_probeTimers[gateway];
+    if (!timer) {
+        timer = new QTimer(this);
+        timer->setSingleShot(true);
+        timer->setInterval(750);
+        connect(timer, &QTimer::timeout, this, [this, gateway] { probe(gateway); });
+    }
+    timer->start();
+}
+
+void Backend::probe(const QString &gateway) {
+    GatewayClient *client = clientFor(gateway);
+    const QString session = sessionFor(gateway);
+    if (!client || session.isEmpty() || m_probing.contains(gateway) || client->status() != GatewayClient::Status::Connected)
+        return;
+    m_probing.insert(gateway);
+    // Past every event, so the answer holds none, only the requests still open (spec 1x, §2.4).
+    const QJsonObject params{{"session_id", session}, {"last_seen", 2147483647}, {"profile", profileFor(gateway)}};
+    client->call(QStringLiteral("session.events.since"), params,
+                 [this, gateway, session](const QJsonValue &result, const QJsonObject &error) {
+        m_probing.remove(gateway);
+        if (error.isEmpty() && result.toObject().contains("open_requests") && sessionFor(gateway) == session)
+            applyOpenRequests(gateway, session, result.toObject());
+    });
+}
+
+bool Backend::asking() const {
+    return std::any_of(m_prompts.items().cbegin(), m_prompts.items().cend(), [this](const PromptModel::Prompt &p) {
+        return p.method == QLatin1String("clarify") && p.gateway == m_config.name;
+    });
+}
+
+QString Backend::sessionFor(const QString &gateway) const {
+    if (gateway == m_config.name)
+        return m_sessionId;
+    for (GatewayWatch *watch : m_watches)
+        if (watch->name() == gateway)
+            return watch->sessionId();
+    return {};
+}
+
+void Backend::promptSent(int number, bool sent) {
+    const int row = m_prompts.rowOfNumber(number);
+    if (row < 0)
+        return;
+    if (sent) {
+        m_prompts.removeAt(row);
+        return;
+    }
+    m_prompts[row].sending = false;
+    m_prompts.touch(row);
+    emit promptFailed(number);
+}
+
+bool Backend::answerPrompt(int number, const QString &value) {
+    const int row = m_prompts.rowOfNumber(number);
+    if (row < 0 || m_prompts[row].sending || m_prompts[row].method == QLatin1String("clarify")
+        || m_prompts[row].method == QLatin1String("vault.save_login"))
+        return false;
+    GatewayClient *client = clientFor(m_prompts[row].gateway);
+    QString answer = value;
+    if (m_prompts[row].method == QLatin1String("vault.code"))
+        answer.remove(QRegularExpression(QStringLiteral("[\\s-]")));
+    if (!client || !client->respond(m_prompts[row].id, QJsonObject{{"value", answer}}))
+        return false;
+    m_prompts.removeAt(row);
+    return true;
+}
+
+bool Backend::saveLogin(int number, const QString &identifier, const QString &password) {
+    const int row = m_prompts.rowOfNumber(number);
+    if (row < 0 || m_prompts[row].sending || m_prompts[row].method != QLatin1String("vault.save_login"))
+        return false;
+    GatewayClient *client = clientFor(m_prompts[row].gateway);
+    // Saving nothing declines; otherwise the login goes as a JSON string, as the gateway reads it.
+    QString value;
+    if (!identifier.trimmed().isEmpty() && !password.isEmpty())
+        value = QString::fromUtf8(QJsonDocument(QJsonObject{{"identifier", identifier.trimmed()}, {"password", password}})
+                                      .toJson(QJsonDocument::Compact));
+    if (!client || !client->respond(m_prompts[row].id, QJsonObject{{"value", value}}))
+        return false;
+    m_prompts.removeAt(row);
+    return true;
+}
+
+bool Backend::skipQuestions(int number) {
+    const int row = m_prompts.rowOfNumber(number);
+    if (row < 0 || m_prompts[row].sending || m_prompts[row].method != QLatin1String("clarify"))
+        return false;
+    GatewayClient *client = clientFor(m_prompts[row].gateway);
+    if (!client || !client->respond(m_prompts[row].id, QJsonObject{}))
+        return false;
+    m_prompts.removeAt(row);
+    return true;
+}
+
+bool Backend::answerQuestions(int number, const QVariantList &answers) {
+    const int row = m_prompts.rowOfNumber(number);
+    if (row < 0 || m_prompts[row].sending || m_prompts[row].method != QLatin1String("clarify"))
+        return false;
+    GatewayClient *client = clientFor(m_prompts[row].gateway);
+    if (!client || client->status() != GatewayClient::Status::Connected)
+        return false;
+    const QJsonArray questions = m_prompts[row].questions;
+    QList<QPair<QString, QJsonValue>> locks;
+    for (int i = 0; i < questions.size(); ++i) {
+        const QVariant answer = i < answers.size() ? answers.at(i) : QVariant();
+        const QString text = answer.toString();
+        locks.append({questions.at(i).toObject().value("qid").toString(),
+                      answer.isNull() || !answer.isValid() || text.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(text)});
+    }
+    m_prompts[row].sending = true;
+    m_prompts.touch(row);
+    lockAnswers(number, locks, false);
+    return true;
+}
+
+// One lock at a time, in order: the one that empties `remaining` settles the question, so every one
+// before it has to be in already (spec 1x, §3.4). Questions the card left out go up as unanswered.
+void Backend::lockAnswers(int number, QList<QPair<QString, QJsonValue>> locks, bool filledRemaining) {
+    const int row = m_prompts.rowOfNumber(number);
+    if (row < 0)
+        return; // withdrawn meanwhile
+    if (locks.isEmpty()) {
+        promptSent(number, true);
+        return;
+    }
+    GatewayClient *client = clientFor(m_prompts[row].gateway);
+    if (!client) {
+        promptSent(number, false);
+        return;
+    }
+    const QPair<QString, QJsonValue> lock = locks.takeFirst();
+    const QJsonObject params{{"request_id", m_prompts[row].id}, {"question_id", lock.first},
+                             {"answer", lock.second}, {"profile", profileFor(m_prompts[row].gateway)}};
+    client->call(QStringLiteral("clarify.lock"), params,
+                 [this, number, locks, filledRemaining](const QJsonValue &result, const QJsonObject &error) mutable {
+        if (!error.isEmpty()) {
+            promptSent(number, false);
+            return;
+        }
+        const QJsonObject answer = result.toObject();
+        // "expired": the wait ended already, so there's nothing left to answer.
+        if (answer.value("status").toString() == QLatin1String("expired")) {
+            promptSent(number, true);
+            return;
+        }
+        const QJsonArray remaining = answer.value("remaining").toArray();
+        if (answer.contains("remaining") && remaining.isEmpty()) {
+            promptSent(number, true);
+            return;
+        }
+        if (locks.isEmpty() && !filledRemaining) {
+            for (const QJsonValue &qid : remaining)
+                locks.append({qid.toString(), QJsonValue(QJsonValue::Null)});
+            filledRemaining = true;
+        }
+        lockAnswers(number, locks, filledRemaining);
+    });
 }
 
 void Backend::addApproval(const QString &gateway, const QJsonValue &serverRequestId, const QJsonObject &params) {
@@ -792,6 +1036,9 @@ void Backend::syncWatches() {
         auto *watch = new GatewayWatch(config, *password, this);
         const QString name = config.name;
         connect(watch, &GatewayWatch::attached, this, [this, name] { syncPending(name); });
+        connect(watch, &GatewayWatch::resumed, this, [this, name, watch](const QJsonObject &result) {
+            applyOpenRequests(name, watch->sessionId(), result);
+        });
         connect(&watch->client(), &GatewayClient::serverRequest, this,
                 [this, name](const QJsonValue &id, const QString &method, const QJsonObject &params) {
                     onServerRequest(name, id, method, params);
@@ -814,6 +1061,19 @@ void Backend::syncWatches() {
         const QString gateway = m_approvals[row].gateway;
         if (gateway != m_config.name && !clientFor(gateway))
             m_approvals.removeAt(row);
+    }
+    for (int row = m_prompts.count() - 1; row >= 0; --row) {
+        const QString gateway = m_prompts[row].gateway;
+        if (gateway != m_config.name && !clientFor(gateway))
+            m_prompts.removeAt(row);
+    }
+    for (auto it = m_probeTimers.begin(); it != m_probeTimers.end();) {
+        if (it.key() != m_config.name && !clientFor(it.key())) {
+            delete it.value();
+            it = m_probeTimers.erase(it);
+        } else {
+            ++it;
+        }
     }
 }
 
@@ -881,8 +1141,12 @@ QJsonObject Backend::control(const QJsonObject &request) {
         QJsonArray waiting;
         for (const ApprovalModel::Approval &approval : m_approvals.items())
             waiting.append(QJsonObject{{"number", approval.number}, {"command", approval.command}, {"gateway", approval.gateway}});
+        // What a prompt asks stays in the window: the status names its kind only.
+        QJsonArray prompts;
+        for (const PromptModel::Prompt &prompt : m_prompts.items())
+            prompts.append(QJsonObject{{"number", prompt.number}, {"kind", prompt.method}, {"gateway", prompt.gateway}});
         return {{"ok", true}, {"status", status()}, {"gateway", m_config.name}, {"approvals", waiting},
-                {"error", m_client.lastError()}};
+                {"prompts", prompts}, {"error", m_client.lastError()}};
     }
     return {{"ok", false}, {"error", QStringLiteral("unknown command")}};
 }

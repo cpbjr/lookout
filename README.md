@@ -1,10 +1,10 @@
 # Lookout
 
-Lookout is [Hermes HQ](https://github.com/mrcharlesiv/hermes-hq-app) rebuilt as a native [Omarchy](https://omarchy.org) app: chat with your Hermes agents and answer their approvals, in a Wayland window or straight from an Omarchy notification.
+Lookout is [Hermes HQ](https://github.com/mrcharlesiv/hermes-hq-app) rebuilt as a native [Omarchy](https://omarchy.org) app: chat with your Hermes agents and answer their approvals and questions, in a Wayland window or straight from an Omarchy notification.
 
 It's built the way Omarchy's own apps are: one C++ and Qt Quick program, started from Omarchy's app template, following the Omarchy theme and language live. The goal is everything HQ does. [PARITY.md](PARITY.md) tracks where each HQ feature stands.
 
-**Status: Phase 0, a working spike.** It signs in to one gateway with a password, streams a chat, and shows approvals in the window and as notifications with Approve once and Deny. Not ready for daily use yet.
+**Status: Phase 2 of 7.** The daily chat works: several gateways (password or Sign in with Nous), the stored history with Markdown, math and highlighted code, and an offline screen that keeps trying. Approvals, a bot's questions and its prompts for a password, key, login or code come up in the window, and as Omarchy notifications, from every saved gateway. Not ready for daily use yet.
 
 ## Build and test
 

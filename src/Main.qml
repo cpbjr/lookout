@@ -478,8 +478,18 @@ ApplicationWindow {
                 }
             }
 
+            // The questions and the prompts for a password, a key, a login or a code sit where you type.
+            // The window's own questions take the composer's place, which keeps its draft meanwhile.
+            Repeater {
+                objectName: "prompts"
+                model: backend.prompts
+                delegate: PromptCard {}
+            }
+
             RowLayout {
+                objectName: "composerRow"
                 Layout.fillWidth: true
+                visible: !backend.asking
                 spacing: 8
 
                 TextField {

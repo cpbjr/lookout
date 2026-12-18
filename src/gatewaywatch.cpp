@@ -8,7 +8,9 @@
 
 GatewayWatch::GatewayWatch(const GatewayConfig &config, const QString &secret, QObject *parent)
     : QObject(parent), m_name(config.name) {
-    m_client.setServerRequestMethods({QStringLiteral("approval")});
+    m_client.setServerRequestMethods({QStringLiteral("approval"), QStringLiteral("clarify"), QStringLiteral("sudo"),
+                                      QStringLiteral("secret"), QStringLiteral("vault.unlock_prompt"),
+                                      QStringLiteral("vault.save_login"), QStringLiteral("vault.code")});
     if (config.kind == QLatin1String("nous")) {
         if (const auto tokens = NousTokens::fromJson(secret.toUtf8()))
             m_client.setNousEndpoint(config.url, *tokens);
@@ -39,7 +41,11 @@ void GatewayWatch::onReady() {
         const QString stored = chosen.value("canonical_session").toObject().value("id").toString();
         if (!stored.isEmpty())
             params.insert("session_id", stored);
-        m_client.call(QStringLiteral("session.resume"), params, [this](const QJsonValue &, const QJsonObject &) {
+        m_client.call(QStringLiteral("session.resume"), params, [this](const QJsonValue &result, const QJsonObject &error) {
+            if (error.isEmpty()) {
+                m_sessionId = result.toObject().value("session_id").toString();
+                emit resumed(result.toObject());
+            }
             emit attached();
         });
     });

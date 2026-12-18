@@ -15,6 +15,15 @@ talks to anything but the client on 127.0.0.1.
       waits for the answer (a result {"choice": ...} or approval.respond), then replies with what was chosen;
       "approve later" waits 10 seconds before asking, so there's time to close the window first
   approval.pending / approval.respond    the queue behind the server request
+  Questions and prompts (HQ's spec 1x-questions), each a server request the turn waits on:
+      "ask me" sends a clarify with three questions (pick one, pick any, open); "sudo", "secret", "unlock",
+      "save login" and "verify code" send sudo, secret, vault.unlock_prompt, vault.save_login and vault.code.
+      The reply says what came back. clarify.lock {request_id, question_id, answer, profile} locks one answer, and
+      the lock that empties `remaining` settles it; a response frame settles the rest ({} skips a clarify).
+  session.resume and session.events.since list what still waits as open_requests (resume: only when any)
+  "read the terminal" and "set me up" send terminal.read and setup_choose, and the state keeps the errors they get
+  POST /__fixture/settle                 settles the oldest open question or prompt as another client would: no event
+  POST /__fixture/cancel                 withdraws it, with request.cancel
   session.interrupt {session_id,profile}
       stops the turn in flight: after a moment to unwind (0.3 s, or 1.5 s when the prompt says "slow stop") it ends
       with message.complete {text: <the part sent so far>, status: "interrupted"}, as the real gateway ends a stopped
@@ -64,8 +73,10 @@ _spec.loader.exec_module(auth)
 SESSION = 'c0ffee01'
 STORED = '20261217_120000_lookout01'
 LOCK = threading.Lock()
-STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0}
+STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
+         'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': []}
 QUEUE = {}       # request_id -> entry
+ASKS = {}        # srq id -> Ask, the questions and prompts still waiting
 SOCKETS = []
 MODE = {}        # set by /__fixture/mode: how the sign-in and ticket answer instead
 NOUS = {'on': False, 'ttl': 300, 'deny': False, 'codes': {}, 'access': {}, 'refresh': {}, 'spent': set(),
@@ -87,6 +98,62 @@ class Entry:
         return {'session_id': SESSION, 'request_id': self.request_id, 'command': 'rm -rf build/',
                 'description': 'recursive delete', 'pattern_key': 'recursive delete', 'allow_permanent': False,
                 'allow_session': False, 'smart_denied': True, 'choices': ['once', 'deny'], 'tool_name': 'terminal'}
+
+
+class Ask:
+    """A question or prompt the turn waits on. Settled once, by a response frame, the last lock, or the fixture."""
+    def __init__(self, method, params):
+        self.srq = 'srq-' + uuid.uuid4().hex[:12]
+        self.method = method
+        self.params = dict(params, session_id=SESSION)
+        self.locks = {}
+        self.outcome = None
+        self.done = threading.Event()
+
+    def snapshot(self):
+        params = dict(self.params)
+        if self.method == 'clarify' and self.locks:
+            params['answers'] = dict(self.locks)
+        return {'id': self.srq, 'method': self.method, 'params': params}
+
+
+QUESTIONS = [{'qid': 'q0', 'question': 'Which branch should I deploy?', 'choices': ['main (Recommended)', 'staging'],
+              'multi_select': False},
+             {'qid': 'q1', 'question': 'Anything to skip?', 'choices': ['Tests', 'Lint', 'Docs'], 'multi_select': True},
+             {'qid': 'q2', 'question': 'What should the release be called?', 'choices': None, 'multi_select': False}]
+PROMPTS = [('verify code', 'vault.code', {'site': 'Example Shop', 'hint': 'texted'}),
+           ('save login', 'vault.save_login', {'origin': 'https://shop.example.com', 'site': 'Example Shop'}),
+           ('unlock', 'vault.unlock_prompt', {'backend': 'bitwarden', 'display_name': 'Bitwarden'}),
+           ('secret', 'secret', {'env_var': 'GITHUB_TOKEN', 'prompt': 'Paste a GitHub token'}),
+           ('sudo', 'sudo', {'command': 'apt update'})]
+
+
+def settle_ask(ask, outcome, how):
+    with LOCK:
+        if ask.done.is_set():
+            return False
+        ask.outcome = outcome
+        ASKS.pop(ask.srq, None)
+        STATE['settled'].append({'id': ask.srq, 'method': ask.method, 'outcome': outcome, 'via': how})
+    ask.done.set()
+    return True
+
+
+def ask(method, params, wait=30):
+    entry = Ask(method, params)
+    with LOCK:
+        ASKS[entry.srq] = entry
+        STATE['asked'].append({'id': entry.srq, 'method': method})
+    broadcast({'jsonrpc': '2.0', 'id': entry.srq, 'method': method, 'params': entry.params})
+    if not entry.done.wait(wait) and settle_ask(entry, None, 'timeout'):
+        emit('request.cancel', {'id': entry.srq, 'method': method, 'reason': 'timeout'})
+    return entry.outcome
+
+
+def open_requests():
+    with LOCK:
+        approvals = [{'id': e.srq, 'method': 'approval', 'params': e.params()} for e in QUEUE.values()]
+        return approvals + [a.snapshot() for a in ASKS.values()]
 
 
 class Socket:
@@ -181,7 +248,22 @@ def turn(text):
 
 def run_turn(text):
     time.sleep(0.05)
-    if 'approve' in text.lower():
+    lowered = text.lower()
+    if 'read the terminal' in lowered or 'set me up' in lowered:
+        # A desktop pane's request, and one nobody shows: each answered with an error, or not at all.
+        ask('terminal.read' if 'terminal' in lowered else 'setup_choose', {}, wait=1.5)
+        reply('Done asking.')
+        return
+    if 'ask me' in lowered:
+        outcome = ask('clarify', {'questions': QUESTIONS})
+        reply('You answered: ' + json.dumps(outcome, sort_keys=True))
+        return
+    for word, method, params in PROMPTS:
+        if word in lowered:
+            outcome = ask(method, params)
+            reply(f'{method} came back ' + ('empty.' if not outcome else 'with a value.'))
+            return
+    if 'approve' in lowered:
         if 'later' in text.lower():
             time.sleep(10)
         entry = Entry()
@@ -211,7 +293,33 @@ def rpc(sock, method, params):
                                                    'canonical_session': session, 'sessions': [session],
                                                    'ui_meta': {'hermes-bots': {'display_name': 'Hermes'}}}]}
     if method == 'session.resume':
-        return {'session_id': SESSION, 'resumed': STORED, 'messages': [], 'status': 'idle', 'running': False}
+        result = {'session_id': SESSION, 'resumed': STORED, 'messages': [], 'status': 'idle', 'running': False}
+        waiting = open_requests()
+        if waiting:
+            result['open_requests'] = waiting
+        return result
+    if method == 'session.events.since':
+        if set(params) - {'session_id', 'last_seen', 'profile'} or not params.get('session_id'):
+            raise ValueError('invalid params for session.events.since')
+        with LOCK:
+            STATE['probes'] += 1
+        return {'events': [], 'latest_seq': 0, 'truncated': False, 'count': 0, 'open_requests': open_requests()}
+    if method == 'clarify.lock':
+        if set(params) - {'request_id', 'question_id', 'answer', 'profile'}:
+            raise ValueError('invalid params for clarify.lock: Extra inputs are not permitted')
+        with LOCK:
+            entry = ASKS.get(params.get('request_id'))
+            if entry is None:
+                return {'status': 'expired'}
+            qids = [q['qid'] for q in entry.params['questions']]
+            if params.get('question_id') not in qids:
+                raise ValueError(f"unknown question_id '{params.get('question_id')}'")
+            entry.locks[params['question_id']] = params.get('answer')
+            STATE['locks'].append({'question_id': params['question_id'], 'answer': params.get('answer')})
+            remaining = [q for q in qids if q not in entry.locks]
+        if not remaining:
+            settle_ask(entry, {'answers': dict(entry.locks)}, 'clarify.lock')
+        return {'status': 'ok', 'remaining': remaining}
     if method == 'prompt.submit':
         if not isinstance(params.get('text'), str) or not params.get('session_id'):
             raise ValueError('prompt.submit needs session_id and text')
@@ -227,6 +335,10 @@ def rpc(sock, method, params):
         TURN['cancel'].set()
         return {'status': 'interrupted'}
     if method == 'approval.pending':
+        with LOCK:
+            STATE['pending_params'].append(params)
+        if set(params) - {'session_id', 'profile'} or not params.get('session_id'):
+            raise ValueError('invalid params for approval.pending')
         with LOCK:
             return {'approvals': [e.params() for e in QUEUE.values()]}
     if method == 'approval.respond':
@@ -278,7 +390,22 @@ def websocket(connection, key):
             if not isinstance(frame, dict):
                 continue
             if 'method' not in frame and 'id' in frame:
-                # The answer to a server request: settle the approval it belongs to.
+                # The answer to a server request: settle the question, prompt or approval it belongs to.
+                with LOCK:
+                    asked = ASKS.get(frame['id'])
+                if asked is not None:
+                    if isinstance(frame.get('result'), dict):
+                        result = frame['result']
+                        outcome = ({'answers': dict(asked.locks), 'outcome': 'cancelled'} if asked.method == 'clarify'
+                                   and 'answers' not in result else result.get('answers', result.get('value')))
+                        settle_ask(asked, outcome, 'response')
+                    elif isinstance(frame.get('error'), dict):
+                        with LOCK:
+                            STATE['errors'].append({'method': asked.method, 'code': frame['error'].get('code'),
+                                                    'message': frame['error'].get('message')})
+                        if frame['error'].get('code') != 4404:   # a 4404 is one client's decline, not an answer
+                            settle_ask(asked, None, 'error %s' % frame['error'].get('code'))
+                    continue
                 with LOCK:
                     entry = next((e for e in QUEUE.values() if e.srq == frame['id']), None)
                 if entry is not None and isinstance(frame.get('result'), dict):
@@ -362,6 +489,17 @@ def handler(gateway):
                     NOUS['spent'].add(token)
                     NOUS['refreshes'] += 1
                     return self.reply(200, self.mint())
+            if path in ('/__fixture/settle', '/__fixture/cancel'):
+                self.rfile.read(int(self.headers.get('Content-Length') or 0))
+                with LOCK:
+                    oldest = next(iter(ASKS.values()), None)
+                if oldest is None:
+                    return self.reply(404, {'detail': 'nothing is waiting'})
+                if path == '/__fixture/settle':
+                    settle_ask(oldest, {'answers': {}, 'outcome': 'elsewhere'}, 'elsewhere')
+                elif settle_ask(oldest, None, 'cancelled'):
+                    emit('request.cancel', {'id': oldest.srq, 'method': oldest.method, 'reason': 'interrupted'})
+                return self.reply(200, {'id': oldest.srq})
             if path == '/__fixture/mode':
                 body = self.rfile.read(int(self.headers.get('Content-Length') or 0))
                 with LOCK:

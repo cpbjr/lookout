@@ -23,3 +23,24 @@ void Notifier::approval(int number, const QString &gateway, const QString &comma
                                                     tr("%1 asks to run a command").arg(gateway));
     QProcess::startDetached(m_program, arguments);
 }
+
+QStringList Notifier::promptArguments(const QString &self, const QString &headline, const QString &openLabel) {
+    return {QStringLiteral("--app-name"), QStringLiteral("Lookout"),
+            QStringLiteral("-u"), QStringLiteral("critical"),
+            QStringLiteral("--sticky"),
+            headline,
+            QStringLiteral("--action"), openLabel, self, QStringLiteral("open")};
+}
+
+void Notifier::prompt(const QString &gateway, const QString &method) {
+    QString headline;
+    if (method == QLatin1String("clarify"))
+        headline = tr("%1 has a question for you").arg(gateway);
+    else if (method == QLatin1String("vault.save_login"))
+        headline = tr("%1 asks for a login").arg(gateway);
+    else if (method == QLatin1String("vault.code"))
+        headline = tr("%1 asks for a verification code").arg(gateway);
+    else
+        headline = tr("%1 asks for a password").arg(gateway);
+    QProcess::startDetached(m_program, promptArguments(m_self, headline, tr("Open")));
+}

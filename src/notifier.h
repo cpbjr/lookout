@@ -24,6 +24,10 @@ public:
                                          const QString &denyLabel, const QString &headline);
 
     void approval(int number, const QString &gateway, const QString &command);
+    // A question or a prompt for a value. Its one button opens the window, where it is answered: a
+    // password never goes through a notification.
+    static QStringList promptArguments(const QString &self, const QString &headline, const QString &openLabel);
+    void prompt(const QString &gateway, const QString &method);
 
 private:
     QString m_self;
