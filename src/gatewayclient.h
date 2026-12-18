@@ -2,6 +2,7 @@
 // Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
 #pragma once
 
+#include <QDateTime>
 #include <QHash>
 #include <QJsonObject>
 #include <QJsonValue>
@@ -38,14 +39,23 @@ public:
     void setEndpoint(const QUrl &base, const QString &username, const QString &password);
     // Server requests the app answers itself; any other is declined at once.
     void setServerRequestMethods(const QSet<QString> &methods) { m_serverMethods = methods; }
-    // Tests shorten the wait between tries.
+    // Tests shorten the wait between tries: the ladder becomes first, doubling, up to max.
     void setRetryDelays(int firstMs, int maxMs);
+    // Dials now instead of waiting out the countdown, without climbing the ladder: a failed try
+    // waits the same rung again (HQ's spec 3x-offline, §3.7). Nothing inside a 429's Retry-After
+    // window, or when no retry is waiting. True when it dialled.
+    bool retryNow();
 
     void start();
     void stop();
 
     Status status() const { return m_status; }
     QString lastError() const { return m_lastError; }
+    // Why the gateway can't be reached, for the offline screen: "timeout", "tls", "rate-limited",
+    // "host-rejected", "not-hermes", "unavailable" or "unreachable". Empty once connected.
+    QString reason() const { return m_reason; }
+    // When the next try is due; invalid while a try is running, or when none is waiting.
+    QDateTime nextRetry() const { return m_nextRetry; }
     QUrl base() const { return m_base; }
 
     // Returns the request id, or -1 when not connected (the callback then runs at once with an error).
@@ -62,6 +72,7 @@ public:
 signals:
     void statusChanged(GatewayClient::Status status);
     void ready();
+    void retryChanged();
     void event(const QString &type, const QString &sessionId, const QJsonObject &payload);
     void serverRequest(const QJsonValue &id, const QString &method, const QJsonObject &params);
 
@@ -70,7 +81,11 @@ private:
     void signIn();
     void requestTicket(bool freshSignIn);
     void openSocket(const QString &ticket);
-    void scheduleRetry(bool needsSignIn);
+    void scheduleRetry(bool needsSignIn, int retryAfterMs = 0);
+    void dial();
+    // Sorts a failed sign-in or ticket request: true when it is worth trying again (the gateway, or
+    // something on the way, didn't check the password), with m_reason set.
+    bool retryable(QNetworkReply *reply, int code, const QByteArray &body, int *retryAfterMs);
     void handleText(const QString &text);
     void failPending(const QString &message);
     void send(const QJsonObject &frame);
@@ -88,9 +103,14 @@ private:
     QString m_lastError;
     bool m_running = false;
     bool m_retryNeedsSignIn = true;
-    int m_firstDelay = 1000;
-    int m_maxDelay = 60000;
-    int m_delay = 1000;
+    // HQ's retry ladder in milliseconds, the last rung repeating (spec 3x-offline, §3.6).
+    QList<int> m_ladder{3000, 6000, 12000, 24000, 30000};
+    int m_rung = 0;       // the next rung to wait
+    int m_lastRung = 0;   // the rung the last wait used, which a failed Try Again repeats
+    bool m_extraDial = false;
+    QDateTime m_nextRetry;
+    QDateTime m_quietUntil; // a 429's Retry-After: no dial before this
+    QString m_reason;
     int m_nextId = 1;
     QHash<int, Callback> m_pending;
     QSet<QString> m_serverMethods;

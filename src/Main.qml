@@ -35,6 +35,37 @@ ApplicationWindow {
         }
     }
 
+    // The offline screen's words for why a gateway can't be reached (HQ's spec 3x-offline, §3.5).
+    function offlineTitle(reason) {
+        switch (reason) {
+        case "network": return qsTr("You're offline")
+        case "timeout": return qsTr("Hermes isn't answering")
+        case "tls": return qsTr("Can't verify Hermes")
+        case "rate-limited": return qsTr("Hermes is busy")
+        case "host-rejected": return qsTr("Hermes isn't accepting this address")
+        default: return qsTr("Can't reach Hermes")
+        }
+    }
+    function offlineRecovery(reason) {
+        switch (reason) {
+        case "network": return qsTr("This computer isn't connected to a network. Lookout reconnects as soon as it is.")
+        case "tls": return qsTr("This computer doesn't trust the HTTPS certificate of the computer running Hermes. Lookout keeps trying. If this goes on, add the gateway again with an address it can trust.")
+        case "rate-limited": return qsTr("It's limiting sign-ins right now. Lookout will try again shortly.")
+        case "host-rejected": return qsTr("Hermes no longer accepts connections at the saved address. On the computer running Hermes, check HERMES_DASHBOARD_PUBLIC_URL in ~/.hermes/.env. Lookout keeps trying.")
+        case "not-hermes": return qsTr("The saved address answered, but not as Hermes. Lookout keeps trying. Check the computer running Hermes, or add the gateway again with its current address.")
+        default: return qsTr("The computer running Hermes may be asleep or on another network. Lookout keeps trying.")
+        }
+    }
+
+    // Back to the window is a reason to try an unreachable gateway at once.
+    Connections {
+        target: Qt.application
+        function onStateChanged() {
+            if (Qt.application.state === Qt.ApplicationActive)
+                backend.retryNow()
+        }
+    }
+
     function sendComposer() {
         if (backend.send(composer.text))
             composer.clear()
@@ -123,7 +154,9 @@ ApplicationWindow {
                 }
                 Button {
                     objectName: "retryButton"
-                    visible: backend.status === "sign-in-failed" || backend.status === "unreachable" || backend.status === "no-password"
+                    // The offline screen has its own Try Again.
+                    visible: !offline.shown && (backend.status === "sign-in-failed" || backend.status === "unreachable"
+                                                || backend.status === "no-password")
                     text: qsTr("Try again")
                     flat: true
                     onClicked: backend.reconnect()
@@ -284,11 +317,123 @@ ApplicationWindow {
                     }
                 }
 
+                // Nothing saved to show and the gateway can't be reached: say why, and what happens next.
+                ColumnLayout {
+                    id: offline
+                    objectName: "offline"
+                    readonly property bool shown: chat.count === 0 && backend.offlineReason.length > 0
+                                                  && ["unreachable", "signing-in", "connecting"].indexOf(backend.status) >= 0
+                    property double now: Date.now()
+                    anchors.centerIn: parent
+                    width: Math.min(parent.width * 0.8, 460)
+                    visible: shown
+                    spacing: 14
+
+                    Timer {
+                        interval: 1000
+                        repeat: true
+                        running: offline.shown && backend.retryAt > 0
+                        triggeredOnStart: true
+                        onTriggered: offline.now = Date.now()
+                    }
+
+                    Label {
+                        objectName: "offlineTitle"
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.Wrap
+                        font.pixelSize: 20
+                        font.bold: true
+                        text: win.offlineTitle(backend.offlineReason)
+                    }
+                    Label {
+                        objectName: "offlineRecovery"
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.Wrap
+                        color: theme.colors.muted
+                        text: win.offlineRecovery(backend.offlineReason)
+                    }
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: cardText.implicitHeight + 26
+                        radius: theme.radius
+                        color: theme.colors.selection
+                        ColumnLayout {
+                            id: cardText
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.margins: 14
+                            spacing: 2
+                            Label {
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                                font.bold: true
+                                text: backend.gatewayName
+                            }
+                            Label {
+                                objectName: "offlineAddress"
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                                color: theme.colors.muted
+                                text: backend.gatewayAddress
+                            }
+                        }
+                    }
+                    Button {
+                        id: offlineTryAgain
+                        objectName: "offlineTryAgain"
+                        Layout.alignment: Qt.AlignHCenter
+                        text: qsTr("Try again")
+                        font.capitalization: Font.MixedCase
+                        enabled: backend.retryAt > 0
+                        onClicked: backend.retryNow()
+                        background: Rectangle {
+                            implicitWidth: 120
+                            implicitHeight: 36
+                            radius: theme.radius
+                            color: offlineTryAgain.down ? Qt.darker(theme.accent, 1.2)
+                                 : offlineTryAgain.hovered ? Qt.lighter(theme.accent, 1.1) : theme.accent
+                            opacity: offlineTryAgain.enabled ? 1 : 0.4
+                        }
+                        contentItem: Label {
+                            text: offlineTryAgain.text
+                            font: offlineTryAgain.font
+                            color: theme.accentForeground
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
+                    Repeater {
+                        model: backend.gateways.slice(1)
+                        delegate: Button {
+                            required property string modelData
+                            objectName: "switchTo-" + modelData
+                            Layout.alignment: Qt.AlignHCenter
+                            flat: true
+                            font.capitalization: Font.MixedCase
+                            text: qsTr("Switch to %1").arg(modelData)
+                            onClicked: backend.use(modelData)
+                        }
+                    }
+                    Label {
+                        objectName: "offlineCountdown"
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignHCenter
+                        color: theme.colors.muted
+                        // The seconds count from the real retry time, never a counter of its own.
+                        text: backend.retryAt > 0
+                              ? qsTr("Trying again in %1 s").arg(Math.max(1, Math.ceil((backend.retryAt - offline.now) / 1000)))
+                              : qsTr("Connecting…")
+                    }
+                }
+
                 Label {
                     objectName: "empty"
                     anchors.centerIn: parent
                     width: parent.width * 0.7
-                    visible: chat.count === 0
+                    visible: chat.count === 0 && !offline.shown
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
                     color: theme.colors.muted

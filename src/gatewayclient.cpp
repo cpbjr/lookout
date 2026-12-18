@@ -10,18 +10,15 @@
 GatewayClient::GatewayClient(QObject *parent) : QObject(parent) {
     m_retry.setSingleShot(true);
     connect(&m_retry, &QTimer::timeout, this, [this] {
-        if (!m_running)
-            return;
-        if (m_retryNeedsSignIn)
-            signIn();
-        else
-            requestTicket(false);
+        if (m_running)
+            dial();
     });
     connect(&m_socket, &QWebSocket::textMessageReceived, this, &GatewayClient::handleText);
     connect(&m_socket, &QWebSocket::disconnected, this, [this] {
         failPending(QStringLiteral("the connection closed"));
         if (!m_running)
             return;
+        m_reason = QStringLiteral("unreachable");
         setStatus(Status::Unreachable, QStringLiteral("lost the connection to the gateway"));
         scheduleRetry(false);
     });
@@ -39,9 +36,29 @@ void GatewayClient::setEndpoint(const QUrl &base, const QString &username, const
 }
 
 void GatewayClient::setRetryDelays(int firstMs, int maxMs) {
-    m_firstDelay = firstMs;
-    m_maxDelay = maxMs;
-    m_delay = firstMs;
+    m_ladder.clear();
+    for (int wait = firstMs; m_ladder.size() < 5; wait *= 2)
+        m_ladder.append(qMin(wait, maxMs));
+}
+
+void GatewayClient::dial() {
+    m_nextRetry = {};
+    emit retryChanged();
+    if (m_retryNeedsSignIn)
+        signIn();
+    else
+        requestTicket(false);
+}
+
+bool GatewayClient::retryNow() {
+    if (!m_running || !m_retry.isActive())
+        return false;
+    if (m_quietUntil.isValid() && QDateTime::currentDateTimeUtc() < m_quietUntil)
+        return false; // the gateway asked for this wait, and the countdown shows it
+    m_retry.stop();
+    m_extraDial = true;
+    dial();
+    return true;
 }
 
 void GatewayClient::start() {
@@ -52,13 +69,18 @@ void GatewayClient::start() {
         return;
     }
     m_running = true;
-    m_delay = m_firstDelay;
+    m_rung = 0;
+    m_extraDial = false;
+    m_quietUntil = {};
     signIn();
 }
 
 void GatewayClient::stop() {
     m_running = false;
     m_retry.stop();
+    m_nextRetry = {};
+    m_quietUntil = {};
+    emit retryChanged();
     if (m_reply) {
         m_reply->disconnect(this);
         m_reply->abort();
@@ -139,12 +161,13 @@ void GatewayClient::signIn() {
         if (!m_running)
             return;
         const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        int retryAfter = 0;
         if (code >= 200 && code < 300) {
             requestTicket(true);
-        } else if (code == 0 || code == 502 || code == 503 || code == 504) {
-            // No answer from the gateway itself, so no password was checked: try again later.
-            setStatus(Status::Unreachable, reply->errorString());
-            scheduleRetry(true);
+        } else if (retryable(reply, code, reply->readAll(), &retryAfter)) {
+            // No answer from Hermes on the password itself, so nothing was refused: try again later.
+            setStatus(Status::Unreachable, code ? QStringLiteral("HTTP %1 for the sign-in").arg(code) : reply->errorString());
+            scheduleRetry(true, retryAfter);
         } else {
             // The gateway answered and said no. Posting the same password again
             // can only lock the account, so stop until someone changes it.
@@ -186,8 +209,11 @@ void GatewayClient::requestTicket(bool freshSignIn) {
                 signIn(); // The session expired; one fresh sign-in.
             }
         } else {
+            int retryAfter = 0;
+            if (!retryable(reply, code, reply->readAll(), &retryAfter))
+                m_reason = QStringLiteral("unavailable"); // an odd answer to a ticket checks no password either
             setStatus(Status::Unreachable, code ? QStringLiteral("HTTP %1 for a socket ticket").arg(code) : reply->errorString());
-            scheduleRetry(false);
+            scheduleRetry(false, retryAfter);
         }
     });
 }
@@ -196,10 +222,58 @@ void GatewayClient::openSocket(const QString &ticket) {
     m_socket.open(QNetworkRequest(socketUrl(m_base, ticket)));
 }
 
-void GatewayClient::scheduleRetry(bool needsSignIn) {
+bool GatewayClient::retryable(QNetworkReply *reply, int code, const QByteArray &body, int *retryAfterMs) {
+    *retryAfterMs = 0;
+    if (code == 0) {
+        switch (reply->error()) {
+        case QNetworkReply::TimeoutError:
+        case QNetworkReply::OperationCanceledError: m_reason = QStringLiteral("timeout"); break;
+        case QNetworkReply::SslHandshakeFailedError: m_reason = QStringLiteral("tls"); break;
+        default: m_reason = QStringLiteral("unreachable"); break;
+        }
+        return true;
+    }
+    if (code == 429) {
+        m_reason = QStringLiteral("rate-limited");
+        bool number = false;
+        const int seconds = QString::fromLatin1(reply->rawHeader("Retry-After")).trimmed().toInt(&number);
+        if (number && seconds > 0)
+            *retryAfterMs = seconds * 1000;
+        return true;
+    }
+    if (code == 400 && body.contains("Invalid Host header")) {
+        m_reason = QStringLiteral("host-rejected"); // Hermes turning the address away, not the password
+        return true;
+    }
+    if (code == 404 || code == 405) {
+        m_reason = QStringLiteral("not-hermes"); // something answered at the address, but not Hermes
+        return true;
+    }
+    if (code == 502 || code == 503 || code == 504) {
+        m_reason = QStringLiteral("unavailable");
+        return true;
+    }
+    return false;
+}
+
+void GatewayClient::scheduleRetry(bool needsSignIn, int retryAfterMs) {
     m_retryNeedsSignIn = needsSignIn;
-    m_retry.start(m_delay);
-    m_delay = qMin(m_delay * 2, m_maxDelay);
+    int rung = qMin(m_rung, int(m_ladder.size()) - 1);
+    if (m_extraDial) {
+        rung = m_lastRung; // a failed Try Again waits the rung it was on, and the ladder doesn't climb
+        m_extraDial = false;
+    } else {
+        m_lastRung = rung;
+        ++m_rung;
+    }
+    // A 429's Retry-After stretches the wait, up to two minutes, so the countdown never promises a
+    // dial the gateway asked us not to make.
+    const int wait = qMin(120000, qMax(m_ladder.at(rung), retryAfterMs));
+    const QDateTime now = QDateTime::currentDateTimeUtc();
+    m_quietUntil = retryAfterMs > 0 ? now.addMSecs(qMin(retryAfterMs, 120000)) : QDateTime();
+    m_nextRetry = now.addMSecs(wait);
+    m_retry.start(wait);
+    emit retryChanged();
 }
 
 void GatewayClient::send(const QJsonObject &frame) {
@@ -246,7 +320,9 @@ void GatewayClient::handleText(const QString &text) {
             const QString type = params.value("type").toString();
             if (type == QLatin1String("gateway.ready") && m_status != Status::Connected) {
                 call(QStringLiteral("client.capabilities"), QJsonObject{{"server_requests", true}});
-                m_delay = m_firstDelay;
+                m_rung = 0;
+                m_extraDial = false;
+                m_reason.clear();
                 setStatus(Status::Connected);
                 emit ready();
             }

@@ -24,6 +24,9 @@ talks to anything but the client on 127.0.0.1.
   GET /api/sessions/<stored id>/messages?profile=&limit=&order=latest|oldest
       the chat's stored rows (one per message sent, one per reply that said something), on the signed-in session,
       as HQ's core route answers it; --history FILE starts the chat with the rows in FILE
+  POST /__fixture/mode {"status": N, "body": "...", "retry_after": S}
+      the sign-in and the socket ticket answer that status (and Retry-After) until {} turns it off, to stand in
+      for a gateway that is down, busy, turning the address away or not Hermes at all
   GET /__fixture/state                   password posts, prompts, approval answers, interrupts (for the tests)
 
   python3 tests/fixtures/gateways/chat-gateway.py --port 9400 --credentials /tmp/lookout-fixture.json
@@ -50,9 +53,10 @@ _spec.loader.exec_module(auth)
 SESSION = 'c0ffee01'
 STORED = '20261217_120000_lookout01'
 LOCK = threading.Lock()
-STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0}
+STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0}
 QUEUE = {}       # request_id -> entry
 SOCKETS = []
+MODE = {}        # set by /__fixture/mode: how the sign-in and ticket answer instead
 HISTORY = []     # the chat's stored rows, as the gateway's database keeps them
 TURN = {'cancel': threading.Event(), 'partial': '', 'unwind': 0.3}   # the turn in flight, as far as it has streamed
 RUNNING = threading.Event()   # a turn is running
@@ -292,6 +296,31 @@ def handler(gateway):
     base = auth.handler(gateway)
 
     class Handler(base):
+        def do_POST(self):
+            path = self.path.split('?')[0]
+            if path == '/__fixture/mode':
+                body = self.rfile.read(int(self.headers.get('Content-Length') or 0))
+                with LOCK:
+                    MODE.clear()
+                    MODE.update(json.loads(body or b'{}'))
+                return self.reply(200, {'mode': dict(MODE)})
+            with LOCK:
+                mode = dict(MODE)
+            if mode and path in ('/auth/password-login', '/api/auth/ws-ticket'):
+                self.rfile.read(int(self.headers.get('Content-Length') or 0))
+                with LOCK:
+                    STATE['refused_dials'] += 1
+                data = mode.get('body', '').encode()
+                self.send_response(int(mode.get('status', 503)))
+                self.send_header('Content-Type', 'text/plain')
+                self.send_header('Content-Length', str(len(data)))
+                if mode.get('retry_after'):
+                    self.send_header('Retry-After', str(mode['retry_after']))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            return super().do_POST()
+
         def do_GET(self):
             if self.path.split('?')[0] == '/__fixture/state':
                 with LOCK, gateway.lock:

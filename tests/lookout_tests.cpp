@@ -182,26 +182,30 @@ class Gateway {
 public:
     // history: stored rows the chat starts with, as the gateway's database would hold them.
     explicit Gateway(const QJsonArray &history = {}) {
-        QTcpServer probe;
-        probe.listen(QHostAddress::LocalHost, 0);
-        port = probe.serverPort();
-        probe.close();
         const QString credentials = dir.path() + "/credentials.json";
-        process.setProcessChannelMode(QProcess::ForwardedErrorChannel);
-        // Gone with the test, even when the test crashes.
-        process.setChildProcessModifier([] { ::prctl(PR_SET_PDEATHSIG, SIGKILL); });
-        QStringList arguments{QFINDTESTDATA("fixtures/gateways/chat-gateway.py"), "--port", QString::number(port),
-                              "--credentials", credentials};
+        QStringList extra;
         if (!history.isEmpty()) {
             QFile rows(dir.path() + "/history.json");
             rows.open(QIODevice::WriteOnly);
             rows.write(QJsonDocument(history).toJson());
             rows.close();
-            arguments << "--history" << rows.fileName();
+            extra << "--history" << rows.fileName();
         }
-        process.start("python3", arguments);
-        for (int i = 0; i < 100 && !QFile::exists(credentials); ++i)
-            QTest::qWait(50);
+        process.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+        // Gone with the test, even when the test crashes.
+        process.setChildProcessModifier([] { ::prctl(PR_SET_PDEATHSIG, SIGKILL); });
+        // A free port can be taken between the probe and the fake binding it, so a fake that exits
+        // early gets another port, three times at most.
+        for (int attempt = 0; attempt < 3 && !QFile::exists(credentials); ++attempt) {
+            QTcpServer probe;
+            probe.listen(QHostAddress::LocalHost, 0);
+            port = probe.serverPort();
+            probe.close();
+            process.start("python3", QStringList{QFINDTESTDATA("fixtures/gateways/chat-gateway.py"), "--port",
+                                                 QString::number(port), "--credentials", credentials} + extra);
+            for (int i = 0; i < 200 && !QFile::exists(credentials) && process.state() != QProcess::NotRunning; ++i)
+                QTest::qWait(50);
+        }
         QFile file(credentials);
         if (file.open(QIODevice::ReadOnly)) {
             const QJsonObject json = QJsonDocument::fromJson(file.readAll()).object();
@@ -228,6 +232,19 @@ public:
         const QJsonObject json = QJsonDocument::fromJson(reply->readAll()).object();
         reply->deleteLater();
         return json;
+    }
+
+    // Makes the fake's sign-in and ticket answer status (and Retry-After) until mode({}) turns it off.
+    void mode(const QJsonObject &how) {
+        QNetworkAccessManager network;
+        QUrl at = url;
+        at.setPath("/__fixture/mode");
+        QNetworkRequest request(at);
+        request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+        QNetworkReply *reply = network.post(request, QJsonDocument(how).toJson());
+        QSignalSpy done(reply, &QNetworkReply::finished);
+        done.wait(5000);
+        reply->deleteLater();
     }
 
     QTemporaryDir dir;
@@ -624,6 +641,119 @@ private slots:
         backend.reloadGateways();
         QCOMPARE(backend.status(), QString("no-gateway"));
         QVERIFY(!backend.ready());
+    }
+
+    void retriesClimbHQsLadderAndTryAgainKeepsItsPlace() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.mode({{"status", 503}});
+        GatewayClient client;
+        client.setRetryDelays(200, 1600); // 200, 400, 800, 1600, 1600 ms
+        client.setEndpoint(gateway.url, gateway.username, gateway.password);
+        QList<qint64> waits;
+        connect(&client, &GatewayClient::retryChanged, this, [&] {
+            if (client.nextRetry().isValid())
+                waits.append(QDateTime::currentDateTimeUtc().msecsTo(client.nextRetry()));
+        });
+        client.start();
+        QTRY_VERIFY_WITH_TIMEOUT(waits.size() >= 3, 5000);
+        QCOMPARE(client.reason(), QString("unavailable"));
+        QVERIFY(qAbs(waits.at(0) - 200) < 150);
+        QVERIFY(qAbs(waits.at(1) - 400) < 150);
+        QVERIFY(qAbs(waits.at(2) - 800) < 150);
+
+        // Try Again dials at once, and when that fails too it waits the same rung, not the next one.
+        QTRY_VERIFY(client.nextRetry().isValid());
+        const int before = waits.size();
+        const qint64 rung = waits.last();
+        QVERIFY(client.retryNow());
+        QTRY_VERIFY_WITH_TIMEOUT(waits.size() == before + 1, 2000);
+        QVERIFY(qAbs(waits.last() - rung) < 150);
+
+        // Back up: connected, and the ladder starts again at the bottom.
+        gateway.mode({});
+        QTRY_COMPARE_WITH_TIMEOUT(client.status(), GatewayClient::Status::Connected, 10000);
+        QVERIFY(client.reason().isEmpty());
+        QVERIFY(!client.nextRetry().isValid());
+        QVERIFY(!client.retryNow());
+    }
+
+    void offlineReasonsAndTheGatewaysWait() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+
+        // Busy, with Retry-After: the wait is the gateway's, and Try Again doesn't cut into it.
+        gateway.mode({{"status", 429}, {"retry_after", 20}});
+        backend.start(gateway.config(), gateway.password);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.offlineReason(), QString("rate-limited"), 5000);
+        QCOMPARE(backend.status(), QString("unreachable"));
+        QTRY_VERIFY(backend.retryAt() > 0);
+        QVERIFY(backend.retryAt() - QDateTime::currentMSecsSinceEpoch() > 18000);
+        const int dials = gateway.state().value("refused_dials").toInt();
+        backend.retryNow();
+        QTest::qWait(300);
+        QCOMPARE(gateway.state().value("refused_dials").toInt(), dials);
+
+        // Hermes turning the address away, then something that isn't Hermes, keep being tried, and
+        // neither counts as a refused password.
+        gateway.mode({{"status", 400}, {"body", "Invalid Host header"}});
+        backend.start(gateway.config(), gateway.password);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.offlineReason(), QString("host-rejected"), 5000);
+        gateway.mode({{"status", 404}, {"body", "Not Found"}});
+        backend.start(gateway.config(), gateway.password);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.offlineReason(), QString("not-hermes"), 5000);
+        QCOMPARE(backend.status(), QString("unreachable"));
+        QCOMPARE(backend.gatewayAddress(), gateway.url.host() + ":" + QString::number(gateway.url.port()) + " · " + gateway.username);
+
+        // Up again: Try Again connects at once rather than at the end of the countdown.
+        gateway.mode({});
+        QTRY_VERIFY(backend.retryAt() > 0);
+        QTest::qWait(1100); // forced dials are a second apart at least
+        backend.retryNow();
+        QTRY_COMPARE_WITH_TIMEOUT(backend.status(), QString("connected"), 2500);
+        QVERIFY(backend.offlineReason().isEmpty());
+    }
+
+    void windowShowsTheOfflineScreen() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.mode({{"status", 404}});
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        backend.start(gateway.config(), gateway.password);
+        QQuickItem *root = window->contentItem();
+        QTRY_VERIFY_WITH_TIMEOUT(item(root, "offline") && item(root, "offline")->isVisible(), 5000);
+        QCOMPARE(item(root, "offlineTitle")->property("text").toString(), QString("Can't reach Hermes"));
+        QVERIFY(item(root, "offlineRecovery")->property("text").toString().contains("not as Hermes"));
+        QVERIFY(item(root, "offlineAddress")->property("text").toString().endsWith(gateway.username));
+        QTRY_VERIFY(item(root, "offlineCountdown")->property("text").toString().startsWith("Trying again in "));
+        QVERIFY(!item(root, "empty")->isVisible());
+
+        gateway.mode({});
+        QTRY_VERIFY(item(root, "offlineTryAgain")->isEnabled());
+        QMetaObject::invokeMethod(item(root, "offlineTryAgain"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(backend.status(), QString("connected"), 3000);
+        QTRY_VERIFY(!item(root, "offline")->isVisible());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
     }
 
     void approvalsRoundTrip() {

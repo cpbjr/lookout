@@ -102,6 +102,13 @@ class Backend : public QObject {
     Q_PROPERTY(QString gatewayName READ gatewayName NOTIFY gatewayChanged)
     // Every saved gateway by name, the one in use first.
     Q_PROPERTY(QStringList gateways READ gateways NOTIFY gatewaysChanged)
+    // "host:port · username" for the gateway in use, as the offline screen's card shows it.
+    Q_PROPERTY(QString gatewayAddress READ gatewayAddress NOTIFY gatewayChanged)
+    // Why the gateway can't be reached (see GatewayClient::reason), or "network" when this computer
+    // has no network at all. Empty while connected.
+    Q_PROPERTY(QString offlineReason READ offlineReason NOTIFY retryChanged)
+    // When the next try is due, in milliseconds since the epoch; 0 while a try runs or none waits.
+    Q_PROPERTY(qint64 retryAt READ retryAt NOTIFY retryChanged)
     Q_PROPERTY(QString botName READ botName NOTIFY botChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     // Signed in, with the chat open, so a message can go.
@@ -117,6 +124,9 @@ public:
     QString status() const;
     QString gatewayName() const { return m_config.name; }
     QStringList gateways() const;
+    QString gatewayAddress() const;
+    QString offlineReason() const;
+    qint64 retryAt() const;
     QString botName() const { return m_botName; }
     bool busy() const { return m_busy; }
     // Signed in, the chat bound, and its stored history read (or found unreadable).
@@ -140,6 +150,9 @@ public:
     Q_INVOKABLE bool approve(int number) { return answer(number, QStringLiteral("once")); }
     Q_INVOKABLE bool deny(int number) { return answer(number, QStringLiteral("deny")); }
     Q_INVOKABLE void reconnect();
+    // Tries an unreachable gateway now, as Try Again, a return to the window or the network coming
+    // back do. At most once a second, so a flapping network can't spin it.
+    Q_INVOKABLE void retryNow();
     // Moves the chat to another saved gateway: the one in use is left, and the new one is remembered
     // as the one to open with. False for a name that isn't saved.
     Q_INVOKABLE bool use(const QString &name);
@@ -165,6 +178,7 @@ signals:
     void statusChanged();
     void gatewayChanged();
     void gatewaysChanged();
+    void retryChanged();
     void botChanged();
     void busyChanged();
     void readyChanged();
@@ -224,5 +238,7 @@ private:
     // A message went out and its turn has not started yet, so a running:false is from before it.
     bool m_awaitingStart = false;
     QElapsedTimer m_armed;
+    QElapsedTimer m_lastForcedDial;
+    bool m_networkDown = false;
     int m_nextNumber = 1;
 };

@@ -35,7 +35,7 @@ The HQ sources name folders in HQ's `docs/spec/` and its app code, read 2026-12-
 | Not started | Capabilities: Skills, Tools, MCP connectors, Plugins, Connect Apps | `3x-capabilities`, `1x-settings` | Same pages and actions. | 4 |
 | Not started | Settings, gateways, bot editing, New Bot, profiles, providers and sign-ins, delegation routing, vault, config issues | `1x-settings`, `3x-settings`, parity ledger | A Settings area with the same sections, plus search. | 4 |
 | Not started | More pages: Usage charts, Spawn Tree, Star Map, webhooks, Status and Maintenance (logs, restart, Update Hermes), messaging setup | `3x-morepages`, README | A More area with the same pages. | 4 |
-| In progress: status line and retry; no cache yet | Offline screen and reconnect | `3x-offline` | Lists draw from the local cache. A clear reason and next step when a gateway can't be reached. | 1 |
+| In progress: offline screen with the reason, a countdown on HQ's retry ladder, Try Again and Switch to; lists come later | Offline screen and reconnect | `3x-offline` | Lists draw from the local cache. A clear reason and next step when a gateway can't be reached. | 1 |
 | Not started | Diagnostics and performance logs | `3x-diagnostics` | A Diagnostics page and `lookout doctor`. | 4 |
 
 ### The bot's computer

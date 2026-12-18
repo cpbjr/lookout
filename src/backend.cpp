@@ -7,6 +7,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QNetworkInformation>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
@@ -175,8 +176,24 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         }
         emit statusChanged();
         emit readyChanged();
+        emit retryChanged();
     });
     connect(&m_client, &GatewayClient::ready, this, &Backend::onReady);
+    connect(&m_client, &GatewayClient::retryChanged, this, &Backend::retryChanged);
+    // The network coming back is a reason to try at once, rather than wait out the countdown.
+    if (QNetworkInformation::loadDefaultBackend()) {
+        QNetworkInformation *network = QNetworkInformation::instance();
+        m_networkDown = network->reachability() == QNetworkInformation::Reachability::Disconnected;
+        connect(network, &QNetworkInformation::reachabilityChanged, this, [this](QNetworkInformation::Reachability now) {
+            const bool down = now == QNetworkInformation::Reachability::Disconnected;
+            if (down == m_networkDown)
+                return;
+            m_networkDown = down;
+            emit retryChanged();
+            if (!down)
+                retryNow();
+        });
+    }
     connect(&m_client, &GatewayClient::event, this, &Backend::onEvent);
     connect(&m_client, &GatewayClient::serverRequest, this, &Backend::onServerRequest);
 }
@@ -228,10 +245,47 @@ void Backend::start(const GatewayConfig &config, const QString &password) {
     emit statusChanged();
 }
 
+QString Backend::gatewayAddress() const {
+    const QUrl &url = m_config.url;
+    QString host = url.host();
+    if (url.port() > 0)
+        host += QLatin1Char(':') + QString::number(url.port());
+    QStringList parts;
+    for (const QString &part : {host, m_config.username})
+        if (!part.isEmpty())
+            parts.append(part);
+    return parts.join(QStringLiteral(" · "));
+}
+
+QString Backend::offlineReason() const {
+    if (m_client.status() == GatewayClient::Status::Connected)
+        return {};
+    if (m_networkDown)
+        return QStringLiteral("network");
+    return m_client.reason();
+}
+
+qint64 Backend::retryAt() const {
+    const QDateTime next = m_client.nextRetry();
+    return next.isValid() ? next.toMSecsSinceEpoch() : 0;
+}
+
+void Backend::retryNow() {
+    if (m_lastForcedDial.isValid() && m_lastForcedDial.elapsed() < 1000)
+        return;
+    if (m_client.retryNow())
+        m_lastForcedDial.start();
+}
+
 void Backend::reconnect() {
     if (!m_missing.isEmpty()) {
         if (!m_config.name.isEmpty())
             start(m_config);
+        return;
+    }
+    // A gateway that is being tried again is dialled now; one that refused the sign-in starts over.
+    if (m_client.status() == GatewayClient::Status::Unreachable) {
+        retryNow();
         return;
     }
     m_client.stop();
