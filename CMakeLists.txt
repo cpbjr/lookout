@@ -25,6 +25,19 @@ target_link_libraries(lookout_core PUBLIC
   PkgConfig::LIBSECRET)
 target_compile_options(lookout_core PUBLIC -Wall -Wextra)
 
+# Highlighted code in replies, with KDE's syntax highlighting (Arch's syntax-highlighting package).
+# Without it code still shows, on its panel, in one colour; CI requires it so it can't go missing.
+option(LOOKOUT_REQUIRE_HIGHLIGHTING "Fail without KDE's syntax highlighting" OFF)
+if(LOOKOUT_REQUIRE_HIGHLIGHTING)
+  find_package(KF6SyntaxHighlighting REQUIRED)
+else()
+  find_package(KF6SyntaxHighlighting QUIET)
+endif()
+if(KF6SyntaxHighlighting_FOUND)
+  target_link_libraries(lookout_core PUBLIC KF6::SyntaxHighlighting)
+  target_compile_definitions(lookout_core PUBLIC LOOKOUT_HIGHLIGHTING)
+endif()
+
 add_executable(lookout src/main.cpp src/resources.qrc)
 target_link_libraries(lookout PRIVATE lookout_core)
 

@@ -225,12 +225,26 @@ void Theme::styleReply(QObject *textDocument) const {
     // A panel just off the background, light or dark: an eighth of the way to the text colour.
     const QColor panel = QColor::fromRgbF(bg.redF() + (fg.redF() - bg.redF()) / 8, bg.greenF() + (fg.greenF() - bg.greenF()) / 8,
                                           bg.blueF() + (fg.blueF() - bg.blueF()) / 8);
+    ReplyColors colors;
+    colors.link = accent();
+    colors.codePanel = panel;
+    colors.keyword = color("magenta");
+    colors.type = color("cyan");
+    colors.function = color("blue");
+    colors.string = color("green");
+    colors.number = color("orange");
+    colors.comment = color("muted");
+    colors.preprocessor = color("yellow");
+    colors.error = color("red");
     QTextDocument *document = quick->textDocument();
     // Styling changes the document, which tells the window its text changed; this keeps that from
     // coming round again when nothing new needs styling.
-    const QString key = document->toPlainText() + QLatin1Char('\x1f') + accent().name() + panel.name();
+    QString key = document->toPlainText();
+    for (const QColor &colour : {colors.link, colors.codePanel, colors.keyword, colors.type, colors.function,
+                                 colors.string, colors.number, colors.comment, colors.preprocessor, colors.error})
+        key += QLatin1Char('\x1f') + colour.name();
     if (document->property("lookoutStyled").toString() == key)
         return;
-    ::styleReply(document, accent(), panel, 8);
+    ::styleReply(document, colors, 8);
     document->setProperty("lookoutStyled", key);
 }

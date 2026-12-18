@@ -1,4 +1,7 @@
 #include <QDir>
+#include <QTextBlock>
+#include <QTextCursor>
+#include <QTextDocument>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -28,6 +31,7 @@
 #include "controlserver.h"
 #include "notifier.h"
 #include "secretstore.h"
+#include "replystyle.h"
 #include "transcript.h"
 #include "theme.h"
 #include "translator.h"
@@ -811,6 +815,69 @@ private slots:
         QVERIFY(elsewhere.send("approve one more"));
         QTest::qWait(1000);
         QCOMPARE(approvals->count(), 0);
+    }
+
+    void repliesAreSetInTheTheme() {
+        ReplyColors colors;
+        colors.link = QColor("#ffd60a");
+        colors.codePanel = QColor("#202024");
+        QTextDocument document;
+        document.setMarkdown(Transcript::prepareMarkdown(
+            "First paragraph.\n\nSee [the docs](https://example.com).\n\n- one\n- two\n\n```\nls\npwd\n```"));
+        styleReply(&document, colors, 8);
+        QList<QTextBlock> blocks;
+        for (QTextBlock block = document.begin(); block.isValid(); block = block.next())
+            blocks.append(block);
+        QVERIFY(blocks.size() >= 6);
+        QCOMPARE(blocks.at(0).blockFormat().topMargin(), 0.0);
+        QCOMPARE(blocks.at(1).blockFormat().topMargin(), 8.0);  // a paragraph after a paragraph
+        QCOMPARE(blocks.at(3).blockFormat().topMargin(), 2.0);  // the second item of a list
+        const QTextBlock code = blocks.at(blocks.size() - 1);
+        QCOMPARE(code.blockFormat().background().color(), colors.codePanel);
+        QCOMPARE(code.blockFormat().topMargin(), 0.0); // the second line of the code block
+        bool link = false;
+        for (auto it = blocks.at(1).begin(); !it.atEnd(); ++it)
+            if (it.fragment().charFormat().isAnchor())
+                link = it.fragment().charFormat().foreground().color() == colors.link;
+        QVERIFY(link);
+    }
+
+    void codeIsHighlightedInThePalette() {
+        if (!highlightsCode()) {
+            if (qEnvironmentVariableIsSet("LOOKOUT_REQUIRE_HIGHLIGHTING"))
+                QFAIL("this build has no syntax highlighting, and LOOKOUT_REQUIRE_HIGHLIGHTING says it must");
+            QSKIP("built without KDE's syntax highlighting");
+        }
+        ReplyColors colors;
+        colors.link = QColor("#ffd60a");
+        colors.codePanel = QColor("#202024");
+        colors.keyword = QColor("#bb9af7");
+        colors.string = QColor("#9ece6a");
+        colors.comment = QColor("#5c5c66");
+        colors.number = QColor("#ff9e64");
+        QTextDocument document;
+        document.setMarkdown(Transcript::prepareMarkdown("```python\ndef f():\n    return 'hi', 42  # done\n```"));
+        styleReply(&document, colors, 8);
+        // The colour of the first character of a piece of text, wherever it is.
+        const auto colourOf = [&](const QString &text) {
+            const QTextCursor found = document.find(text);
+            if (found.isNull())
+                return QColor();
+            QTextCursor at(&document);
+            at.setPosition(found.selectionStart() + 1);
+            return at.charFormat().foreground().color();
+        };
+        QCOMPARE(colourOf("def"), colors.keyword);
+        QCOMPARE(colourOf("'hi'"), colors.string);
+        QCOMPARE(colourOf("42"), colors.number);
+        QCOMPARE(colourOf("# done"), colors.comment);
+        // A language nobody knows stays in one colour.
+        QTextDocument plain;
+        plain.setMarkdown("```nolanguage\ndef f\n```");
+        styleReply(&plain, colors, 8);
+        QTextCursor at(&plain);
+        at.setPosition(1);
+        QVERIFY(at.charFormat().foreground().color() != colors.keyword);
     }
 
     void approvalsRoundTrip() {

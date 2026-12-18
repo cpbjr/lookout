@@ -2,8 +2,8 @@ name: Test
 
 on:
   pull_request:
+  # Every branch, so work is tested on Arch before it reaches main.
   push:
-    branches: [main, master]
 
 permissions:
   contents: read
@@ -26,11 +26,12 @@ jobs:
       - name: Install the build and test dependencies
         # Lookout isn't in omarchy-pkgs, so its needs are listed here: Qt 6 with
         # WebSockets and Wayland, libsecret for the keyring, gnome-keyring for
-        # the keyring test, and python for the fake Hermes gateways.
+        # the keyring test, python for the fake Hermes gateways, and KDE's
+        # syntax highlighting for code in replies.
         run: >
           pacman -S --noconfirm --needed base-devel cmake ninja dbus
           qt6-base qt6-declarative qt6-websockets qt6-svg qt6-wayland
-          libsecret gnome-keyring python
+          libsecret gnome-keyring python syntax-highlighting
 
       - name: Set up a user and a locale like a desktop's
         # Root can read any file, so tests about unreadable ones need an ordinary user, with a second group for tests that change a file's group; and the container generates no locale.
@@ -43,7 +44,7 @@ jobs:
           locale-gen
 
       - name: Build
-        run: su tester -c bin/build
+        run: su tester -c 'LOOKOUT_CMAKE_ARGS=-DLOOKOUT_REQUIRE_HIGHLIGHTING=ON bin/build'
 
       - name: Test
-        run: su tester -c 'LANG=en_US.UTF-8 LOOKOUT_REQUIRE_KEYRING=1 dbus-run-session -- tests/with-keyring bin/test -V'
+        run: su tester -c 'LANG=en_US.UTF-8 LOOKOUT_REQUIRE_KEYRING=1 LOOKOUT_REQUIRE_HIGHLIGHTING=1 LOOKOUT_CMAKE_ARGS=-DLOOKOUT_REQUIRE_HIGHLIGHTING=ON dbus-run-session -- tests/with-keyring bin/test -V'

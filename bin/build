@@ -2,5 +2,6 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-cmake -S "$root" -B "$root/build" -DCMAKE_BUILD_TYPE=Release >/dev/null
+# Extra configure options, such as -DLOOKOUT_REQUIRE_HIGHLIGHTING=ON in CI, come from LOOKOUT_CMAKE_ARGS.
+cmake -S "$root" -B "$root/build" -DCMAKE_BUILD_TYPE=Release ${LOOKOUT_CMAKE_ARGS:-} >/dev/null
 cmake --build "$root/build" -j"$(nproc)"
