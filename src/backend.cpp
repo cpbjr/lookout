@@ -63,6 +63,14 @@ void MessageModel::remove(int row) {
     emit countChanged();
 }
 
+void MessageModel::insert(int row, const Message &message) {
+    row = qBound(0, row, int(m_messages.size()));
+    beginInsertRows({}, row, row);
+    m_messages.insert(row, message);
+    endInsertRows();
+    emit countChanged();
+}
+
 // ApprovalModel
 
 QVariant ApprovalModel::data(const QModelIndex &index, int role) const {
@@ -124,8 +132,20 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     : QObject(parent), m_secrets(secrets), m_notifier(notifier), m_messages(this), m_approvals(this),
       m_missing(QStringLiteral("no-gateway")) {
     m_client.setServerRequestMethods({QStringLiteral("approval")});
+    m_settleTimer.setSingleShot(true);
+    m_settleTimer.setInterval(6000);
+    connect(&m_settleTimer, &QTimer::timeout, this, &Backend::sendHeldQueued);
     connect(&m_client, &GatewayClient::statusChanged, this, [this](GatewayClient::Status status) {
         if (status != GatewayClient::Status::Connected) {
+            // Whatever turn was running or ending went with the socket, and so did a held message.
+            m_settleTimer.stop();
+            m_interrupted = false;
+            m_stopPending = false;
+            m_heldQueued = false;
+            m_awaitingStart = false;
+            m_held.clear();
+            m_heldRow = -1;
+            m_stoppedRow = -1;
             setBusy(false);
             // The socket that asked is gone; the gateway still holds the
             // approval, and approval.respond answers it once we're back.
@@ -255,30 +275,82 @@ bool Backend::send(const QString &text) {
     const QString trimmed = text.trimmed();
     if (trimmed.isEmpty() || !ready() || m_busy)
         return false;
-    // A new message is a new turn, so whatever the last stop left behind is done.
-    m_interrupted = false;
-    m_stopPending = false;
     m_messages.append({QStringLiteral("user"), trimmed, false});
     setBusy(true);
-    m_client.call(QStringLiteral("prompt.submit"),
-                  QJsonObject{{"session_id", m_sessionId}, {"text", trimmed}, {"profile", m_profile}},
-                  [this](const QJsonValue &, const QJsonObject &error) {
-                      if (error.isEmpty())
-                          return;
-                      setBusy(false);
-                      m_messages.append({QStringLiteral("error"), error.value("message").toString(), false});
-                  });
+    if (m_interrupted) {
+        // The stopped turn is still ending on the gateway. Sent now, the message would become a
+        // correction of that turn and its last frames would land under this one, so it waits for the
+        // turn's end, or for the settle timer (HQ's spec 04, §5.4).
+        m_held = trimmed;
+        m_heldRow = m_messages.count() - 1;
+        return true;
+    }
+    submit(trimmed, false);
     return true;
+}
+
+void Backend::submit(const QString &text, bool queued) {
+    QJsonObject params{{"session_id", m_sessionId}, {"text", text}, {"profile", m_profile}};
+    if (queued)
+        params.insert("queued", true); // Held for the next turn, never a correction of this one.
+    m_awaitingStart = true;
+    m_armed.start();
+    m_client.call(QStringLiteral("prompt.submit"), params, [this](const QJsonValue &, const QJsonObject &error) {
+        if (error.isEmpty())
+            return;
+        m_awaitingStart = false;
+        m_heldQueued = false;
+        setBusy(false);
+        m_messages.append({QStringLiteral("error"), error.value("message").toString(), false});
+    });
+}
+
+// The stopped turn has ended on the gateway: stop dropping its frames, and send what was held for it.
+void Backend::settleStopped() {
+    m_settleTimer.stop();
+    m_interrupted = false;
+    m_stopPending = false;
+    m_heldQueued = false;
+    m_stoppedRow = -1;
+    m_heldRow = -1;
+    if (!m_held.isEmpty()) {
+        const QString text = m_held;
+        m_held.clear();
+        submit(text, false);
+    }
+}
+
+// The settle timer ran out with the stopped turn still ending: send the held message queued, so the
+// gateway runs it as the next turn. The stopped turn's last frames are still dropped when they come.
+void Backend::sendHeldQueued() {
+    if (!m_interrupted || m_held.isEmpty())
+        return;
+    const QString text = m_held;
+    m_held.clear();
+    m_heldRow = -1;
+    m_heldQueued = true;
+    submit(text, true);
 }
 
 bool Backend::stop() {
     if (!m_busy || m_sessionId.isEmpty())
         return false;
+    if (!m_held.isEmpty()) {
+        // Stop on a message still waiting for the stopped turn to end: it never went out, so it goes.
+        m_messages.remove(m_heldRow);
+        m_held.clear();
+        m_heldRow = -1;
+        setBusy(false);
+        return true;
+    }
     // Sealed here first, as HQ does: the gateway takes a moment to end the turn, and the composer
     // should come back the moment someone presses Stop.
-    sealReply();
+    m_stoppedRow = sealReply();
     m_interrupted = true;
+    m_heldQueued = false;
+    m_awaitingStart = false;
     setBusy(false);
+    m_settleTimer.start();
     interrupt();
     return true;
 }
@@ -294,14 +366,16 @@ void Backend::interrupt() {
                   });
 }
 
-void Backend::sealReply() {
+int Backend::sealReply() {
     const int row = m_messages.streamingRow();
     if (row < 0)
-        return;
-    if (m_messages.at(row).text.isEmpty())
+        return -1;
+    if (m_messages.at(row).text.isEmpty()) {
         m_messages.remove(row); // A bubble with nothing in it is not worth keeping.
-    else
-        m_messages.update(row, m_messages.at(row).text, false);
+        return -1;
+    }
+    m_messages.update(row, m_messages.at(row).text, false);
+    return row;
 }
 
 void Backend::onEvent(const QString &type, const QString &sessionId, const QJsonObject &payload) {
@@ -313,14 +387,20 @@ void Backend::onEvent(const QString &type, const QString &sessionId, const QJson
             m_stopPending = false;
             interrupt();
         }
-        if (m_interrupted)
+        if (m_interrupted && m_heldQueued) {
+            // The gateway ran the queued message as the next turn, so the stopped one is over.
+            settleStopped();
+        } else if (m_interrupted) {
             return;
+        }
+        m_awaitingStart = false;
         setBusy(true);
         if (m_messages.streamingRow() < 0)
             m_messages.append({QStringLiteral("assistant"), QString(), true});
     } else if (type == QLatin1String("message.delta")) {
         if (m_interrupted)
             return;
+        m_awaitingStart = false;
         int row = m_messages.streamingRow();
         if (row < 0) {
             m_messages.append({QStringLiteral("assistant"), QString(), true});
@@ -331,26 +411,31 @@ void Backend::onEvent(const QString &type, const QString &sessionId, const QJson
         // A stopped turn ends with the part it had already sent, and that part belongs in the bubble
         // the stop sealed. A completed reply is never dropped, even when a stop did not reach it.
         const QString text = payload.value("text").toString();
+        if (m_interrupted) {
+            settleInterrupted(text, payload.value("status").toString());
+            return;
+        }
+        m_awaitingStart = false;
         const int row = m_messages.streamingRow();
-        const int last = m_messages.count() - 1;
         if (row >= 0)
             m_messages.update(row, text.isEmpty() ? m_messages.at(row).text : text, false);
-        else if (m_interrupted && last >= 0 && m_messages.at(last).kind == QLatin1String("assistant"))
-            m_messages.update(last, text.isEmpty() ? m_messages.at(last).text : text, false);
         else if (!text.isEmpty())
             m_messages.append({QStringLiteral("assistant"), text, false});
-        m_interrupted = false;
         m_stopPending = false;
         setBusy(false);
     } else if (type == QLatin1String("session.info")) {
         if (!payload.value("running").toBool(true)) {
-            m_stopPending = false;
             if (m_interrupted) {
-                // The turn went without a message.complete of its own: settle where it stands.
-                m_interrupted = false;
+                // The stopped turn ended without a message.complete of its own: settle where it stands.
+                settleStopped();
+            } else if (m_awaitingStart && m_armed.elapsed() < 15000) {
+                // A heartbeat from before this message's turn started, not its end (spec 04, §4.6).
+            } else {
+                m_stopPending = false;
+                m_awaitingStart = false;
                 sealReply();
+                setBusy(false);
             }
-            setBusy(false);
         }
     } else if (type == QLatin1String("error")) {
         // Stopping a turn before the agent was ready ends here, and it is a stop, not a failure.
@@ -358,16 +443,39 @@ void Backend::onEvent(const QString &type, const QString &sessionId, const QJson
             QStringLiteral("^(Turn cancelled|Session no longer running) before the agent was ready"),
             QRegularExpression::CaseInsensitiveOption);
         if (cancelled.match(payload.value("message").toString()).hasMatch()) {
-            m_interrupted = false;
-            m_stopPending = false;
-            sealReply();
-            setBusy(false);
+            if (m_interrupted) {
+                settleStopped();
+            } else {
+                // Stopped from another device: settle like a stop, with no error.
+                m_stopPending = false;
+                m_awaitingStart = false;
+                sealReply();
+                setBusy(false);
+            }
         }
     } else if (type == QLatin1String("request.cancel")) {
         m_approvals.removeAt(m_approvals.rowOfServerRequest(payload.value("id")));
     } else if (type == QLatin1String("approval.cancelled")) {
         m_approvals.removeAt(m_approvals.rowOfRequest(payload.value("request_id").toString()));
     }
+}
+
+// The stopped turn's own end: its last words extend the bubble the stop sealed, and never shrink it.
+// A reply that finished anyway is shown whole, above anything sent since (spec 04, §4.5 and §5.6).
+void Backend::settleInterrupted(const QString &text, const QString &status) {
+    if (!text.isEmpty()) {
+        if (m_stoppedRow >= 0) {
+            const QString shown = m_messages.at(m_stoppedRow).text;
+            if (status != QLatin1String("interrupted") || (text.startsWith(shown) && text.size() > shown.size()))
+                m_messages.update(m_stoppedRow, text, false);
+        } else if (m_heldRow >= 0) {
+            m_messages.insert(m_heldRow, {QStringLiteral("assistant"), text, false});
+            ++m_heldRow;
+        } else {
+            m_messages.append({QStringLiteral("assistant"), text, false});
+        }
+    }
+    settleStopped();
 }
 
 void Backend::onServerRequest(const QJsonValue &id, const QString &method, const QJsonObject &params) {

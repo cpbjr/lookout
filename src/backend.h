@@ -3,9 +3,11 @@
 #pragma once
 
 #include <QAbstractListModel>
+#include <QElapsedTimer>
 #include <QJsonObject>
 #include <QList>
 #include <QObject>
+#include <QTimer>
 #include <QUrl>
 
 #include "gatewayclient.h"
@@ -43,6 +45,7 @@ public:
     int streamingRow() const;
     void update(int row, const QString &text, bool streaming);
     void remove(int row);
+    void insert(int row, const Message &message);
     const Message &at(int row) const { return m_messages.at(row); }
 
 signals:
@@ -124,6 +127,8 @@ public:
     Q_INVOKABLE bool send(const QString &text);
     // Ends the reply in progress: sealed here now, and stopped on the gateway.
     Q_INVOKABLE bool stop();
+    // For tests: how long a message sent right after Stop waits for the stopped turn to end.
+    void setSettleTimeout(int milliseconds) { m_settleTimer.setInterval(milliseconds); }
     Q_INVOKABLE bool approve(int number) { return answer(number, QStringLiteral("once")); }
     Q_INVOKABLE bool deny(int number) { return answer(number, QStringLiteral("deny")); }
     Q_INVOKABLE void reconnect();
@@ -146,7 +151,12 @@ signals:
 private:
     bool answer(int number, const QString &choice);
     void interrupt();
-    void sealReply();
+    void submit(const QString &text, bool queued);
+    void settleStopped();
+    void settleInterrupted(const QString &text, const QString &status);
+    void sendHeldQueued();
+    // Seals the reply in progress and gives its row, or -1 if there was none or it was empty.
+    int sealReply();
     void onReady();
     void onEvent(const QString &type, const QString &sessionId, const QJsonObject &payload);
     void onServerRequest(const QJsonValue &id, const QString &method, const QJsonObject &params);
@@ -169,5 +179,17 @@ private:
     bool m_interrupted = false;
     // The gateway was still starting the agent, so the stop has to be asked for again.
     bool m_stopPending = false;
+    // The row the stop sealed, where the stopped turn's last words go.
+    int m_stoppedRow = -1;
+    // A message sent while the stopped turn was still ending, waiting to go out, and its row.
+    QString m_held;
+    int m_heldRow = -1;
+    // The held message went out queued, before the stopped turn ended.
+    bool m_heldQueued = false;
+    // How long a held message waits for the stopped turn to end (spec 04, §5.4: 6 seconds).
+    QTimer m_settleTimer;
+    // A message went out and its turn has not started yet, so a running:false is from before it.
+    bool m_awaitingStart = false;
+    QElapsedTimer m_armed;
     int m_nextNumber = 1;
 };
