@@ -178,6 +178,11 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     });
     connect(&m_client, &GatewayClient::ready, this, &Backend::onReady);
     connect(&m_client, &GatewayClient::retryChanged, this, &Backend::retryChanged);
+    // A rotated Nous pair goes to the keyring at once: the refresh token it replaced is spent.
+    connect(&m_client, &GatewayClient::nousTokensChanged, this, [this](const NousTokens &tokens) {
+        if (m_secrets)
+            m_secrets->store(m_config.name, QString::fromUtf8(tokens.toJson()));
+    });
     // The network coming back is a reason to try at once, rather than wait out the countdown.
     if (QNetworkInformation::loadDefaultBackend()) {
         QNetworkInformation *network = QNetworkInformation::instance();
@@ -236,13 +241,25 @@ void Backend::start(const GatewayConfig &config) {
     start(config, *password);
 }
 
-void Backend::start(const GatewayConfig &config, const QString &password) {
+void Backend::start(const GatewayConfig &config, const QString &secret) {
     m_client.stop();
     m_config = config;
     m_missing.clear();
     // Before the socket: the last transcript is what the window has to show if this takes a while.
     paintCache();
-    m_client.setEndpoint(config.url, config.username, password);
+    if (config.kind == QLatin1String("nous")) {
+        const std::optional<NousTokens> tokens = NousTokens::fromJson(secret.toUtf8());
+        if (!tokens) {
+            m_missing = QStringLiteral("no-password");
+            syncWatches();
+            emit gatewayChanged();
+            emit statusChanged();
+            return;
+        }
+        m_client.setNousEndpoint(config.url, *tokens);
+    } else {
+        m_client.setEndpoint(config.url, config.username, secret);
+    }
     syncWatches(); // the gateway in use is the window's, not a watch's
     emit gatewayChanged();
     m_client.start();
@@ -787,6 +804,10 @@ void Backend::syncWatches() {
             if (status != GatewayClient::Status::Connected)
                 forgetServerRequests(name);
         });
+        connect(&watch->client(), &GatewayClient::nousTokensChanged, this, [this, name](const NousTokens &tokens) {
+            if (m_secrets)
+                m_secrets->store(name, QString::fromUtf8(tokens.toJson()));
+        });
         m_watches.append(watch);
     }
     for (int row = m_approvals.count() - 1; row >= 0; --row) {
@@ -834,6 +855,23 @@ QJsonObject Backend::control(const QJsonObject &request) {
         if (!use(name))
             return {{"ok", false}, {"error", QStringLiteral("no gateway is saved as %1").arg(name)}};
         return {{"ok", true}, {"gateway", m_config.name}};
+    }
+    if (command == QLatin1String("restart")) {
+        // A gateway signed in again (`lookout sign-in`): its new password or tokens are in the keyring.
+        const QString name = request.value("name").toString();
+        if (!m_gatewaysPath.isEmpty())
+            m_saved = readGateways(m_gatewaysPath);
+        if (name == m_config.name) {
+            const auto found = std::find_if(m_saved.cbegin(), m_saved.cend(), [&](const GatewayConfig &c) { return c.name == name; });
+            if (found != m_saved.cend())
+                start(*found);
+        } else {
+            for (int i = m_watches.size() - 1; i >= 0; --i)
+                if (m_watches[i]->name() == name)
+                    delete m_watches.takeAt(i);
+            syncWatches();
+        }
+        return {{"ok", true}};
     }
     if (command == QLatin1String("reload")) {
         reloadGateways();
@@ -1004,7 +1042,7 @@ QList<GatewayConfig> Backend::readGateways(const QString &path, QString *error) 
     for (const QJsonValue &value : document.object().value("gateways").toArray()) {
         const QJsonObject entry = value.toObject();
         GatewayConfig config{entry.value("name").toString(), QUrl(entry.value("url").toString()),
-                             entry.value("username").toString()};
+                             entry.value("username").toString(), entry.value("kind").toString("password")};
         if (!config.name.isEmpty() && config.url.isValid())
             gateways.append(config);
     }
@@ -1014,7 +1052,8 @@ QList<GatewayConfig> Backend::readGateways(const QString &path, QString *error) 
 bool Backend::writeGateways(const QString &path, const QList<GatewayConfig> &gateways, QString *error) {
     QJsonArray list;
     for (const GatewayConfig &config : gateways)
-        list.append(QJsonObject{{"name", config.name}, {"url", config.url.toString()}, {"username", config.username}});
+        list.append(QJsonObject{{"name", config.name}, {"url", config.url.toString()}, {"username", config.username},
+                                {"kind", config.kind}});
     QDir().mkpath(QFileInfo(path).absolutePath());
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) {

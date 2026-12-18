@@ -33,6 +33,116 @@ void GatewayClient::setEndpoint(const QUrl &base, const QString &username, const
     m_base = base;
     m_username = username;
     m_password = password;
+    m_nous.reset();
+}
+
+void GatewayClient::setNousEndpoint(const QUrl &base, const NousTokens &tokens) {
+    m_base = base;
+    m_username = QStringLiteral("nous:") + tokens.userId;
+    m_password.clear();
+    m_nous = tokens;
+}
+
+void GatewayClient::authorize(QNetworkRequest &request) const {
+    if (!m_nous)
+        return;
+    request.setRawHeader("Authorization", "Bearer " + m_nous->access.toUtf8());
+    // A Nous account is the bearer alone; no cookie goes with it, and none is kept.
+    request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
+    request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
+}
+
+void GatewayClient::renewNous(std::function<void(bool ok)> then) {
+    m_afterRenewal.append(std::move(then));
+    if (m_renewing)
+        return;
+    m_renewing = true;
+    QNetworkRequest request(endpoint(QStringLiteral("/auth/native/refresh")));
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
+    request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
+    request.setTransferTimeout(15000);
+    const QByteArray body = QJsonDocument(QJsonObject{{"refresh_token", m_nous->refresh}, {"provider", "nous"}})
+                                .toJson(QJsonDocument::Compact);
+    QNetworkReply *reply = m_network.post(request, body);
+    m_reads.append(reply);
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        m_reads.removeAll(reply);
+        reply->deleteLater();
+        m_renewing = false;
+        const auto callers = std::exchange(m_afterRenewal, {});
+        const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QJsonObject answer = QJsonDocument::fromJson(reply->readAll()).object();
+        bool ok = false;
+        if (code == 200) {
+            const auto tokens = NousTokens::fromAnswer(answer, QDateTime::currentSecsSinceEpoch());
+            // Never take on another account's session.
+            if (tokens && tokens->userId == m_nous->userId) {
+                m_nous = *tokens;
+                emit nousTokensChanged(*m_nous); // kept before it is used
+                ok = true;
+            } else {
+                m_running = false;
+                setStatus(Status::SignInFailed, QStringLiteral("the gateway answered the renewal for another account"));
+            }
+        } else if (code == 400 || code == 401 || code == 403) {
+            // The session is over: the refresh token expired, or was refused. Only a new sign-in helps.
+            m_running = false;
+            setStatus(Status::SignInFailed, QStringLiteral("the Nous sign-in has ended; sign in with Nous again"));
+        } else {
+            int retryAfter = 0;
+            if (!retryable(reply, code, {}, &retryAfter))
+                m_reason = QStringLiteral("unavailable");
+            if (m_running) {
+                setStatus(Status::Unreachable, code ? QStringLiteral("HTTP %1 renewing the Nous sign-in").arg(code)
+                                                    : reply->errorString());
+                scheduleRetry(true, retryAfter);
+            }
+        }
+        for (const auto &caller : callers)
+            caller(ok);
+    });
+}
+
+// A Nous account's sign-in: renew when due, then ask who we are with the bearer. A 401 renews once.
+void GatewayClient::checkNousSession(bool renewed) {
+    setStatus(Status::SigningIn);
+    if (!renewed && m_nous->needsRenewal(QDateTime::currentSecsSinceEpoch())) {
+        renewNous([this](bool ok) {
+            if (ok && m_running)
+                checkNousSession(true);
+        });
+        return;
+    }
+    QNetworkRequest request(endpoint(QStringLiteral("/api/auth/me")));
+    authorize(request);
+    request.setTransferTimeout(20000);
+    m_reply = m_network.get(request);
+    QNetworkReply *reply = m_reply;
+    connect(reply, &QNetworkReply::finished, this, [this, reply, renewed] {
+        reply->deleteLater();
+        if (!m_running)
+            return;
+        const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        int retryAfter = 0;
+        if (code >= 200 && code < 300) {
+            requestTicket(true);
+        } else if ((code == 401 || code == 403) && !renewed) {
+            renewNous([this](bool ok) {
+                if (ok && m_running)
+                    checkNousSession(true);
+            });
+        } else if (code == 401 || code == 403) {
+            m_running = false;
+            setStatus(Status::SignInFailed, QStringLiteral("the gateway refused the Nous sign-in"));
+        } else if (retryable(reply, code, reply->readAll(), &retryAfter)) {
+            setStatus(Status::Unreachable, code ? QStringLiteral("HTTP %1 checking the Nous sign-in").arg(code) : reply->errorString());
+            scheduleRetry(true, retryAfter);
+        } else {
+            m_running = false;
+            setStatus(Status::SignInFailed, QStringLiteral("the gateway answered the Nous sign-in with HTTP %1").arg(code));
+        }
+    });
 }
 
 void GatewayClient::setRetryDelays(int firstMs, int maxMs) {
@@ -112,7 +222,9 @@ void GatewayClient::setStatus(Status status, const QString &error) {
 void GatewayClient::get(const QString &path, const QUrlQuery &query, GetCallback callback) {
     QUrl url = endpoint(path);
     url.setQuery(query);
-    QNetworkReply *reply = m_network.get(QNetworkRequest(url));
+    QNetworkRequest request(url);
+    authorize(request);
+    QNetworkReply *reply = m_network.get(request);
     m_reads.append(reply);
     connect(reply, &QNetworkReply::finished, this, [this, reply, callback = std::move(callback)] {
         m_reads.removeAll(reply);
@@ -149,6 +261,10 @@ QUrl GatewayClient::socketUrl(const QUrl &base, const QString &ticket) {
 }
 
 void GatewayClient::signIn() {
+    if (m_nous) {
+        checkNousSession(false);
+        return;
+    }
     setStatus(Status::SigningIn);
     QNetworkRequest request(endpoint(QStringLiteral("/auth/password-login")));
     request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
@@ -183,6 +299,7 @@ void GatewayClient::requestTicket(bool freshSignIn) {
     setStatus(Status::Connecting);
     QNetworkRequest request(endpoint(QStringLiteral("/api/auth/ws-ticket")));
     request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    authorize(request);
     request.setTransferTimeout(20000);
     m_reply = m_network.post(request, QByteArray("{}"));
     QNetworkReply *reply = m_reply;

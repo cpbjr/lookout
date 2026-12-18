@@ -27,11 +27,22 @@ talks to anything but the client on 127.0.0.1.
   POST /__fixture/mode {"status": N, "body": "...", "retry_after": S}
       the sign-in and the socket ticket answer that status (and Retry-After) until {} turns it off, to stand in
       for a gateway that is down, busy, turning the address away or not Hermes at all
+  --nous: Sign in with Nous too, as HQ's spec 01, §6-7 describes, with the fake standing in for Portal:
+  GET /api/status                        auth_providers ["basic","nous"], auth_flows ["cookie","native_pkce"]
+  GET /auth/native/authorize?provider=nous&code_challenge=&code_challenge_method=S256&redirect_uri=&state=
+      checks the request as Hermes does, then sends the browser straight to redirect_uri?code=&state= (Portal
+      signs in at once); POST /__fixture/nous {"deny": true} makes it send error=access_denied instead
+  POST /auth/native/token {code, code_verifier}      the PKCE exchange; a code works once
+  POST /auth/native/refresh {refresh_token, provider} rotates both tokens; a spent refresh token revokes them all
+  Authorization: Bearer <access>          accepted on REST and the socket ticket until --access-ttl runs out
+  GET /__fixture/state                   with --nous, also its exchanges, refreshes, revocations and bearer reads
   GET /__fixture/state                   password posts, prompts, approval answers, interrupts (for the tests)
 
   python3 tests/fixtures/gateways/chat-gateway.py --port 9400 --credentials /tmp/lookout-fixture.json
 """
 import argparse
+import base64
+import hashlib
 import importlib.util
 import json
 import os
@@ -57,6 +68,8 @@ STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'his
 QUEUE = {}       # request_id -> entry
 SOCKETS = []
 MODE = {}        # set by /__fixture/mode: how the sign-in and ticket answer instead
+NOUS = {'on': False, 'ttl': 300, 'deny': False, 'codes': {}, 'access': {}, 'refresh': {}, 'spent': set(),
+        'exchanges': 0, 'refreshes': 0, 'revoked': 0, 'bearer_reads': 0, 'user': 'user_lookout'}
 HISTORY = []     # the chat's stored rows, as the gateway's database keeps them
 TURN = {'cancel': threading.Event(), 'partial': '', 'unwind': 0.3}   # the turn in flight, as far as it has streamed
 RUNNING = threading.Event()   # a turn is running
@@ -296,8 +309,59 @@ def handler(gateway):
     base = auth.handler(gateway)
 
     class Handler(base):
+        def session(self):
+            auth = self.headers.get('Authorization') or ''
+            if NOUS['on'] and auth.startswith('Bearer '):
+                with LOCK:
+                    good = NOUS['access'].get(auth[7:], 0) > time.time()
+                    if good:
+                        NOUS['bearer_reads'] += 1
+                return good
+            return super().session()
+
+        def body_json(self):
+            try:
+                return json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)) or b'{}')
+            except ValueError:
+                return {}
+
+        def mint(self):
+            access, refresh = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
+            NOUS['access'][access] = time.time() + NOUS['ttl']
+            NOUS['refresh'][refresh] = time.time() + 24 * 3600
+            return {'access_token': access, 'refresh_token': refresh, 'token_type': 'Bearer',
+                    'expires_at': int(time.time() + NOUS['ttl']), 'provider': 'nous', 'user_id': NOUS['user']}
+
         def do_POST(self):
             path = self.path.split('?')[0]
+            if NOUS['on'] and path == '/__fixture/nous':
+                with LOCK:
+                    NOUS.update(self.body_json())
+                return self.reply(200, {'ok': True})
+            if NOUS['on'] and path == '/auth/native/token':
+                payload = self.body_json()
+                with LOCK:
+                    entry = NOUS['codes'].pop(payload.get('code'), None)   # consumed on every path
+                    verifier = payload.get('code_verifier') or ''
+                    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b'=').decode()
+                    if not entry or entry['challenge'] != challenge or entry['until'] < time.time():
+                        return self.reply(400, {'detail': 'Invalid or expired authorization code.'})
+                    NOUS['exchanges'] += 1
+                    return self.reply(200, self.mint())
+            if NOUS['on'] and path == '/auth/native/refresh':
+                payload = self.body_json()
+                token = payload.get('refresh_token') or ''
+                with LOCK:
+                    if token in NOUS['spent']:
+                        # Reuse detection, as Portal does: a spent refresh token ends the whole session.
+                        NOUS['access'].clear(); NOUS['refresh'].clear()
+                        NOUS['revoked'] += 1
+                        return self.reply(401, {'error': 'session_expired', 'detail': 'Refresh token expired or invalid; start a new sign-in.'})
+                    if NOUS['refresh'].pop(token, 0) < time.time():
+                        return self.reply(401, {'error': 'session_expired', 'detail': 'Refresh token expired or invalid; start a new sign-in.'})
+                    NOUS['spent'].add(token)
+                    NOUS['refreshes'] += 1
+                    return self.reply(200, self.mint())
             if path == '/__fixture/mode':
                 body = self.rfile.read(int(self.headers.get('Content-Length') or 0))
                 with LOCK:
@@ -322,10 +386,35 @@ def handler(gateway):
             return super().do_POST()
 
         def do_GET(self):
-            if self.path.split('?')[0] == '/__fixture/state':
+            path = self.path.split('?')[0]
+            if NOUS['on'] and path == '/api/status':
+                return self.reply(200, {'version': '1.0.0', 'release_date': '2026.12.01', 'auth_required': True,
+                                        'auth_providers': ['basic', 'nous'], 'auth_flows': ['cookie', 'native_pkce']})
+            if NOUS['on'] and path == '/auth/native/authorize':
+                query = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
+                target = urlsplit(query.get('redirect_uri', ''))
+                if (query.get('provider') != 'nous' or query.get('code_challenge_method') != 'S256'
+                        or not query.get('code_challenge') or target.scheme != 'http'
+                        or target.hostname not in ('127.0.0.1', '::1') or target.username or target.fragment):
+                    return self.reply(400, {'detail': 'invalid native sign-in request'})
+                with LOCK:
+                    if NOUS['deny']:
+                        location = f"{query['redirect_uri']}?error=access_denied&state={query.get('state', '')}"
+                    else:
+                        code = secrets.token_urlsafe(16)
+                        NOUS['codes'][code] = {'challenge': query['code_challenge'], 'until': time.time() + 120}
+                        location = f"{query['redirect_uri']}?code={code}&state={query.get('state', '')}"
+                self.send_response(302)
+                self.send_header('Location', location)
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+                return
+            if path == '/__fixture/state':
                 with LOCK, gateway.lock:
                     state = dict(STATE, passwordPosts=gateway.counts['passwordPosts'], logins=gateway.counts['logins'],
                                  pending=len(QUEUE))
+                    if NOUS['on']:
+                        state['nous'] = {k: NOUS[k] for k in ('exchanges', 'refreshes', 'revoked', 'bearer_reads')}
                 return self.reply(200, state)
             path = self.path.split('?')[0]
             if path.startswith('/api/sessions/') and path.endswith('/messages'):
@@ -358,7 +447,10 @@ def main():
     parser.add_argument('--port', type=int, required=True)
     parser.add_argument('--credentials', required=True, help='where to write the one-off username and password (0600)')
     parser.add_argument('--history', help='a JSON file of stored rows the chat starts with')
+    parser.add_argument('--nous', action='store_true', help='offer Sign in with Nous, with the fake as Portal')
+    parser.add_argument('--access-ttl', type=int, default=300, help='seconds a Nous access token lasts')
     args = parser.parse_args()
+    NOUS['on'], NOUS['ttl'] = args.nous, args.access_ttl
     if args.history:
         with open(args.history) as handle:
             HISTORY.extend(json.load(handle))

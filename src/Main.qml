@@ -30,7 +30,9 @@ ApplicationWindow {
         case "signing-in": return qsTr("Signing in to %1").arg(backend.gatewayName)
         case "connecting": return qsTr("Connecting to %1").arg(backend.gatewayName)
         case "connected": return qsTr("Connected to %1").arg(backend.gatewayName)
-        case "sign-in-failed": return qsTr("%1 refused the username or password.").arg(backend.gatewayName)
+        case "sign-in-failed": return backend.gatewayKind === "nous"
+                                      ? qsTr("Your Nous sign-in for %1 has ended. Run lookout sign-in %1 in a terminal to sign in again.").arg(backend.gatewayName)
+                                      : qsTr("%1 refused the username or password.").arg(backend.gatewayName)
         default: return qsTr("Can't reach %1. Trying again.").arg(backend.gatewayName)
         }
     }

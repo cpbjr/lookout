@@ -31,6 +31,7 @@
 #include "controlserver.h"
 #include "notifier.h"
 #include "secretstore.h"
+#include "nous.h"
 #include "replystyle.h"
 #include "transcript.h"
 #include "theme.h"
@@ -182,12 +183,39 @@ QMap<QString, bool> translatables(const QString &folder, QStringList *problems) 
 
 // Lookout's fake Hermes gateway (tests/fixtures/gateways/chat-gateway.py) on a
 // free loopback port, with a one-off username and password.
+// Plays the browser: follows the gateway's redirect back to the loopback listener.
+void browse(const QUrl &url) {
+    auto *network = new QNetworkAccessManager;
+    QNetworkRequest request(url);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    QNetworkReply *reply = network->get(request);
+    QObject::connect(reply, &QNetworkReply::finished, network, &QObject::deleteLater);
+}
+
+std::optional<NousTokens> signInWithNous(const QUrl &gateway, QString *failure = nullptr) {
+    NousSignIn signIn;
+    std::optional<NousTokens> result;
+    bool done = false;
+    QObject::connect(&signIn, &NousSignIn::openBrowser, &browse);
+    QObject::connect(&signIn, &NousSignIn::finished, [&](const NousTokens &tokens) { result = tokens; done = true; });
+    QObject::connect(&signIn, &NousSignIn::failed, [&](const QString &code, const QString &) {
+        if (failure)
+            *failure = code;
+        done = true;
+    });
+    signIn.start(gateway);
+    for (int i = 0; i < 200 && !done; ++i)
+        QTest::qWait(50);
+    return result;
+}
+
+
 class Gateway {
 public:
     // history: stored rows the chat starts with, as the gateway's database would hold them.
-    explicit Gateway(const QJsonArray &history = {}) {
+    explicit Gateway(const QJsonArray &history = {}, const QStringList &options = {}) {
         const QString credentials = dir.path() + "/credentials.json";
-        QStringList extra;
+        QStringList extra = options;
         if (!history.isEmpty()) {
             QFile rows(dir.path() + "/history.json");
             rows.open(QIODevice::WriteOnly);
@@ -912,6 +940,93 @@ private slots:
         QVERIFY(!backend.hasOlder()); // the gateway has nothing before row 1
         backend.loadOlder();
         QVERIFY(!backend.loadingOlder());
+    }
+
+    void nousRenewsInTheLastMinuteOrAfterHalfAShortLife() {
+        NousTokens tokens{"a", "r", "u", 10000, 10000 - 3600};
+        QVERIFY(!tokens.needsRenewal(10000 - 61));
+        QVERIFY(tokens.needsRenewal(10000 - 60));
+        NousTokens shortLived{"a", "r", "u", 1030, 1000};
+        QVERIFY(!shortLived.needsRenewal(1014));
+        QVERIFY(shortLived.needsRenewal(1015));
+        NousTokens unknown{"a", "r", "u", 0, 1000};
+        QVERIFY(!unknown.needsRenewal(5000)); // a 401 renews this one instead
+        const auto kept = NousTokens::fromJson(tokens.toJson());
+        QVERIFY(kept && kept->refresh == "r" && kept->obtainedAt == tokens.obtainedAt);
+        QCOMPARE(NousSignIn::challengeFor("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+                 QByteArray("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")); // RFC 7636's own example
+    }
+
+    void signInWithNousEndToEnd() {
+        Gateway gateway({}, {"--nous"});
+        QVERIFY(gateway.running());
+        const auto tokens = signInWithNous(gateway.url);
+        QVERIFY(tokens);
+        QCOMPARE(tokens->userId, QString("user_lookout"));
+        QCOMPARE(gateway.state().value("nous").toObject().value("exchanges").toInt(), 1);
+
+        // The window's gateway, on the bearer alone: the chat works, and no password is ever posted.
+        MemorySecretStore secrets;
+        GatewayConfig config{"Nous gateway", gateway.url, "nous:" + tokens->userId, "nous"};
+        secrets.store(config.name, QString::fromUtf8(tokens->toJson()));
+        Backend backend(&secrets);
+        backend.start(config);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready(), 10000);
+        QCOMPARE(backend.gatewayKind(), QString("nous"));
+        QVERIFY(backend.send("hello"));
+        QTRY_VERIFY_WITH_TIMEOUT(backend.messages()->count() == 2 && !backend.messages()->at(1).streaming, 5000);
+        const QJsonObject state = gateway.state();
+        QCOMPARE(state.value("passwordPosts").toInt(), 0);
+        QVERIFY(state.value("nous").toObject().value("bearer_reads").toInt() >= 3); // who am I, ticket, history
+
+        // A Nous sign-in someone declines in the browser ends as cancelled.
+        Gateway declining({}, {"--nous"});
+        QNetworkAccessManager network;
+        QUrl at = declining.url;
+        at.setPath("/__fixture/nous");
+        QNetworkRequest request(at);
+        request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+        QSignalSpy set(network.post(request, QByteArray("{\"deny\": true}")), &QNetworkReply::finished);
+        QVERIFY(set.wait(5000));
+        QString failure;
+        QVERIFY(!signInWithNous(declining.url, &failure));
+        QCOMPARE(failure, QString("cancelled"));
+
+        // And a gateway that doesn't offer Nous says so before any browser opens.
+        Gateway plain;
+        QVERIFY(!signInWithNous(plain.url, &failure));
+        QCOMPARE(failure, QString("not-hermes")); // the plain fake has no /api/status at all
+    }
+
+    void nousTokensRotateAndAreKeptAndASpentOneEndsTheSession() {
+        Gateway gateway({}, {"--nous", "--access-ttl", "4"});
+        QVERIFY(gateway.running());
+        const auto first = signInWithNous(gateway.url);
+        QVERIFY(first);
+        MemorySecretStore secrets;
+        GatewayConfig config{"Nous gateway", gateway.url, "nous:" + first->userId, "nous"};
+        secrets.store(config.name, QString::fromUtf8(first->toJson()));
+
+        // Past half of a four-second life, the pair is renewed before signing in, and the new one kept.
+        QTest::qWait(2100);
+        auto backend = std::make_unique<Backend>(&secrets);
+        backend->start(config);
+        QTRY_VERIFY_WITH_TIMEOUT(backend->ready(), 10000);
+        const auto kept = NousTokens::fromJson(secrets.lookup(config.name)->toUtf8());
+        QVERIFY(kept);
+        QVERIFY(kept->refresh != first->refresh);
+        QCOMPARE(gateway.state().value("nous").toObject().value("refreshes").toInt(), 1);
+        backend.reset();
+
+        // The old pair's refresh token is spent now. Presented again, Portal ends the whole session,
+        // and Lookout stops and says so rather than trying again.
+        secrets.store(config.name, QString::fromUtf8(first->toJson()));
+        Backend stale(&secrets);
+        stale.start(config);
+        QTRY_COMPARE_WITH_TIMEOUT(stale.status(), QString("sign-in-failed"), 10000);
+        QCOMPARE(gateway.state().value("nous").toObject().value("revoked").toInt(), 1);
+        QTest::qWait(500);
+        QCOMPARE(gateway.state().value("nous").toObject().value("refreshes").toInt(), 1);
     }
 
     void approvalsRoundTrip() {

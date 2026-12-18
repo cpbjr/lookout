@@ -21,6 +21,8 @@ struct GatewayConfig {
     QString name;
     QUrl url;
     QString username;
+    // "password", or "nous" for Sign in with Nous, whose keyring entry holds its tokens, not a password.
+    QString kind = QStringLiteral("password");
 };
 
 // The chat: what was sent, and the bot's replies as they stream in.
@@ -108,6 +110,8 @@ class Backend : public QObject {
     Q_PROPERTY(QStringList gateways READ gateways NOTIFY gatewaysChanged)
     // "host:port · username" for the gateway in use, as the offline screen's card shows it.
     Q_PROPERTY(QString gatewayAddress READ gatewayAddress NOTIFY gatewayChanged)
+    // "password" or "nous", for the gateway in use.
+    Q_PROPERTY(QString gatewayKind READ gatewayKind NOTIFY gatewayChanged)
     // Why the gateway can't be reached (see GatewayClient::reason), or "network" when this computer
     // has no network at all. Empty while connected.
     Q_PROPERTY(QString offlineReason READ offlineReason NOTIFY retryChanged)
@@ -132,6 +136,7 @@ public:
     QString gatewayName() const { return m_config.name; }
     QStringList gateways() const;
     QString gatewayAddress() const;
+    QString gatewayKind() const { return m_config.kind; }
     QString offlineReason() const;
     qint64 retryAt() const;
     bool hasOlder() const { return m_hasOlder; }
@@ -149,7 +154,7 @@ public:
     // Looks the password up in the keyring, then signs in.
     void start(const GatewayConfig &config);
     // For tests, which bring their own password.
-    void start(const GatewayConfig &config, const QString &password);
+    void start(const GatewayConfig &config, const QString &secret);
 
     Q_INVOKABLE bool send(const QString &text);
     // Ends the reply in progress: sealed here now, and stopped on the gateway.

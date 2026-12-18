@@ -23,6 +23,8 @@ dbus-run-session -- tests/with-keyring bin/test
 ```bash
 cmake --install build --prefix ~/.local
 lookout add-gateway Home https://your-gateway.example USERNAME   # asks for the password, which goes to your keyring
+lookout add-gateway Work https://work-gateway.example --nous    # or Sign in with Nous, in your browser
+lookout sign-in Work                                            # sign in again when a session ends
 lookout                                                         # the window
 lookout --background                                            # no window; approvals come as notifications
 lookout status
@@ -38,7 +40,7 @@ lookout remove-gateway Work                                     # also takes its
 
 - Gateways: `~/.config/lookout/gateways.json` (name, address and username only, mode 0600).
 - Transcripts: `~/.local/share/lookout/transcripts/<gateway>.json` (the newest 40 messages of the chat, mode 0600, so it paints before the gateway answers).
-- Passwords: your keyring, through the Secret Service (gnome-keyring on Omarchy). Never on disk.
+- Passwords and Nous sign-ins: your keyring, through the Secret Service (gnome-keyring on Omarchy). Never on disk. A Nous sign-in is kept as its access and refresh tokens, renewed as they near their end.
 - Control socket: `$XDG_RUNTIME_DIR/lookout/control.sock`, mode 0600. It's how the command line and the notification buttons reach the running app. Lookout opens no network port.
 
 ## License

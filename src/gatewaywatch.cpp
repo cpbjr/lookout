@@ -6,10 +6,15 @@
 
 #include "backend.h"
 
-GatewayWatch::GatewayWatch(const GatewayConfig &config, const QString &password, QObject *parent)
+GatewayWatch::GatewayWatch(const GatewayConfig &config, const QString &secret, QObject *parent)
     : QObject(parent), m_name(config.name) {
     m_client.setServerRequestMethods({QStringLiteral("approval")});
-    m_client.setEndpoint(config.url, config.username, password);
+    if (config.kind == QLatin1String("nous")) {
+        if (const auto tokens = NousTokens::fromJson(secret.toUtf8()))
+            m_client.setNousEndpoint(config.url, *tokens);
+    } else {
+        m_client.setEndpoint(config.url, config.username, secret);
+    }
     connect(&m_client, &GatewayClient::ready, this, &GatewayWatch::onReady);
     m_client.start();
 }

@@ -6,11 +6,15 @@
 // `lookout approve N`       answers approval N with "once"; `lookout deny N` refuses it
 // `lookout status [--json]` the connection and what's waiting
 // `lookout add-gateway NAME URL USERNAME` saves a gateway; the password comes on stdin and goes to the keyring
+// `lookout add-gateway NAME URL --nous`    saves one that signs in with Nous, in your browser
+// `lookout sign-in NAME`    signs a saved gateway in again: a new password, or Nous in the browser
 // `lookout gateways`        the saved gateways, the one in use marked
 // `lookout use NAME`        moves to another saved gateway
 // `lookout remove-gateway NAME` forgets a gateway and takes its password out of the keyring
 
 #include <QCoreApplication>
+#include <QEventLoop>
+#include <QProcess>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QJsonArray>
@@ -32,6 +36,7 @@
 
 #include "backend.h"
 #include "controlserver.h"
+#include "nous.h"
 #include "notifier.h"
 #include "secretstore.h"
 #include "theme.h"
@@ -54,14 +59,17 @@ QTextStream &err() {
 int usage(int code) {
     (code ? err() : out())
         << "Usage: lookout [open | --background | approve N | deny N | status [--json] |\n"
-           "               add-gateway NAME URL USERNAME | gateways | use NAME | remove-gateway NAME |\n"
+           "               add-gateway NAME URL (USERNAME | --nous) | sign-in NAME | gateways | use NAME |\n"
+           "               remove-gateway NAME |\n"
            "               --help | --version]\n"
            "\n"
            "  open           open the window, or bring the running one forward (the default)\n"
            "  --background   stay connected with no window; approvals arrive as notifications\n"
            "  approve N      run approval N once     deny N   refuse it\n"
            "  status         the gateway connection and the approvals waiting\n"
-           "  add-gateway    save a gateway; type its password on stdin, it goes to the keyring\n"
+           "  add-gateway    save a gateway; type its password on stdin, it goes to the keyring,\n"
+           "                 or with --nous, sign in with Nous in your browser\n"
+           "  sign-in        sign a saved gateway in again\n"
            "  gateways       list the saved gateways; * marks the one in use\n"
            "  use            move to another saved gateway\n"
            "  remove-gateway forget a gateway and take its password out of the keyring\n"
@@ -94,25 +102,74 @@ std::optional<QJsonObject> tellRunning(const QJsonObject &request) {
     return ControlServer::ask(ControlServer::defaultPath(), request, 3000);
 }
 
+// Sign in with Nous: the browser goes to the gateway, then Nous, and comes back to a listener on this
+// computer. Nothing when it didn't work, after saying why.
+std::optional<NousTokens> signInWithNous(const QUrl &url) {
+    NousSignIn signIn;
+    std::optional<NousTokens> result;
+    QEventLoop loop;
+    QObject::connect(&signIn, &NousSignIn::openBrowser, [](const QUrl &authorize) {
+        out() << "Opening your browser to sign in with Nous. If it doesn't open, go to:\n  "
+              << authorize.toString(QUrl::FullyEncoded) << "\n" << Qt::flush;
+        QProcess::startDetached("xdg-open", {authorize.toString(QUrl::FullyEncoded)});
+    });
+    QObject::connect(&signIn, &NousSignIn::finished, [&](const NousTokens &tokens) {
+        result = tokens;
+        loop.quit();
+    });
+    QObject::connect(&signIn, &NousSignIn::failed, [&](const QString &code, const QString &message) {
+        err() << "lookout: Sign in with Nous didn't finish (" << code << "): " << message << "\n";
+        loop.quit();
+    });
+    signIn.start(url);
+    loop.exec();
+    return result;
+}
+
+bool validUrl(const QUrl &url) {
+    if (!url.isValid() || (url.scheme() != "http" && url.scheme() != "https") || url.host().isEmpty()) {
+        err() << "lookout: the URL must start with http:// or https://\n";
+        return false;
+    }
+    if (url.scheme() == "http" && url.host() != "127.0.0.1" && url.host() != "localhost")
+        err() << "lookout: warning: " << url.host() << " is plain http, so your sign-in crosses the network unencrypted\n";
+    return true;
+}
+
+// The secret a gateway signs in with, asked for now: a password on stdin, or Nous in the browser.
+std::optional<QString> askSecret(GatewayConfig &config) {
+    if (config.kind == "nous") {
+        const auto tokens = signInWithNous(config.url);
+        if (!tokens)
+            return std::nullopt;
+        config.username = "nous:" + tokens->userId;
+        return QString::fromUtf8(tokens->toJson());
+    }
+    const QString password = readSecret();
+    if (password.isEmpty()) {
+        err() << "lookout: no password given, nothing saved\n";
+        return std::nullopt;
+    }
+    return password;
+}
+
 int addGateway(const QStringList &args) {
     if (args.size() != 5)
         return usage(2);
     GatewayConfig config{args[2], QUrl(args[3]), args[4]};
-    if (!config.url.isValid() || (config.url.scheme() != "http" && config.url.scheme() != "https")) {
-        err() << "lookout: the URL must start with http:// or https://\n";
-        return 2;
+    if (args[4] == "--nous") {
+        config.kind = "nous";
+        config.username.clear();
     }
-    if (config.url.scheme() == "http" && config.url.host() != "127.0.0.1" && config.url.host() != "localhost")
-        err() << "lookout: warning: " << config.url.host() << " is plain http, so the password crosses the network unencrypted\n";
-    const QString password = readSecret();
-    if (password.isEmpty()) {
-        err() << "lookout: no password given, nothing saved\n";
+    if (!validUrl(config.url))
         return 2;
-    }
+    const std::optional<QString> secret = askSecret(config);
+    if (!secret)
+        return config.kind == "nous" ? 1 : 2;
     KeyringSecretStore keyring;
     QString error;
-    if (!keyring.store(config.name, password, &error)) {
-        err() << "lookout: the keyring refused the password: " << error << "\n";
+    if (!keyring.store(config.name, *secret, &error)) {
+        err() << "lookout: the keyring refused it: " << error << "\n";
         return 1;
     }
     QList<GatewayConfig> gateways = Backend::readGateways(Backend::configPath(), &error);
@@ -122,8 +179,37 @@ int addGateway(const QStringList &args) {
         err() << "lookout: can't write " << Backend::configPath() << ": " << error << "\n";
         return 1;
     }
-    out() << "Saved " << config.name << ". The password is in your keyring, not on disk.\n" << Qt::flush;
+    out() << "Saved " << config.name << (config.kind == "nous" ? ". The Nous sign-in" : ". The password")
+          << " is in your keyring, not on disk.\n" << Qt::flush;
     tellRunning({{"command", "reload"}});
+    tellRunning({{"command", "restart"}, {"name", config.name}}); // when it was saved before, with an older sign-in
+    return 0;
+}
+
+int signInAgain(const QStringList &args) {
+    if (args.size() != 3)
+        return usage(2);
+    QString error;
+    QList<GatewayConfig> gateways = Backend::readGateways(Backend::configPath(), &error);
+    const auto found = std::find_if(gateways.begin(), gateways.end(), [&](const GatewayConfig &g) { return g.name == args[2]; });
+    if (found == gateways.end()) {
+        err() << "lookout: no gateway is saved as " << args[2] << "\n";
+        return 1;
+    }
+    const std::optional<QString> secret = askSecret(*found);
+    if (!secret)
+        return 1;
+    KeyringSecretStore keyring;
+    if (!keyring.store(found->name, *secret, &error)) {
+        err() << "lookout: the keyring refused it: " << error << "\n";
+        return 1;
+    }
+    if (!Backend::writeGateways(Backend::configPath(), gateways, &error)) {
+        err() << "lookout: can't write " << Backend::configPath() << ": " << error << "\n";
+        return 1;
+    }
+    tellRunning({{"command", "restart"}, {"name", found->name}});
+    out() << "Signed in to " << found->name << " again.\n" << Qt::flush;
     return 0;
 }
 
@@ -245,6 +331,8 @@ int cli(int argc, char *argv[]) {
         return addGateway(args);
     if (command == "gateways")
         return listGateways();
+    if (command == "sign-in")
+        return signInAgain(args);
     if (command == "use")
         return useGateway(args);
     if (command == "remove-gateway")

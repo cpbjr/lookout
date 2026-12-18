@@ -15,6 +15,9 @@
 #include <QUrlQuery>
 #include <QWebSocket>
 #include <functional>
+#include <optional>
+
+#include "nous.h"
 
 class QNetworkReply;
 
@@ -37,6 +40,11 @@ public:
     ~GatewayClient() override;
 
     void setEndpoint(const QUrl &base, const QString &username, const QString &password);
+    // A Sign in with Nous account instead of a password: requests carry its bearer, cookies stay off,
+    // and the pair is renewed as HQ's spec 01, §7 says. Each rotated pair comes out of nousTokensChanged
+    // before it is used, so it can be kept: the old refresh token is spent from then on.
+    void setNousEndpoint(const QUrl &base, const NousTokens &tokens);
+    bool usesNous() const { return m_nous.has_value(); }
     // Server requests the app answers itself; any other is declined at once.
     void setServerRequestMethods(const QSet<QString> &methods) { m_serverMethods = methods; }
     // Tests shorten the wait between tries: the ladder becomes first, doubling, up to max.
@@ -73,6 +81,7 @@ signals:
     void statusChanged(GatewayClient::Status status);
     void ready();
     void retryChanged();
+    void nousTokensChanged(const NousTokens &tokens);
     void event(const QString &type, const QString &sessionId, const QJsonObject &payload);
     void serverRequest(const QJsonValue &id, const QString &method, const QJsonObject &params);
 
@@ -83,6 +92,10 @@ private:
     void openSocket(const QString &ticket);
     void scheduleRetry(bool needsSignIn, int retryAfterMs = 0);
     void dial();
+    void checkNousSession(bool renewed);
+    // One renewal at a time; each caller hears whether it worked.
+    void renewNous(std::function<void(bool ok)> then);
+    void authorize(QNetworkRequest &request) const;
     // Sorts a failed sign-in or ticket request: true when it is worth trying again (the gateway, or
     // something on the way, didn't check the password), with m_reason set.
     bool retryable(QNetworkReply *reply, int code, const QByteArray &body, int *retryAfterMs);
@@ -111,6 +124,9 @@ private:
     QDateTime m_nextRetry;
     QDateTime m_quietUntil; // a 429's Retry-After: no dial before this
     QString m_reason;
+    std::optional<NousTokens> m_nous;
+    bool m_renewing = false;
+    QList<std::function<void(bool)>> m_afterRenewal;
     int m_nextId = 1;
     QHash<int, Callback> m_pending;
     QSet<QString> m_serverMethods;

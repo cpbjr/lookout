@@ -16,7 +16,8 @@ class GatewayWatch : public QObject {
     Q_OBJECT
 
 public:
-    GatewayWatch(const GatewayConfig &config, const QString &password, QObject *parent = nullptr);
+    // secret: the password, or a Nous account's tokens as the keyring keeps them.
+    GatewayWatch(const GatewayConfig &config, const QString &secret, QObject *parent = nullptr);
 
     QString name() const { return m_name; }
     QString profile() const { return m_profile; }

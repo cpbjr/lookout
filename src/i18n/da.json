@@ -38,5 +38,6 @@
   "Try again": "Prøv igen",
   "Trying again in %1 s": "Prøver igen om %1 s",
   "You're offline": "Du er offline",
+  "Your Nous sign-in for %1 has ended. Run lookout sign-in %1 in a terminal to sign in again.": "Dit Nous-login til %1 er udløbet. Kør lookout sign-in %1 i en terminal for at logge ind igen.",
   "Your keyring has no password for %1.": "Din nøglering har ingen adgangskode til %1."
 }
