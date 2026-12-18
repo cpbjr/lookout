@@ -110,12 +110,13 @@ QVariant ApprovalModel::data(const QModelIndex &index, int role) const {
     case NumberRole: return item.number;
     case CommandRole: return item.command;
     case DescriptionRole: return item.description;
+    case GatewayRole: return item.gateway;
     default: return {};
     }
 }
 
 QHash<int, QByteArray> ApprovalModel::roleNames() const {
-    return {{NumberRole, "number"}, {CommandRole, "command"}, {DescriptionRole, "description"}};
+    return {{NumberRole, "number"}, {CommandRole, "command"}, {DescriptionRole, "description"}, {GatewayRole, "gateway"}};
 }
 
 void ApprovalModel::append(const Approval &approval) {
@@ -141,16 +142,16 @@ int ApprovalModel::rowOfNumber(int number) const {
     return -1;
 }
 
-int ApprovalModel::rowOfRequest(const QString &requestId) const {
+int ApprovalModel::rowOfRequest(const QString &gateway, const QString &requestId) const {
     for (int row = 0; row < m_items.size(); ++row)
-        if (!requestId.isEmpty() && m_items.at(row).requestId == requestId)
+        if (!requestId.isEmpty() && m_items.at(row).gateway == gateway && m_items.at(row).requestId == requestId)
             return row;
     return -1;
 }
 
-int ApprovalModel::rowOfServerRequest(const QJsonValue &id) const {
+int ApprovalModel::rowOfServerRequest(const QString &gateway, const QJsonValue &id) const {
     for (int row = 0; row < m_items.size(); ++row)
-        if (!id.isUndefined() && !id.isNull() && m_items.at(row).serverRequestId == id)
+        if (!id.isUndefined() && !id.isNull() && m_items.at(row).gateway == gateway && m_items.at(row).serverRequestId == id)
             return row;
     return -1;
 }
@@ -169,10 +170,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             // Whatever turn was running or ending went with the socket, and so did a held message.
             forgetTurn();
             m_historyRead = false; // read again once back, since the chat may have moved on meanwhile
-            // The socket that asked is gone; the gateway still holds the
-            // approval, and approval.respond answers it once we're back.
-            for (int row = 0; row < m_approvals.count(); ++row)
-                m_approvals[row].serverRequestId = QJsonValue();
+            forgetServerRequests(m_config.name);
         }
         emit statusChanged();
         emit readyChanged();
@@ -195,12 +193,16 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         });
     }
     connect(&m_client, &GatewayClient::event, this, &Backend::onEvent);
-    connect(&m_client, &GatewayClient::serverRequest, this, &Backend::onServerRequest);
+    connect(&m_client, &GatewayClient::serverRequest, this,
+            [this](const QJsonValue &id, const QString &method, const QJsonObject &params) {
+                onServerRequest(m_config.name, id, method, params);
+            });
 }
 
 Backend::~Backend() {
-    // The client's pending calls finish as it stops, and they reach into the models.
+    // The clients' pending calls finish as they stop, and they reach into the models.
     m_client.stop();
+    qDeleteAll(std::exchange(m_watches, {}));
 }
 
 QString Backend::status() const {
@@ -226,6 +228,7 @@ void Backend::start(const GatewayConfig &config) {
         m_missing = QStringLiteral("no-password");
         // Even without a password, the chat that was here last time is worth showing.
         paintCache();
+        syncWatches();
         emit gatewayChanged();
         emit statusChanged();
         return;
@@ -240,6 +243,7 @@ void Backend::start(const GatewayConfig &config, const QString &password) {
     // Before the socket: the last transcript is what the window has to show if this takes a while.
     paintCache();
     m_client.setEndpoint(config.url, config.username, password);
+    syncWatches(); // the gateway in use is the window's, not a watch's
     emit gatewayChanged();
     m_client.start();
     emit statusChanged();
@@ -335,7 +339,7 @@ void Backend::onReady() {
                         m_storedId = result.value(QLatin1String(key)).toString();
             }
             readHistory();
-            syncPending();
+            syncPending(m_config.name);
         });
     });
 }
@@ -373,21 +377,25 @@ void Backend::readHistory() {
     });
 }
 
-void Backend::syncPending() {
-    m_client.call(QStringLiteral("approval.pending"), {}, [this](const QJsonValue &result, const QJsonObject &error) {
+void Backend::syncPending(const QString &gateway) {
+    GatewayClient *client = clientFor(gateway);
+    if (!client)
+        return;
+    client->call(QStringLiteral("approval.pending"), {}, [this, gateway](const QJsonValue &result, const QJsonObject &error) {
         if (!error.isEmpty())
             return;
         QSet<QString> live;
         for (const QJsonValue &value : result.toObject().value("approvals").toArray()) {
             const QJsonObject params = value.toObject();
             live.insert(params.value("request_id").toString());
-            if (m_approvals.rowOfRequest(params.value("request_id").toString()) < 0)
-                addApproval(QJsonValue(), params);
+            if (m_approvals.rowOfRequest(gateway, params.value("request_id").toString()) < 0)
+                addApproval(gateway, QJsonValue(), params);
         }
         // Answered elsewhere, or withdrawn, while we were away.
         for (int row = m_approvals.count() - 1; row >= 0; --row) {
             const QJsonValue asked = m_approvals[row].serverRequestId;
-            if ((asked.isUndefined() || asked.isNull()) && !live.contains(m_approvals[row].requestId))
+            if (m_approvals[row].gateway == gateway && (asked.isUndefined() || asked.isNull())
+                && !live.contains(m_approvals[row].requestId))
                 m_approvals.removeAt(row);
         }
     });
@@ -580,10 +588,8 @@ void Backend::onEvent(const QString &type, const QString &sessionId, const QJson
             }
             saveCache();
         }
-    } else if (type == QLatin1String("request.cancel")) {
-        m_approvals.removeAt(m_approvals.rowOfServerRequest(payload.value("id")));
-    } else if (type == QLatin1String("approval.cancelled")) {
-        m_approvals.removeAt(m_approvals.rowOfRequest(payload.value("request_id").toString()));
+    } else {
+        onApprovalEvent(m_config.name, type, payload);
     }
 }
 
@@ -606,19 +612,35 @@ void Backend::settleInterrupted(const QString &text, const QString &status) {
     saveCache();
 }
 
-void Backend::onServerRequest(const QJsonValue &id, const QString &method, const QJsonObject &params) {
+void Backend::onServerRequest(const QString &gateway, const QJsonValue &id, const QString &method, const QJsonObject &params) {
     if (method != QLatin1String("approval"))
         return;
-    const int row = m_approvals.rowOfRequest(params.value("request_id").toString());
+    const int row = m_approvals.rowOfRequest(gateway, params.value("request_id").toString());
     if (row >= 0)
         m_approvals[row].serverRequestId = id;
     else
-        addApproval(id, params);
+        addApproval(gateway, id, params);
 }
 
-void Backend::addApproval(const QJsonValue &serverRequestId, const QJsonObject &params) {
+void Backend::onApprovalEvent(const QString &gateway, const QString &type, const QJsonObject &payload) {
+    if (type == QLatin1String("request.cancel"))
+        m_approvals.removeAt(m_approvals.rowOfServerRequest(gateway, payload.value("id")));
+    else if (type == QLatin1String("approval.cancelled"))
+        m_approvals.removeAt(m_approvals.rowOfRequest(gateway, payload.value("request_id").toString()));
+}
+
+// The socket that asked is gone; the gateway still holds the approval, and approval.respond answers
+// it once we're back.
+void Backend::forgetServerRequests(const QString &gateway) {
+    for (int row = 0; row < m_approvals.count(); ++row)
+        if (m_approvals[row].gateway == gateway)
+            m_approvals[row].serverRequestId = QJsonValue();
+}
+
+void Backend::addApproval(const QString &gateway, const QJsonValue &serverRequestId, const QJsonObject &params) {
     ApprovalModel::Approval approval;
     approval.number = m_nextNumber++;
+    approval.gateway = gateway;
     approval.serverRequestId = serverRequestId;
     approval.requestId = params.value("request_id").toString();
     approval.sessionId = params.value("session_id").toString();
@@ -626,20 +648,93 @@ void Backend::addApproval(const QJsonValue &serverRequestId, const QJsonObject &
     approval.description = params.value("description").toString();
     m_approvals.append(approval);
     if (m_notifier)
-        m_notifier->approval(approval.number, m_config.name, approval.command);
+        m_notifier->approval(approval.number, gateway, approval.command);
+}
+
+GatewayClient *Backend::clientFor(const QString &gateway) {
+    if (gateway == m_config.name)
+        return &m_client;
+    for (GatewayWatch *watch : std::as_const(m_watches))
+        if (watch->name() == gateway)
+            return &watch->client();
+    return nullptr;
+}
+
+QString Backend::profileFor(const QString &gateway) const {
+    if (gateway == m_config.name)
+        return m_profile;
+    for (GatewayWatch *watch : m_watches)
+        if (watch->name() == gateway)
+            return watch->profile();
+    return QStringLiteral("default");
+}
+
+void Backend::setWatchOthers(bool watch) {
+    m_watchOthers = watch;
+    syncWatches();
+}
+
+// Every saved gateway but the one in the window is watched, when its password is in the keyring, so
+// its approvals still reach you. Approvals of a gateway no longer watched or in use go with it.
+void Backend::syncWatches() {
+    QSet<QString> wanted;
+    if (m_watchOthers && m_secrets)
+        for (const GatewayConfig &config : std::as_const(m_saved))
+            if (config.name != m_config.name)
+                wanted.insert(config.name);
+    for (int i = m_watches.size() - 1; i >= 0; --i) {
+        const auto found = std::find_if(m_saved.cbegin(), m_saved.cend(),
+                                        [&](const GatewayConfig &c) { return c.name == m_watches[i]->name(); });
+        if (!wanted.contains(m_watches[i]->name()) || found == m_saved.cend()) {
+            delete m_watches.takeAt(i);
+        }
+    }
+    for (const GatewayConfig &config : std::as_const(m_saved)) {
+        if (!wanted.contains(config.name))
+            continue;
+        if (std::any_of(m_watches.cbegin(), m_watches.cend(), [&](GatewayWatch *w) { return w->name() == config.name; }))
+            continue;
+        const std::optional<QString> password = m_secrets->lookup(config.name);
+        if (!password)
+            continue;
+        auto *watch = new GatewayWatch(config, *password, this);
+        const QString name = config.name;
+        connect(watch, &GatewayWatch::attached, this, [this, name] { syncPending(name); });
+        connect(&watch->client(), &GatewayClient::serverRequest, this,
+                [this, name](const QJsonValue &id, const QString &method, const QJsonObject &params) {
+                    onServerRequest(name, id, method, params);
+                });
+        connect(&watch->client(), &GatewayClient::event, this,
+                [this, name](const QString &type, const QString &, const QJsonObject &payload) {
+                    onApprovalEvent(name, type, payload);
+                });
+        connect(&watch->client(), &GatewayClient::statusChanged, this, [this, name](GatewayClient::Status status) {
+            if (status != GatewayClient::Status::Connected)
+                forgetServerRequests(name);
+        });
+        m_watches.append(watch);
+    }
+    for (int row = m_approvals.count() - 1; row >= 0; --row) {
+        const QString gateway = m_approvals[row].gateway;
+        if (gateway != m_config.name && !clientFor(gateway))
+            m_approvals.removeAt(row);
+    }
 }
 
 bool Backend::answer(int number, const QString &choice) {
     const int row = m_approvals.rowOfNumber(number);
-    if (row < 0 || m_client.status() != GatewayClient::Status::Connected)
+    if (row < 0)
         return false;
     const ApprovalModel::Approval approval = m_approvals[row];
+    GatewayClient *client = clientFor(approval.gateway);
+    if (!client || client->status() != GatewayClient::Status::Connected)
+        return false;
     if (!approval.serverRequestId.isUndefined() && !approval.serverRequestId.isNull())
-        m_client.respond(approval.serverRequestId, QJsonObject{{"choice", choice}});
+        client->respond(approval.serverRequestId, QJsonObject{{"choice", choice}});
     else
-        m_client.call(QStringLiteral("approval.respond"),
-                      QJsonObject{{"session_id", approval.sessionId}, {"profile", m_profile}, {"choice", choice},
-                                  {"all", false}, {"request_id", approval.requestId}});
+        client->call(QStringLiteral("approval.respond"),
+                     QJsonObject{{"session_id", approval.sessionId}, {"profile", profileFor(approval.gateway)},
+                                 {"choice", choice}, {"all", false}, {"request_id", approval.requestId}});
     m_approvals.removeAt(row);
     return true;
 }
@@ -672,7 +767,7 @@ QJsonObject Backend::control(const QJsonObject &request) {
     if (command == QLatin1String("status")) {
         QJsonArray waiting;
         for (const ApprovalModel::Approval &approval : m_approvals.items())
-            waiting.append(QJsonObject{{"number", approval.number}, {"command", approval.command}});
+            waiting.append(QJsonObject{{"number", approval.number}, {"command", approval.command}, {"gateway", approval.gateway}});
         return {{"ok", true}, {"status", status()}, {"gateway", m_config.name}, {"approvals", waiting},
                 {"error", m_client.lastError()}};
     }
@@ -690,6 +785,7 @@ void Backend::setGatewaysPath(const QString &path) {
     m_gatewaysPath = path;
     m_saved = readGateways(path);
     emit gatewaysChanged();
+    syncWatches();
 }
 
 void Backend::reloadGateways() {
@@ -699,11 +795,14 @@ void Backend::reloadGateways() {
     emit gatewaysChanged();
     const bool kept = std::any_of(m_saved.cbegin(), m_saved.cend(),
                                   [this](const GatewayConfig &config) { return config.name == m_config.name; });
-    if (kept)
+    if (kept) {
+        syncWatches(); // a gateway just added is watched from now on
         return;
+    }
     leaveGateway();
     if (m_saved.isEmpty()) {
         m_config = {};
+        syncWatches();
         m_missing = QStringLiteral("no-gateway");
         emit gatewayChanged();
         emit statusChanged();
@@ -755,9 +854,8 @@ void Backend::leaveGateway() {
     m_botName.clear();
     m_profile = QStringLiteral("default");
     m_messages.reset({});
-    // Approvals belong to the gateway that asked; that gateway keeps them, and they come back with it.
-    while (m_approvals.count() > 0)
-        m_approvals.removeAt(0);
+    // Its approvals stay: the gateway is watched from now on, and they can still be answered.
+    forgetServerRequests(m_config.name);
     emit botChanged();
     emit readyChanged();
 }

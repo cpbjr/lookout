@@ -1,0 +1,35 @@
+// Lookout: HQ for Hermes agents, as a native Omarchy app.
+// Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
+#pragma once
+
+#include <QObject>
+#include <QString>
+
+#include "gatewayclient.h"
+
+struct GatewayConfig;
+
+// A saved gateway that isn't the one in the window, kept connected so its approvals still reach you.
+// It signs in, binds its bot's chat as the window would (Hermes sends a chat's approvals to the
+// clients attached to it), and passes on approvals and their withdrawals. It sends no messages.
+class GatewayWatch : public QObject {
+    Q_OBJECT
+
+public:
+    GatewayWatch(const GatewayConfig &config, const QString &password, QObject *parent = nullptr);
+
+    QString name() const { return m_name; }
+    QString profile() const { return m_profile; }
+    GatewayClient &client() { return m_client; }
+
+signals:
+    // Bound and listening: the time to ask for approvals that are already waiting.
+    void attached();
+
+private:
+    void onReady();
+
+    QString m_name;
+    QString m_profile = QStringLiteral("default");
+    GatewayClient m_client;
+};

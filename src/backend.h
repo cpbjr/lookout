@@ -11,6 +11,7 @@
 #include <QUrl>
 
 #include "gatewayclient.h"
+#include "gatewaywatch.h"
 
 class Notifier;
 class SecretStore;
@@ -63,9 +64,10 @@ class ApprovalModel : public QAbstractListModel {
     Q_PROPERTY(int count READ count NOTIFY countChanged)
 
 public:
-    enum Role { NumberRole = Qt::UserRole + 1, CommandRole, DescriptionRole };
+    enum Role { NumberRole = Qt::UserRole + 1, CommandRole, DescriptionRole, GatewayRole };
     struct Approval {
         int number = 0;
+        QString gateway; // the saved gateway that asked
         QJsonValue serverRequestId; // empty once the socket that asked has closed
         QString requestId;
         QString sessionId;
@@ -82,8 +84,9 @@ public:
     void append(const Approval &approval);
     void removeAt(int row);
     int rowOfNumber(int number) const;
-    int rowOfRequest(const QString &requestId) const;
-    int rowOfServerRequest(const QJsonValue &id) const;
+    // Request ids are a gateway's own, so each lookup names the gateway too.
+    int rowOfRequest(const QString &gateway, const QString &requestId) const;
+    int rowOfServerRequest(const QString &gateway, const QJsonValue &id) const;
     Approval &operator[](int row) { return m_items[row]; }
     const QList<Approval> &items() const { return m_items; }
 
@@ -161,6 +164,8 @@ public:
     void reloadGateways();
     // Where the saved gateways are, so a switch is remembered. Off until set; main.cpp sets it.
     void setGatewaysPath(const QString &path);
+    // Keeps every other saved gateway connected too, for its approvals. Off until set; main.cpp sets it.
+    void setWatchOthers(bool watch);
 
     // A request from the control socket: open, approve, deny or status.
     QJsonObject control(const QJsonObject &request);
@@ -201,10 +206,15 @@ private:
     void leaveGateway();
     void forgetTurn();
     void onEvent(const QString &type, const QString &sessionId, const QJsonObject &payload);
-    void onServerRequest(const QJsonValue &id, const QString &method, const QJsonObject &params);
-    void addApproval(const QJsonValue &serverRequestId, const QJsonObject &params);
+    void onServerRequest(const QString &gateway, const QJsonValue &id, const QString &method, const QJsonObject &params);
+    void addApproval(const QString &gateway, const QJsonValue &serverRequestId, const QJsonObject &params);
     void setBusy(bool busy);
-    void syncPending();
+    void syncPending(const QString &gateway);
+    void onApprovalEvent(const QString &gateway, const QString &type, const QJsonObject &payload);
+    void forgetServerRequests(const QString &gateway);
+    GatewayClient *clientFor(const QString &gateway);
+    QString profileFor(const QString &gateway) const;
+    void syncWatches();
 
     SecretStore *m_secrets;
     Notifier *m_notifier;
@@ -216,6 +226,8 @@ private:
     QString m_cachePath; // empty until someone asks for a transcript on disk
     QString m_gatewaysPath; // empty until someone asks for switches to be remembered
     QList<GatewayConfig> m_saved; // what m_gatewaysPath holds
+    bool m_watchOthers = false;
+    QList<GatewayWatch *> m_watches;
     QString m_profile = QStringLiteral("default");
     QString m_sessionId;
     QString m_storedId; // the chat's durable id, for its stored history

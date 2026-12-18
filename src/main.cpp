@@ -219,7 +219,11 @@ int ask(const QJsonObject &request, bool json) {
             out() << "  " << why << "\n";
         for (const QJsonValue &value : answer->value("approvals").toArray()) {
             const QJsonObject approval = value.toObject();
-            out() << "  " << approval.value("number").toInt() << ": " << approval.value("command").toString() << "\n";
+            out() << "  " << approval.value("number").toInt() << ": " << approval.value("command").toString();
+            // An approval from a watched gateway says which one asked.
+            if (const QString from = approval.value("gateway").toString(); from != answer->value("gateway").toString())
+                out() << "  (" << from << ")";
+            out() << "\n";
         }
         out() << Qt::flush;
     }
@@ -299,6 +303,8 @@ int main(int argc, char *argv[]) {
         err() << "lookout: " << error << "\n" << Qt::flush;
     if (!gateways.isEmpty())
         backend.start(gateways.first());
+    // The other saved gateways stay connected too, so their approvals reach you as well.
+    backend.setWatchOthers(true);
 
     std::unique_ptr<QQmlApplicationEngine> engine;
     auto window = [&engine]() -> QQuickWindow * {

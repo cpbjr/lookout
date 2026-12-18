@@ -756,6 +756,63 @@ private slots:
         QCoreApplication::removeTranslator(&translator);
     }
 
+    void approvalsFromWatchedGatewaysCanBeAnswered() {
+        Gateway first, second;
+        QVERIFY(first.running() && second.running());
+        GatewayConfig home = first.config(), work = second.config();
+        home.name = "Home";
+        work.name = "Work";
+        MemorySecretStore secrets;
+        secrets.store("Home", first.password);
+        secrets.store("Work", second.password);
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/gateways.json";
+        QVERIFY(Backend::writeGateways(path, {home, work}));
+
+        // Someone else's chat on Work asks first, before Lookout is even running.
+        Backend elsewhere;
+        elsewhere.start(work, second.password);
+        QTRY_VERIFY_WITH_TIMEOUT(elsewhere.ready(), 10000);
+        QVERIFY(elsewhere.send("approve the cleanup"));
+        QTRY_COMPARE_WITH_TIMEOUT(second.state().value("pending").toInt(), 1, 5000);
+
+        // Lookout opens on Home, and still sees what Work is waiting on.
+        Backend backend(&secrets);
+        backend.setGatewaysPath(path);
+        backend.start(home);
+        backend.setWatchOthers(true);
+        auto *approvals = qobject_cast<ApprovalModel *>(backend.approvals());
+        QTRY_COMPARE_WITH_TIMEOUT(approvals->count(), 1, 10000);
+        QCOMPARE(approvals->items().first().gateway, QString("Work"));
+        QCOMPARE(approvals->items().first().command, QString("rm -rf build/"));
+        const QJsonObject status = backend.control({{"command", "status"}});
+        QCOMPARE(status.value("approvals").toArray().first().toObject().value("gateway").toString(), QString("Work"));
+
+        // Answered from Home's window, it reaches Work, and Work's turn goes on.
+        QVERIFY(backend.approve(approvals->items().first().number));
+        QCOMPARE(approvals->count(), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(elsewhere.messages()->count() >= 2
+                                     && elsewhere.messages()->at(elsewhere.messages()->count() - 1).text
+                                            == QString("Approved once, so I ran it."), 5000);
+
+        // A new approval on Work arrives as it's asked, while Home stays in the window.
+        QTRY_VERIFY(elsewhere.ready() && !elsewhere.busy());
+        QVERIFY(elsewhere.send("approve again"));
+        QTRY_COMPARE_WITH_TIMEOUT(approvals->count(), 1, 5000);
+        QCOMPARE(backend.gatewayName(), QString("Home"));
+        QVERIFY(backend.deny(approvals->items().first().number));
+        QTRY_VERIFY_WITH_TIMEOUT(elsewhere.messages()->at(elsewhere.messages()->count() - 1).text
+                                     == QString("Denied, so I left it alone."), 5000);
+
+        // Removing Work drops its watch and anything it was waiting on.
+        QVERIFY(Backend::writeGateways(path, {home}));
+        backend.reloadGateways();
+        QTRY_VERIFY(elsewhere.ready() && !elsewhere.busy());
+        QVERIFY(elsewhere.send("approve one more"));
+        QTest::qWait(1000);
+        QCOMPARE(approvals->count(), 0);
+    }
+
     void approvalsRoundTrip() {
         Gateway gateway;
         QVERIFY(gateway.running());

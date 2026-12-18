@@ -172,6 +172,7 @@ ApplicationWindow {
                     required property int number
                     required property string command
                     required property string description
+                    required property string gateway
                     objectName: "approval-" + number
                     Layout.fillWidth: true
                     implicitHeight: cardColumn.implicitHeight + 24
@@ -190,6 +191,13 @@ ApplicationWindow {
                                   ? qsTr("Approval %1: %2").arg(number).arg(description)
                                   : qsTr("Approval %1").arg(number)
                             font.bold: true
+                        }
+                        // One of the other saved gateways asked, not the one in the window.
+                        Label {
+                            objectName: "approvalFrom-" + card.number
+                            visible: card.gateway.length > 0 && card.gateway !== backend.gatewayName
+                            text: qsTr("From %1").arg(card.gateway)
+                            color: theme.colors.muted
                         }
                         Label {
                             Layout.fillWidth: true
