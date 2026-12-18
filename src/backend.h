@@ -135,6 +135,11 @@ public:
     static QList<GatewayConfig> readGateways(const QString &path, QString *error = nullptr);
     static bool writeGateways(const QString &path, const QList<GatewayConfig> &gateways, QString *error = nullptr);
 
+    // Where the last transcript of each chat is kept, so it paints before the gateway answers.
+    static QString cachePath();
+    // For tests, which bring their own file.
+    void setCachePath(const QString &path) { m_cachePath = path; }
+
 signals:
     void statusChanged();
     void gatewayChanged();
@@ -147,6 +152,8 @@ private:
     bool answer(int number, const QString &choice);
     void interrupt();
     void sealReply();
+    void paintCache();
+    void saveCache();
     void onReady();
     void onEvent(const QString &type, const QString &sessionId, const QJsonObject &payload);
     void onServerRequest(const QJsonValue &id, const QString &method, const QJsonObject &params);
@@ -161,6 +168,7 @@ private:
     ApprovalModel m_approvals;
     GatewayConfig m_config;
     QString m_missing; // "no-gateway" or "no-password" before the client starts
+    QString m_cachePath; // empty until someone asks for a transcript on disk
     QString m_profile = QStringLiteral("default");
     QString m_sessionId;
     QString m_botName;
