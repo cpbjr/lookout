@@ -4,7 +4,29 @@
 
 #include <QDBusConnection>
 #include <QDBusMessage>
+#include <QDebug>
 #include <QProcess>
+
+namespace {
+
+// omarchy-notification-send takes the word after the headline as its description unless it is one
+// of its own options. A command that reads like one gets a space in front: the sender then keeps it
+// as text, and a leading space is not seen in the body.
+QString descriptionFor(const QString &body) {
+    static const QStringList options{QStringLiteral("-g"),        QStringLiteral("--glyph"),       QStringLiteral("-u"),
+                                     QStringLiteral("--urgency"), QStringLiteral("--app-name"),    QStringLiteral("-i"),
+                                     QStringLiteral("--icon"),    QStringLiteral("-t"),           QStringLiteral("--expire-time"),
+                                     QStringLiteral("--image"),   QStringLiteral("-r"),           QStringLiteral("--replace-id"),
+                                     QStringLiteral("-p"),        QStringLiteral("--print-id"),   QStringLiteral("--transient"),
+                                     QStringLiteral("--sticky"),  QStringLiteral("--exec"),       QStringLiteral("--action")};
+    for (const QString &option : options) {
+        if (body == option || body.startsWith(option + QLatin1Char('=')))
+            return QLatin1Char(' ') + body;
+    }
+    return body;
+}
+
+} // namespace
 
 Notifier::Notifier(const QString &self, QObject *parent) : QObject(parent), m_self(self) {
     m_closer = [](uint id) {
@@ -18,15 +40,18 @@ Notifier::Notifier(const QString &self, QObject *parent) : QObject(parent), m_se
 }
 
 QStringList Notifier::approvalArguments(const QString &self, int number, const QString &command, const QString &approveLabel,
-                                        const QString &denyLabel, const QString &headline) {
+                                        const QString &denyLabel, const QString &headline, bool bodyText) {
     const QString n = QString::number(number);
-    return {QStringLiteral("--app-name"), QStringLiteral("Lookout"),
-            QStringLiteral("-u"), QStringLiteral("critical"),
-            QStringLiteral("--sticky"),
-            QStringLiteral("--body-text"), command,
-            headline,
-            QStringLiteral("--action"), approveLabel, self, QStringLiteral("approve"), n,
-            QStringLiteral("--action"), denyLabel, self, QStringLiteral("deny"), n};
+    QStringList arguments{QStringLiteral("--app-name"), QStringLiteral("Lookout"),
+                          QStringLiteral("-u"), QStringLiteral("critical"),
+                          QStringLiteral("--sticky")};
+    if (bodyText)
+        arguments << QStringLiteral("--body-text") << command << headline;
+    else
+        arguments << headline << descriptionFor(command);
+    arguments << QStringLiteral("--action") << approveLabel << self << QStringLiteral("approve") << n
+              << QStringLiteral("--action") << denyLabel << self << QStringLiteral("deny") << n;
+    return arguments;
 }
 
 QStringList Notifier::promptArguments(const QString &self, const QString &headline, const QString &openLabel) {
@@ -38,12 +63,15 @@ QStringList Notifier::promptArguments(const QString &self, const QString &headli
 }
 
 QStringList Notifier::messageArguments(const QString &self, const QString &headline, const QString &body,
-                                       const QString &openLabel, bool urgent) {
-    return {QStringLiteral("--app-name"), QStringLiteral("Lookout"),
-            QStringLiteral("-u"), urgent ? QStringLiteral("critical") : QStringLiteral("normal"),
-            QStringLiteral("--body-text"), body,
-            headline,
-            QStringLiteral("--action"), openLabel, self, QStringLiteral("open")};
+                                       const QString &openLabel, bool urgent, bool bodyText) {
+    QStringList arguments{QStringLiteral("--app-name"), QStringLiteral("Lookout"),
+                          QStringLiteral("-u"), urgent ? QStringLiteral("critical") : QStringLiteral("normal")};
+    if (bodyText)
+        arguments << QStringLiteral("--body-text") << body << headline;
+    else
+        arguments << headline << body;
+    arguments << QStringLiteral("--action") << openLabel << self << QStringLiteral("open");
+    return arguments;
 }
 
 QString Notifier::preview(const QString &text) {
@@ -54,8 +82,12 @@ QString Notifier::preview(const QString &text) {
 }
 
 void Notifier::approval(int number, const QString &gateway, const QString &command) {
+    const QString headline = tr("%1 asks to run a command").arg(gateway);
+    const QString approve = tr("Approve once");
+    const QString deny = tr("Deny");
     send(QStringLiteral("approval:%1").arg(number),
-         approvalArguments(m_self, number, command, tr("Approve once"), tr("Deny"), tr("%1 asks to run a command").arg(gateway)));
+         {approvalArguments(m_self, number, command, approve, deny, headline),
+          approvalArguments(m_self, number, command, approve, deny, headline, false)});
 }
 
 void Notifier::prompt(int number, const QString &gateway, const QString &method) {
@@ -68,51 +100,78 @@ void Notifier::prompt(int number, const QString &gateway, const QString &method)
         headline = tr("%1 asks for a verification code").arg(gateway);
     else
         headline = tr("%1 asks for a password").arg(gateway);
-    send(QStringLiteral("prompt:%1").arg(number), promptArguments(m_self, headline, tr("Open")));
+    send(QStringLiteral("prompt:%1").arg(number), {promptArguments(m_self, headline, tr("Open"))});
 }
 
 void Notifier::reply(const QString &gateway, const QString &bot, const QString &text) {
     const QString body = preview(text);
+    const QString headline = bot.isEmpty() ? gateway : bot;
+    const QString said = body.isEmpty() ? tr("New reply") : body;
     send(QStringLiteral("reply:") + gateway,
-         messageArguments(m_self, bot.isEmpty() ? gateway : bot, body.isEmpty() ? tr("New reply") : body, tr("Open"), false));
+         {messageArguments(m_self, headline, said, tr("Open"), false),
+          messageArguments(m_self, headline, said, tr("Open"), false, false)});
 }
 
 void Notifier::failed(const QString &gateway, const QString &bot, const QString &message) {
     const QString body = preview(message);
+    const QString headline = bot.isEmpty() ? gateway : bot;
+    const QString text = body.isEmpty() ? tr("Couldn't finish this reply") : tr("Couldn't finish: %1").arg(body);
     send(QStringLiteral("failed:") + gateway,
-         messageArguments(m_self, bot.isEmpty() ? gateway : bot,
-                          body.isEmpty() ? tr("Couldn't finish this reply") : tr("Couldn't finish: %1").arg(body), tr("Open"), true));
+         {messageArguments(m_self, headline, text, tr("Open"), true),
+          messageArguments(m_self, headline, text, tr("Open"), true, false)});
 }
 
-void Notifier::send(const QString &key, const QStringList &arguments) {
+void Notifier::send(const QString &key, const QList<QStringList> &attempts) {
     m_cleared.remove(key);
+    m_pending.insert(key);
+    sendAttempt(key, attempts, 0);
+}
+
+void Notifier::sendAttempt(const QString &key, const QList<QStringList> &attempts, int next) {
     // -p asks for the desktop's id, so the notification can be replaced or closed later; -r replaces
     // the one already shown under this key.
     QStringList options{QStringLiteral("-p")};
     if (m_ids.contains(key))
         options << QStringLiteral("-r") << QString::number(m_ids.value(key));
     auto *process = new QProcess(this);
-    m_pending.insert(key);
-    connect(process, &QProcess::finished, this, [this, process, key] {
-        bool ok = false;
-        const uint id = QString::fromUtf8(process->readAllStandardOutput()).trimmed().section(QLatin1Char('\n'), -1).toUInt(&ok);
-        process->deleteLater();
-        m_pending.remove(key);
-        if (!ok || id == 0)
-            return;
-        if (m_cleared.remove(key)) {
-            m_closer(id);
-            return;
-        }
-        m_ids.insert(key, id);
-    });
+    connect(process, &QProcess::finished, this,
+            [this, process, key, attempts, next](int code, QProcess::ExitStatus status) {
+                bool ok = false;
+                const uint id =
+                    QString::fromUtf8(process->readAllStandardOutput()).trimmed().section(QLatin1Char('\n'), -1).toUInt(&ok);
+                const QString refused = QString::fromUtf8(process->readAllStandardError()).trimmed();
+                process->deleteLater();
+                if (status == QProcess::NormalExit && code == 0 && ok && id != 0) {
+                    m_pending.remove(key);
+                    if (m_cleared.remove(key)) {
+                        m_closer(id);
+                        return;
+                    }
+                    m_ids.insert(key, id);
+                    return;
+                }
+                // A sender that exits cleanly without an id was never printing one; only a refusal,
+                // such as an option this Omarchy doesn't know, is worth trying another way.
+                if (status == QProcess::NormalExit && code == 0) {
+                    m_pending.remove(key);
+                    return;
+                }
+                if (next + 1 < attempts.size()) {
+                    sendAttempt(key, attempts, next + 1);
+                    return;
+                }
+                m_pending.remove(key);
+                qWarning().noquote() << "lookout: no notification was shown:"
+                                     << (refused.isEmpty() ? QStringLiteral("the sender failed") : refused);
+            });
     connect(process, &QProcess::errorOccurred, this, [this, process, key](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart) {
             m_pending.remove(key);
+            qWarning().noquote() << "lookout: no notification was shown:" << m_program << "is not installed";
             process->deleteLater();
         }
     });
-    process->start(m_program, options + arguments);
+    process->start(m_program, options + attempts.at(next));
 }
 
 void Notifier::clear(const QString &key) {
