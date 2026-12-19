@@ -253,6 +253,13 @@ def handler(gateway: Gateway):
                     payload = {}
                 with gateway.lock:
                     gateway.counts["passwordPosts"] += 1
+                # As the gateway does now: the password form names its provider, and a post without one
+                # is refused before the password is looked at (FastAPI's 422).
+                provider = str(payload.get("provider") or "")
+                if not provider:
+                    return self.reply(422, {"detail": [{"type": "missing", "loc": ["body", "provider"],
+                                                         "msg": "Field required"}]})
+                gateway.counts["provider"] = provider
                 if gateway.passwords and payload.get("username") == gateway.username and payload.get("password") == gateway.password:
                     token = secrets.token_urlsafe(24)
                     gateway.sessions.add(token)
