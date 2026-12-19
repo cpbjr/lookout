@@ -60,14 +60,14 @@ class SessionModel : public QAbstractListModel {
 
 public:
     enum Role { IdRole = Qt::UserRole + 1, ProfileRole, TitleRole, LineRole, TimeRole, SectionRole, UnreadRole,
-                PinnedRole, CurrentRole, HitRole };
+                PinnedRole, CurrentRole, HitRole, ArchivedRole };
     using QAbstractListModel::QAbstractListModel;
     int rowCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : int(m_rows.size()); }
     QVariant data(const QModelIndex &index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
     int count() const { return int(m_rows.size()); }
 
-    // Pinned first, then by date group, newest first; hits after them under "In What Was Said".
+    // Pinned first, then by date group, newest first, then archived ones; hits after them under "In What Was Said".
     void set(const QList<Sessions::Row> &rows, const QHash<QString, QString> &botNames, const QString &current,
              const QDateTime &now = QDateTime::currentDateTime());
     const QList<Sessions::Row> &rows() const { return m_rows; }

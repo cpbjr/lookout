@@ -188,6 +188,7 @@ QVariant SessionModel::data(const QModelIndex &index, int role) const {
     case PinnedRole: return row.pinned;
     case CurrentRole: return row.id == m_current;
     case HitRole: return row.hit;
+    case ArchivedRole: return row.archived;
     }
     return {};
 }
@@ -195,7 +196,7 @@ QVariant SessionModel::data(const QModelIndex &index, int role) const {
 QHash<int, QByteArray> SessionModel::roleNames() const {
     return {{IdRole, "sessionId"}, {ProfileRole, "profile"}, {TitleRole, "title"}, {LineRole, "line"}, {TimeRole, "time"},
             {SectionRole, "section"}, {UnreadRole, "unread"}, {PinnedRole, "pinned"}, {CurrentRole, "current"},
-            {HitRole, "hit"}};
+            {HitRole, "hit"}, {ArchivedRole, "archived"}};
 }
 
 void SessionModel::set(const QList<Sessions::Row> &rows, const QHash<QString, QString> &botNames, const QString &current,
@@ -204,16 +205,18 @@ void SessionModel::set(const QList<Sessions::Row> &rows, const QHash<QString, QS
     m_now = now;
     m_botNames = botNames;
     m_current = current;
-    QList<Sessions::Row> pinned, dated, hits;
+    QList<Sessions::Row> pinned, dated, archived, hits;
     for (const Sessions::Row &row : rows)
-        (row.hit ? hits : row.pinned ? pinned : dated).append(row);
+        (row.hit ? hits : row.archived ? archived : row.pinned ? pinned : dated).append(row);
     const auto newest = [](const Sessions::Row &a, const Sessions::Row &b) { return a.lastActive > b.lastActive; };
     std::stable_sort(pinned.begin(), pinned.end(), newest);
     std::stable_sort(dated.begin(), dated.end(), newest);
-    m_rows = pinned + dated + hits;
+    std::stable_sort(archived.begin(), archived.end(), newest);
+    m_rows = pinned + dated + archived + hits;
     m_sections.clear();
     for (const Sessions::Row &row : std::as_const(m_rows))
         m_sections.append(row.hit ? QObject::tr("In What Was Said")
+                          : row.archived ? QObject::tr("Archived")
                           : row.pinned ? QObject::tr("Pinned")
                                        : Sessions::groupOf(row.lastActive, now));
     endResetModel();

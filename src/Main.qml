@@ -303,7 +303,9 @@ ApplicationWindow {
         property bool rewindable: false
         property bool regenerable: false
         property bool reactable: false
+        property bool branchable: false
         onAboutToShow: {
+            branchable = backend.canBranch(message.key)
             rewindable = backend.canRewind(message.key)
             reactable = backend.canReact(message.key)
             regenerable = message.kind === "assistant" && backend.regenerateKey() === message.key
@@ -381,6 +383,12 @@ ApplicationWindow {
             onTriggered: confirm.ask(qsTr("Rewind to here?"),
                                      qsTr("Everything after this message is removed from the chat, and it runs again from here."),
                                      qsTr("Rewind and rerun"), (key => () => backend.rewind(key))(textMenu.message.key))
+        }
+        MenuItem {
+            objectName: "messageBranch"
+            text: qsTr("Branch in new chat")
+            enabled: textMenu.branchable && !win.editing
+            onTriggered: backend.branchFrom(textMenu.message.key)
         }
         MenuItem {
             objectName: "messageReadAloud"
@@ -488,6 +496,9 @@ ApplicationWindow {
                     win.sidebarOpen = false
                 composer.forceActiveFocus()
             }
+            onDeleteAsked: (profile, sessionId, title) => confirm.ask(qsTr("Delete “%1”?").arg(title),
+                qsTr("The chat and everything in it are deleted from your gateway. This can't be undone."),
+                qsTr("Delete"), () => backend.deleteSession(profile, sessionId))
         }
 
         ColumnLayout {

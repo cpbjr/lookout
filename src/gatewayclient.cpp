@@ -300,9 +300,15 @@ void GatewayClient::send(const QByteArray &verb, const QString &path, const QUrl
     QUrl url = endpoint(path);
     url.setQuery(query);
     QNetworkRequest request(url);
-    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    // A request with nothing to say sends no body at all: a stray "{}" on a kept-alive connection would be read
+    // as the start of the next request.
+    QByteArray payload;
+    if (!body.isEmpty()) {
+        request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+        payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
+    }
     authorize(request);
-    QNetworkReply *reply = m_network.sendCustomRequest(request, verb, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    QNetworkReply *reply = m_network.sendCustomRequest(request, verb, payload);
     m_reads.append(reply);
     connect(reply, &QNetworkReply::finished, this, [this, reply, callback = std::move(callback)] {
         m_reads.removeAll(reply);

@@ -184,6 +184,8 @@ class Backend : public QObject {
     Q_PROPERTY(bool sessionsLoading READ sessionsLoading NOTIFY sessionsChanged)
     Q_PROPERTY(QString sessionsError READ sessionsError NOTIFY sessionsChanged)
     Q_PROPERTY(QString sessionQuery READ sessionQuery NOTIFY sessionsChanged)
+    // Archived chats are listed too, under their own heading.
+    Q_PROPERTY(bool showArchived READ showArchived WRITE setShowArchived NOTIFY sessionsChanged)
     // The chat in the window: its name, unless it's the bot's own chat.
     Q_PROPERTY(QString chatTitle READ chatTitle NOTIFY chatChanged)
     Q_PROPERTY(bool onBotChat READ onBotChat NOTIFY chatChanged)
@@ -307,6 +309,17 @@ public:
     Q_INVOKABLE bool openBotChat();
     // A new chat with the bot, apart from its own: it's listed once its first message goes.
     Q_INVOKABLE bool newChat();
+    // A chat's row: pinned first, named, marked unread, archived or deleted, here at once and on the gateway.
+    Q_INVOKABLE void setSessionPinned(const QString &profile, const QString &id, bool pinned);
+    Q_INVOKABLE void setSessionUnread(const QString &profile, const QString &id, bool unread);
+    Q_INVOKABLE void renameSession(const QString &profile, const QString &id, const QString &title);
+    Q_INVOKABLE void setSessionArchived(const QString &profile, const QString &id, bool archived);
+    Q_INVOKABLE void deleteSession(const QString &profile, const QString &id);
+    // Branch in New Chat: a new chat holding this one up to the message, opened.
+    Q_INVOKABLE bool canBranch(int key) const;
+    Q_INVOKABLE bool branchFrom(int key);
+    bool showArchived() const { return m_showArchived; }
+    void setShowArchived(bool show);
     SessionModel *sessions() { return &m_sessionModel; }
     bool sessionsLoading() const { return m_sessionsLoading; }
     QString sessionsError() const { return m_sessionsError; }
@@ -584,6 +597,15 @@ private:
     QString m_botChatId;
     QString m_chatTitle; // the open chat's, as the list or the opener named it
     QList<Sessions::Row> m_sessionRows;
+    QList<Sessions::Row> m_archivedRows;
+    bool m_showArchived = false;
+    void loadArchived();
+    // Edits a row in both lists by profile and id; false when it's in neither.
+    bool editRow(const QString &profile, const QString &id, const std::function<void(Sessions::Row &)> &change);
+    // HQ's fenced write (Hermes 0.22.3 and later): read the chat's revision, then PATCH or DELETE with it and a fresh
+    // request id; a gateway without the fence takes the plain write, and a conflict reads again once.
+    void sessionWrite(const QByteArray &method, const QString &profile, const QString &id, const QJsonObject &fields,
+                      std::function<void(bool ok, const QString &error)> done, bool again = false);
     SessionModel m_sessionModel;
     bool m_sessionsLoading = false;
     QString m_sessionsError;

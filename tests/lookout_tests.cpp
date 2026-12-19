@@ -1252,6 +1252,111 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && backend.onBotChat(), 5000);
     }
 
+    void chatsCanBePinnedRenamedArchivedAndDeleted() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double now = double(QDateTime::currentSecsSinceEpoch());
+        const auto said = [](const QString &words) {
+            return QJsonArray{QJsonObject{{"role", "user"}, {"content", words}}, QJsonObject{{"role", "assistant"}, {"content", "Sure."}}};
+        };
+        gateway.post("/__fixture/chats", {
+            {"trip", QJsonObject{{"title", "Trip to Lisbon"}, {"last_active", now - 60}, {"messages", said("Plan Lisbon")}}},
+            {"tax", QJsonObject{{"title", "Taxes"}, {"last_active", now - 120}, {"messages", said("Sort my receipts")}}},
+            {"old", QJsonObject{{"title", "Old plans"}, {"archived", true}, {"last_active", now - 9000}, {"messages", said("x")}}}});
+        // Hermes 0.22.3's fence: every edit carries the revision it read.
+        gateway.post("/__fixture/fence", {{"on", true}});
+        Backend backend;
+        QSignalSpy notices(&backend, &Backend::notice);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto *list = backend.sessions();
+        QTRY_COMPARE_WITH_TIMEOUT(list->count(), 2, 5000);
+        const auto at = [list](int row, int role) { return list->data(list->index(row), role); };
+        const auto edits = [&gateway] { return gateway.state().value("session_edits").toArray(); };
+
+        // Pinned: first, under Pinned, at once and on the gateway.
+        backend.setSessionPinned("default", "tax", true);
+        QCOMPARE(at(0, SessionModel::IdRole).toString(), QString("tax"));
+        QCOMPARE(at(0, SessionModel::SectionRole).toString(), QString("Pinned"));
+        QTRY_COMPARE_WITH_TIMEOUT(edits().size(), 1, 5000);
+        QVERIFY(edits().at(0).toObject().value("pinned").toBool());
+        QVERIFY(!edits().at(0).toObject().value("request_id").toString().isEmpty());
+        QCOMPARE(edits().at(0).toObject().value("expected_revision").toInt(), 0);
+
+        // Renamed, after someone else changed it first: read again, and sent once more.
+        gateway.post("/__fixture/fence", {{"conflict", 1}});
+        backend.renameSession("default", "trip", "  Lisbon in May ");
+        QCOMPARE(at(1, SessionModel::TitleRole).toString(), QString("Lisbon in May"));
+        QTRY_COMPARE_WITH_TIMEOUT(edits().size(), 2, 5000);
+        QCOMPARE(edits().at(1).toObject().value("title").toString(), QString("Lisbon in May"));
+        QCOMPARE(notices.count(), 0);
+
+        // Marked unread, and read again by opening it.
+        backend.setSessionUnread("default", "trip", true);
+        QVERIFY(at(1, SessionModel::UnreadRole).toBool());
+        QTRY_COMPARE_WITH_TIMEOUT(edits().size(), 3, 5000);
+        QVERIFY(backend.openChat("default", "trip"));
+        QCOMPARE(backend.chatTitle(), QString("Lisbon in May"));
+        QTRY_COMPARE_WITH_TIMEOUT(edits().size(), 4, 5000);
+        QCOMPARE(edits().at(3).toObject().value("unread").toBool(true), false);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready(), 5000);
+
+        // Archived: out of the list, unless archived chats are shown, where it comes back to be unarchived.
+        backend.setSessionArchived("default", "tax", true);
+        QCOMPARE(list->count(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(edits().size(), 5, 5000);
+        backend.setShowArchived(true);
+        QTRY_COMPARE_WITH_TIMEOUT(list->count(), 3, 5000);
+        QCOMPARE(at(1, SessionModel::SectionRole).toString(), QString("Archived"));
+        QVERIFY(at(2, SessionModel::ArchivedRole).toBool());
+        backend.setSessionArchived("default", "old", false);
+        QTRY_COMPARE_WITH_TIMEOUT(edits().size(), 6, 5000);
+        backend.setShowArchived(false);
+        QCOMPARE(list->count(), 2);
+
+        // Deleted while open: the bot's own chat takes its place.
+        backend.deleteSession("default", "trip");
+        QCOMPARE(list->count(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && backend.onBotChat(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(edits().size(), 7, 5000);
+        QCOMPARE(edits().at(6).toObject().value("method").toString(), QString("DELETE"));
+
+        // Refused: put back as it was, with why.
+        gateway.post("/__fixture/fence", {{"on", true}, {"conflict", 2}});
+        backend.setSessionPinned("default", "old", true);
+        QTRY_COMPARE_WITH_TIMEOUT(notices.count(), 1, 5000);
+        QCOMPARE(notices.at(0).at(0).toString(), QString("Couldn't pin the chat. revision_conflict"));
+        QVERIFY(!at(0, SessionModel::PinnedRole).toBool());
+
+        // Without the fence, the plain write goes.
+        gateway.post("/__fixture/fence", {{"on", false}, {"conflict", 0}});
+        backend.setSessionPinned("default", "old", true);
+        QTRY_COMPARE_WITH_TIMEOUT(edits().size(), 8, 5000);
+        QVERIFY(!edits().at(7).toObject().contains("request_id"));
+    }
+
+    void aChatCanBeBranchedFromAMessage() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto *messages = backend.messages();
+        QVERIFY(backend.send("first"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && messages->count() == 2, 5000);
+        QVERIFY(backend.send("second"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && messages->count() == 4, 5000);
+        QVERIFY(!backend.canBranch(0));
+        // Through the first reply: two of the chat's messages go with it, and the new chat opens.
+        QVERIFY(backend.branchFrom(messages->at(1).key));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("branches").toArray().size(), 1, 5000);
+        QCOMPARE(gateway.state().value("branches").toArray().at(0).toObject().value("count").toInt(), 2);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.onBotChat() && messages->count() == 2, 5000);
+        QCOMPARE(messages->at(0).text, QString("first"));
+        QCOMPARE(backend.chatTitle(), QString("Branch"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.sessions()->count(), 1, 5000);
+    }
+
     void readAloudSaysTheWordsAndNotTheRest() {
         const QString markdown = "- **Dana:** you told her 🎉\n## Next\nSee [the doc](https://x.test) and `npm i` at "
                                  "https://example.com/a\n```\nconst a = 1\n```\n| Name | Age |\n|---|---|\n| Bo | 3 |";
@@ -3220,6 +3325,41 @@ private slots:
         QMetaObject::invokeMethod(item(window->contentItem(), "botChatRow"), "clicked");
         QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && backend.onBotChat(), 5000);
         QVERIFY(!title->isVisible());
+
+        // A row's menu renames it, and a delete is asked about first.
+        auto *first = item(window->contentItem(), "sessionRow-0");
+        QVERIFY(first);
+        QVERIFY(QMetaObject::invokeMethod(first, "showMenu", Q_ARG(QVariant, 10), Q_ARG(QVariant, 10)));
+        auto *rowMenu = window->findChild<QObject *>("sessionMenu");
+        QVERIFY(rowMenu);
+        QTRY_VERIFY(rowMenu->property("opened").toBool());
+        auto *renameItem = rowMenu->findChild<QQuickItem *>("sessionRename");
+        QVERIFY(renameItem);
+        QVERIFY(QMetaObject::invokeMethod(renameItem, "triggered"));
+        auto *rename = window->findChild<QObject *>("renameDialog");
+        QVERIFY(rename);
+        QTRY_VERIFY(rename->property("opened").toBool());
+        auto *field = rename->findChild<QQuickItem *>("renameField");
+        QVERIFY(field);
+        field->setProperty("text", QString("Lisbon in May"));
+        QMetaObject::invokeMethod(rename, "accept");
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("session_edits").toArray().last().toObject().value("title").toString(),
+                                  QString("Lisbon in May"), 5000);
+        QCOMPARE(backend.sessions()->data(backend.sessions()->index(0), SessionModel::TitleRole).toString(), QString("Lisbon in May"));
+        first = item(window->contentItem(), "sessionRow-0"); // the list was drawn again with the new name
+        QVERIFY(first);
+        QMetaObject::invokeMethod(first, "showMenu", Q_ARG(QVariant, 10), Q_ARG(QVariant, 10));
+        QTRY_VERIFY(rowMenu->property("opened").toBool());
+        QVERIFY(rowMenu->findChild<QQuickItem *>("sessionDelete"));
+        QVERIFY(QMetaObject::invokeMethod(rowMenu->findChild<QQuickItem *>("sessionDelete"), "triggered"));
+        auto *yes = item(window->contentItem(), "confirmYes");
+        QTRY_VERIFY(yes && yes->isVisible());
+        QMetaObject::invokeMethod(yes, "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("session_edits").toArray().last().toObject().value("method").toString(),
+                                  QString("DELETE"), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.sessions()->count(), 1, 2000); // the garden one is left
+        QTRY_VERIFY(!yes->isVisible());
+        item(window->contentItem(), "composer")->forceActiveFocus();
 
         // Ctrl+B hides the list, and the chat takes the room.
         QTest::keyClick(window, Qt::Key_B, Qt::ControlModifier);

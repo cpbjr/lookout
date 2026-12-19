@@ -103,7 +103,8 @@ STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'his
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
          'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'model_options': [],
          'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [],
-         'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': []}
+         'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
+         'branches': []}
 QUEUE = {}       # request_id -> entry
 ASKS = {}        # srq id -> Ask, the questions and prompts still waiting
 DISPLAY = {'show_reasoning': True, 'tool_progress': 'all'}   # GET /api/config's display section
@@ -118,6 +119,10 @@ BOT_CHAT = STORED   # the bot's own chat: hidden from Sessions, named by profile
 CHATS = {STORED: {'runtime': SESSION, 'profile': 'default', 'title': 'Bot Chat', 'hidden': True, 'archived': False,
                   'pinned': False, 'unread': False, 'started': 1797508800, 'last_active': None, 'history': HISTORY}}
 CHAT_SEQ = [0]
+# Hermes 0.22.3's revision fence on session edits, off unless POST /__fixture/fence turns it on: every PATCH and
+# DELETE then needs the revision GET …/mutation-snapshot gave, and a fresh request id. "conflict" refuses the next
+# fenced edit once with revision_conflict, as if another app changed the chat first.
+FENCE = {'on': False, 'conflict': 0, 'refused': 0, 'accepted': 0}
 ROW_SEQ = [0]    # the last row id handed out
 TURN = {'cancel': threading.Event(), 'partial': '', 'unwind': 0.3, 'redirect': None}   # the turn in flight, as far as it has streamed
 RUNNING = threading.Event()   # a turn is running
@@ -503,6 +508,22 @@ def rpc(sock, method, params):
             STATE['created'].append(dict(params, stored=stored))
             info = dict(MODEL, running=False)
         return {'session_id': SESSION, 'stored_session_id': stored, 'lazy': True, 'messages': [], 'info': info}
+    if method == 'session.branch':
+        if set(params) - {'session_id', 'count', 'profile', 'title'} or not isinstance(params.get('count'), int):
+            raise ValueError('invalid params for session.branch')
+        with LOCK:
+            parent = next((stored for stored, chat in CHATS.items() if chat['runtime'] == params.get('session_id')), None)
+            if parent is None:
+                raise RpcError(4041, 'session not found')
+            words = [row for row in CHATS[parent]['history'] if row['role'] in ('user', 'assistant')
+                     and isinstance(row.get('content'), str) and row['content'].strip()][:params['count']]
+            CHAT_SEQ[0] += 1
+            stored = f'{parent}-branch-{CHAT_SEQ[0]}'
+            title = CHATS[parent]['title']
+            seed_chat(stored, {'profile': CHATS[parent]['profile'], 'title': f'{title} (branch)' if title and parent != BOT_CHAT else None,
+                               'started': time.time(), 'messages': [{'role': row['role'], 'content': row['content']} for row in words]})
+            STATE['branches'].append({'parent': parent, 'count': params['count'], 'stored': stored})
+        return {'session_id': CHATS[stored]['runtime'], 'stored_session_id': stored, 'message_count': len(words)}
     if method == 'session.resume':
         with LOCK:
             wanted = params.get('session_id') or BOT_CHAT
@@ -825,6 +846,24 @@ def handler(gateway):
                 fields[name] = (filename, data[:-2] if data.endswith(b'\r\n') else data)
             return fields
 
+        def fenced(self, chat, identity):
+            # None when the edit may go; else the refusal, as Hermes 0.22.3 answers it.
+            if not FENCE['on']:
+                return None
+            if identity.get('request_id') is None or identity.get('expected_revision') is None:
+                FENCE['refused'] += 1
+                return {'detail': 'client_upgrade_required: this app is out of sync (different versions) '
+                                  'with the Hermes backend; update the app to edit sessions'}
+            if FENCE['conflict'] > 0:
+                FENCE['conflict'] -= 1
+                chat['revision'] = chat.get('revision', 0) + 1
+                return {'detail': 'revision_conflict'}
+            if str(identity['expected_revision']) != str(chat.get('revision', 0)) or str(identity.get('expected_generation')) != '1':
+                return {'detail': 'revision_conflict'}
+            chat['revision'] = chat.get('revision', 0) + 1
+            FENCE['accepted'] += 1
+            return None
+
         def do_PATCH(self):
             path = self.path.split('?')[0]
             if not path.startswith('/api/sessions/'):
@@ -837,8 +876,11 @@ def handler(gateway):
                 chat = CHATS.get(stored)
                 if chat is None:
                     return self.reply(404, {'detail': 'Session not found'})
-                if not set(body) - {'profile'}:
+                if not set(body) - {'profile', 'request_id', 'expected_revision', 'expected_generation'}:
                     return self.reply(400, {'detail': 'Nothing to update'})
+                refused = self.fenced(chat, body)
+                if refused:
+                    return self.reply(409, refused)
                 STATE['session_edits'].append(dict(body, id=stored, method='PATCH'))
                 for key in ('pinned', 'archived', 'unread', 'hidden'):
                     if key in body:
@@ -854,12 +896,17 @@ def handler(gateway):
         def do_DELETE(self):
             path = self.path.split('?')[0]
             if path.startswith('/api/sessions/'):
+                self.rfile.read(int(self.headers.get('Content-Length') or 0))   # whatever came with it, so the next request reads clean
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})
                 stored = unquote(path[len('/api/sessions/'):])
+                identity = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
                 with LOCK:
                     if stored not in CHATS or stored == BOT_CHAT:
                         return self.reply(404, {'detail': 'Session not found'})
+                    refused = self.fenced(CHATS[stored], identity)
+                    if refused:
+                        return self.reply(409, refused)
                     del CHATS[stored]
                     STATE['session_edits'].append({'id': stored, 'method': 'DELETE'})
                 return self.reply(200, {'ok': True})
@@ -950,6 +997,10 @@ def handler(gateway):
                     for stored, spec in self.body_json().items():
                         seed_chat(stored, spec)
                     return self.reply(200, {'chats': sorted(CHATS)})
+            if path == '/__fixture/fence':
+                with LOCK:
+                    FENCE.update(self.body_json())
+                    return self.reply(200, dict(FENCE))
             if path == '/__fixture/files':
                 with LOCK:
                     UPLOAD.update(self.body_json())
@@ -1044,6 +1095,18 @@ def handler(gateway):
                 pinned = [r for r in rows[limit:] if r['pinned']]
                 return self.reply(200, {'recents': {'sessions': rows[:limit] + pinned, 'total': len(rows)},
                                         'cron': {'sessions': []}, 'messaging': {'sessions': [], 'total': 0}})
+            if path == '/api/profiles/sessions':
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                query = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
+                archived = query.get('archived') or 'exclude'
+                least = int(query.get('min_messages') or 0)
+                with LOCK:
+                    rows = [chat_row(stored) for stored, chat in CHATS.items() if not chat['hidden']
+                            and (archived == 'include' or (archived == 'only') == chat['archived'])
+                            and len(chat['history']) >= least]
+                rows.sort(key=lambda r: -(r['last_active'] or 0))
+                return self.reply(200, {'sessions': rows[:int(query.get('limit') or 50)], 'total': len(rows)})
             if path == '/api/sessions/search':
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})
@@ -1076,6 +1139,16 @@ def handler(gateway):
                     return self.reply(401, {'detail': 'unauthorized'})
                 with LOCK:
                     return self.reply(200, {'model': 'fixture-model', 'display': dict(DISPLAY)})
+            if path.startswith('/api/sessions/') and path.endswith('/mutation-snapshot'):
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                wanted = unquote(path[len('/api/sessions/'):-len('/mutation-snapshot')])
+                with LOCK:
+                    if not FENCE['on']:
+                        return self.reply(404, {'detail': 'Not Found'})
+                    chat = CHATS.get(wanted)
+                    return self.reply(200, {'session_id': wanted, 'exists': chat is not None,
+                                            'runtime_revision': chat.get('revision', 0) if chat else 0, 'runtime_generation': 1})
             if path.startswith('/api/sessions/') and path.endswith('/messages'):
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})

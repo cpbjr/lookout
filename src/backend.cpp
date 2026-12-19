@@ -22,6 +22,7 @@
 #include <QSaveFile>
 #include <QSet>
 #include <QUrlQuery>
+#include <QUuid>
 #include <QStandardPaths>
 
 #include "find.h"
@@ -1722,6 +1723,7 @@ void Backend::leaveGateway() {
     m_botChatId.clear();
     m_chatTitle.clear();
     m_sessionRows.clear();
+    m_archivedRows.clear();
     m_sessionsError.clear();
     m_sessionQuery.clear();
     m_searchHits.clear();
@@ -3037,6 +3039,8 @@ void Backend::loadSessions() {
         }
         showSessions();
         emit sessionsChanged();
+        if (m_showArchived)
+            loadArchived();
     };
     m_client.get(QStringLiteral("/api/profiles/sessions/sidebar"), query, [this, apply](int status, const QByteArray &body) {
         if (status != 404) {
@@ -3058,12 +3062,13 @@ void Backend::loadSessions() {
 
 void Backend::showSessions() {
     const QString current = onBotChat() ? QString() : m_storedId;
+    const QList<Sessions::Row> listed = m_showArchived ? m_sessionRows + m_archivedRows : m_sessionRows;
     if (m_sessionQuery.isEmpty()) {
-        m_sessionModel.set(m_sessionRows, m_botNames, current);
+        m_sessionModel.set(listed, m_botNames, current);
         return;
     }
     // What's listed first, as you type; then what was said, from the gateway.
-    QList<Sessions::Row> rows = Sessions::matching(m_sessionRows, m_sessionQuery, m_botNames);
+    QList<Sessions::Row> rows = Sessions::matching(listed, m_sessionQuery, m_botNames);
     QSet<QString> shown;
     for (const Sessions::Row &row : std::as_const(rows))
         shown.insert(row.profile + '\n' + row.id);
@@ -3166,10 +3171,12 @@ bool Backend::openChat(const QString &profile, const QString &id) {
     if (listed != m_sessionRows.end() && listed->unread) {
         listed->unread = false;
         m_sessionModel.markRead(listed->profile, id);
-        QUrlQuery query;
-        query.addQueryItem(QStringLiteral("profile"), m_profile);
-        m_client.send("PATCH", QStringLiteral("/api/sessions/%1").arg(QString::fromUtf8(QUrl::toPercentEncoding(id))), query,
-                      QJsonObject{{"unread", false}, {"profile", m_profile}}, {});
+        const QString owner = m_profile;
+        // Back on if the gateway says no; a later read sets it right either way.
+        sessionWrite("PATCH", owner, id, {{"unread", false}}, [this, owner, id](bool ok, const QString &) {
+            if (!ok && editRow(owner, id, [](Sessions::Row &row) { row.unread = true; }))
+                showSessions();
+        });
     }
     return true;
 }
@@ -3222,5 +3229,305 @@ bool Backend::newChat() {
         emit readyChanged();
     });
     emit chatChanged();
+    return true;
+}
+
+void Backend::setShowArchived(bool show) {
+    if (show == m_showArchived)
+        return;
+    m_showArchived = show;
+    showSessions();
+    emit sessionsChanged();
+    if (show)
+        loadArchived();
+}
+
+void Backend::loadArchived() {
+    if (m_client.status() != GatewayClient::Status::Connected)
+        return;
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("limit"), QStringLiteral("200"));
+    query.addQueryItem(QStringLiteral("offset"), QStringLiteral("0"));
+    query.addQueryItem(QStringLiteral("min_messages"), QStringLiteral("0"));
+    query.addQueryItem(QStringLiteral("archived"), QStringLiteral("only"));
+    query.addQueryItem(QStringLiteral("order"), QStringLiteral("recent"));
+    query.addQueryItem(QStringLiteral("profile"), QStringLiteral("all"));
+    const QString gateway = m_config.name;
+    m_client.get(QStringLiteral("/api/profiles/sessions"), query, [this, gateway](int status, const QByteArray &body) {
+        if (gateway != m_config.name || status != 200)
+            return;
+        m_archivedRows.clear();
+        for (const QJsonValue &value : QJsonDocument::fromJson(body).object().value("sessions").toArray()) {
+            Sessions::Row row = Sessions::fromJson(value.toObject());
+            if (row.id.isEmpty() || row.hidden || Sessions::isHiddenHit(row))
+                continue;
+            row.archived = true;
+            m_archivedRows.append(row);
+        }
+        showSessions();
+    });
+}
+
+bool Backend::editRow(const QString &profile, const QString &id, const std::function<void(Sessions::Row &)> &change) {
+    bool found = false;
+    for (QList<Sessions::Row> *list : {&m_sessionRows, &m_archivedRows})
+        for (Sessions::Row &row : *list)
+            if (row.id == id && row.profile == profile) {
+                change(row);
+                found = true;
+            }
+    return found;
+}
+
+void Backend::sessionWrite(const QByteArray &method, const QString &profile, const QString &id, const QJsonObject &fields,
+                           std::function<void(bool, const QString &)> done, bool again) {
+    const QString path = QStringLiteral("/api/sessions/%1").arg(QString::fromUtf8(QUrl::toPercentEncoding(id)));
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), profile);
+    const auto send = [this, method, profile, id, fields, done, again, path, query](const QJsonObject &identity) {
+        QUrlQuery sent = query;
+        QJsonObject body = fields;
+        if (method == "PATCH") {
+            body.insert("profile", profile);
+            for (auto it = identity.begin(); it != identity.end(); ++it)
+                body.insert(it.key(), it.value());
+        } else {
+            for (auto it = identity.begin(); it != identity.end(); ++it)
+                sent.addQueryItem(it.key(), it.value().isString() ? it.value().toString() : QString::number(it.value().toInteger()));
+            body = {};
+        }
+        m_client.send(method, path, sent, body, [this, method, profile, id, fields, done, again](int status, const QByteArray &answer) {
+            const QString detail = QJsonDocument::fromJson(answer).object().value("detail").toString();
+            if (status == 200 || (method == "DELETE" && status == 404)) {
+                done(true, {});
+                return;
+            }
+            if (status == 409 && !again && (detail == QLatin1String("revision_conflict") || detail == QLatin1String("stale_generation"))) {
+                sessionWrite(method, profile, id, fields, done, true); // someone changed it meanwhile: read again
+                return;
+            }
+            done(false, detail == QLatin1String("permission_denied") ? tr("Another sign-in made this chat, so only it can change it.")
+                      : !detail.isEmpty() ? detail
+                      : status == 0 ? tr("Your gateway didn't answer.") : tr("The gateway answered %1.").arg(status));
+        });
+    };
+    m_client.get(path + QStringLiteral("/mutation-snapshot"), query,
+                 [this, method, profile, id, fields, done, again, send](int status, const QByteArray &body) {
+        const QJsonObject snapshot = QJsonDocument::fromJson(body).object();
+        // No fence here (an older Hermes), or a page that isn't one: the write goes as it always did.
+        if (status != 200 || !snapshot.value("exists").isBool() || !snapshot.value("runtime_revision").isDouble()) {
+            send({});
+            return;
+        }
+        if (!snapshot.value("exists").toBool()) {
+            if (method == "DELETE")
+                done(true, {});
+            else
+                done(false, tr("Your gateway no longer has this chat."));
+            return;
+        }
+        QJsonObject identity{{"request_id", QUuid::createUuid().toString(QUuid::WithoutBraces)},
+                             {"expected_revision", snapshot.value("runtime_revision").toInteger()}};
+        if (snapshot.value("runtime_generation").isDouble())
+            identity.insert("expected_generation", snapshot.value("runtime_generation").toInteger());
+        send(identity);
+    });
+}
+
+void Backend::setSessionPinned(const QString &profile, const QString &id, bool pinned) {
+    if (!editRow(profile, id, [pinned](Sessions::Row &row) { row.pinned = pinned; }))
+        return;
+    showSessions();
+    sessionWrite("PATCH", profile, id, {{"pinned", pinned}}, [this, profile, id, pinned](bool ok, const QString &error) {
+        if (ok)
+            return;
+        editRow(profile, id, [pinned](Sessions::Row &row) { row.pinned = !pinned; });
+        showSessions();
+        emit notice((pinned ? tr("Couldn't pin the chat. %1") : tr("Couldn't unpin the chat. %1")).arg(error));
+    });
+}
+
+void Backend::setSessionUnread(const QString &profile, const QString &id, bool unread) {
+    if (!editRow(profile, id, [unread](Sessions::Row &row) { row.unread = unread; }))
+        return;
+    showSessions();
+    sessionWrite("PATCH", profile, id, {{"unread", unread}}, [this, profile, id, unread](bool ok, const QString &error) {
+        if (ok)
+            return;
+        editRow(profile, id, [unread](Sessions::Row &row) { row.unread = !unread; });
+        showSessions();
+        emit notice(tr("Couldn't mark the chat. %1").arg(error));
+    });
+}
+
+void Backend::renameSession(const QString &profile, const QString &id, const QString &title) {
+    const QString name = title.simplified();
+    QString before;
+    if (!editRow(profile, id, [&before, name](Sessions::Row &row) {
+            before = row.title;
+            row.title = name;
+        }))
+        return;
+    if (name == before.simplified())
+        return;
+    showSessions();
+    const auto named = [this, profile, id](const QString &shown) {
+        if (id != m_storedId)
+            return;
+        for (const Sessions::Row &row : std::as_const(m_sessionRows) + m_archivedRows)
+            if (row.id == id && row.profile == profile)
+                m_chatTitle = Sessions::titleOf(row);
+        if (m_chatTitle.isEmpty())
+            m_chatTitle = shown;
+        emit chatChanged();
+    };
+    named(name);
+    sessionWrite("PATCH", profile, id, {{"title", name}}, [this, profile, id, before, named](bool ok, const QString &error) {
+        if (ok)
+            return;
+        editRow(profile, id, [before](Sessions::Row &row) { row.title = before; });
+        showSessions();
+        named(before);
+        emit notice(tr("Couldn't rename the chat. %1").arg(error));
+    });
+}
+
+void Backend::setSessionArchived(const QString &profile, const QString &id, bool archived) {
+    // Moved between the lists at once; back where it was if the gateway says no.
+    QList<Sessions::Row> &from = archived ? m_sessionRows : m_archivedRows;
+    QList<Sessions::Row> &to = archived ? m_archivedRows : m_sessionRows;
+    const auto at = std::find_if(from.begin(), from.end(), [&](const Sessions::Row &row) { return row.id == id && row.profile == profile; });
+    if (at == from.end())
+        return;
+    Sessions::Row row = *at;
+    from.erase(at);
+    row.archived = archived;
+    to.append(row);
+    showSessions();
+    sessionWrite("PATCH", profile, id, {{"archived", archived}}, [this, profile, id, archived](bool ok, const QString &error) {
+        if (ok) {
+            if (archived && m_showArchived)
+                loadArchived();
+            return;
+        }
+        QList<Sessions::Row> &back = archived ? m_archivedRows : m_sessionRows;
+        QList<Sessions::Row> &home = archived ? m_sessionRows : m_archivedRows;
+        const auto moved = std::find_if(back.begin(), back.end(), [&](const Sessions::Row &r) { return r.id == id && r.profile == profile; });
+        if (moved != back.end()) {
+            Sessions::Row restored = *moved;
+            back.erase(moved);
+            restored.archived = !archived;
+            home.append(restored);
+        }
+        showSessions();
+        emit notice((archived ? tr("Couldn't archive the chat. %1") : tr("Couldn't unarchive the chat. %1")).arg(error));
+    });
+}
+
+void Backend::deleteSession(const QString &profile, const QString &id) {
+    if (id.isEmpty() || id == m_botChatId)
+        return;
+    QList<Sessions::Row> removed;
+    for (QList<Sessions::Row> *list : {&m_sessionRows, &m_archivedRows})
+        for (auto it = list->begin(); it != list->end();) {
+            if (it->id == id && it->profile == profile) {
+                removed.append(*it);
+                it = list->erase(it);
+            } else {
+                ++it;
+            }
+        }
+    showSessions();
+    if (id == m_storedId)
+        openBotChat();
+    sessionWrite("DELETE", profile, id, {}, [this, id, removed](bool ok, const QString &error) {
+        if (ok) {
+            if (!m_cachePath.isEmpty())
+                QFile::remove(cacheFile(m_cachePath, m_config.name, id));
+            return;
+        }
+        for (const Sessions::Row &row : removed)
+            (row.archived ? m_archivedRows : m_sessionRows).append(row);
+        showSessions();
+        emit notice(tr("Couldn't delete the chat. %1").arg(error));
+    });
+}
+
+bool Backend::canBranch(int key) const {
+    const int row = m_messages.rowOfKey(key);
+    if (row < 0 || m_busy || !ready())
+        return false;
+    const MessageModel::Message &message = m_messages.at(row);
+    return (message.kind == QLatin1String("user") || message.kind == QLatin1String("assistant")) && !message.text.trimmed().isEmpty();
+}
+
+bool Backend::branchFrom(int key) {
+    if (!canBranch(key))
+        return false;
+    const auto words = [](const QString &kind, const QString &text) {
+        return (kind == QLatin1String("user") || kind == QLatin1String("assistant")) && !text.trimmed().isEmpty();
+    };
+    const QString profile = m_profile;
+    const QString parentTitle = chatTitle();
+    const QString session = m_sessionId;
+    // The gateway counts the chat's words, yours and the bot's, from the start through this one.
+    const auto branch = [this, profile, parentTitle, session](int count) {
+        m_client.call(QStringLiteral("session.branch"), QJsonObject{{"session_id", session}, {"count", count}, {"profile", profile}},
+                      [this, profile, parentTitle](const QJsonValue &result, const QJsonObject &error) {
+            const QJsonObject made = result.toObject();
+            const QString stored = made.value("stored_session_id").toString(made.value("session_id").toString());
+            if (!error.isEmpty() || stored.isEmpty()) {
+                const int code = error.value("code").toInt();
+                emit notice(tr("Couldn't branch the chat. %1").arg(code == -32601 ? tr("Your gateway can't branch chats.")
+                                                                                   : error.value("message").toString()));
+                return;
+            }
+            openChat(profile, stored);
+            if (m_chatTitle.isEmpty()) {
+                m_chatTitle = parentTitle.isEmpty() ? tr("Branch") : tr("%1 (branch)").arg(parentTitle);
+                emit chatChanged();
+            }
+            loadSessions();
+        });
+    };
+    const int row = m_messages.rowOfKey(key);
+    if (!m_hasOlder) {
+        int count = 0;
+        for (int at = 0; at <= row; ++at)
+            if (words(m_messages.at(at).kind, m_messages.at(at).text))
+                ++count;
+        branch(count);
+        return true;
+    }
+    // Older messages aren't on screen, so they're counted from the whole stored chat, up to this one's row.
+    const qint64 rowId = m_messages.at(row).rowId;
+    if (rowId <= 0) {
+        emit notice(tr("Couldn't branch the chat. %1").arg(tr("This message isn't saved yet.")));
+        return false;
+    }
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), profile);
+    query.addQueryItem(QStringLiteral("limit"), QStringLiteral("500"));
+    query.addQueryItem(QStringLiteral("offset"), QStringLiteral("0"));
+    query.addQueryItem(QStringLiteral("include_compacted"), QStringLiteral("true"));
+    m_client.get(QStringLiteral("/api/sessions/%1/messages").arg(QString::fromUtf8(QUrl::toPercentEncoding(m_storedId))), query,
+                 [this, rowId, branch, words](int status, const QByteArray &body) {
+        int count = 0;
+        bool found = false;
+        if (status == 200)
+            for (const Transcript::Entry &entry : Transcript::fromRows(QJsonDocument::fromJson(body).object().value("messages").toArray())) {
+                if (words(entry.kind, entry.text))
+                    ++count;
+                if (entry.rowId == rowId) {
+                    found = true;
+                    break;
+                }
+            }
+        if (!found) {
+            emit notice(tr("Couldn't branch the chat. %1").arg(tr("This message isn't saved yet.")));
+            return;
+        }
+        branch(count);
+    });
     return true;
 }

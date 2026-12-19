@@ -10,6 +10,8 @@ Rectangle {
     id: pane
     objectName: "sessionsPane"
     signal opened()
+    // A delete is asked about first, by the window.
+    signal deleteAsked(string profile, string sessionId, string title)
     color: theme.background
     function focusSearch() { search.forceActiveFocus(); search.selectAll() }
 
@@ -40,6 +42,24 @@ Rectangle {
                 text: qsTr("Chats")
                 font.pixelSize: 16
                 font.bold: true
+            }
+            Button {
+                objectName: "chatsMoreButton"
+                flat: true
+                focusPolicy: Qt.NoFocus
+                text: "⋯"
+                Accessible.name: qsTr("More")
+                onClicked: chatsMenu.popup(this, 0, height)
+                Menu {
+                    id: chatsMenu
+                    MenuItem {
+                        objectName: "showArchived"
+                        text: qsTr("Show archived chats")
+                        checkable: true
+                        checked: backend.showArchived
+                        onTriggered: backend.showArchived = checked
+                    }
+                }
             }
             Button {
                 objectName: "newChatButton"
@@ -120,11 +140,20 @@ Rectangle {
                 required property bool pinned
                 required property bool current
                 required property bool hit
+                required property bool archived
                 objectName: "sessionRow-" + index
                 width: ListView.view.width
                 highlighted: current
                 topPadding: 8
                 bottomPadding: 8
+                function showMenu(x, y) {
+                    rowMenu.row = row
+                    rowMenu.popup(row, x, y)
+                }
+                TapHandler {
+                    acceptedButtons: Qt.RightButton
+                    onTapped: (point) => row.showMenu(point.position.x, point.position.y)
+                }
                 function open() {
                     // The list may be read again as the chat opens, and this row with it.
                     const list = pane
@@ -169,6 +198,40 @@ Rectangle {
                 }
             }
 
+            // What can be done to a chat: right-click its row.
+            Menu {
+                id: rowMenu
+                objectName: "sessionMenu"
+                property var row: null
+                MenuItem {
+                    objectName: "sessionPin"
+                    text: rowMenu.row && rowMenu.row.pinned ? qsTr("Unpin") : qsTr("Pin")
+                    enabled: rowMenu.row !== null && !rowMenu.row.archived
+                    onTriggered: backend.setSessionPinned(rowMenu.row.profile, rowMenu.row.sessionId, !rowMenu.row.pinned)
+                }
+                MenuItem {
+                    objectName: "sessionRename"
+                    text: qsTr("Rename…")
+                    onTriggered: renameDialog.ask(rowMenu.row.profile, rowMenu.row.sessionId, rowMenu.row.title)
+                }
+                MenuItem {
+                    objectName: "sessionUnread"
+                    text: rowMenu.row && rowMenu.row.unread ? qsTr("Mark as read") : qsTr("Mark as unread")
+                    onTriggered: backend.setSessionUnread(rowMenu.row.profile, rowMenu.row.sessionId, !rowMenu.row.unread)
+                }
+                MenuItem {
+                    objectName: "sessionArchive"
+                    text: rowMenu.row && rowMenu.row.archived ? qsTr("Unarchive") : qsTr("Archive")
+                    onTriggered: backend.setSessionArchived(rowMenu.row.profile, rowMenu.row.sessionId, !rowMenu.row.archived)
+                }
+                MenuSeparator {}
+                MenuItem {
+                    objectName: "sessionDelete"
+                    text: qsTr("Delete…")
+                    onTriggered: pane.deleteAsked(rowMenu.row.profile, rowMenu.row.sessionId, rowMenu.row.title)
+                }
+            }
+
             Label {
                 objectName: "sessionsEmpty"
                 anchors.centerIn: parent
@@ -192,5 +255,33 @@ Rectangle {
             text: qsTr("Try Again")
             onClicked: backend.loadSessions()
         }
+    }
+
+    Dialog {
+        id: renameDialog
+        objectName: "renameDialog"
+        property string profile: ""
+        property string sessionId: ""
+        function ask(profile, sessionId, title) {
+            renameDialog.profile = profile
+            renameDialog.sessionId = sessionId
+            nameField.text = title
+            open()
+            nameField.forceActiveFocus()
+            nameField.selectAll()
+        }
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        title: qsTr("Rename chat")
+        standardButtons: Dialog.Cancel | Dialog.Save
+        TextField {
+            id: nameField
+            objectName: "renameField"
+            width: 320
+            selectByMouse: true
+            onAccepted: renameDialog.accept()
+        }
+        onAccepted: backend.renameSession(profile, sessionId, nameField.text)
     }
 }

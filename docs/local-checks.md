@@ -221,6 +221,10 @@ Your chats are listed on the left when the window is wide enough. With the fake 
 3. Press Ctrl+K and type `fake gateway`. A search shows the chats that said those words under "In What Was Said", with the words in bold. The bot's own chat is never among them. Press Esc to empty the search.
 4. Press Ctrl+B. The list hides and the chat takes the room. Press it again to bring the list back. Make the window narrow: the list covers the chat, and goes once you pick a chat.
 5. Run `systemctl --user restart lookout` while the Lisbon chat is open, and open the window. The chat shows again at once from this computer's copy, then the gateway's.
+6. Right-click the Lisbon chat in the list. Pin moves it to the top under Pinned. Rename… names it "Lisbon in May", in the list and the header. Mark as unread puts a dot on it, and opening it takes the dot off.
+7. Archive takes it out of the list. In ⋯ beside Chats, turn on Show archived chats: it's back under Archived, where Unarchive returns it.
+8. Right-click a reply in any chat and choose Branch in new chat. A new chat opens with everything up to that reply, and shows in the list.
+9. Right-click a chat and choose Delete…. Lookout asks first; Delete removes it from the list and the gateway. If it was open, the bot's own chat takes its place.
 
 ## What to send back
 
