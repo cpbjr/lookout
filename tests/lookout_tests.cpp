@@ -1,4 +1,6 @@
+#include <QClipboard>
 #include <QDir>
+#include <QGuiApplication>
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QTextDocument>
@@ -1564,6 +1566,81 @@ private slots:
         QCOMPARE(call(4), QStringList{"-p"} + Notifier::messageArguments("/usr/bin/lookout", "Hermes",
                                                                           "Couldn't finish: The model provider is out of credits.",
                                                                           "Open", true));
+    }
+
+    void aReplyCanBeCopiedFromTheChat() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        backend.start(gateway.config(), gateway.password);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.status(), QString("connected"), 10000);
+        QTRY_VERIFY(backend.ready());
+        auto *composer = item(window->contentItem(), "composer");
+        QVERIFY(composer && composer->isEnabled());
+        composer->forceActiveFocus();
+        for (const char c : QByteArray("hello"))
+            QTest::keyClick(window, c);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.messages()->count(), 2, 5000);
+        QTRY_VERIFY(backend.ready() && !backend.busy());
+        QTest::qWait(400);
+
+        // The reply is a read-only editor in the chat, and the delegate is a visual child of the view.
+        QQuickItem *reply = nullptr;
+        std::function<void(QQuickItem *)> walk = [&](QQuickItem *from) {
+            for (auto *child : from->childItems()) {
+                if (child->property("readOnly").toBool() && child->property("selectByMouse").toBool())
+                    reply = child;
+                walk(child);
+            }
+        };
+        walk(window->contentItem());
+        QVERIFY(reply);
+
+        const QString before = QGuiApplication::clipboard()->text();
+        const QPointF from = reply->mapToScene(QPointF(8, reply->height() / 2));
+        const QPointF to = reply->mapToScene(QPointF(reply->width() - 8, reply->height() / 2));
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, from.toPoint());
+        for (int i = 1; i <= 5; ++i)
+            QTest::mouseMove(window, (from + (to - from) * i / 5).toPoint(), 20);
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, to.toPoint());
+        QTest::qWait(150);
+        const QString selected = reply->property("selectedText").toString();
+        QVERIFY(!selected.isEmpty());
+
+        // Dragging selects; Ctrl+C copies what is selected.
+        QGuiApplication::clipboard()->clear();
+        QTest::keyClick(window, Qt::Key_C, Qt::ControlModifier);
+        QTRY_COMPARE(QGuiApplication::clipboard()->text(), selected);
+
+        // And a right-click where the selection is offers Copy, which copies the same text.
+        QGuiApplication::clipboard()->clear();
+        QTest::mouseClick(window, Qt::RightButton, Qt::NoModifier, from.toPoint());
+        auto *menu = window->findChild<QObject *>("textMenu");
+        QVERIFY(menu);
+        QTRY_VERIFY(menu->property("visible").toBool());
+        auto *copyItem = menu->findChild<QQuickItem *>("textMenuCopy");
+        QVERIFY(copyItem);
+        QVERIFY(copyItem->property("enabled").toBool());
+        QVERIFY(QMetaObject::invokeMethod(copyItem, "triggered"));
+        QTRY_COMPARE(QGuiApplication::clipboard()->text(), selected);
+
+        QGuiApplication::clipboard()->setText(before);
     }
 
     void theBarKnowsWhatWaits() {
