@@ -122,6 +122,23 @@ Rectangle {
                     }
                     Menu {
                         id: rowMenu
+                        // A thread beside the running reply: it answers this at once, and the reply goes on.
+                        MenuItem {
+                            id: threadItem
+                            objectName: "queueThread"
+                            text: qsTr("Send in a thread")
+                            enabled: row.steerable && !row.sending && card.queue.editingId === "" && backend.ready
+                            onTriggered: backend.sendQueuedInThread(row.queueId)
+                            contentItem: ColumnLayout {
+                                spacing: 2
+                                Label { text: threadItem.text; font.bold: true; opacity: threadItem.enabled ? 1 : 0.5 }
+                                Label {
+                                    text: qsTr("Starts a new thread with this message")
+                                    color: theme.colors.muted
+                                    font.pixelSize: 12
+                                }
+                            }
+                        }
                         MenuItem {
                             text: qsTr("Send now")
                             enabled: row.sendable

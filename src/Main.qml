@@ -304,7 +304,9 @@ ApplicationWindow {
         property bool regenerable: false
         property bool reactable: false
         property bool branchable: false
+        property bool threadable: false
         onAboutToShow: {
+            threadable = backend.canThread(message.key)
             branchable = backend.canBranch(message.key)
             rewindable = backend.canRewind(message.key)
             reactable = backend.canReact(message.key)
@@ -383,6 +385,15 @@ ApplicationWindow {
             onTriggered: confirm.ask(qsTr("Rewind to here?"),
                                      qsTr("Everything after this message is removed from the chat, and it runs again from here."),
                                      qsTr("Rewind and rerun"), (key => () => backend.rewind(key))(textMenu.message.key))
+        }
+        MenuItem {
+            objectName: "messageThread"
+            text: qsTr("Reply in thread")
+            enabled: textMenu.threadable && !win.editing
+            onTriggered: {
+                backend.replyInThread(textMenu.message.key)
+                composer.forceActiveFocus()
+            }
         }
         MenuItem {
             objectName: "messageBranch"
@@ -823,8 +834,94 @@ ApplicationWindow {
                     // A message that was only photos or files has no words to draw.
                     readonly property bool bare: hasMedia && kind === "user" && text.length === 0
                     width: chat.width
+                    // Threads hanging under it (spec 3x-threads), read again whenever one changes.
+                    readonly property var threads: { backend.threadsVersion; return backend.threadsAt(key) }
                     implicitHeight: (hasMedia ? media.height + 4 : 0) + (bare ? 0 : bubble.height)
                                     + (reactions.length > 0 ? chips.height + 4 : 0)
+                                    + (threads.length > 0 ? threadBox.height + 6 : 0)
+
+                    Column {
+                        id: threadBox
+                        objectName: "threads-" + row.index
+                        visible: row.threads.length > 0
+                        anchors.top: row.reactions.length > 0 ? chips.bottom : row.bare ? media.bottom : bubble.bottom
+                        anchors.topMargin: 6
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        spacing: 4
+                        Repeater {
+                            model: row.threads
+                            delegate: Loader {
+                                id: threadItem
+                                required property var modelData
+                                required property int index
+                                objectName: "thread-" + row.index + "-" + index
+                                width: threadBox.width
+                                sourceComponent: modelData.folded ? foldedThread : openThread
+                                // A press on either opens the thread's own chat.
+                                TapHandler { onTapped: backend.openThread(threadItem.modelData.key) }
+                                HoverHandler { cursorShape: Qt.PointingHandCursor }
+                                Component {
+                                    id: foldedThread
+                                    Label {
+                                        horizontalAlignment: Text.AlignHCenter
+                                        color: theme.colors.muted
+                                        text: threadItem.modelData.name + " · " + qsTr("%n messages", "", threadItem.modelData.count) + " ›"
+                                        elide: Text.ElideRight
+                                    }
+                                }
+                                Component {
+                                    id: openThread
+                                    Item {
+                                        implicitHeight: threadCard.implicitHeight
+                                        // A line in the bot's colour beside its last exchange.
+                                        Rectangle {
+                                            width: 2
+                                            height: parent.height
+                                            radius: 1
+                                            color: theme.accent
+                                            x: 8
+                                        }
+                                        ColumnLayout {
+                                            id: threadCard
+                                            x: 20
+                                            width: Math.min(parent.width - 20, row.width * 0.8)
+                                            spacing: 4
+                                            Label {
+                                                text: "🧵 " + threadItem.modelData.name + (threadItem.modelData.count > 2
+                                                      ? " · " + qsTr("%n messages", "", threadItem.modelData.count) : "") + "  ›"
+                                                color: theme.colors.muted
+                                                font.pixelSize: 12
+                                                font.bold: true
+                                                elide: Text.ElideRight
+                                                Layout.fillWidth: true
+                                            }
+                                            Label {
+                                                Layout.alignment: Qt.AlignRight
+                                                Layout.maximumWidth: threadCard.width
+                                                padding: 6
+                                                text: threadItem.modelData.user
+                                                wrapMode: Text.Wrap
+                                                maximumLineCount: 3
+                                                elide: Text.ElideRight
+                                                background: Rectangle { color: theme.colors.selection; radius: theme.radius }
+                                            }
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: threadItem.modelData.reply.length > 0 ? threadItem.modelData.reply
+                                                      : qsTr("%1 is thinking…").arg(backend.botName)
+                                                color: threadItem.modelData.reply.length > 0 ? theme.foreground : theme.colors.muted
+                                                textFormat: Text.PlainText
+                                                wrapMode: Text.Wrap
+                                                maximumLineCount: 6
+                                                elide: Text.ElideRight
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                     AttachmentList {
                         id: media
@@ -1207,6 +1304,28 @@ ApplicationWindow {
                     font.capitalization: Font.MixedCase
                     text: qsTr("Stop")
                     onClicked: backend.stopReading()
+                }
+            }
+
+            // Reply in thread: the next send starts a thread under this message.
+            RowLayout {
+                objectName: "threadBanner"
+                Layout.fillWidth: true
+                visible: backend.threadAnchor.length > 0 && !backend.asking
+                Label {
+                    objectName: "threadBannerText"
+                    Layout.fillWidth: true
+                    text: qsTr("Reply in thread") + " · " + backend.threadAnchor
+                    color: theme.colors.muted
+                    elide: Text.ElideRight
+                }
+                Button {
+                    objectName: "threadBannerClose"
+                    flat: true
+                    focusPolicy: Qt.NoFocus
+                    text: "✕"
+                    Accessible.name: qsTr("Cancel")
+                    onClicked: backend.cancelThread()
                 }
             }
 

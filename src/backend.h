@@ -16,6 +16,7 @@
 
 #include "attachments.h"
 #include "sessions.h"
+#include "threads.h"
 #include "composerqueue.h"
 #include "gatewayclient.h"
 #include "gatewaywatch.h"
@@ -185,6 +186,10 @@ class Backend : public QObject {
     Q_PROPERTY(QObject *bots READ bots CONSTANT)
     // The open chat's bot's head, as an image:// address.
     Q_PROPERTY(QString botHead READ botHead NOTIFY chatChanged)
+    // Threads (spec 3x-threads): a count that moves whenever one changes, for bindings, and the message the next
+    // send starts a thread under (its words, or empty).
+    Q_PROPERTY(int threadsVersion READ threadsVersion NOTIFY threadsChanged)
+    Q_PROPERTY(QString threadAnchor READ threadAnchor NOTIFY threadsChanged)
     Q_PROPERTY(bool sessionsLoading READ sessionsLoading NOTIFY sessionsChanged)
     Q_PROPERTY(QString sessionsError READ sessionsError NOTIFY sessionsChanged)
     Q_PROPERTY(QString sessionQuery READ sessionQuery NOTIFY sessionsChanged)
@@ -317,6 +322,17 @@ public:
     Q_INVOKABLE void setBotPinned(const QString &profile, bool pinned);
     Q_INVOKABLE void setBotHidden(const QString &profile, bool hidden);
     BotModel *bots() { return &m_botModel; }
+    // A thread under a message: its menu's Reply in thread marks the next send, which starts it; a queued
+    // message can go to one at once. threadsAt lists the threads hanging under a message, for drawing:
+    // [{key, name, user, reply, streaming, folded, count}].
+    Q_INVOKABLE bool canThread(int key) const;
+    Q_INVOKABLE bool replyInThread(int key);
+    Q_INVOKABLE void cancelThread();
+    Q_INVOKABLE bool sendQueuedInThread(const QString &id);
+    Q_INVOKABLE QVariantList threadsAt(int key) const;
+    Q_INVOKABLE bool openThread(const QString &key);
+    int threadsVersion() const { return m_threadsVersion; }
+    QString threadAnchor() const;
     QString botHead() const;
     // A new chat with the bot, apart from its own: it's listed once its first message goes.
     Q_INVOKABLE bool newChat();
@@ -417,6 +433,7 @@ signals:
     void botChanged();
     void sessionsChanged();
     void chatChanged();
+    void threadsChanged();
     void busyChanged();
     void readyChanged();
     void openRequested();
@@ -606,6 +623,13 @@ private:
     // Sessions: the bots by profile, the list as last read, and a search's state.
     QHash<QString, QString> m_botNames;
     BotModel m_botModel;
+    QList<Threads::Thread> m_threads;
+    int m_threadsVersion = 0;
+    int m_threadAnchorKey = 0;
+    void touchThreads();
+    bool startThread(const QString &text, int anchorKey, std::function<void(bool)> done = {});
+    // An event of a thread live on this connection; true when it was one.
+    bool threadEvent(const QString &type, const QString &sessionId, const QJsonObject &payload);
     void showBots();
     // profiles.configure with the bot's whole merged meta, as HQ writes it (no compare-and-swap for this key).
     void writeBotMeta(const QString &profile, const QJsonObject &patch, const QString &failed);

@@ -50,6 +50,7 @@
 #include "replystyle.h"
 #include "transcript.h"
 #include "theme.h"
+#include "threads.h"
 #include "translator.h"
 
 namespace {
@@ -1573,6 +1574,111 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(notices.count(), 1, 5000);
         QCOMPARE(notices.at(0).at(0).toString(), QString("Couldn't show Research. profile.yaml is read-only"));
         QVERIFY(bots->data(bots->index(1), BotModel::HiddenRole).toBool());
+    }
+
+    void threadsSeedAsHQDoes() {
+        // Neighbours of one role merge, steps and notices stay out, and the note keeps the roles taking turns.
+        const QJsonArray rows = Threads::seed({{"user", "Plan Lisbon"}, {"user", "Three days"}, {"notice", "Stopped"},
+                                               {"assistant", "Here's a plan."}}, false, 7);
+        QCOMPARE(rows.size(), 2);
+        QCOMPARE(rows.at(0).toObject().value("content").toString(), QString("Plan Lisbon\n\nThree days"));
+        QCOMPARE(rows.at(0).toObject().value("display_kind").toString(), QString("hidden"));
+        QVERIFY(rows.at(1).toObject().value("content").toString().startsWith("Here's a plan.\n\n(This is a side thread"));
+        QVERIFY(rows.at(1).toObject().value("content").toString().endsWith("[thread anchor: row 7]"));
+        // While the main chat works the note says so, on a row of its own after your words.
+        const QJsonArray busy = Threads::seed({{"user", "Go"}}, true, 0);
+        QCOMPARE(busy.size(), 2);
+        QCOMPARE(busy.at(1).toObject().value("role").toString(), QString("assistant"));
+        QVERIFY(busy.at(1).toObject().value("content").toString().startsWith("(I am still working on that in the main chat."));
+        // The newest 24 rows at most, each cut to 4,000 characters with its start and end kept.
+        QList<Threads::Row> many;
+        for (int i = 0; i < 40; ++i)
+            many << Threads::Row{i % 2 ? "assistant" : "user", QString::number(i)};
+        QCOMPARE(Threads::seed(many, false, 0).size(), 24);
+        QCOMPARE(Threads::seed(many, false, 0).at(0).toObject().value("content").toString(), QString("16"));
+        const QString cut = Threads::seed({{"user", "A" + QString(9000, 'x') + "Z"}}, false, 0).at(0).toObject().value("content").toString();
+        QVERIFY(cut.size() <= 4000 && cut.startsWith("Ax") && cut.endsWith("xZ"));
+    }
+
+    void aThreadRepliesBesideTheMainChat() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        QTemporaryDir dir;
+        Backend backend;
+        backend.setCachePath(dir.path());
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto *messages = backend.messages();
+        QVERIFY(backend.send("hello"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && messages->count() == 2 && messages->at(0).rowId > 0, 5000);
+        const int asked = messages->at(0).key;
+
+        // Reply in thread under your message while the main chat runs a long reply: the thread answers beside it.
+        gateway.post("/__fixture/redirect", {{"keep_going", true}});
+        QVERIFY(backend.send("slow reply"));
+        QTRY_VERIFY(backend.busy());
+        QVERIFY(backend.replyInThread(asked));
+        QCOMPARE(backend.threadAnchor(), QString("hello"));
+        QVERIFY(backend.send("what about Friday?"));
+        QVERIFY(backend.threadAnchor().isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("thread_prompts").toArray().size(), 1, 5000);
+        const QJsonObject created = gateway.state().value("created").toArray().last().toObject();
+        QVERIFY(created.value("messages").toArray().last().toObject().value("content").toString()
+                    .contains("I am still working on that in the main chat"));
+        QVERIFY(backend.busy()); // the main reply goes on
+        QVariantList threads = backend.threadsAt(asked);
+        QCOMPARE(threads.size(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.threadsAt(asked).at(0).toMap().value("reply").toString(),
+                                  QString("In this thread: what about Friday?"), 5000);
+        threads = backend.threadsAt(asked);
+        QCOMPARE(threads.at(0).toMap().value("user").toString(), QString("what about Friday?"));
+        QVERIFY(!threads.at(0).toMap().value("streaming").toBool());
+        QVERIFY(!threads.at(0).toMap().value("folded").toBool());
+        QCOMPARE(messages->count(), 4); // nothing of the thread's in the main chat
+
+        // Once the main chat says more, the thread folds to one line.
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 10000);
+        QVERIFY(backend.threadsAt(asked).at(0).toMap().value("folded").toBool());
+
+        // A queued message can go to a thread at once, and leaves the queue once it's taken.
+        QVERIFY(backend.send("slow reply"));
+        QTRY_VERIFY(backend.busy());
+        QVERIFY(backend.send("one more thing", "queue"));
+        const QString queued = backend.queue()->items().at(0).id;
+        QVERIFY(backend.sendQueuedInThread(queued));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.queue()->count(), 0, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("thread_prompts").toArray().size(), 2, 5000);
+        QVERIFY(backend.busy());
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            for (int row = 0; row < messages->count(); ++row)
+                for (const QVariant &t : backend.threadsAt(messages->at(row).key))
+                    if (t.toMap().value("reply").toString() == "In this thread: one more thing")
+                        return true;
+            return false;
+        }(), 5000);
+        QVERIFY(backend.stop());
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 10000);
+
+        // A thread opens as its own chat, which can't hold a thread of its own.
+        const QString key = backend.threadsAt(asked).at(0).toMap().value("key").toString();
+        QVERIFY(backend.openThread(key));
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.onBotChat(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(messages->count() == 2, 5000); // the seed draws nothing
+        QCOMPARE(messages->at(0).text, QString("what about Friday?"));
+        QCOMPARE(backend.chatTitle(), QString("what about Friday?"));
+        QVERIFY(!backend.canThread(messages->at(0).key));
+
+        // Back in the bot's chat after a restart, the thread is still drawn where it hangs.
+        QVERIFY(backend.openBotChat());
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && backend.onBotChat(), 5000);
+        Backend again;
+        again.setCachePath(dir.path());
+        again.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(again.ready() && again.messages()->count() >= 2, 10000);
+        int found = 0;
+        for (int row = 0; row < again.messages()->count(); ++row)
+            found += int(again.threadsAt(again.messages()->at(row).key).size());
+        QCOMPARE(found, 2);
     }
 
     void readAloudSaysTheWordsAndNotTheRest() {
@@ -3601,6 +3707,64 @@ private slots:
         QVERIFY(!pane->isVisible());
         QTest::keyClick(window, Qt::Key_B, Qt::ControlModifier);
         QVERIFY(pane->isVisible());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void windowDrawsAThreadUnderItsMessage() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QVERIFY(backend.send("hello"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && backend.messages()->count() == 2, 5000);
+
+        // Reply in thread marks the next send with a banner, which ✕ takes away.
+        auto *banner = item(window->contentItem(), "threadBanner");
+        QVERIFY(banner && !banner->isVisible());
+        QVERIFY(backend.replyInThread(backend.messages()->at(0).key));
+        QTRY_VERIFY(banner->isVisible());
+        QMetaObject::invokeMethod(item(window->contentItem(), "threadBannerClose"), "clicked");
+        QTRY_VERIFY(!banner->isVisible());
+        QVERIFY(backend.replyInThread(backend.messages()->at(0).key));
+        auto *composer = item(window->contentItem(), "composer");
+        composer->forceActiveFocus();
+        for (const char c : QByteArray("and tomorrow?"))
+            QTest::keyClick(window, c);
+        QTest::keyClick(window, Qt::Key_Return);
+        // The thread hangs under the message, with its exchange; a press opens it.
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "thread-0-0"), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.threadsAt(backend.messages()->at(0).key).at(0).toMap().value("reply").toString(),
+                                  QString("In this thread: and tomorrow?"), 5000);
+        QTest::qWait(200);
+        auto *thread = item(window->contentItem(), "thread-0-0");
+        QVERIFY(thread && thread->height() > 40);
+        QCOMPARE(backend.messages()->count(), 2);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QVERIFY(backend.openThread(backend.threadsAt(backend.messages()->at(0).key).at(0).toMap().value("key").toString()));
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.onBotChat(), 5000);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }

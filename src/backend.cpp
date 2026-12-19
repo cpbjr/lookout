@@ -742,6 +742,13 @@ bool Backend::send(const QString &text, const QString &mode) {
     const bool withFiles = m_tray.count() > 0;
     if ((trimmed.isEmpty() && !withFiles) || !ready())
         return false;
+    if (m_threadAnchorKey != 0 && !trimmed.isEmpty() && !withFiles) {
+        // Reply in thread marked this send: it starts the thread, and the main reply goes on.
+        const int anchor = m_threadAnchorKey;
+        m_threadAnchorKey = 0;
+        touchThreads();
+        return startThread(trimmed, anchor);
+    }
     if (withFiles) {
         // Only once every photo and file is on the gateway; then they go with the words, never into a
         // running reply (spec 1x-attachments, §6.4).
@@ -926,8 +933,17 @@ int Backend::sealReply() {
 }
 
 void Backend::onEvent(const QString &type, const QString &sessionId, const QJsonObject &payload) {
+    if (!sessionId.isEmpty() && sessionId != m_sessionId && threadEvent(type, sessionId, payload))
+        return; // a thread's reply, running beside this chat
     if (!sessionId.isEmpty() && !m_sessionId.isEmpty() && sessionId != m_sessionId)
         return;
+    // The main chat says more: its threads fold to one line once they're done.
+    if (type == QLatin1String("message.complete"))
+        for (Threads::Thread &thread : m_threads)
+            if (thread.parentChat == m_storedId && !thread.streaming && !thread.movedOn) {
+                thread.movedOn = true;
+                touchThreads();
+            }
     scheduleProbe(m_config.name, type, payload);
     if (type == QLatin1String("sessions.changed")) {
         m_sessionsSoon.start();
@@ -1754,6 +1770,9 @@ void Backend::leaveGateway() {
     m_media.clear();
     m_botNames.clear();
     m_botModel.set({});
+    m_threads.clear();
+    m_threadAnchorKey = 0;
+    touchThreads();
     m_botChatId.clear();
     m_chatTitle.clear();
     m_sessionRows.clear();
@@ -1817,6 +1836,15 @@ void Backend::paintCache() {
     // Messages that were waiting come back paused: nothing goes out that nobody just asked for.
     if (m_queue.isEmpty())
         m_queue.fromJson(cached.value("queue").toArray());
+    // Threads started here before, as they last were; a live one keeps what it has.
+    for (const QJsonValue &value : cached.value("threads").toArray()) {
+        Threads::Thread thread = Threads::Thread::fromJson(value.toObject());
+        if (thread.key.isEmpty() || thread.storedId.isEmpty())
+            continue;
+        if (std::none_of(m_threads.cbegin(), m_threads.cend(), [&](const Threads::Thread &t) { return t.key == thread.key; }))
+            m_threads.append(thread);
+    }
+    touchThreads();
 }
 
 // Written once a turn has something worth keeping, never for every delta.
@@ -1856,6 +1884,20 @@ void Backend::saveCache() {
     QJsonObject cache{{"gateway", m_config.name}, {"messages", messages}};
     if (!m_queue.isEmpty())
         cache.insert("queue", m_queue.toJson());
+    QJsonArray threads;
+    for (Threads::Thread &thread : m_threads) {
+        if (thread.parentChat != m_storedId || m_storedId.isEmpty())
+            continue;
+        // A thread under a message that had no stored row yet hangs by that row from now on.
+        if (thread.anchorRowId <= 0 && thread.anchorKey != 0) {
+            const int row = m_messages.rowOfKey(thread.anchorKey);
+            if (row >= 0)
+                thread.anchorRowId = m_messages.at(row).rowId;
+        }
+        threads.append(thread.toJson());
+    }
+    if (!threads.isEmpty())
+        cache.insert("threads", threads);
     file.write(QJsonDocument(cache).toJson());
     file.commit();
 }
@@ -3164,6 +3206,8 @@ void Backend::leaveChat() {
     m_sessionId.clear();
     m_storedId.clear();
     m_chatTitle.clear();
+    m_threadAnchorKey = 0;
+    touchThreads();
     m_historyRead = false;
     m_rows = {};
     m_historyEntries = 0;
@@ -3690,4 +3734,194 @@ void Backend::setBotHidden(const QString &profile, bool hidden) {
     if (!bot || bot->hidden() == hidden)
         return;
     writeBotMeta(profile, {{"hidden", hidden}}, (hidden ? tr("Couldn't hide %1.") : tr("Couldn't show %1.")).arg(bot->name));
+}
+
+// ---- Threads (HQ's spec 3x-threads)
+
+void Backend::touchThreads() {
+    ++m_threadsVersion;
+    emit threadsChanged();
+}
+
+QString Backend::threadAnchor() const {
+    const int row = m_messages.rowOfKey(m_threadAnchorKey);
+    return row < 0 ? QString() : m_messages.at(row).text.simplified().left(120);
+}
+
+bool Backend::canThread(int key) const {
+    const int row = m_messages.rowOfKey(key);
+    if (row < 0 || !ready() || m_storedId.isEmpty())
+        return false;
+    // Never a thread inside a thread.
+    if (std::any_of(m_threads.cbegin(), m_threads.cend(), [this](const Threads::Thread &t) { return t.storedId == m_storedId; }))
+        return false;
+    const MessageModel::Message &message = m_messages.at(row);
+    return (message.kind == QLatin1String("user") || message.kind == QLatin1String("assistant")) && !message.streaming
+           && !message.text.trimmed().isEmpty();
+}
+
+bool Backend::replyInThread(int key) {
+    if (!canThread(key))
+        return false;
+    m_threadAnchorKey = key;
+    touchThreads();
+    return true;
+}
+
+void Backend::cancelThread() {
+    if (m_threadAnchorKey == 0)
+        return;
+    m_threadAnchorKey = 0;
+    touchThreads();
+}
+
+bool Backend::startThread(const QString &text, int anchorKey, std::function<void(bool)> done) {
+    const int anchorRow = m_messages.rowOfKey(anchorKey);
+    if (anchorRow < 0 || m_storedId.isEmpty() || m_client.status() != GatewayClient::Status::Connected) {
+        if (done)
+            done(false);
+        return false;
+    }
+    QList<Threads::Row> chat;
+    for (int row = 0; row <= anchorRow; ++row) {
+        const MessageModel::Message &message = m_messages.at(row);
+        if (!message.streaming)
+            chat.append({message.kind, message.text});
+    }
+    Threads::Thread thread;
+    thread.key = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    thread.profile = m_profile;
+    thread.parentChat = m_storedId;
+    thread.anchorKey = anchorKey;
+    thread.anchorRowId = m_messages.at(anchorRow).rowId;
+    thread.lastUser = text;
+    thread.streaming = true;
+    thread.count = 1;
+    m_threads.append(thread);
+    touchThreads();
+    const QString key = thread.key;
+    const auto failed = [this, key, done](const QString &why) {
+        m_threads.erase(std::remove_if(m_threads.begin(), m_threads.end(), [&](const Threads::Thread &t) { return t.key == key; }),
+                        m_threads.end());
+        touchThreads();
+        emit notice(tr("Couldn't start the thread. %1").arg(why));
+        if (done)
+            done(false);
+    };
+    m_client.call(QStringLiteral("session.create"),
+                  QJsonObject{{"profile", m_profile}, {"messages", Threads::seed(chat, m_busy, thread.anchorRowId)},
+                              {"follow_profile_config", true}, {"source", "desktop"},
+                              {"idempotency_key", key}},
+                  [this, key, text, failed, done](const QJsonValue &result, const QJsonObject &error) {
+        const QJsonObject made = result.toObject();
+        const QString runtime = made.value("session_id").toString();
+        if (!error.isEmpty() || runtime.isEmpty()) {
+            failed(error.value("message").toString());
+            return;
+        }
+        QString profile;
+        for (Threads::Thread &each : m_threads)
+            if (each.key == key) {
+                each.runtimeId = runtime;
+                each.storedId = made.value("stored_session_id").toString(runtime);
+                profile = each.profile;
+            }
+        m_client.call(QStringLiteral("prompt.submit"), QJsonObject{{"session_id", runtime}, {"text", text}, {"profile", profile}},
+                      [this, failed, done](const QJsonValue &, const QJsonObject &refused) {
+            if (!refused.isEmpty()) {
+                failed(refused.value("message").toString());
+                return;
+            }
+            saveCache();
+            if (done)
+                done(true);
+        });
+    });
+    return true;
+}
+
+bool Backend::sendQueuedInThread(const QString &id) {
+    const QueueModel::Item *item = m_queue.item(id);
+    if (!item || !item->attachments.isEmpty() || !QueueModel::steerable(item->text) || !m_queue.editingId().isEmpty())
+        return false;
+    // Under your newest message, as HQ's composer anchor does.
+    int anchor = 0;
+    for (int row = m_messages.count() - 1; row >= 0 && anchor == 0; --row)
+        if (m_messages.at(row).kind == QLatin1String("user") && !m_messages.at(row).text.trimmed().isEmpty())
+            anchor = m_messages.at(row).key;
+    if (anchor == 0)
+        for (int row = m_messages.count() - 1; row >= 0 && anchor == 0; --row)
+            if (!m_messages.at(row).streaming && !m_messages.at(row).text.trimmed().isEmpty())
+                anchor = m_messages.at(row).key;
+    const QString text = item->text;
+    m_queue.setSendingId(id);
+    // It stays queued until the thread's first message is taken; a failure leaves it there, paused.
+    return startThread(text, anchor, [this, id](bool ok) {
+        m_queue.setSendingId({});
+        if (ok)
+            m_queue.remove(id);
+        else
+            m_queue.setPaused(true);
+        saveCache();
+    });
+}
+
+QVariantList Backend::threadsAt(int key) const {
+    const int row = m_messages.rowOfKey(key);
+    if (row < 0)
+        return {};
+    const qint64 rowId = m_messages.at(row).rowId;
+    QVariantList out;
+    for (const Threads::Thread &thread : m_threads) {
+        if (thread.parentChat != m_storedId || (thread.anchorKey != key && (rowId <= 0 || thread.anchorRowId != rowId)))
+            continue;
+        out.append(QVariantMap{{"key", thread.key}, {"name", Threads::name(thread)}, {"user", thread.lastUser}, {"reply", thread.reply},
+                               {"streaming", thread.streaming}, {"folded", thread.movedOn && !thread.streaming},
+                               {"count", thread.count}});
+    }
+    return out;
+}
+
+bool Backend::openThread(const QString &key) {
+    for (const Threads::Thread &thread : std::as_const(m_threads))
+        if (thread.key == key && !thread.storedId.isEmpty()) {
+            const QString title = Threads::name(thread);
+            const bool opened = openChat(thread.profile, thread.storedId);
+            if (opened && m_chatTitle.isEmpty()) {
+                m_chatTitle = title;
+                emit chatChanged();
+            }
+            return opened;
+        }
+    return false;
+}
+
+bool Backend::threadEvent(const QString &type, const QString &sessionId, const QJsonObject &payload) {
+    const auto it = std::find_if(m_threads.begin(), m_threads.end(), [&](const Threads::Thread &t) { return t.runtimeId == sessionId; });
+    if (it == m_threads.end())
+        return false;
+    if (type == QLatin1String("message.start")) {
+        it->streaming = true;
+        it->reply.clear();
+    } else if (type == QLatin1String("message.delta")) {
+        it->reply += payload.value("text").toString();
+    } else if (type == QLatin1String("message.complete")) {
+        const QString text = payload.value("text").toString();
+        if (!text.isEmpty())
+            it->reply = text;
+        it->streaming = false;
+        ++it->count;
+        saveCache();
+    } else if (type == QLatin1String("error")) {
+        it->streaming = false;
+        it->reply = payload.value("message").toString();
+    } else if (type == QLatin1String("session.info")) {
+        const QString title = payload.value("title").toString();
+        if (!title.isEmpty())
+            it->title = title;
+    } else {
+        return true;
+    }
+    touchThreads();
+    return true;
 }

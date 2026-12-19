@@ -14,6 +14,7 @@
   "%1 is asking for a one-time code (text message, email or authenticator app). Enter it here and it's typed into the page. %2 never sees it.": "%1 beder om en engangskode (sms, e-mail eller godkendelsesapp). Skriv den her, så bliver den indtastet på siden. %2 ser den aldrig.",
   "%1 is replying": "%1 svarer",
   "%1 is summarizing. This joins the reply at its next step.": "%1 er ved at opsummere. Dette kommer med i svaret ved næste trin.",
+  "%1 is thinking…": "%1 tænker…",
   "%1 needs a key to continue.": "%1 skal bruge en nøgle for at fortsætte.",
   "%1 of %2": "%1 af %2",
   "%1 reached a sign-in page at %2 and has no login for it. Enter it once here. It is encrypted on this computer and filled into the page without %3 ever seeing the password.": "%1 er nået til en loginside på %2 og har intet login til den. Skriv det én gang her. Det krypteres på denne computer og udfyldes på siden, uden at %3 nogensinde ser adgangskoden.",
@@ -21,6 +22,10 @@
   "%1 wants to sign in to a site with a login saved in %2. Enter your master password to unlock it for this session. It goes straight to %2 on this computer and is never stored or shown to %3.": "%1 vil logge ind på et websted med et login, der er gemt i %2. Skriv din hovedadgangskode for at låse det op i denne session. Den går direkte til %2 på denne computer og bliver aldrig gemt eller vist for %3.",
   "%1 will be used for your next message.": "%1 bruges til din næste besked.",
   "%1 · %2 s": "%1 · %2 s",
+  "%n messages": {
+    "one": "%n besked",
+    "other": "%n beskeder"
+  },
   "%n queued": {
     "one": "%n i kø",
     "other": "%n i kø"
@@ -103,6 +108,7 @@
   "Couldn't send the attachments. %1": "Kunne ikke sende vedhæftningerne. %1",
   "Couldn't show %1.": "Kunne ikke vise %1.",
   "Couldn't start a new chat. %1": "Kunne ikke starte en ny chat. %1",
+  "Couldn't start the thread. %1": "Kunne ikke starte tråden. %1",
   "Couldn't unarchive the chat. %1": "Kunne ikke hente chatten fra arkivet. %1",
   "Couldn't unpin %1.": "Kunne ikke frigøre %1.",
   "Couldn't unpin the chat. %1": "Kunne ikke frigøre chatten. %1",
@@ -289,6 +295,7 @@
   "Rename chat": "Omdøb chat",
   "Rename…": "Omdøb…",
   "Replace this reply?": "Erstat dette svar?",
+  "Reply in thread": "Svar i tråd",
   "Resume": "Genoptag",
   "Resume queue": "Genoptag køen",
   "Retry": "Prøv igen",
@@ -325,6 +332,7 @@
   "Send directly.": "Send med det samme.",
   "Send edit": "Send rettelse",
   "Send edit?": "Send rettelsen?",
+  "Send in a thread": "Send i en tråd",
   "Send now": "Send nu",
   "Send the message": "Send beskeden",
   "Send while replying": "Send mens der svares",
@@ -341,6 +349,7 @@
   "Something else": "Noget andet",
   "Something else…": "Noget andet…",
   "Start a new chat": "Start en ny chat",
+  "Starts a new thread with this message": "Starter en ny tråd med denne besked",
   "Steer": "Styr",
   "Stop": "Stop",
   "Stop and send": "Stop og send",
@@ -369,6 +378,7 @@
   "Thought": "Tænkte",
   "Thought briefly": "Tænkte kort",
   "Thought for %1 s": "Tænkte i %1 s",
+  "Thread": "Tråd",
   "Today": "I dag",
   "Try Again": "Prøv igen",
   "Try again": "Prøv igen",

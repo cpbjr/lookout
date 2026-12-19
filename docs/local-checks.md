@@ -237,6 +237,15 @@ The fake gateway has one bot, Hermes. On your own gateway, every bot shows.
 5. Right-click a bot and choose Pin. It moves to a tile at the top. Unpin puts it back where it was, under its own heading if HQ filed it under one.
 6. Choose Hide from list. It folds away under "Hidden · 1" at the bottom; press that to see it, and Show in list to bring it back. HQ on your phone shows the same, since both live on the gateway.
 
+## O15: threads (Phase 3)
+
+1. Send a message and let the reply finish. Right-click your message and choose Reply in thread. A line over the composer says the next message goes in a thread under it; ✕ takes that away.
+2. Choose Reply in thread again and send "and tomorrow?". The main chat stays as it was. A card hangs under your message with the thread's reply, which streams in beside the main chat, so you can send in the main chat while it runs.
+3. Press the card. The thread opens as its own chat, with its bot's head in the header, and the fake gateway's reply reads "In this thread: and tomorrow?". Its seed note doesn't show.
+4. Back in the main chat, send another message. When its reply finishes, the thread's card folds to one line with its message count.
+5. While a reply runs, send a message so it waits in the queue. Open the waiting row's menu: "Send in a thread" is first, and sends it to a thread under the running message instead.
+6. Quit Lookout and open it again. The card is still under your message.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

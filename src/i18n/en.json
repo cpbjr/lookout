@@ -14,6 +14,7 @@
   "%1 is asking for a one-time code (text message, email or authenticator app). Enter it here and it's typed into the page. %2 never sees it.": "%1 is asking for a one-time code (text message, email or authenticator app). Enter it here and it's typed into the page. %2 never sees it.",
   "%1 is replying": "%1 is replying",
   "%1 is summarizing. This joins the reply at its next step.": "%1 is summarizing. This joins the reply at its next step.",
+  "%1 is thinking…": "%1 is thinking…",
   "%1 needs a key to continue.": "%1 needs a key to continue.",
   "%1 of %2": "%1 of %2",
   "%1 reached a sign-in page at %2 and has no login for it. Enter it once here. It is encrypted on this computer and filled into the page without %3 ever seeing the password.": "%1 reached a sign-in page at %2 and has no login for it. Enter it once here. It is encrypted on this computer and filled into the page without %3 ever seeing the password.",
@@ -21,6 +22,10 @@
   "%1 wants to sign in to a site with a login saved in %2. Enter your master password to unlock it for this session. It goes straight to %2 on this computer and is never stored or shown to %3.": "%1 wants to sign in to a site with a login saved in %2. Enter your master password to unlock it for this session. It goes straight to %2 on this computer and is never stored or shown to %3.",
   "%1 will be used for your next message.": "%1 will be used for your next message.",
   "%1 · %2 s": "%1 · %2 s",
+  "%n messages": {
+    "one": "%n message",
+    "other": "%n messages"
+  },
   "%n queued": {
     "one": "%n queued",
     "other": "%n queued"
@@ -103,6 +108,7 @@
   "Couldn't send the attachments. %1": "Couldn't send the attachments. %1",
   "Couldn't show %1.": "Couldn't show %1.",
   "Couldn't start a new chat. %1": "Couldn't start a new chat. %1",
+  "Couldn't start the thread. %1": "Couldn't start the thread. %1",
   "Couldn't unarchive the chat. %1": "Couldn't unarchive the chat. %1",
   "Couldn't unpin %1.": "Couldn't unpin %1.",
   "Couldn't unpin the chat. %1": "Couldn't unpin the chat. %1",
@@ -289,6 +295,7 @@
   "Rename chat": "Rename chat",
   "Rename…": "Rename…",
   "Replace this reply?": "Replace this reply?",
+  "Reply in thread": "Reply in thread",
   "Resume": "Resume",
   "Resume queue": "Resume queue",
   "Retry": "Retry",
@@ -325,6 +332,7 @@
   "Send directly.": "Send directly.",
   "Send edit": "Send edit",
   "Send edit?": "Send edit?",
+  "Send in a thread": "Send in a thread",
   "Send now": "Send now",
   "Send the message": "Send the message",
   "Send while replying": "Send while replying",
@@ -341,6 +349,7 @@
   "Something else": "Something else",
   "Something else…": "Something else…",
   "Start a new chat": "Start a new chat",
+  "Starts a new thread with this message": "Starts a new thread with this message",
   "Steer": "Steer",
   "Stop": "Stop",
   "Stop and send": "Stop and send",
@@ -369,6 +378,7 @@
   "Thought": "Thought",
   "Thought briefly": "Thought briefly",
   "Thought for %1 s": "Thought for %1 s",
+  "Thread": "Thread",
   "Today": "Today",
   "Try Again": "Try Again",
   "Try again": "Try again",

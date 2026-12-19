@@ -104,7 +104,7 @@ STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'his
          'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'model_options': [],
          'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [],
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
-         'branches': [], 'configures': []}
+         'branches': [], 'configures': [], 'thread_prompts': []}
 QUEUE = {}       # request_id -> entry
 ASKS = {}        # srq id -> Ask, the questions and prompts still waiting
 DISPLAY = {'show_reasoning': True, 'tool_progress': 'all'}   # GET /api/config's display section
@@ -248,8 +248,25 @@ def broadcast(payload):
             pass
 
 
-def emit(kind, payload=None):
-    broadcast({'jsonrpc': '2.0', 'method': 'event', 'params': {'type': kind, 'session_id': SESSION, 'payload': payload or {}}})
+def emit(kind, payload=None, chat=None):
+    runtime = CHATS[chat]['runtime'] if chat else SESSION
+    broadcast({'jsonrpc': '2.0', 'method': 'event', 'params': {'type': kind, 'session_id': runtime, 'payload': payload or {}}})
+
+
+THREAD = {'delay': 0.03, 'answer': None}   # how a thread's turn answers (POST /__fixture/thread)
+
+
+def thread_turn(stored, text):
+    # A turn in a chat that isn't the open one, such as a thread beside the bot's chat: it runs alongside
+    # whatever the open chat is doing, as Hermes runs each session's turn on its own.
+    time.sleep(0.05)
+    answer = THREAD['answer'] or f'In this thread: {text}'
+    emit('message.start', chat=stored)
+    for at in range(0, len(answer), 8):
+        time.sleep(THREAD['delay'])
+        emit('message.delta', {'text': answer[at:at + 8]}, chat=stored)
+    store('assistant', answer, chat=stored)
+    emit('message.complete', {'text': answer}, chat=stored)
 
 
 def settle(entry, choice, how):
@@ -274,7 +291,9 @@ def switch(stored):
 def chat_row(stored):
     chat = CHATS[stored]
     rows = chat['history']
-    words = [row['content'] for row in rows if row['role'] == 'user' and isinstance(row.get('content'), str)]
+    # A thread's hidden seed isn't what it's named by: its first message is.
+    words = [row['content'] for row in rows if row['role'] == 'user' and isinstance(row.get('content'), str)
+             and row.get('display_kind') != 'hidden']
     last = max([chat['last_active'] or 0, chat['started']] + [row.get('timestamp') or 0 for row in rows])
     return {'id': stored, 'title': chat['title'], 'preview': (words[0][:60] if words else None), 'source': 'desktop',
             'started_at': chat['started'], 'last_active': last, 'ended_at': None, 'message_count': len(rows),
@@ -321,12 +340,13 @@ def search(query, profile):
     return sorted(results, key=lambda r: -(r['last_active'] or 0))
 
 
-def store(role, text, **extra):
+def store(role, text, chat=None, **extra):
     with LOCK:
+        rows = CHATS[chat]['history'] if chat else HISTORY
         # Ids only grow, as a database's do: a rewind's removed rows never give theirs back.
-        ROW_SEQ[0] = max([ROW_SEQ[0]] + [row['id'] for row in HISTORY]) + 1
-        HISTORY.append(dict({'id': ROW_SEQ[0], 'session_id': STORED, 'role': role,
-                             'content': text, 'timestamp': time.time()}, **extra))
+        ROW_SEQ[0] = max([ROW_SEQ[0]] + [row['id'] for row in rows]) + 1
+        rows.append(dict({'id': ROW_SEQ[0], 'session_id': chat or STORED, 'role': role,
+                          'content': text, 'timestamp': time.time()}, **extra))
 
 
 TOOLS = [('call_1', 'terminal', {'command': 'git status', 'timeout': 30}, {'stdout': 'On branch main\n', 'stderr': '', 'exit_code': 0}),
@@ -515,17 +535,26 @@ def rpc(sock, method, params):
                 BOTS.setdefault(name, {}).setdefault('ui_meta', {}).update(params.get('ui_meta') or {})
         return {'ok': True, 'applied': {'ui_meta': list((params.get('ui_meta') or {}).keys())}}
     if method == 'session.create':
-        if set(params) - {'profile', 'title', 'hidden', 'follow_profile_config', 'source', 'cols'}:
+        if set(params) - {'profile', 'title', 'hidden', 'follow_profile_config', 'source', 'cols', 'messages', 'cwd',
+                          'idempotency_key', 'parent_session_id'}:
             raise ValueError('invalid params for session.create: Extra inputs are not permitted')
+        seed = params.get('messages')
+        if seed is not None and not isinstance(seed, list):
+            raise ValueError('messages must be a list')
         with LOCK:
             CHAT_SEQ[0] += 1
             stored = f'20261219_1200{CHAT_SEQ[0]:02d}_new{CHAT_SEQ[0]:04d}'
+            # Seed rows as Hermes keeps them (_coerce_seed_history): user and assistant words, "hidden" kept.
+            rows = [dict({'role': m['role'], 'content': m.get('content')}, **({'display_kind': 'hidden'} if m.get('display_kind') == 'hidden' else {}))
+                    for m in seed or [] if isinstance(m, dict) and m.get('role') in ('user', 'assistant') and (m.get('content') or '').strip()]
             seed_chat(stored, {'profile': params.get('profile') or 'default', 'title': params.get('title'),
-                               'hidden': bool(params.get('hidden')), 'started': time.time()})
-            switch(stored)
+                               'hidden': bool(params.get('hidden')), 'started': time.time(), 'messages': rows})
+            # A chat made with seed rows is a thread beside the open one, which stays open; any other is opened.
+            if seed is None:
+                switch(stored)
             STATE['created'].append(dict(params, stored=stored))
             info = dict(MODEL, running=False)
-        return {'session_id': SESSION, 'stored_session_id': stored, 'lazy': True, 'messages': [], 'info': info}
+        return {'session_id': CHATS[stored]['runtime'], 'stored_session_id': stored, 'lazy': True, 'messages': [], 'info': info}
     if method == 'session.branch':
         if set(params) - {'session_id', 'count', 'profile', 'title'} or not isinstance(params.get('count'), int):
             raise ValueError('invalid params for session.branch')
@@ -580,6 +609,16 @@ def rpc(sock, method, params):
     if method == 'prompt.submit':
         if not isinstance(params.get('text'), str) or not params.get('session_id'):
             raise ValueError('prompt.submit needs session_id and text')
+        with LOCK:
+            other = next((stored for stored, chat in CHATS.items() if chat['runtime'] == params['session_id']), None)
+        if other is not None and other != STORED:
+            with LOCK:
+                STATE['thread_prompts'].append({'stored': other, 'text': params['text']})
+            store('user', params['text'], chat=other)
+            with LOCK:
+                row_id = CHATS[other]['history'][-1]['id']
+            threading.Thread(target=thread_turn, args=(other, params['text']), daemon=True).start()
+            return {'status': 'streaming', 'user_row_id': row_id}
         survivors = None
         if 'truncate_before_row_id' in params:
             before = params['truncate_before_row_id']
@@ -1015,6 +1054,10 @@ def handler(gateway):
                     for stored, spec in self.body_json().items():
                         seed_chat(stored, spec)
                     return self.reply(200, {'chats': sorted(CHATS)})
+            if path == '/__fixture/thread':
+                with LOCK:
+                    THREAD.update(self.body_json())
+                    return self.reply(200, dict(THREAD))
             if path == '/__fixture/bots':
                 with LOCK:
                     BOTS.update(self.body_json())
