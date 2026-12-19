@@ -109,6 +109,7 @@ signals:
 private:
     void setStatus(Status status, const QString &error = {});
     void signIn();
+    void postPassword(const QString &provider);
     void requestTicket(bool freshSignIn);
     void openSocket(const QString &ticket);
     void scheduleRetry(bool needsSignIn, int retryAfterMs = 0);

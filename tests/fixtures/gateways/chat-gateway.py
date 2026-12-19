@@ -1674,7 +1674,7 @@ def handler(gateway):
             if path == '/__fixture/state':
                 with LOCK, gateway.lock:
                     state = dict(STATE, passwordPosts=gateway.counts['passwordPosts'], logins=gateway.counts['logins'],
-                                 pending=len(QUEUE))
+                                 provider=gateway.counts.get('provider'), pending=len(QUEUE))
                     if NOUS['on']:
                         state['nous'] = {k: NOUS[k] for k in ('exchanges', 'refreshes', 'revoked', 'bearer_reads')}
                 return self.reply(200, state)

@@ -4,6 +4,7 @@
 
 #include <QHostAddress>
 #include <QHttpMultiPart>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QNetworkInterface>
 #include <QNetworkReply>
@@ -386,11 +387,39 @@ void GatewayClient::signIn() {
         return;
     }
     setStatus(Status::SigningIn);
+    // Hermes names the password provider alongside the password ("basic" on the gateway it ships), and
+    // refuses a sign-in that leaves it out (422). Ask which one it is; a gateway with no such list is
+    // older, and takes the password on its own.
+    QNetworkRequest ask(endpoint(QStringLiteral("/api/auth/providers")));
+    ask.setTransferTimeout(10000);
+    m_reply = m_network.get(ask);
+    QNetworkReply *list = m_reply;
+    connect(list, &QNetworkReply::finished, this, [this, list] {
+        list->deleteLater();
+        if (!m_running)
+            return;
+        QString provider;
+        if (list->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() / 100 == 2) {
+            const QJsonArray providers = QJsonDocument::fromJson(list->readAll()).object().value("providers").toArray();
+            for (const QJsonValue &value : providers) {
+                if (value.toObject().value("supports_password").toBool()) {
+                    provider = value.toObject().value("name").toString();
+                    break;
+                }
+            }
+        }
+        postPassword(provider);
+    });
+}
+
+void GatewayClient::postPassword(const QString &provider) {
     QNetworkRequest request(endpoint(QStringLiteral("/auth/password-login")));
     request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     request.setTransferTimeout(20000);
-    const QByteArray body = QJsonDocument(QJsonObject{{"username", m_username}, {"password", m_password}}).toJson(QJsonDocument::Compact);
-    m_reply = m_network.post(request, body);
+    QJsonObject body{{"username", m_username}, {"password", m_password}};
+    if (!provider.isEmpty())
+        body.insert(QStringLiteral("provider"), provider);
+    m_reply = m_network.post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
     QNetworkReply *reply = m_reply;
     connect(reply, &QNetworkReply::finished, this, [this, reply] {
         reply->deleteLater();

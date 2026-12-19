@@ -360,6 +360,8 @@ private slots:
 
         const QJsonObject state = gateway.state();
         QCOMPARE(state.value("passwordPosts").toInt(), 1);
+        // The sign-in names the provider the gateway advertises, not one of its own choosing.
+        QCOMPARE(state.value("provider").toString(), QString("fake"));
         QVERIFY(state.value("capabilities").toInt() >= 1);
         QCOMPARE(state.value("prompts").toArray().at(0).toObject().value("text").toString(), QString("hello"));
     }
