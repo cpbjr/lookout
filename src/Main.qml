@@ -487,7 +487,17 @@ ApplicationWindow {
     function toggleSidebar() { sidebarOpen = !sidebarOpen }
     Connections {
         target: backend.groups
-        function onOpenChanged() { if (win.roomOpen) roomView.focusComposer() }
+        // The composer takes the keyboard when a room opens, not each time the open room updates (a poll, a
+        // rename, a new member): that would pull it out of a dialog someone is typing in.
+        property string shownKey: ""
+        function onOpenChanged() {
+            if (backend.groups.openKey === shownKey)
+                return
+            shownKey = backend.groups.openKey
+            // Once the room view shows, which happens after this signal.
+            if (shownKey.length > 0)
+                Qt.callLater(() => { if (win.roomOpen) roomView.focusComposer() })
+        }
     }
     Connections {
         target: backend

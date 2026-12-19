@@ -314,13 +314,16 @@ def make_room(room_id, owner, name, members):
 
 
 def room_round(room, text, thread, discussion=None):
-    # One round: every member answers in turn, unless Stop came first.
-    room['cancel'].clear()
+    # One round: every member answers in turn, unless Stop came first. Each round has its own Stop, so a round
+    # stopped while it waits can't wake up and answer inside the next one.
+    cancel = threading.Event()
+    with LOCK:
+        room['cancel'] = cancel
     for member in list(room['members']):
         with LOCK:
             room['working'] = member['member_id']
         time.sleep(GROUPS['delay'])
-        if room['cancel'].is_set():
+        if cancel.is_set():
             break
         if GROUPS['approval'] == member['profile']:
             with LOCK:
@@ -332,7 +335,7 @@ def room_round(room, text, thread, discussion=None):
                                                 'description': 'Push the release', 'choices': ['once', 'deny']}}
             room_changed(room['room_id'])
             room['answered'].wait(30)
-            if room['cancel'].is_set():
+            if cancel.is_set():
                 break
             with LOCK:
                 room['pending'] = None
@@ -354,8 +357,10 @@ def room_round(room, text, thread, discussion=None):
                 room_event(room, 'turn.settled', {'member_id': member['member_id'], 'thread_id': thread})
         room_changed(room['room_id'])
     with LOCK:
+        if room['cancel'] is not cancel:
+            return  # stopped, and a newer round owns the room now
         room['working'] = None
-        if GROUPS['bound'] and not room['cancel'].is_set():
+        if GROUPS['bound'] and not cancel.is_set():
             room['paused'] = discussion or 'disc-%d' % ROOM_SEQ[0]
             room_event(room, 'room.activity', {'status': 'bounded', 'thread_id': thread, 'discussion_event_id': room['paused']})
         else:
