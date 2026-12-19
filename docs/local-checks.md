@@ -187,6 +187,7 @@ With the fake gateway, send `hello` and then `second`, and wait for both replies
 5. While a reply streams, these menu items are greyed out.
 6. Press Ctrl+F and type `hello`. Every match is marked in the chat and the newest more strongly, with "2 of 2" (or however many) beside the field. Enter goes to the one before, Shift+Enter back, and the chat scrolls to each. Accents and case don't matter: `cafe` finds "Café". Esc puts the bar away.
 7. Right-click a reply, choose React and pick 👍. A 👍 chip shows under the reply with the accent round it (yours). Press the chip to take it off again. Restart Lookout and the chip is back from the gateway's history.
+8. Right-click a reply and choose Read aloud. "Preparing audio…" shows above the message box, then "Reading aloud", with a bar beside the reply, and you hear it in your gateway's voice through mpv. Stop, or Stop reading in the menu, ends it, and so does sending a message. The fake gateway's "voice" isn't real audio, so for this step use your own gateway, with text to speech set up there; without it, Lookout says why it couldn't read aloud.
 
 ## What to send back
 

@@ -343,6 +343,15 @@ ApplicationWindow {
                                      qsTr("Rewind and rerun"), (key => () => backend.rewind(key))(textMenu.message.key))
         }
         MenuItem {
+            objectName: "messageReadAloud"
+            text: backend.reader.readingKey === textMenu.message.key && textMenu.message.key !== 0
+                  ? qsTr("Stop reading") : qsTr("Read aloud")
+            visible: textMenu.message.kind === "assistant"
+            height: visible ? implicitHeight : 0
+            enabled: textMenu.message.text.length > 0
+            onTriggered: backend.readAloud(textMenu.message.key)
+        }
+        MenuItem {
             objectName: "messageRegenerate"
             text: qsTr("Regenerate")
             visible: textMenu.message.kind === "assistant"
@@ -720,6 +729,25 @@ ApplicationWindow {
                         color: mine ? theme.colors.selection : "transparent"
                         border.color: row.kind === "error" ? theme.colors.red : "transparent"
 
+                        // The reply being read aloud has a bar at its edge, which doesn't move anything.
+                        Rectangle {
+                            id: readingBar
+                            objectName: "readingBar-" + row.index
+                            visible: backend.reader.readingKey === row.key && row.key !== 0
+                            width: 3
+                            radius: 1.5
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
+                            anchors.left: parent.left
+                            color: theme.accent
+                            SequentialAnimation on opacity {
+                                running: readingBar.visible
+                                loops: Animation.Infinite
+                                NumberAnimation { from: 1; to: 0.55; duration: 700 }
+                                NumberAnimation { from: 0.55; to: 1; duration: 700 }
+                            }
+                        }
+
                         ColumnLayout {
                             id: pieces
                             visible: row.stepped
@@ -1004,6 +1032,27 @@ ApplicationWindow {
                         noticeLabel.text = text
                         noticeTimer.restart()
                     }
+                }
+            }
+
+            // While a reply is read aloud: what it's doing, and Stop (spec 3x-talk, §7.5).
+            RowLayout {
+                objectName: "readStrip"
+                Layout.fillWidth: true
+                visible: backend.reader.state !== "idle"
+                Label {
+                    objectName: "readStripText"
+                    Layout.fillWidth: true
+                    text: backend.reader.state === "preparing" ? qsTr("Preparing audio…") : qsTr("Reading aloud")
+                    color: theme.colors.muted
+                }
+                Button {
+                    objectName: "readStripStop"
+                    flat: true
+                    focusPolicy: Qt.NoFocus
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Stop")
+                    onClicked: backend.stopReading()
                 }
             }
 

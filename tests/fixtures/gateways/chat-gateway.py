@@ -31,6 +31,8 @@ talks to anything but the client on 127.0.0.1.
       {"redirect": "queued"|"rejected"|"live"|"4010", "steer": "queued"|"4010"} says: "queued" runs it as the next
       turn, "rejected" answers delivered:false, "live" answers rejected by a live agent (so session.steer is
       tried, which answers as "steer" says), "4010" can't redirect at all; with no turn running it's rejected
+  POST /api/audio/speak?profile= {text}  {ok, mime_type, data_url}: a "clip" that is just "clip:<text>\n", for Read
+      Aloud; POST /__fixture/speak {"fail": "words"} makes it answer {ok: false, detail: words} instead
   prompt.submit's api_text (what only the model sees) is kept in the state with the prompt, and the answer's
       user_row_id is the stored row's id
   message.react {emoji, author, row_id | newest_role} sets or (emoji null) takes off that author's reaction on the
@@ -93,7 +95,7 @@ STORED = '20261217_120000_lookout01'
 LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
-         'steers': [], 'truncates': [], 'reactions': []}
+         'steers': [], 'truncates': [], 'reactions': [], 'spoken': []}
 QUEUE = {}       # request_id -> entry
 ASKS = {}        # srq id -> Ask, the questions and prompts still waiting
 DISPLAY = {'show_reasoning': True, 'tool_progress': 'all'}   # GET /api/config's display section
@@ -106,6 +108,7 @@ ROW_SEQ = [0]    # the last row id handed out
 TURN = {'cancel': threading.Event(), 'partial': '', 'unwind': 0.3, 'redirect': None}   # the turn in flight, as far as it has streamed
 RUNNING = threading.Event()   # a turn is running
 REDIRECT = {'redirect': 'redirected', 'steer': 'queued'}   # how session.redirect and session.steer answer
+SPEAK = {'fail': None}   # set by /__fixture/speak: what POST /api/audio/speak answers instead of a clip
 
 
 class RpcError(Exception):
@@ -674,6 +677,22 @@ def handler(gateway):
                 elif settle_ask(oldest, None, 'cancelled'):
                     emit('request.cancel', {'id': oldest.srq, 'method': oldest.method, 'reason': 'interrupted'})
                 return self.reply(200, {'id': oldest.srq})
+            if path == '/__fixture/speak':
+                with LOCK:
+                    SPEAK.update(self.body_json())
+                return self.reply(200, dict(SPEAK))
+            if path == '/api/audio/speak':
+                if not self.session():
+                    return self.reply(401, {'detail': 'Unauthorized'})
+                payload = self.body_json()
+                with LOCK:
+                    STATE['spoken'].append(payload.get('text'))
+                    fail = SPEAK.get('fail')
+                if fail:
+                    return self.reply(200, {'ok': False, 'detail': fail})
+                clip = ('clip:' + (payload.get('text') or '') + '\n').encode()
+                return self.reply(200, {'ok': True, 'mime_type': 'audio/wav',
+                                        'data_url': 'data:audio/wav;base64,' + base64.b64encode(clip).decode()})
             if path == '/__fixture/redirect':
                 body = self.rfile.read(int(self.headers.get('Content-Length') or 0))
                 with LOCK:

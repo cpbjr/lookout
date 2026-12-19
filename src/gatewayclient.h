@@ -76,6 +76,8 @@ public:
     // HTTP status (0 when the gateway could not be reached) and the body. Dropped, unanswered, by stop().
     using GetCallback = std::function<void(int status, const QByteArray &body)>;
     void get(const QString &path, const QUrlQuery &query, GetCallback callback);
+    // A REST post of a JSON body on the signed-in session, answered the same way.
+    void post(const QString &path, const QUrlQuery &query, const QJsonObject &body, GetCallback callback);
     void respondError(const QJsonValue &id, int code, const QString &message);
 
     static QUrl socketUrl(const QUrl &base, const QString &ticket);

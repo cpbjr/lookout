@@ -274,6 +274,9 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     connect(&m_client, &GatewayClient::event, this, &Backend::onEvent);
     connect(&m_prompts, &PromptModel::countChanged, this, &Backend::askingChanged);
     connect(this, &Backend::askingChanged, this, &Backend::canSteerChanged);
+    connect(&m_reader, &ReadAloud::failed, this, [this](const QString &reason) {
+        emit notice(tr("Couldn't read aloud. %1").arg(reason));
+    });
     // The bar is told a moment after things settle, not on every change.
     m_barTimer.setSingleShot(true);
     m_barTimer.setInterval(150);
@@ -664,6 +667,7 @@ QString Backend::alternateMode() const {
 }
 
 void Backend::deliver(const QString &text, bool autoNote, bool queued) {
+    m_reader.stop(); // a new message stops a reply being read
     m_messages.append({QStringLiteral("user"), text, false});
     const int key = m_messages.at(m_messages.count() - 1).key;
     saveCache();
@@ -1616,6 +1620,7 @@ void Backend::leaveGateway() {
     m_messages.reset({});
     // The queue is the chat's, kept with its transcript, and back when the chat is.
     m_queue.clear();
+    m_reader.stop();
     m_redirectUnsupported = false;
     m_steerUnsupported = false;
     m_reactionsMissing = false;
@@ -1840,6 +1845,7 @@ bool Backend::sendFromEmptyField() {
 // The reply is sealed where it stands and the correction's bubble goes under it, so whatever the bot says
 // after it lands below (HQ's appendMidTurnUserMessage). Then session.redirect hands it to the turn.
 void Backend::steer(const QString &text, const QString &queueId) {
+    m_reader.stop();
     const int serial = m_steer.serial + 1;
     m_steer = Steer();
     m_steer.serial = serial;
@@ -2236,6 +2242,51 @@ bool Backend::react(int key, const QString &emoji) {
         if (answer.value("reactions").isArray())
             m_messages.setReactions(at, Transcript::reactions(answer));
         saveCache();
+    });
+    return true;
+}
+
+// ---- Read Aloud (HQ's spec 3x-talk, §7)
+
+bool Backend::readAloud(int key) {
+    if (m_reader.readingKey() == key && key != 0) {
+        m_reader.stop();
+        return true;
+    }
+    const int row = m_messages.rowOfKey(key);
+    if (row < 0 || m_messages.at(row).kind != QLatin1String("assistant") || m_messages.at(row).streaming)
+        return false;
+    const QString profile = m_profile;
+    m_reader.start(key, ReadAloud::chunks(m_messages.at(row).text), [this, profile](const QString &text, ReadAloud::Clip done) {
+        if (m_client.status() != GatewayClient::Status::Connected) {
+            done({}, tr("The computer running Hermes isn't reachable right now. Try again when it reconnects."));
+            return;
+        }
+        QUrlQuery query;
+        query.addQueryItem(QStringLiteral("profile"), profile);
+        m_client.post(QStringLiteral("/api/audio/speak"), query, QJsonObject{{"text", text}},
+                      [this, done](int status, const QByteArray &body) {
+            if (status == 0) {
+                done({}, tr("The computer running Hermes isn't reachable right now. Try again when it reconnects."));
+                return;
+            }
+            const QJsonObject answer = QJsonDocument::fromJson(body).object();
+            if (status >= 400 || answer.value("ok").toBool(true) == false) {
+                QString why = answer.value("detail").toString();
+                if (why.isEmpty())
+                    why = answer.value("error").toString();
+                done({}, why.isEmpty() ? tr("The gateway could not make speech.") : why);
+                return;
+            }
+            // data:<mime>;base64,<the clip>
+            const QString url = answer.value("data_url").toString();
+            const qsizetype comma = url.indexOf(QLatin1Char(','));
+            if (!url.startsWith(QLatin1String("data:")) || comma < 0 || !url.left(comma).endsWith(QLatin1String(";base64"))) {
+                done({}, tr("Your gateway sent no audio."));
+                return;
+            }
+            done(QByteArray::fromBase64(url.mid(comma + 1).toLatin1()), {});
+        });
     });
     return true;
 }

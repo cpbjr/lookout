@@ -260,6 +260,23 @@ void GatewayClient::get(const QString &path, const QUrlQuery &query, GetCallback
     });
 }
 
+void GatewayClient::post(const QString &path, const QUrlQuery &query, const QJsonObject &body, GetCallback callback) {
+    QUrl url = endpoint(path);
+    url.setQuery(query);
+    QNetworkRequest request(url);
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    authorize(request);
+    QNetworkReply *reply = m_network.post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    m_reads.append(reply);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, callback = std::move(callback)] {
+        m_reads.removeAll(reply);
+        reply->deleteLater();
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (callback)
+            callback(status, reply->readAll());
+    });
+}
+
 QUrl GatewayClient::endpoint(const QString &path) const {
     QUrl url = m_base;
     QString prefix = url.path();

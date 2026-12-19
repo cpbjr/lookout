@@ -16,6 +16,7 @@
 #include "gatewayclient.h"
 #include "gatewaywatch.h"
 #include "prompts.h"
+#include "readaloud.h"
 
 class Notifier;
 class SecretStore;
@@ -155,6 +156,8 @@ class Backend : public QObject {
     Q_PROPERTY(QString sendMode READ sendMode WRITE setSendMode NOTIFY sendModeChanged)
     // Words typed now can go into the running reply.
     Q_PROPERTY(bool canSteer READ canSteer NOTIFY canSteerChanged)
+    // Read Aloud: which reply is being read, and whether it's heard yet.
+    Q_PROPERTY(QObject *reader READ reader CONSTANT)
 
 public:
     explicit Backend(SecretStore *secrets = nullptr, Notifier *notifier = nullptr, QObject *parent = nullptr);
@@ -181,6 +184,7 @@ public:
     PromptModel *prompts() { return &m_prompts; }
     bool asking() const;
     QueueModel *queue() { return &m_queue; }
+    ReadAloud *reader() { return &m_reader; }
     QString sendMode() const { return m_sendMode; }
     void setSendMode(const QString &mode);
     bool canSteer() const;
@@ -228,6 +232,10 @@ public:
     // Yours becomes `emoji`; the one you already have, or "", takes it off. Drawn at once, and put back if
     // the gateway turns it down.
     Q_INVOKABLE bool react(int key, const QString &emoji);
+    // Reads a reply aloud in the gateway's voice (POST /api/audio/speak), or stops it if it's the one
+    // being read. Sending a message stops it too.
+    Q_INVOKABLE bool readAloud(int key);
+    Q_INVOKABLE void stopReading() { m_reader.stop(); }
     // Find in the chat: every match, oldest first, as {row, piece, start, length}. `piece` is the index of
     // the reply's part it's in, or -1 for a message drawn whole; `start` is a position in its drawn text.
     Q_INVOKABLE QVariantList find(const QString &query) const;
@@ -435,6 +443,7 @@ private:
     int m_nextNumber = 1;
 
     QueueModel m_queue;
+    ReadAloud m_reader;
     QString m_settingsPath;
     QString m_sendMode = QStringLiteral("auto");
     // Chats that have had Auto's whole guidance once; after that, its tag is enough.

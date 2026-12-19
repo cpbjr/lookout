@@ -34,6 +34,7 @@
 #include "controlserver.h"
 #include "find.h"
 #include "notifier.h"
+#include "readaloud.h"
 #include "secretstore.h"
 #include "setup.h"
 #include "nous.h"
@@ -931,6 +932,64 @@ private slots:
         QVERIFY(backend.react(messages->at(3).key, "👍"));
         QTRY_COMPARE_WITH_TIMEOUT(notices.count(), 1, 5000);
         QCOMPARE(messages->at(3).reactions.at(0).toObject().value("emoji").toString(), QString("❤️"));
+    }
+
+    void readAloudSaysTheWordsAndNotTheRest() {
+        const QString markdown = "- **Dana:** you told her 🎉\n## Next\nSee [the doc](https://x.test) and `npm i` at "
+                                 "https://example.com/a\n```\nconst a = 1\n```\n| Name | Age |\n|---|---|\n| Bo | 3 |";
+        QCOMPARE(ReadAloud::speechText(markdown), QString("Dana: you told her\nNext\nSee the doc and npm i at\nName, Age"));
+        QCOMPARE(ReadAloud::chunks("One. Two! Three?", 8), (QStringList{"One.", "Two!", "Three?"}));
+        QCOMPARE(ReadAloud::chunks("One. Two! Three?"), (QStringList{"One. Two! Three?"}));
+        QVERIFY(ReadAloud::chunks("```\ncode only\n```").isEmpty());
+
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        QTemporaryDir dir;
+        const QString heard = dir.path() + "/heard";
+        Backend backend;
+        QSignalSpy notices(&backend, &Backend::notice);
+        // The "speaker" keeps what it was given, so the test can hear it.
+        backend.reader()->setPlayer({"sh", "-c", "cat >> '" + heard + "'; sleep 0.2"});
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QVERIFY(backend.send("hello"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && backend.messages()->count() == 2, 5000);
+        const int reply = backend.messages()->at(1).key;
+
+        QVERIFY(!backend.readAloud(backend.messages()->at(0).key)); // only replies are read
+        QVERIFY(backend.readAloud(reply));
+        QCOMPARE(backend.reader()->readingKey(), reply);
+        QCOMPARE(backend.reader()->state(), QString("preparing"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.reader()->state(), QString("speaking"), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.reader()->state(), QString("idle"), 5000);
+        const QStringList chunks = ReadAloud::chunks(backend.messages()->at(1).text);
+        QCOMPARE(gateway.state().value("spoken").toVariant().toStringList(), chunks);
+        QFile file(heard);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(QString::fromUtf8(file.readAll()), "clip:" + chunks.join("\nclip:") + "\n");
+        QVERIFY(notices.isEmpty());
+
+        // Read aloud again on the reply being read stops it; so does sending a message.
+        QVERIFY(backend.readAloud(reply));
+        QVERIFY(backend.readAloud(reply));
+        QCOMPARE(backend.reader()->state(), QString("idle"));
+        QVERIFY(backend.readAloud(reply));
+        QVERIFY(backend.send("again"));
+        QCOMPARE(backend.reader()->state(), QString("idle"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && backend.messages()->count() == 4, 5000);
+
+        // When the gateway can't speak, the chat says why, word for word.
+        gateway.post("/__fixture/speak", {{"fail", "No text-to-speech provider is set up."}});
+        QVERIFY(backend.readAloud(reply));
+        QTRY_COMPARE_WITH_TIMEOUT(notices.count(), 1, 5000);
+        QCOMPARE(notices.at(0).at(0).toString(), QString("Couldn't read aloud. No text-to-speech provider is set up."));
+        QCOMPARE(backend.reader()->state(), QString("idle"));
+        gateway.post("/__fixture/speak", {{"fail", QJsonValue()}});
+        backend.reader()->setPlayer({"/nonexistent/player"});
+        QVERIFY(backend.readAloud(reply));
+        QTRY_COMPARE_WITH_TIMEOUT(notices.count(), 2, 5000);
+        QCOMPARE(notices.at(1).at(0).toString(),
+                 QString("Couldn't read aloud. Lookout plays your gateway's voice with /nonexistent/player, and it isn't installed."));
     }
 
     void historyFoldsLikeHQ() {
