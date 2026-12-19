@@ -119,6 +119,7 @@ BOT_CHAT = STORED   # the bot's own chat: hidden from Sessions, named by profile
 CHATS = {STORED: {'runtime': SESSION, 'profile': 'default', 'title': 'Bot Chat', 'hidden': True, 'archived': False,
                   'pinned': False, 'unread': False, 'started': 1797508800, 'last_active': None, 'history': HISTORY}}
 CHAT_SEQ = [0]
+BOTS = {}        # more bots, by profile name: their ui_meta and description (POST /__fixture/bots)
 # Hermes 0.22.3's revision fence on session edits, off unless POST /__fixture/fence turns it on: every PATCH and
 # DELETE then needs the revision GET …/mutation-snapshot gave, and a fresh request id. "conflict" refuses the next
 # fenced edit once with revision_conflict, as if another app changed the chat first.
@@ -493,9 +494,9 @@ def rpc(sock, method, params):
         return {'active': 'default', 'profiles': [{'name': 'default', 'is_active': True, 'model': 'fixture-model',
                                                    'canonical_session': session, 'sessions': [session],
                                                    'ui_meta': {'hermes-bots': {'display_name': 'Hermes'}}}]
-                + [{'name': name, 'is_active': False, 'model': 'fixture-model',
-                    'ui_meta': {'hermes-bots': {'display_name': name.title()}}}
-                   for name in sorted({chat['profile'] for chat in CHATS.values()} - {'default'})]}
+                + [dict({'name': name, 'is_active': False, 'model': 'fixture-model',
+                         'ui_meta': {'hermes-bots': {'display_name': name.title()}}}, **BOTS.get(name, {}))
+                   for name in sorted(({chat['profile'] for chat in CHATS.values()} | set(BOTS)) - {'default'})]}
     if method == 'session.create':
         if set(params) - {'profile', 'title', 'hidden', 'follow_profile_config', 'source', 'cols'}:
             raise ValueError('invalid params for session.create: Extra inputs are not permitted')
@@ -997,6 +998,10 @@ def handler(gateway):
                     for stored, spec in self.body_json().items():
                         seed_chat(stored, spec)
                     return self.reply(200, {'chats': sorted(CHATS)})
+            if path == '/__fixture/bots':
+                with LOCK:
+                    BOTS.update(self.body_json())
+                    return self.reply(200, {'bots': sorted(BOTS)})
             if path == '/__fixture/fence':
                 with LOCK:
                     FENCE.update(self.body_json())

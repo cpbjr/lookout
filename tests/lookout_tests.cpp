@@ -37,6 +37,8 @@
 #include "steps.h"
 #include "controlserver.h"
 #include "find.h"
+#include "heads.h"
+#include "headprovider.h"
 #include "mediaprovider.h"
 #include "modelnames.h"
 #include "notifier.h"
@@ -1357,6 +1359,151 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(backend.sessions()->count(), 1, 5000);
     }
 
+    void headsAreDrawnAsHQDrawsThem() {
+        // HQ's default heads (spec 02 §10.3), from the name alone: the vectors of HQ's own tests (HeadModelTests),
+        // which correct two rows of the spec's table.
+        struct Vector { const char *profile; quint32 hash; const char *color, *form; int seed; };
+        const Vector vectors[] = {{"default", 2470140894u, "wine", "round", 322657247}, {"ivy", 2466054493u, "teal", "square", 318570846},
+                                  {"hermes", 3348504771u, "butter", "round", 1201021124}, {"inbox", 3797079355u, "pink", "round", 1649595708},
+                                  {"otto", 501755363u, "grape", "square", 501755363}};
+        for (const Vector &v : vectors) {
+            QCOMPARE(Heads::nameHash(v.profile), v.hash);
+            const Heads::Head head = Heads::defaultHead(v.profile);
+            QCOMPARE(head.color, QString(v.color));
+            QCOMPARE(head.form, QString(v.form));
+            QCOMPARE(head.seed, v.seed);
+        }
+        QCOMPARE(Heads::nameHash("  Default "), Heads::nameHash("default"));
+        QCOMPARE(Heads::defaultHead("finance").color, QString("butter"));
+        QCOMPARE(Heads::defaultHead("finance").form, QString("square"));
+        QCOMPARE(Heads::defaultHead("maple-revenue-operator").form, QString("hex"));
+
+        // Placement and eyes per form (spec §10.4.9: compact, light page, idle, grass; blob seed 416723).
+        struct Form { const char *form, *matrix, *eye; };
+        const Form forms[] = {
+            {"round", "1.64 0 0 1.64 -327.7 -327.7", "<rect x=\"515\" y=\"359\" width=\"54\" height=\"114\" rx=\"27\" transform=\"rotate(-20 542 416)\"/>"},
+            {"blob", "1.528 0 0 1.528 -257.8 -270.2", "<rect x=\"515\" y=\"359\" width=\"54\" height=\"114\" rx=\"27\" transform=\"rotate(-20 542 416)\"/>"},
+            {"square", "1.763 0 0 1.763 -390.9 -390.9", nullptr},
+            {"pill", "1.519 0 0 1.519 -265.5 -265.5", "<rect x=\"514.8\" y=\"376.3\" width=\"49.7\" height=\"104.9\" rx=\"24.8\" transform=\"rotate(-20 539.6 428.7)\"/>"},
+            {"triangle", "2.001 0 0 2.001 -512.5 -546.4", "<rect x=\"514.6\" y=\"480.8\" width=\"46.4\" height=\"98\" rx=\"23.2\" transform=\"rotate(-20 537.8 529.8)\"/>"},
+            {"hex", "1.749 0 0 1.749 -383.7 -383.7", nullptr},
+            {"cloud", "1.502 0 0 1.502 -244 -240.4", "<rect x=\"508.8\" y=\"412.3\" width=\"49.7\" height=\"104.9\" rx=\"24.8\" transform=\"rotate(-20 533.6 464.7)\"/>"},
+            {"drop", "1.547 0 0 1.547 -280.2 -243", nullptr},
+            {"star", "1.692 0 0 1.692 -354.4 -347.1", "<rect x=\"514.3\" y=\"438\" width=\"42.1\" height=\"88.9\" rx=\"21.1\" transform=\"rotate(-20 535.4 482.5)\"/>"},
+            {"heart", "1.608 0 0 1.608 -311.2 -329.9", nullptr}};
+        for (const Form &f : forms) {
+            Heads::Head head;
+            head.color = "grass";
+            head.form = f.form;
+            head.seed = 416723;
+            const Heads::Picture picture = Heads::draw(head);
+            QCOMPARE(picture.placement, QString(f.matrix));
+            if (f.eye)
+                QCOMPARE(picture.eyes.at(0), QString(f.eye));
+        }
+        Heads::Head round;
+        round.color = "grass";
+        QVERIFY(Heads::draw(round).outline.startsWith("M512 212C528 212 543 213 559 216C574 218"));
+        // Bigger pictures draw thinner eyes; the other states and looks move and change them.
+        QCOMPARE(Heads::draw(round, "idle", false).eyes.at(0),
+                 QString("<rect x=\"519.5\" y=\"359\" width=\"45\" height=\"114\" rx=\"22.5\" transform=\"rotate(-20 542 416)\"/>"));
+        QCOMPARE(Heads::draw(round, "offline").eyes.at(1),
+                 QString("<rect x=\"545\" y=\"488\" width=\"54\" height=\"84\" rx=\"27\" transform=\"rotate(90 572 530)\"/>"));
+        round.look = "dots";
+        QCOMPARE(Heads::draw(round).eyes.at(1), QString("<circle cx=\"662\" cy=\"416\" r=\"39.6\"/>"));
+        round.look = "ovals";
+        QCOMPARE(Heads::draw(round).eyes.at(0), QString("<ellipse cx=\"542\" cy=\"416\" rx=\"39.6\" ry=\"57\" transform=\"rotate(-10 542 416)\"/>"));
+
+        // Colours: paper has a rim, ink turns light on a dark page, and the eyes follow.
+        Heads::Head paper;
+        paper.color = "paper";
+        QVERIFY(Heads::draw(paper).svg.contains("fill=\"#EFE9DB\" stroke=\"#B8AD95\" stroke-width=\"14\""));
+        QVERIFY(Heads::draw(paper).svg.contains("<g fill=\"#1A1A1A\">"));
+        Heads::Head ink;
+        ink.color = "ink";
+        QVERIFY(Heads::draw(ink).svg.contains("fill=\"#0A0A0A\"/>"));
+        QVERIFY(Heads::draw(ink).svg.contains("<g fill=\"#FFFFFF\">"));
+        QVERIFY(Heads::draw(ink, "idle", true, true).svg.contains("fill=\"#F4F4F2\"/>"));
+        QVERIFY(Heads::draw(ink, "idle", true, std::nullopt).svg.contains("stroke=\"#636366\""));
+
+        // A saved head, as HQ reads it: old ones lose a mouth and a board, odd values fall back, other themes don't count.
+        const auto saved = Heads::parse(QJsonObject{{"theme", "shape"}, {"v", 4}, {"color", "ink"}, {"form", "round"}, {"look", "ovals"},
+                                                    {"mouth", "open"}, {"tile", "color"}});
+        QVERIFY(saved);
+        QCOMPARE(saved->mouth, QString("none"));
+        QCOMPARE(saved->tile, QString("none"));
+        const auto odd = Heads::parse(QJsonObject{{"theme", "shape"}, {"v", 6}, {"color", "chartreuse"}, {"form", "moon"}, {"tile", "??"}});
+        QCOMPARE(odd->color, QString("mint"));
+        QCOMPARE(odd->form, QString("round"));
+        QCOMPARE(odd->tile, QString("dark"));
+        QVERIFY(!Heads::parse(QJsonObject{{"theme", "robot"}}));
+        QCOMPARE(Heads::forProfile("otto", {}).form, QString("square"));
+        // A board draws its frame and panel, and the picture comes out at the size asked.
+        Heads::Head boarded;
+        boarded.tile = "light";
+        QVERIFY(Heads::draw(boarded).placement.isEmpty());
+        QVERIFY(Heads::draw(boarded).svg.contains("fill=\"#F7F5F0\""));
+        const QImage image = Heads::render(Heads::defaultHead("default"), 48, "idle", false);
+        QCOMPARE(image.size(), QSize(48, 48));
+        QCOMPARE(qAlpha(image.pixel(0, 0)), 0);                    // transparent round a bare head
+        QCOMPARE(QColor(image.pixel(24, 38)).name(), QString("#b03055")); // wine, below the eyes
+    }
+
+    void botsAreListedWithTheirHeadsAndOpen() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/bots", {
+            {"research", QJsonObject{{"description", "Looks things up"},
+                                     {"ui_meta", QJsonObject{{"hermes-bots", QJsonObject{{"display_name", "Research"}}},
+                                                             {"dispatch-head", QJsonObject{{"theme", "shape"}, {"v", 6}, {"color", "sky"},
+                                                                                           {"form", "hex"}, {"look", "dots"}, {"tile", "none"}}}}}}},
+            {"book-club", QJsonObject{{"ui_meta", QJsonObject{}}}}});
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto *bots = backend.bots();
+        QCOMPARE(bots->count(), 3);
+        const auto at = [bots](int row, int role) { return bots->data(bots->index(row), role); };
+        QCOMPARE(at(0, BotModel::NameRole).toString(), QString("Hermes"));
+        QVERIFY(at(0, BotModel::CurrentRole).toBool());
+        QVERIFY(at(0, BotModel::HeadRole).toString().contains("color=wine")); // no saved head: its default
+        QCOMPARE(at(1, BotModel::NameRole).toString(), QString("Book Club"));
+        QCOMPARE(at(1, BotModel::LineRole).toString(), QString("No messages yet"));
+        QCOMPARE(at(2, BotModel::NameRole).toString(), QString("Research"));
+        QCOMPARE(at(2, BotModel::LineRole).toString(), QString("Looks things up"));
+        QString state;
+        const Heads::Head saved = Heads::fromSource(at(2, BotModel::HeadRole).toString().mid(QString("image://head/").size()), &state);
+        QCOMPARE(saved.color, QString("sky"));
+        QCOMPARE(saved.form, QString("hex"));
+        QCOMPARE(saved.look, QString("dots"));
+        QCOMPARE(state, QString("idle"));
+
+        // A bot with no chat of its own gets one, hidden from Sessions, and the window goes by its name.
+        QVERIFY(backend.openBot("research"));
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && backend.onBotChat(), 5000);
+        QCOMPARE(backend.botName(), QString("Research"));
+        QVERIFY(backend.chatTitle().isEmpty());
+        QVERIFY(at(2, BotModel::CurrentRole).toBool());
+        const QJsonObject created = gateway.state().value("created").toArray().last().toObject();
+        QCOMPARE(created.value("title").toString(), QString("Bot Chat"));
+        QVERIFY(created.value("hidden").toBool());
+        QCOMPARE(created.value("profile").toString(), QString("research"));
+        QVERIFY(backend.send("what's new?"));
+        QTRY_VERIFY(backend.busy());
+        QVERIFY(at(2, BotModel::WorkingRole).toBool());
+        QVERIFY(backend.botHead().contains("state=thinking"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && backend.messages()->count() == 2, 5000);
+        QTest::qWait(1500);
+        QCOMPARE(backend.sessions()->count(), 0); // a bot's own chat is never in Sessions
+
+        // Back to Hermes, and to Research again: the same chat, not a new one.
+        QVERIFY(backend.openBot("default"));
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && backend.botName() == "Hermes", 5000);
+        QVERIFY(backend.openBot("research"));
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && backend.messages()->count() == 2, 5000);
+        QCOMPARE(gateway.state().value("created").toArray().size(), 1);
+    }
+
     void readAloudSaysTheWordsAndNotTheRest() {
         const QString markdown = "- **Dana:** you told her 🎉\n## Next\nSee [the doc](https://x.test) and `npm i` at "
                                  "https://example.com/a\n```\nconst a = 1\n```\n| Name | Age |\n|---|---|\n| Bo | 3 |";
@@ -1785,6 +1932,7 @@ private slots:
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
@@ -2580,6 +2728,7 @@ private slots:
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
         engine.load(QUrl("qrc:/Main.qml"));
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
         QVERIFY(window);
@@ -3202,6 +3351,7 @@ private slots:
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
@@ -3277,6 +3427,7 @@ private slots:
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
@@ -3322,7 +3473,7 @@ private slots:
         QTest::keyClick(window, Qt::Key_N, Qt::ControlModifier);
         QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && backend.messages()->count() == 0, 5000);
         QCOMPARE(title->property("text").toString(), QString("· New chat"));
-        QMetaObject::invokeMethod(item(window->contentItem(), "botChatRow"), "clicked");
+        QMetaObject::invokeMethod(item(window->contentItem(), "botRow-0"), "clicked");
         QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && backend.onBotChat(), 5000);
         QVERIFY(!title->isVisible());
 
@@ -3390,6 +3541,7 @@ private slots:
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
@@ -3508,6 +3660,7 @@ private slots:
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());

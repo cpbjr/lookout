@@ -10,6 +10,8 @@
 #include <QList>
 #include <QString>
 
+#include "heads.h"
+
 // The chats besides each bot's own (HQ's spec 02 §9 and 3x-sessions): the gateway's Sessions list, newest
 // first in date groups, and a search that matches the listed chats as you type, then adds the gateway's
 // full-text hits in what was said.
@@ -85,3 +87,45 @@ private:
     QString m_current;
     QDateTime m_now;
 };
+
+// The bots on the gateway, each with its head and its own chat (HQ's spec 02 §6 and 3x-botslist), the one in use
+// first among equals: listed in the gateway's order.
+class BotModel : public QAbstractListModel {
+    Q_OBJECT
+    Q_PROPERTY(int count READ count NOTIFY countChanged)
+
+public:
+    struct Bot {
+        QString profile;
+        QString name;
+        QString chatId; // its own chat, when it has one
+        QString line;   // what the row says under the name
+        Heads::Head head;
+    };
+    enum Role { ProfileRole = Qt::UserRole + 1, NameRole, LineRole, HeadRole, CurrentRole, WorkingRole };
+    using QAbstractListModel::QAbstractListModel;
+    int rowCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : int(m_bots.size()); }
+    QVariant data(const QModelIndex &index, int role) const override;
+    QHash<int, QByteArray> roleNames() const override;
+    int count() const { return int(m_bots.size()); }
+
+    void set(const QList<Bot> &bots);
+    const QList<Bot> &bots() const { return m_bots; }
+    const Bot *find(const QString &profile) const;
+    // Which bot's own chat is open (none: another chat), and whether it's replying.
+    void setCurrent(const QString &profile, bool working);
+
+signals:
+    void countChanged();
+
+private:
+    QList<Bot> m_bots;
+    QString m_current;
+    bool m_working = false;
+};
+
+namespace Heads {
+// image://head/… for a head, as the window draws it: the head itself rides in the address.
+QString source(const Head &head, const QString &state = QStringLiteral("idle"));
+Head fromSource(const QString &id, QString *state);
+} // namespace Heads

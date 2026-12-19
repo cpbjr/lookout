@@ -226,6 +226,15 @@ Your chats are listed on the left when the window is wide enough. With the fake 
 8. Right-click a reply in any chat and choose Branch in new chat. A new chat opens with everything up to that reply, and shows in the list.
 9. Right-click a chat and choose Delete…. Lookout asks first; Delete removes it from the list and the gateway. If it was open, the bot's own chat takes its place.
 
+## O14: your bots and their heads (Phase 3)
+
+The fake gateway has one bot, Hermes. On your own gateway, every bot shows.
+
+1. The top of the chats list shows each bot with its head: a coloured shape with two eyes, the same shape and colour HQ draws for it. The window's header shows the open chat's bot's head beside its name.
+2. Press another bot. Its own chat opens and the header shows its name and head. A bot that never had a chat gets one, and it doesn't show among your chats.
+3. Send a message. While the reply runs, that bot's head breathes and its row says "Working…".
+4. Switch Omarchy's theme between a light and a dark one. The heads are drawn again for the page, the way HQ draws them on each.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

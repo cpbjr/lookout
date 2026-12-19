@@ -41,6 +41,7 @@
 #include <unistd.h>
 
 #include "backend.h"
+#include "headprovider.h"
 #include "mediaprovider.h"
 #include "controlserver.h"
 #include "nous.h"
@@ -496,6 +497,7 @@ int main(int argc, char *argv[]) {
             engine->rootContext()->setContextProperty("theme", &theme);
             engine->rootContext()->setContextProperty("backend", &backend);
             engine->addImageProvider(QStringLiteral("gateway"), new MediaProvider(&backend));
+            engine->addImageProvider(QStringLiteral("head"), new HeadProvider);
             engine->load(QUrl("qrc:/Main.qml"));
         }
         if (QQuickWindow *w = window()) {

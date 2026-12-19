@@ -522,6 +522,14 @@ ApplicationWindow {
                     ToolTip.text: qsTr("Show or hide your chats (Ctrl+B)")
                     onClicked: win.toggleSidebar()
                 }
+                Image {
+                    objectName: "headerHead"
+                    visible: backend.botName.length > 0
+                    Layout.preferredWidth: 28
+                    Layout.preferredHeight: 28
+                    sourceSize: Qt.size(56, 56)
+                    source: backend.botName.length > 0 ? backend.botHead + (theme.light ? "" : "&dark=1") : ""
+                }
                 Label {
                     objectName: "botName"
                     text: backend.botName.length > 0 ? backend.botName : "Lookout"

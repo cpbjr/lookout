@@ -462,6 +462,7 @@ void Backend::setBusy(bool busy) {
     }
     emit busyChanged();
     emit canSteerChanged();
+    showBots();
     // The reply ended: the queue's oldest message goes, unless something holds it back.
     if (!busy) {
         drainSoon();
@@ -478,24 +479,50 @@ void Backend::onReady() {
         const QString active = list.value("active").toString();
         QJsonObject chosen;
         m_botNames.clear();
+        QList<BotModel::Bot> bots;
         for (const QJsonValue &value : list.value("profiles").toArray()) {
             const QJsonObject profile = value.toObject();
             const QString name = profile.value("name").toString();
-            const QString display = profile.value("ui_meta").toObject().value("hermes-bots").toObject().value("display_name").toString();
-            if (!name.isEmpty())
-                m_botNames.insert(name, !display.isEmpty() ? display : name == QLatin1String("default") ? QStringLiteral("Hermes") : name);
+            if (name.isEmpty())
+                continue;
+            const QJsonObject uiMeta = profile.value("ui_meta").toObject();
+            const QJsonObject meta = uiMeta.value("hermes-bots").toObject();
+            // HQ's name rule (spec 02 §6.1): its title, its display name, "Hermes" for the default, else the name in
+            // words.
+            QString shown = meta.value("title").toString().trimmed();
+            if (shown.isEmpty())
+                shown = meta.value("display_name").toString(profile.value("display_name").toString()).trimmed();
+            if (shown.isEmpty() && name == QLatin1String("default"))
+                shown = QStringLiteral("Hermes");
+            if (shown.isEmpty()) {
+                QStringList words = QString(name).replace(QLatin1Char('_'), QLatin1Char('-')).split(QLatin1Char('-'), Qt::SkipEmptyParts);
+                for (QString &word : words)
+                    word[0] = word[0].toUpper();
+                shown = words.join(QLatin1Char(' '));
+            }
+            m_botNames.insert(name, shown);
+            // Its row says what its own chat said last, else what it's for (spec 02 §6.2-§6.4).
+            const QJsonObject canonical = profile.value("canonical_session").toObject();
+            const QString preview = canonical.value("preview").toString().trimmed();
+            QString line = preview.isEmpty() ? QString() : Sessions::cleanSnippet(preview, 80).remove(QLatin1String(">>>")).remove(QLatin1String("<<<"));
+            if (line.isEmpty())
+                line = meta.value("description").toString(profile.value("description").toString()).trimmed();
+            if (line.isEmpty())
+                line = tr("No messages yet");
+            bots.append({name, shown, canonical.value("id").toString(), line, Heads::forProfile(name, uiMeta)});
             if (chosen.isEmpty() || name == active || profile.value("is_active").toBool())
                 chosen = profile;
         }
+        m_botModel.set(bots);
         if (chosen.isEmpty())
             return;
         const QString bot = chosen.value("name").toString(QStringLiteral("default"));
-        m_botChatId = chosen.value("canonical_session").toObject().value("id").toString();
-        const QString display = chosen.value("ui_meta").toObject().value("hermes-bots").toObject().value("display_name").toString();
-        m_botName = display.isEmpty() ? bot : display;
+        // Back after a drop, the chat that was open stays open, with its bot; otherwise the active bot's own.
+        const bool keep = !m_storedId.isEmpty() && m_botModel.find(m_profile);
+        const QString owner = keep ? m_profile : bot;
+        m_botChatId = m_botModel.find(owner) ? m_botModel.find(owner)->chatId : QString();
+        m_botName = m_botNames.value(owner, owner);
         emit botChanged();
-        // Back after a drop, the chat that was open stays open; otherwise the bot's own.
-        const bool keep = !m_storedId.isEmpty() && m_storedId != m_botChatId;
         if (!keep) {
             m_profile = bot;
             // Until the chat's own info comes, the bot's model is the best guess.
@@ -504,6 +531,7 @@ void Backend::onReady() {
         }
         resumeChat(keep ? m_storedId : m_botChatId, ++m_openGeneration);
         emit chatChanged();
+        showBots();
         loadSessions();
     });
 }
@@ -1720,6 +1748,7 @@ void Backend::leaveGateway() {
     m_uploadRoot.clear();
     m_media.clear();
     m_botNames.clear();
+    m_botModel.set({});
     m_botChatId.clear();
     m_chatTitle.clear();
     m_sessionRows.clear();
@@ -3073,7 +3102,8 @@ void Backend::showSessions() {
     for (const Sessions::Row &row : std::as_const(rows))
         shown.insert(row.profile + '\n' + row.id);
     for (Sessions::Row hit : Sessions::merge(m_searchHits)) {
-        if (Sessions::isHiddenHit(hit) || hit.id == m_botChatId || shown.contains(hit.profile + '\n' + hit.id))
+        const BotModel::Bot *owner = m_botModel.find(hit.profile);
+        if (Sessions::isHiddenHit(hit) || (owner && owner->chatId == hit.id) || shown.contains(hit.profile + '\n' + hit.id))
             continue;
         hit.hit = true;
         rows.append(hit);
@@ -3161,10 +3191,19 @@ bool Backend::openChat(const QString &profile, const QString &id) {
     saveCache();
     leaveChat();
     m_profile = profile.isEmpty() ? QStringLiteral("default") : profile;
+    // Another bot's chat brings its name and head with it.
+    if (const BotModel::Bot *owner = m_botModel.find(m_profile)) {
+        m_botChatId = owner->chatId;
+        if (m_botName != owner->name) {
+            m_botName = owner->name;
+            emit botChanged();
+        }
+    }
     m_storedId = id;
     m_chatTitle = id == m_botChatId ? QString() : title;
     m_sessionModel.setCurrent(id == m_botChatId ? QString() : id);
     emit chatChanged();
+    showBots();
     paintCache();
     resumeChat(id, ++m_openGeneration);
     // Read here, so read everywhere: only when the gateway had it unread (spec 02 §9.3).
@@ -3187,6 +3226,8 @@ bool Backend::openBotChat() {
     if (onBotChat() && !m_sessionId.isEmpty())
         return true;
     const QString bot = m_botNames.contains(m_profile) ? m_profile : QStringLiteral("default");
+    if (m_botModel.find(bot))
+        return openBot(bot);
     if (m_botChatId.isEmpty()) {
         saveCache();
         leaveChat();
@@ -3529,5 +3570,61 @@ bool Backend::branchFrom(int key) {
         }
         branch(count);
     });
+    return true;
+}
+
+// ---- Bots (HQ's spec 02 §6 to §8)
+
+void Backend::showBots() {
+    m_botModel.setCurrent(onBotChat() ? m_profile : QString(), m_busy);
+}
+
+QString Backend::botHead() const {
+    const BotModel::Bot *bot = const_cast<BotModel &>(m_botModel).find(m_profile);
+    return Heads::source(bot ? bot->head : Heads::defaultHead(m_profile), m_busy ? QStringLiteral("thinking") : QStringLiteral("idle"));
+}
+
+bool Backend::openBot(const QString &profile) {
+    const BotModel::Bot *bot = m_botModel.find(profile);
+    if (!bot || m_client.status() != GatewayClient::Status::Connected)
+        return false;
+    if (!bot->chatId.isEmpty())
+        return openChat(profile, bot->chatId);
+    // No chat of its own yet: HQ makes one, hidden from Sessions and named "Bot Chat" (spec 02 §8.2).
+    saveCache();
+    leaveChat();
+    m_profile = profile;
+    m_botChatId.clear();
+    m_botName = bot->name;
+    emit botChanged();
+    m_sessionModel.setCurrent({});
+    const int generation = ++m_openGeneration;
+    m_client.call(QStringLiteral("session.create"),
+                  QJsonObject{{"profile", profile}, {"title", "Bot Chat"}, {"hidden", true}, {"follow_profile_config", true},
+                              {"source", "desktop"}},
+                  [this, generation, profile](const QJsonValue &result, const QJsonObject &error) {
+        if (generation != m_openGeneration)
+            return;
+        const QJsonObject made = result.toObject();
+        if (!error.isEmpty() || made.value("session_id").toString().isEmpty()) {
+            emit notice(tr("Couldn't open %1's chat. %2").arg(m_botNames.value(profile, profile), error.value("message").toString()));
+            return;
+        }
+        m_sessionId = made.value("session_id").toString();
+        m_storedId = made.value("stored_session_id").toString(m_sessionId);
+        m_botChatId = m_storedId;
+        // Kept, so the next open finds it without asking.
+        QList<BotModel::Bot> bots = m_botModel.bots();
+        for (BotModel::Bot &each : bots)
+            if (each.profile == profile)
+                each.chatId = m_storedId;
+        m_botModel.set(bots);
+        applyInfo(made.value("info").toObject());
+        m_historyRead = true;
+        emit chatChanged();
+        emit readyChanged();
+        showBots();
+    });
+    emit chatChanged();
     return true;
 }

@@ -74,14 +74,70 @@ Rectangle {
             }
         }
 
-        // The bot's own chat, always first.
-        ItemDelegate {
-            objectName: "botChatRow"
+        // Each bot, with its head; a press opens its own chat (HQ's Bots list).
+        Column {
+            objectName: "botList"
             Layout.fillWidth: true
-            highlighted: backend.onBotChat
-            text: backend.botName.length > 0 ? backend.botName : qsTr("Your bot")
-            font.bold: true
-            onClicked: if (backend.openBotChat()) pane.opened()
+            spacing: 2
+            Repeater {
+                model: backend.bots
+                delegate: ItemDelegate {
+                    id: bot
+                    required property int index
+                    required property string profile
+                    required property string name
+                    required property string line
+                    required property string head
+                    required property bool current
+                    required property bool working
+                    objectName: "botRow-" + index
+                    width: parent.width
+                    highlighted: current
+                    topPadding: 6
+                    bottomPadding: 6
+                    onClicked: {
+                        const list = pane
+                        if (backend.openBot(profile))
+                            list.opened()
+                    }
+                    contentItem: RowLayout {
+                        spacing: 10
+                        Image {
+                            objectName: "botHead-" + bot.index
+                            Layout.preferredWidth: 32
+                            Layout.preferredHeight: 32
+                            sourceSize: Qt.size(64, 64)
+                            source: bot.head + (theme.light ? "" : "&dark=1")
+                            // While it replies, the head breathes, as HQ's does.
+                            transformOrigin: Item.Bottom
+                            SequentialAnimation on scale {
+                                running: bot.working
+                                loops: Animation.Infinite
+                                alwaysRunToEnd: true
+                                NumberAnimation { from: 1; to: 1.05; duration: 850; easing.type: Easing.InOutSine }
+                                NumberAnimation { from: 1.05; to: 1; duration: 850; easing.type: Easing.InOutSine }
+                            }
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+                            Label {
+                                Layout.fillWidth: true
+                                text: bot.name
+                                font.bold: true
+                                elide: Text.ElideRight
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: bot.working ? qsTr("Working…") : bot.line
+                                color: theme.colors.muted
+                                font.pixelSize: 12
+                                elide: Text.ElideRight
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         TextField {

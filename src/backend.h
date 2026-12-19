@@ -181,6 +181,10 @@ class Backend : public QObject {
     Q_PROPERTY(QObject *tray READ tray CONSTANT)
     // The chats besides the bot's own, or what a search found (spec 02 §9, 3x-sessions).
     Q_PROPERTY(QObject *sessions READ sessions CONSTANT)
+    // Every bot on the gateway, with its head; the one whose chat is open is current.
+    Q_PROPERTY(QObject *bots READ bots CONSTANT)
+    // The open chat's bot's head, as an image:// address.
+    Q_PROPERTY(QString botHead READ botHead NOTIFY chatChanged)
     Q_PROPERTY(bool sessionsLoading READ sessionsLoading NOTIFY sessionsChanged)
     Q_PROPERTY(QString sessionsError READ sessionsError NOTIFY sessionsChanged)
     Q_PROPERTY(QString sessionQuery READ sessionQuery NOTIFY sessionsChanged)
@@ -307,6 +311,10 @@ public:
     Q_INVOKABLE void searchSessions(const QString &query);
     Q_INVOKABLE bool openChat(const QString &profile, const QString &id);
     Q_INVOKABLE bool openBotChat();
+    // A bot's own chat: the one it has, or a new one made for it (hidden from Sessions, as HQ makes it).
+    Q_INVOKABLE bool openBot(const QString &profile);
+    BotModel *bots() { return &m_botModel; }
+    QString botHead() const;
     // A new chat with the bot, apart from its own: it's listed once its first message goes.
     Q_INVOKABLE bool newChat();
     // A chat's row: pinned first, named, marked unread, archived or deleted, here at once and on the gateway.
@@ -594,6 +602,8 @@ private:
 
     // Sessions: the bots by profile, the list as last read, and a search's state.
     QHash<QString, QString> m_botNames;
+    BotModel m_botModel;
+    void showBots();
     QString m_botChatId;
     QString m_chatTitle; // the open chat's, as the list or the opener named it
     QList<Sessions::Row> m_sessionRows;

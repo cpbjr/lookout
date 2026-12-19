@@ -3,7 +3,10 @@
 #include "sessions.h"
 
 #include <QCoreApplication>
+#include <QJsonDocument>
 #include <QLocale>
+#include <QUrl>
+#include <QUrlQuery>
 #include <QRegularExpression>
 #include <QSet>
 #include <algorithm>
@@ -238,3 +241,75 @@ void SessionModel::markRead(const QString &profile, const QString &id) {
             emit dataChanged(index(row), index(row), {UnreadRole});
         }
 }
+
+QVariant BotModel::data(const QModelIndex &index, int role) const {
+    if (!index.isValid() || index.row() >= m_bots.size())
+        return {};
+    const Bot &bot = m_bots.at(index.row());
+    const bool current = bot.profile == m_current;
+    switch (role) {
+    case ProfileRole: return bot.profile;
+    case NameRole: return bot.name;
+    case LineRole: return bot.line;
+    case HeadRole: return Heads::source(bot.head, current && m_working ? QStringLiteral("thinking") : QStringLiteral("idle"));
+    case CurrentRole: return current;
+    case WorkingRole: return current && m_working;
+    }
+    return {};
+}
+
+QHash<int, QByteArray> BotModel::roleNames() const {
+    return {{ProfileRole, "profile"}, {NameRole, "name"}, {LineRole, "line"}, {HeadRole, "head"}, {CurrentRole, "current"},
+            {WorkingRole, "working"}};
+}
+
+void BotModel::set(const QList<Bot> &bots) {
+    beginResetModel();
+    m_bots = bots;
+    endResetModel();
+    emit countChanged();
+}
+
+const BotModel::Bot *BotModel::find(const QString &profile) const {
+    for (const Bot &bot : m_bots)
+        if (bot.profile == profile)
+            return &bot;
+    return nullptr;
+}
+
+void BotModel::setCurrent(const QString &profile, bool working) {
+    if (profile == m_current && working == m_working)
+        return;
+    m_current = profile;
+    m_working = working;
+    if (!m_bots.isEmpty())
+        emit dataChanged(index(0), index(int(m_bots.size()) - 1), {CurrentRole, WorkingRole, HeadRole});
+}
+
+namespace Heads {
+QString source(const Head &head, const QString &state) {
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("color"), head.color);
+    query.addQueryItem(QStringLiteral("form"), head.form);
+    query.addQueryItem(QStringLiteral("look"), head.look);
+    query.addQueryItem(QStringLiteral("specs"), head.specs);
+    query.addQueryItem(QStringLiteral("mouth"), head.mouth);
+    query.addQueryItem(QStringLiteral("tile"), head.tile);
+    query.addQueryItem(QStringLiteral("blush"), head.blush ? QStringLiteral("1") : QStringLiteral("0"));
+    query.addQueryItem(QStringLiteral("seed"), QString::number(head.seed));
+    query.addQueryItem(QStringLiteral("state"), state);
+    return QStringLiteral("image://head/shape?") + query.toString(QUrl::FullyEncoded);
+}
+
+Head fromSource(const QString &id, QString *state) {
+    const QUrlQuery query(id.section(QLatin1Char('?'), 1));
+    QJsonObject raw{{"theme", "shape"}, {"v", 6}};
+    for (const char *key : {"color", "form", "look", "specs", "mouth", "tile"})
+        raw.insert(QLatin1String(key), query.queryItemValue(QLatin1String(key), QUrl::FullyDecoded));
+    raw.insert("blush", query.queryItemValue(QStringLiteral("blush")) == QLatin1String("1"));
+    raw.insert("seed", query.queryItemValue(QStringLiteral("seed")).toDouble());
+    if (state)
+        *state = query.queryItemValue(QStringLiteral("state"));
+    return parse(raw).value_or(Head{});
+}
+} // namespace Heads
