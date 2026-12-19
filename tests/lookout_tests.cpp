@@ -711,6 +711,35 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(again.messages()->count(), 2, 5000);
     }
 
+    // Issue #10: a bot other than default began a new chat after every restart. Its own chat is the
+    // gateway's canonical_session for that profile, and profiles.list is where Lookout learns it again.
+    void aBotsOwnChatIsFoundAgainAfterARestart() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/bots", {{"research", QJsonObject{{"ui_meta", QJsonObject{{"hermes-bots",
+            QJsonObject{{"display_name", "Research"}}}}}}}});
+        QString chat;
+        {
+            Backend backend;
+            backend.start(gateway.config(), gateway.password);
+            QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+            QVERIFY(backend.openBot("research"));
+            QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && backend.onBotChat(), 5000);
+            QVERIFY(backend.send("what's new?"));
+            QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && backend.messages()->count() == 2, 5000);
+            chat = backend.chatId();
+            QVERIFY(!chat.isEmpty());
+        }
+        // A fresh Lookout comes up on the default bot; Research is a click away, with his chat intact.
+        Backend again;
+        again.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(again.ready() && !again.busy(), 10000);
+        QVERIFY(again.openBot("research"));
+        QTRY_COMPARE_WITH_TIMEOUT(again.chatId(), chat, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(again.messages()->count(), 2, 5000);
+        QCOMPARE(gateway.state().value("created").toArray().size(), 1);
+    }
+
     void aCorrectionTheReplyCantTakeWaitsForTheNextTurn() {
         Gateway gateway;
         QVERIFY(gateway.running());
