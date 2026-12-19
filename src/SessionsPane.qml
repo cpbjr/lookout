@@ -78,6 +78,22 @@ Rectangle {
             }
         }
 
+        // HQ's places above the bots: Jobs, for now.
+        ItemDelegate {
+            objectName: "jobsPlace"
+            Layout.fillWidth: true
+            highlighted: backend.jobs.shown
+            enabled: backend.status === "connected" || backend.jobs.total > 0
+            topPadding: 6
+            bottomPadding: 6
+            text: "🕑  " + qsTr("Jobs")
+            onClicked: {
+                const list = pane
+                backend.jobs.show()
+                list.opened()
+            }
+        }
+
         // Each bot, with its head; a press opens its own chat (HQ's Bots list): pinned bots as tiles first, then the
         // rows under their headings, hidden bots folded away at the bottom. Right-click one to pin or hide it.
         Flow {

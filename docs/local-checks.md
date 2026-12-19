@@ -269,6 +269,24 @@ Then quit Lookout and open it again, so it reads the bots.
 10. Press ⓘ beside the name. Group info shows both bots; give it a purpose and notes, press Save, and open it again: they're kept.
 11. On your own gateway, group chats that Hermes runs there (the kind Hermes Desktop 0.23 makes) show here, and one you make here shows in Hermes Desktop and HQ. If its Hermes is older, + tells you so when you try to make one.
 
+## O17: jobs (Phase 4)
+
+The fake gateway needs jobs for this. With it running:
+
+```bash
+curl -s -X POST http://127.0.0.1:9400/__fixture/jobs -d '{"trigger_delay": 2, "jobs": [{"id": "j1", "name": "morning-mail", "prompt": "Summarize my unread mail", "enabled": true, "state": "scheduled", "schedule": {"kind": "cron", "expr": "0 9 * * 1-5"}, "deliver": "local", "profile": "default"}, {"id": "j2", "name": "Weekly review", "prompt": "Review the week", "enabled": false, "state": "paused", "schedule": {"kind": "cron", "expr": "0 16 * * 5"}, "deliver": "local", "profile": "default"}, {"id": "j3", "name": "Backup check", "prompt": "Check the backups", "enabled": true, "state": "scheduled", "last_status": "error", "last_error": "RuntimeError: Disk full. Retry later.", "schedule": {"kind": "interval", "expr": "every 30m"}, "deliver": "local", "profile": "default"}]}'
+```
+
+1. Press Jobs at the top of the chats list. It takes the chat's place. Backup check sits under Needs Attention with "Last run failed · Every 30 minutes", Morning mail under Scheduled with "Weekdays at 9:00 AM", and Weekly review dimmed under Paused.
+2. Type "week" in the search. Only Weekly review is left, and the count reads "1 of 3 jobs". Clear it.
+3. Press Morning mail. Its detail shows its name, "morning-mail" under it, Repeats, Delivers To and the prompt.
+4. Press Run Now. It asks "Run “Morning mail” Now?" first. Press Run: the button reads Running… for two seconds, then "Run Started" shows and a run appears under Run History.
+5. Press the run. Its chat opens, with the prompt and its answer, and Jobs goes away.
+6. Back in Jobs, open Weekly review's ⋯ menu and press Run Now, then Run. It runs and stays paused.
+7. Press Pause on Morning mail: it moves under Paused. Resume moves it back.
+8. Choose Delete Job… from Backup check's ⋯ menu. It asks first; Delete Job removes it.
+9. On your own gateway, your real jobs show, with their schedules in your time.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

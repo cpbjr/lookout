@@ -478,6 +478,8 @@ ApplicationWindow {
     property bool sidebarOpen: width >= 760
     // A group chat is on screen in place of the bot's chat.
     readonly property bool roomOpen: backend.groups.openKey.length > 0
+    // So is the Jobs page.
+    readonly property bool jobsOpen: backend.jobs.shown
     readonly property bool sidebarOver: width < 760
     function toggleSidebar() { sidebarOpen = !sidebarOpen }
     Connections {
@@ -545,7 +547,7 @@ ApplicationWindow {
                 // A group chat's bots, side by side.
                 Row {
                     objectName: "roomFaces"
-                    visible: win.roomOpen
+                    visible: win.roomOpen && !win.jobsOpen
                     spacing: -8
                     Repeater {
                         model: backend.groups.openFaces
@@ -560,7 +562,7 @@ ApplicationWindow {
                 }
                 Image {
                     objectName: "headerHead"
-                    visible: !win.roomOpen && backend.botName.length > 0
+                    visible: !win.roomOpen && !win.jobsOpen && backend.botName.length > 0
                     Layout.preferredWidth: 28
                     Layout.preferredHeight: 28
                     sourceSize: Qt.size(56, 56)
@@ -568,13 +570,13 @@ ApplicationWindow {
                 }
                 Label {
                     objectName: "botName"
-                    text: win.roomOpen ? backend.groups.openName : backend.botName.length > 0 ? backend.botName : "Lookout"
+                    text: win.jobsOpen ? qsTr("Jobs") : win.roomOpen ? backend.groups.openName : backend.botName.length > 0 ? backend.botName : "Lookout"
                     font.pixelSize: 20
                     font.bold: true
                 }
                 Button {
                     objectName: "roomInfoButton"
-                    visible: win.roomOpen
+                    visible: win.roomOpen && !win.jobsOpen
                     flat: true
                     focusPolicy: Qt.NoFocus
                     text: "ⓘ"
@@ -586,7 +588,7 @@ ApplicationWindow {
                 // A chat besides the bot's own goes by its name.
                 Label {
                     objectName: "chatTitle"
-                    visible: !win.roomOpen && backend.chatTitle.length > 0
+                    visible: !win.roomOpen && !win.jobsOpen && backend.chatTitle.length > 0
                     Layout.maximumWidth: 260
                     text: "· " + backend.chatTitle
                     font.pixelSize: 20
@@ -611,7 +613,7 @@ ApplicationWindow {
                 Button {
                     id: modelButton
                     objectName: "modelButton"
-                    visible: !win.roomOpen && backend.model.length > 0
+                    visible: !win.roomOpen && !win.jobsOpen && backend.model.length > 0
                     flat: true
                     focusPolicy: Qt.NoFocus
                     font.capitalization: Font.MixedCase
@@ -765,7 +767,7 @@ ApplicationWindow {
                 id: chatColumn
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                visible: !win.roomOpen
+                visible: !win.roomOpen && !win.jobsOpen
                 spacing: 12
 
                 RowLayout {
@@ -1306,7 +1308,12 @@ ApplicationWindow {
                 id: roomView
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                visible: win.roomOpen
+                visible: win.roomOpen && !win.jobsOpen
+            }
+            JobsView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                visible: win.jobsOpen
             }
 
             Repeater {
@@ -1320,7 +1327,7 @@ ApplicationWindow {
                 id: composerColumn
                 Layout.fillWidth: true
                 Layout.fillHeight: false
-                visible: !win.roomOpen
+                visible: !win.roomOpen && !win.jobsOpen
                 spacing: 12
 
                 QueueCard {

@@ -1745,6 +1745,128 @@ private slots:
         QCOMPARE(Jobs::jobFromJson(QJsonObject{{"id", "b"}})->owner(), QString("default"));
     }
 
+    void jobsAreListedRunPausedAndDeleted() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const auto job = [](const QString &id, const QString &name, const QJsonObject &more) {
+            QJsonObject o{{"id", id}, {"name", name}, {"prompt", "Summarize " + name}, {"enabled", true}, {"state", "scheduled"},
+                          {"schedule", QJsonObject{{"kind", "cron"}, {"expr", "0 9 * * 1-5"}, {"display", "0 9 * * 1-5"}}},
+                          {"deliver", "local"}, {"profile", "default"}};
+            for (auto it = more.begin(); it != more.end(); ++it)
+                o.insert(it.key(), it.value());
+            return o;
+        };
+        gateway.post("/__fixture/jobs", {{"trigger_delay", 0.2}, {"jobs", QJsonArray{
+            job("j1", "morning-mail", {{"runs", QJsonArray{QJsonObject{{"id", "cron_j1_20261218_090000"}, {"source", "cron"},
+                                                                       {"title", "Inbox sorted"}, {"message_count", 3},
+                                                                       {"started_at", 1797584400.0}}}}}),
+            job("j2", "Weekly review", {{"enabled", false}, {"state", "paused"}}),
+            job("j3", "Backup check", {{"last_status", "error"}, {"last_error", "RuntimeError: Disk full. Retry later."}}),
+            job("j4", "Old reminder", {{"enabled", false}, {"state", "completed"}})}}});
+        Backend backend;
+        auto *jobs = backend.jobs();
+        QSignalSpy notices(&backend, &Backend::notice);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        jobs->show();
+        QVERIFY(jobs->shown());
+        auto *list = jobs->jobs();
+        QTRY_COMPARE_WITH_TIMEOUT(jobs->total(), 4, 5000);
+        const auto row = [list](int at) { return list->rows().at(at); };
+        // Needs Attention, Scheduled, Paused, then Completed folded away.
+        QCOMPARE(list->count(), 4);
+        QCOMPARE(row(0).title, QString("Backup check"));
+        QCOMPARE(row(0).section, QString("Needs Attention"));
+        QVERIFY(row(0).subtitle.startsWith("Last run failed · Weekdays at 9:00 AM"));
+        QCOMPARE(row(1).title, QString("Morning mail"));
+        QCOMPARE(row(1).section, QString("Scheduled"));
+        QCOMPARE(row(2).section, QString("Paused"));
+        QVERIFY(row(2).paused);
+        QVERIFY(row(3).folded);
+        QCOMPARE(jobs->completedCount(), 1);
+        jobs->setShowCompleted(true);
+        QVERIFY(!row(3).folded);
+        jobs->setSearch("weekly");
+        QCOMPARE(list->count(), 1);
+        jobs->setSearch("");
+
+        // A job's detail and its runs; a run opens as a chat.
+        const QString mail = row(1).key;
+        QCOMPARE(mail, QString("default|j1"));
+        jobs->open(mail);
+        QCOMPARE(jobs->detail().value("title").toString(), QString("Morning mail"));
+        QCOMPARE(jobs->detail().value("rawName").toString(), QString("morning-mail"));
+        QCOMPARE(jobs->detail().value("schedule").toString(), QString("Weekdays at 9:00 AM"));
+        QCOMPARE(jobs->detail().value("delivers").toString(), QString("Keep in Hermes (no message)"));
+        QCOMPARE(jobs->detail().value("status").toString(), QString("Scheduled"));
+        QTRY_COMPARE_WITH_TIMEOUT(jobs->runs()->count(), 1, 5000);
+        QCOMPARE(jobs->runs()->rows().at(0).detail, QString("3 messages · Inbox sorted"));
+        QCOMPARE(jobs->runQuestion(mail).value("title").toString(), QString("Run “Morning mail” Now?"));
+        QCOMPARE(jobs->detail().value("lastError").toString(), QString());
+
+        // Run Now: busy until the gateway answers, then Run Started and a new run.
+        jobs->runNow(mail);
+        QVERIFY(jobs->detail().value("busy").toBool());
+        QVERIFY(row(1).subtitle.startsWith("Running…"));
+        QTRY_VERIFY_WITH_TIMEOUT(!jobs->detail().value("busy").toBool(), 5000);
+        QVERIFY(notices.count() >= 1);
+        QCOMPARE(notices.last().at(0).toString(), QString("Run Started"));
+        QTRY_COMPARE_WITH_TIMEOUT(jobs->runs()->count(), 2, 5000);
+
+        // Run Now on a paused job keeps it paused.
+        const QString weekly = QStringLiteral("default|j2");
+        QVERIFY(jobs->isPaused(weekly));
+        jobs->runNow(weekly);
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            for (const QJsonValue &t : gateway.state().value("triggers").toArray())
+                if (t.toObject().value("id").toString() == "j2")
+                    return true;
+            return false;
+        }(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(jobs->isPaused(weekly) && !jobs->jobs()->rows().isEmpty(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            for (const auto &r : jobs->jobs()->rows())
+                if (r.key == weekly)
+                    return r.paused && !r.busy;
+            return false;
+        }(), 5000);
+
+        // Pause and Resume.
+        jobs->setPaused(mail, true);
+        QTRY_VERIFY_WITH_TIMEOUT(jobs->isPaused(mail), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(jobs->detail().value("next").toString(), QString("Paused"), 5000);
+        jobs->setPaused(mail, false);
+        QTRY_VERIFY_WITH_TIMEOUT(!jobs->isPaused(mail), 5000);
+
+        // A refused run is told in words.
+        gateway.post("/__fixture/jobs", {{"trigger_status", 409}});
+        const int before = int(notices.count());
+        jobs->runNow(mail);
+        QTRY_VERIFY_WITH_TIMEOUT(notices.count() > before, 5000);
+        QVERIFY(notices.last().at(0).toString().contains("already running"));
+        gateway.post("/__fixture/jobs", {{"trigger_status", QJsonValue()}});
+
+        // A run's chat opens, and the page goes.
+        jobs->openRun(0); // the run made just now, whose chat the fake keeps
+        QTRY_VERIFY_WITH_TIMEOUT(!jobs->shown(), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.onBotChat(), 5000);
+
+        // Delete.
+        jobs->show();
+        jobs->remove(QStringLiteral("default|j3"));
+        QTRY_COMPARE_WITH_TIMEOUT(jobs->total(), 3, 5000);
+        bool asked = false;
+        for (const QJsonValue &call : gateway.state().value("cron_calls").toArray())
+            asked = asked || (call.toObject().value("verb").toString() == "DELETE" && call.toObject().value("path").toString() == "/api/cron/jobs/j3");
+        QVERIFY(asked);
+
+        // cron.changed reads the list again.
+        gateway.post("/__fixture/jobs", {{"jobs", QJsonArray{job("j5", "New one", {})}}});
+        gateway.post("/__fixture/jobs", {{"jobs", QJsonArray{}}}); // nothing new: just to be sure the change event comes
+        jobs->changed();
+        QTRY_COMPARE_WITH_TIMEOUT(jobs->total(), 4, 6000);
+    }
+
     void groupChatsReadAsHQReadsThem() {
         // A room of groups.list, its roster as the gateway gives it; a disbanded one is not a room.
         const QJsonObject json{{"room_id", "r1"}, {"name", " Launch "}, {"latest_seq", 7}, {"revision", 2},
@@ -3407,7 +3529,7 @@ private slots:
         QQuickItem *reply = nullptr;
         std::function<void(QQuickItem *)> walk = [&](QQuickItem *from) {
             for (auto *child : from->childItems()) {
-                if (child->property("readOnly").toBool() && child->property("selectByMouse").toBool())
+                if (child->isVisible() && child->property("readOnly").toBool() && child->property("selectByMouse").toBool())
                     reply = child;
                 walk(child);
             }
@@ -4185,6 +4307,93 @@ private slots:
         QVERIFY(!pane->isVisible());
         QTest::keyClick(window, Qt::Key_B, Qt::ControlModifier);
         QVERIFY(pane->isVisible());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void windowShowsJobsAndRunsOne() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const auto job = [](const QString &id, const QString &name, const QJsonObject &more) {
+            QJsonObject o{{"id", id}, {"name", name}, {"prompt", "Summarize " + name}, {"enabled", true}, {"state", "scheduled"},
+                          {"schedule", QJsonObject{{"kind", "cron"}, {"expr", "0 9 * * 1-5"}}}, {"deliver", "local"}, {"profile", "default"}};
+            for (auto it = more.begin(); it != more.end(); ++it)
+                o.insert(it.key(), it.value());
+            return o;
+        };
+        gateway.post("/__fixture/jobs", {{"jobs", QJsonArray{job("j1", "morning-mail", {}),
+                                                             job("j2", "Weekly review", {{"enabled", false}, {"state", "paused"}})}}});
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+
+        // Jobs, from the chats list, takes the chat's place.
+        auto *chat = item(window->contentItem(), "chat");
+        auto *jobsView = item(window->contentItem(), "jobsView");
+        QVERIFY(chat && jobsView && !jobsView->isVisible());
+        QMetaObject::invokeMethod(item(window->contentItem(), "jobsPlace"), "clicked");
+        QTRY_VERIFY(jobsView->isVisible());
+        QVERIFY(!chat->isVisible());
+        QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Jobs"));
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "jobRow-1"), 5000);
+        QCOMPARE(item(window->contentItem(), "jobCount")->property("text").toString(), QString("2 jobs"));
+
+        // A job's detail, and Run Now asked about first.
+        QMetaObject::invokeMethod(item(window->contentItem(), "jobRow-0"), "clicked");
+        auto *detail = item(window->contentItem(), "jobDetail");
+        QTRY_VERIFY(detail->isVisible());
+        QCOMPARE(item(window->contentItem(), "jobTitle")->property("text").toString(), QString("Morning mail"));
+        QCOMPARE(item(window->contentItem(), "jobSchedule")->property("text").toString(), QString("Weekdays at 9:00 AM"));
+        QMetaObject::invokeMethod(item(window->contentItem(), "jobRunButton"), "clicked");
+        auto *question = window->findChild<QObject *>("jobQuestion");
+        QTRY_VERIFY(question->property("opened").toBool());
+        QCOMPARE(question->property("title").toString(), QString("Run “Morning mail” Now?"));
+        QMetaObject::invokeMethod(question, "accept");
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            for (const QJsonValue &t : gateway.state().value("triggers").toArray())
+                if (t.toObject().value("id").toString() == "j1")
+                    return true;
+            return false;
+        }(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "jobRun-0"), 5000);
+        QMetaObject::invokeMethod(item(window->contentItem(), "jobBack"), "clicked");
+        QTRY_VERIFY(!detail->isVisible());
+
+        // Delete from a row's menu is asked about too.
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "jobActions-0"), "clicked"));
+        auto *menu = window->findChild<QObject *>("jobMenu");
+        QTRY_VERIFY(menu->property("opened").toBool());
+        QVERIFY(QMetaObject::invokeMethod(menu->findChild<QQuickItem *>("jobDelete"), "triggered"));
+        QTRY_VERIFY(question->property("opened").toBool());
+        QCOMPARE(question->property("title").toString(), QString("Delete Job?"));
+        QMetaObject::invokeMethod(question, "accept");
+        QTRY_COMPARE_WITH_TIMEOUT(backend.jobs()->total(), 1, 5000);
+        QTRY_VERIFY(!question->property("visible").toBool());
+
+        // A bot's chat brings the chat back.
+        QMetaObject::invokeMethod(item(window->contentItem(), "botRow-0"), "clicked");
+        QTRY_VERIFY(chat->isVisible());
+        QVERIFY(!jobsView->isVisible());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }

@@ -104,7 +104,7 @@ STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'his
          'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'model_options': [],
          'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [],
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
-         'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': []}
+         'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': []}
 QUEUE = {}       # request_id -> entry
 ASKS = {}        # srq id -> Ask, the questions and prompts still waiting
 DISPLAY = {'show_reasoning': True, 'tool_progress': 'all'}   # GET /api/config's display section
@@ -473,6 +473,90 @@ def groups_rpc(method, params):
         room_changed(room['room_id'])
         return {'ok': True}
     raise LookupError(method)
+
+
+# Jobs (cron), as Hermes's REST routes keep them: GET /api/cron/jobs (?profile=all or a bot), one job, its runs,
+# pause, resume, trigger (answers once the run is done) and delete. POST /__fixture/jobs seeds jobs ({"jobs": […]},
+# each a gateway job record plus "runs": [run rows]) and sets CRON ({"trigger_delay": s, "trigger_status": n}).
+JOBS = {}        # "<profile>|<id>" -> job record (with its runs under "_runs")
+CRON = {'trigger_delay': 0.05, 'trigger_status': None}
+
+
+def cron_changed():
+    broadcast({'jsonrpc': '2.0', 'method': 'event', 'params': {'type': 'cron.changed', 'session_id': '', 'payload': {}}})
+
+
+def job_public(job):
+    return {k: v for k, v in job.items() if not k.startswith('_')}
+
+
+def find_job(job_id, profile):
+    for key, job in JOBS.items():
+        if job['id'] == job_id and (not profile or profile == 'all' or job.get('profile', 'default') == profile):
+            return job
+    return None
+
+
+def cron_rest(verb, path, query):
+    profile = query.get('profile') or 'default'
+    with LOCK:
+        STATE['cron_calls'].append({'verb': verb, 'path': path, 'profile': profile})
+    if verb == 'GET' and path == '/api/cron/jobs':
+        with LOCK:
+            rows = [job_public(j) for j in JOBS.values() if profile == 'all' or j.get('profile', 'default') == profile]
+        return 200, rows
+    parts = path[len('/api/cron/jobs/'):].split('/')
+    with LOCK:
+        job = find_job(parts[0], profile)
+    if job is None:
+        return 404, {'detail': 'Job not found'}
+    action = parts[1] if len(parts) > 1 else ''
+    if verb == 'GET' and not action:
+        with LOCK:
+            return 200, job_public(job)
+    if verb == 'GET' and action == 'runs':
+        with LOCK:
+            return 200, {'runs': list(job.get('_runs', []))[:int(query.get('limit') or 20)], 'limit': 20}
+    if verb == 'POST' and action in ('pause', 'resume'):
+        with LOCK:
+            job['enabled'] = action == 'resume'
+            job['state'] = 'scheduled' if action == 'resume' else 'paused'
+            answer = job_public(job)
+        cron_changed()
+        return 200, answer
+    if verb == 'POST' and action == 'trigger':
+        if CRON['trigger_status']:
+            return CRON['trigger_status'], {'detail': 'Job is already running or was claimed by another scheduler'}
+        with LOCK:
+            was_paused = job.get('enabled') is False
+            job['enabled'] = True   # a trigger force-resumes, as Hermes's does
+            job['state'] = 'scheduled'
+        cron_changed()
+        time.sleep(CRON['trigger_delay'])
+        with LOCK:
+            stamp = time.strftime('%Y%m%d_%H%M%S', time.gmtime()) + '%03d' % (len(job.get('_runs', [])))
+            run_id = f'cron_{job["id"]}_{stamp}'
+            seed_chat(run_id, {'profile': job.get('profile', 'default'), 'title': job.get('name'), 'hidden': True,
+                               'started': time.time(), 'last_active': time.time(),
+                               'messages': [{'role': 'user', 'content': job.get('prompt') or ''},
+                                            {'role': 'assistant', 'content': 'Ran it: ' + (job.get('prompt') or '')}]})
+            job.setdefault('_runs', []).insert(0, {'id': run_id, 'source': 'cron', 'title': job.get('name'),
+                                                   'preview': 'Ran it', 'message_count': 2, 'started_at': time.time(),
+                                                   'last_active': time.time(), 'is_active': False,
+                                                   'profile': job.get('profile', 'default')})
+            job['last_run_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+            job['last_status'] = 'ok'
+            STATE['triggers'].append({'id': job['id'], 'was_paused': was_paused})
+            answer = job_public(job)
+        cron_changed()
+        return 200, answer
+    if verb == 'DELETE' and not action:
+        with LOCK:
+            for key in [k for k, j in JOBS.items() if j is job]:
+                del JOBS[key]
+        cron_changed()
+        return 200, {'ok': True}
+    return 404, {'detail': 'Not found'}
 
 
 def settle(entry, choice, how):
@@ -1160,6 +1244,9 @@ def handler(gateway):
 
         def do_DELETE(self):
             path = self.path.split('?')[0]
+            if path.startswith('/api/cron/jobs/'):
+                self.rfile.read(int(self.headers.get('Content-Length') or 0))
+                return self.cron('DELETE', path)
             if path.startswith('/api/sessions/'):
                 self.rfile.read(int(self.headers.get('Content-Length') or 0))   # whatever came with it, so the next request reads clean
                 if not self.session():
@@ -1188,6 +1275,13 @@ def handler(gateway):
                     del FILES[name]
             return self.reply(200, {'ok': True, 'deleted': len(gone)})
 
+        def cron(self, verb, path):
+            if not self.session():
+                return self.reply(401, {'detail': 'unauthorized'})
+            query = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
+            status, body = cron_rest(verb, path, query)
+            return self.reply(status, body)
+
         def mint(self):
             access, refresh = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
             NOUS['access'][access] = time.time() + NOUS['ttl']
@@ -1197,6 +1291,18 @@ def handler(gateway):
 
         def do_POST(self):
             path = self.path.split('?')[0]
+            if path.startswith('/api/cron/jobs/'):
+                self.rfile.read(int(self.headers.get('Content-Length') or 0))
+                return self.cron('POST', path)
+            if path == '/__fixture/jobs':
+                body = self.body_json()
+                with LOCK:
+                    for job in body.pop('jobs', []):
+                        runs = job.pop('runs', [])
+                        job = dict(job, _runs=runs)
+                        JOBS[job.get('profile', 'default') + '|' + job['id']] = job
+                    CRON.update(body)
+                    return self.reply(200, {'jobs': sorted(JOBS), **CRON})
             if NOUS['on'] and path == '/__fixture/nous':
                 with LOCK:
                     NOUS.update(self.body_json())
@@ -1339,6 +1445,8 @@ def handler(gateway):
 
         def do_GET(self):
             path = self.path.split('?')[0]
+            if path.startswith('/api/cron/jobs'):
+                return self.cron('GET', path)
             if NOUS['on'] and path == '/api/status':
                 return self.reply(200, {'version': '1.0.0', 'release_date': '2026.12.01', 'auth_required': True,
                                         'auth_providers': ['basic', 'nous'], 'auth_flows': ['cookie', 'native_pkce']})

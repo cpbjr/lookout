@@ -9,6 +9,7 @@
         <file alias="AttachmentTray.qml">AttachmentTray.qml</file>
         <file alias="SessionsPane.qml">SessionsPane.qml</file>
         <file alias="RoomView.qml">RoomView.qml</file>
+        <file alias="JobsView.qml">JobsView.qml</file>
         <file alias="ModelPanel.qml">ModelPanel.qml</file>
         <file alias="lookout.svg">../share/lookout.svg</file>
         <file alias="i18n/en.json">i18n/en.json</file>
