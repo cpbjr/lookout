@@ -94,6 +94,8 @@ class JobsPage : public QObject {
     Q_PROPERTY(QString openKey READ openKey NOTIFY detailChanged)
     Q_PROPERTY(QVariantMap detail READ detail NOTIFY detailChanged)
     Q_PROPERTY(bool runsLoading READ runsLoading NOTIFY detailChanged)
+    // New Job and Edit Job (HQ's spec 3x-jobs): {open, mode, key, profile, form, targets, models, saving, error}.
+    Q_PROPERTY(QVariantMap editor READ editor NOTIFY editorChanged)
 
 public:
     explicit JobsPage(GatewayClient *client, QObject *parent = nullptr);
@@ -112,6 +114,7 @@ public:
     QString openKey() const { return m_open; }
     QVariantMap detail() const;
     bool runsLoading() const { return m_runsLoading; }
+    QVariantMap editor() const { return m_editor; }
 
     Q_INVOKABLE void show();
     Q_INVOKABLE void hide();
@@ -127,6 +130,14 @@ public:
     Q_INVOKABLE bool isPaused(const QString &key) const;
     // A run of the open job: its chat opens.
     Q_INVOKABLE void openRun(int row);
+    // New Job for a bot (the default one when empty), and Edit Job for one that exists.
+    Q_INVOKABLE void beginNew(const QString &profile = {});
+    Q_INVOKABLE void beginEdit(const QString &key);
+    Q_INVOKABLE void endEdit();
+    // Create or Save: {name, prompt, kind, hour, minute, days, dayOfMonth, custom, deliver: [ids], model, provider}.
+    Q_INVOKABLE void save(const QVariantMap &form);
+    // What the schedule fields come to, in words ("Weekdays at 9:00 AM").
+    Q_INVOKABLE QString scheduleSummary(const QVariantMap &form) const;
 
     // cron.changed: read again soon while the page shows, else once it shows.
     void changed();
@@ -144,6 +155,7 @@ signals:
     // An action the gateway refused: "Couldn't Run Job", with the reason.
     void failed(const QString &title, const QString &reason);
     void openChat(const QString &profile, const QString &id);
+    void editorChanged();
 
 private:
     const Jobs::Job *find(const QString &key) const;
@@ -152,6 +164,8 @@ private:
     void replace(const Jobs::Job &job);
     void setBusy(const QString &key, bool busy);
     QString path(const Jobs::Job &job, const QString &action = {}) const;
+    void loadEditorChoices(const QString &profile);
+    void setEditor(const QString &key, const QVariant &value);
     static QString reason(int status, const QByteArray &body);
 
     GatewayClient *m_client;
@@ -167,6 +181,7 @@ private:
     bool m_dirty = true;
     bool m_showCompleted = false;
     bool m_runsLoading = false;
+    QVariantMap m_editor;
     int m_generation = 0;
     QTimer m_soon;   // cron.changed fires on every scheduler tick: one read per 2 s at most
     QTimer m_minute; // "in 12 min" becomes "in 11 min"

@@ -232,7 +232,7 @@ QString deliverTarget(const QString &target, const Origin &origin) {
         return parts.join(QStringLiteral(" · "));
     }
     if (value == QLatin1String("local"))
-        return QStringLiteral("Keep in Hermes (no message)");
+        return QStringLiteral("Run History Only"); // the owner's words for it, editor and page alike (3x-jobs D-J8)
     if (value == QLatin1String("inbox"))
         return QStringLiteral("Inbox");
     const QStringList pieces = value.split(QLatin1Char(':'));
@@ -882,6 +882,106 @@ QString runOpens(const Run &run) {
     if (parts.size() >= 3 && parts.at(2) != "exec" && parts.at(2) != "latest")
         return QStringLiteral("document");
     return {};
+}
+
+Frequency frequencyOf(const QString &expr) {
+    Frequency f;
+    const QStringList parts = fields(expr);
+    const auto custom = [&] {
+        Frequency c;
+        c.kind = QStringLiteral("custom");
+        c.custom = expr.trimmed();
+        return c;
+    };
+    if (parts.size() != 5 || parts[3] != QLatin1String("*"))
+        return expr.trimmed().isEmpty() ? f : custom();
+    const auto minute = integer(parts[0]);
+    const auto hour = integer(parts[1]);
+    if (parts[0] == QLatin1String("*/15") && parts[1] == QLatin1String("*") && parts[2] == QLatin1String("*") && parts[4] == QLatin1String("*")) {
+        f.kind = QStringLiteral("quarter");
+        return f;
+    }
+    if (minute && *minute < 60 && parts[1] == QLatin1String("*") && parts[2] == QLatin1String("*") && parts[4] == QLatin1String("*")) {
+        f.kind = QStringLiteral("hourly");
+        f.minute = *minute;
+        return f;
+    }
+    if (!minute || !hour || *minute >= 60 || *hour >= 24)
+        return custom();
+    f.hour = *hour;
+    f.minute = *minute;
+    if (parts[2] != QLatin1String("*")) {
+        const auto dom = integer(parts[2]);
+        if (!dom || *dom < 1 || *dom > 31 || parts[4] != QLatin1String("*"))
+            return custom();
+        f.kind = QStringLiteral("monthly");
+        f.dayOfMonth = *dom;
+        return f;
+    }
+    if (parts[4] == QLatin1String("*")) {
+        f.kind = QStringLiteral("daily");
+        return f;
+    }
+    if (parts[4] == QLatin1String("1-5")) {
+        f.kind = QStringLiteral("weekdays");
+        return f;
+    }
+    QList<int> days;
+    for (const QString &d : parts[4].split(QLatin1Char(','))) {
+        const auto v = integer(d);
+        if (!v || *v > 7)
+            return custom();
+        if (!days.contains(*v % 7))
+            days.append(*v % 7);
+    }
+    std::sort(days.begin(), days.end());
+    f.kind = QStringLiteral("weekly");
+    f.days = days;
+    return f;
+}
+
+QString scheduleFor(const Frequency &f) {
+    const QString hm = QStringLiteral("%1 %2").arg(f.minute).arg(f.hour);
+    if (f.kind == QLatin1String("daily"))
+        return hm + QStringLiteral(" * * *");
+    if (f.kind == QLatin1String("weekdays"))
+        return hm + QStringLiteral(" * * 1-5");
+    if (f.kind == QLatin1String("weekly")) {
+        QList<int> days = f.days;
+        std::sort(days.begin(), days.end());
+        QStringList names;
+        for (int d : days)
+            names << QString::number(d);
+        return names.isEmpty() ? QString() : hm + QStringLiteral(" * * ") + names.join(QLatin1Char(','));
+    }
+    if (f.kind == QLatin1String("monthly"))
+        return hm + QStringLiteral(" %1 * *").arg(f.dayOfMonth);
+    if (f.kind == QLatin1String("hourly"))
+        return QStringLiteral("%1 * * * *").arg(f.minute);
+    if (f.kind == QLatin1String("quarter"))
+        return QStringLiteral("*/15 * * * *");
+    return f.custom.trimmed();
+}
+
+QString frequencyWords(const Frequency &f) {
+    const QString time = clock(f.hour, f.minute);
+    if (f.kind == QLatin1String("daily"))
+        return QStringLiteral("Every day at ") + time;
+    if (f.kind == QLatin1String("weekdays"))
+        return QStringLiteral("Weekdays at ") + time;
+    if (f.kind == QLatin1String("weekly")) {
+        if (f.days.isEmpty())
+            return {};
+        const QString said = describeCron(scheduleFor(f));
+        return said;
+    }
+    if (f.kind == QLatin1String("monthly"))
+        return QStringLiteral("Monthly on day %1 at ").arg(f.dayOfMonth) + time;
+    if (f.kind == QLatin1String("hourly"))
+        return f.minute == 0 ? QStringLiteral("At the top of every hour") : QStringLiteral("Every hour at :%1").arg(f.minute, 2, 10, QLatin1Char('0'));
+    if (f.kind == QLatin1String("quarter"))
+        return QStringLiteral("Every 15 minutes");
+    return describeCron(f.custom);
 }
 
 } // namespace Jobs

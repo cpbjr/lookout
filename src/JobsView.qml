@@ -22,6 +22,8 @@ Item {
                         qsTr("Delete Job"), () => jobs.remove(key))
     }
 
+    JobEditor {}
+
     Menu {
         id: jobMenu
         objectName: "jobMenu"
@@ -45,6 +47,11 @@ Item {
             text: jobMenu.paused ? qsTr("Resume") : qsTr("Pause")
             enabled: !jobMenu.busy
             onTriggered: jobs.setPaused(jobMenu.jobKey, !jobMenu.paused)
+        }
+        MenuItem {
+            objectName: "jobEdit"
+            text: qsTr("Edit Job…")
+            onTriggered: jobs.beginEdit(jobMenu.jobKey)
         }
         MenuSeparator {}
         MenuItem {
@@ -111,6 +118,17 @@ Item {
                 placeholderText: qsTr("Search jobs")
                 selectByMouse: true
                 onTextChanged: jobs.search = text
+            }
+            Button {
+                objectName: "newJobButton"
+                flat: true
+                focusPolicy: Qt.NoFocus
+                text: "+"
+                enabled: backend.status === "connected"
+                Accessible.name: qsTr("New Job")
+                ToolTip.visible: hovered
+                ToolTip.text: qsTr("New Job")
+                onClicked: jobs.beginNew()
             }
             Label {
                 objectName: "jobCount"
@@ -257,12 +275,23 @@ Item {
         ColumnLayout {
             width: detailScroll.availableWidth
             spacing: 10
-            Button {
-                objectName: "jobBack"
-                flat: true
-                font.capitalization: Font.MixedCase
-                text: "‹ " + qsTr("Jobs")
-                onClicked: jobs.closeDetail()
+            RowLayout {
+                Layout.fillWidth: true
+                Button {
+                    objectName: "jobBack"
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: "‹ " + qsTr("Jobs")
+                    onClicked: jobs.closeDetail()
+                }
+                Item { Layout.fillWidth: true }
+                Button {
+                    objectName: "jobEditButton"
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Edit")
+                    onClicked: jobs.beginEdit(jobs.openKey)
+                }
             }
             Label {
                 objectName: "jobTitle"
@@ -305,17 +334,36 @@ Item {
                 objectName: "jobError"
                 visible: (detailScroll.d.lastError || "").length > 0
                 Layout.fillWidth: true
-                implicitHeight: errorText.implicitHeight + 20
+                implicitHeight: errorColumn.implicitHeight + 20
                 radius: theme.radius
                 color: "transparent"
                 border.color: theme.colors.red
-                Label {
-                    id: errorText
+                ColumnLayout {
+                    id: errorColumn
                     anchors.fill: parent
                     anchors.margins: 10
-                    text: qsTr("Last run failed: %1").arg(detailScroll.d.lastError || "")
-                    color: theme.colors.red
-                    wrapMode: Text.Wrap
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Last run failed: %1").arg(detailScroll.d.lastError || "")
+                        color: theme.colors.red
+                        wrapMode: Text.Wrap
+                    }
+                    RowLayout {
+                        Button {
+                            objectName: "jobErrorEdit"
+                            flat: true
+                            font.capitalization: Font.MixedCase
+                            text: qsTr("Edit Job")
+                            onClicked: jobs.beginEdit(jobs.openKey)
+                        }
+                        Button {
+                            objectName: "jobErrorRunAgain"
+                            flat: true
+                            font.capitalization: Font.MixedCase
+                            text: qsTr("Run Again")
+                            onClicked: page.askRun(jobs.openKey)
+                        }
+                    }
                 }
             }
             GridLayout {

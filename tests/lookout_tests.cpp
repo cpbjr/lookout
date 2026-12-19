@@ -1694,9 +1694,9 @@ private slots:
         QCOMPARE(delivers("telegram:-1003994007489:24"), QString("Telegram · group …7489 (topic 24)"));
         QCOMPARE(delivers("email:ops@example.com"), QString("Email · ops@example.com"));
         QCOMPARE(delivers("telegram"), QString("Telegram"));
-        QCOMPARE(delivers("local"), QString("Keep in Hermes (no message)"));
+        QCOMPARE(delivers("local"), QString("Run History Only"));
         QCOMPARE(delivers("local,telegram"), QString("Telegram"));
-        QCOMPARE(delivers(""), QString("Keep in Hermes (no message)"));
+        QCOMPARE(delivers(""), QString("Run History Only"));
         QCOMPARE(delivers("homeassistant"), QString("Home Assistant"));
         QCOMPARE(delivers("my_bridge"), QString("My Bridge"));
         job.deliver = "local";
@@ -1743,6 +1743,118 @@ private slots:
         QCOMPARE(read->schedule.expr, QString("0 13 * * 1-5"));
         QCOMPARE(Jobs::jobsFromJson(QJsonArray{QJsonObject{{"id", "a"}}, QJsonObject{}}).size(), 1);
         QCOMPARE(Jobs::jobFromJson(QJsonObject{{"id", "b"}})->owner(), QString("default"));
+    }
+
+    void jobsAreMadeAndEditedAsHQDoes() {
+        // The editor's schedule fields, both ways.
+        const auto round = [](const QString &expr) { return Jobs::scheduleFor(Jobs::frequencyOf(expr)); };
+        QCOMPARE(Jobs::frequencyOf("15 8 * * 1-5").kind, QString("weekdays"));
+        QCOMPARE(Jobs::frequencyOf("15 8 * * 1-5").minute, 15);
+        QCOMPARE(Jobs::frequencyOf("0 9 * * 5,1,3").days, (QList<int>{1, 3, 5}));
+        QCOMPARE(Jobs::frequencyOf("0 9 12 * *").kind, QString("monthly"));
+        QCOMPARE(Jobs::frequencyOf("5 * * * *").kind, QString("hourly"));
+        QCOMPARE(Jobs::frequencyOf("*/15 * * * *").kind, QString("quarter"));
+        QCOMPARE(Jobs::frequencyOf("every 30m").kind, QString("custom"));
+        QCOMPARE(Jobs::frequencyOf("0 9 * 6 *").custom, QString("0 9 * 6 *"));
+        for (const char *expr : {"30 7 * * *", "15 8 * * 1-5", "0 9 * * 1,3,5", "0 9 12 * *", "5 * * * *", "*/15 * * * *", "every 30m"})
+            QCOMPARE(round(expr), QString(expr));
+        Jobs::Frequency weekly;
+        weekly.kind = "weekly";
+        weekly.days = {5, 1};
+        weekly.hour = 18;
+        QCOMPARE(Jobs::scheduleFor(weekly), QString("0 18 * * 1,5"));
+        QCOMPARE(Jobs::frequencyWords(weekly), QString("Mon and Fri at 6:00 PM"));
+        weekly.days.clear();
+        QVERIFY(Jobs::scheduleFor(weekly).isEmpty());
+        Jobs::Frequency hourly;
+        hourly.kind = "hourly";
+        QCOMPARE(Jobs::frequencyWords(hourly), QString("At the top of every hour"));
+        hourly.minute = 5;
+        QCOMPARE(Jobs::frequencyWords(hourly), QString("Every hour at :05"));
+
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/jobs", {{"jobs", QJsonArray{QJsonObject{
+            {"id", "j1"}, {"name", "Morning mail"}, {"prompt", "Summarize my mail"}, {"enabled", true}, {"state", "scheduled"},
+            {"schedule", QJsonObject{{"kind", "cron"}, {"expr", "0 9 * * 1-5"}}}, {"deliver", "local"}, {"profile", "default"}}}}});
+        Backend backend;
+        auto *jobs = backend.jobs();
+        QSignalSpy notices(&backend, &Backend::notice);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        jobs->show();
+        QTRY_COMPARE_WITH_TIMEOUT(jobs->total(), 1, 5000);
+        const auto lastCall = [&](const QString &verb) {
+            QJsonObject found;
+            for (const QJsonValue &call : gateway.state().value("cron_calls").toArray())
+                if (call.toObject().value("verb").toString() == verb)
+                    found = call.toObject();
+            return found;
+        };
+
+        // New Job: where it can go and which models, then Create.
+        jobs->beginNew();
+        QVERIFY(jobs->editor().value("open").toBool());
+        QTRY_COMPARE_WITH_TIMEOUT(jobs->editor().value("targets").toList().size(), 3, 5000);
+        QCOMPARE(jobs->editor().value("targets").toList().at(0).toMap().value("name").toString(), QString("Run History Only"));
+        QVERIFY(!jobs->editor().value("targets").toList().at(2).toMap().value("homeSet").toBool());
+        QTRY_COMPARE_WITH_TIMEOUT(jobs->editor().value("models").toList().size(), 2, 5000);
+        QCOMPARE(jobs->editor().value("models").toList().at(0).toMap().value("label").toString(), QString("Default (global model)"));
+        QVariantMap form = jobs->editor().value("form").toMap();
+        jobs->save(form);
+        QCOMPARE(jobs->editor().value("error").toString(), QString("Prompt is required."));
+        form["prompt"] = "Check the backups";
+        form["kind"] = "weekly";
+        form["days"] = QVariantList{1, 4};
+        form["hour"] = 7;
+        form["minute"] = 30;
+        form["deliver"] = QVariantList{"local", "telegram"};
+        form["model"] = "claude-sonnet-5";
+        form["provider"] = "anthropic";
+        QCOMPARE(jobs->scheduleSummary(form), QString("Mon and Thu at 7:30 AM"));
+        jobs->save(form);
+        QTRY_VERIFY_WITH_TIMEOUT(!jobs->editor().value("open").toBool(), 5000);
+        QCOMPARE(notices.last().at(0).toString(), QString("Job Created"));
+        const QJsonObject made = lastCall("POST").value("body").toObject();
+        QCOMPARE(made.value("schedule").toString(), QString("30 7 * * 1,4"));
+        QCOMPARE(made.value("deliver").toString(), QString("telegram"));
+        QCOMPARE(made.value("model").toString(), QString("claude-sonnet-5"));
+        QVERIFY(!made.contains("name"));
+        QTRY_COMPARE_WITH_TIMEOUT(jobs->total(), 2, 5000);
+
+        // A refused schedule keeps the sheet open, with the gateway's reason in a line.
+        jobs->beginNew();
+        form = jobs->editor().value("form").toMap();
+        form["prompt"] = "x";
+        form["kind"] = "custom";
+        form["custom"] = "nonsense o'clock";
+        jobs->save(form);
+        QTRY_VERIFY_WITH_TIMEOUT(jobs->editor().value("error").toString().startsWith("Could not save the job: Invalid schedule"), 5000);
+        QVERIFY(!jobs->editor().value("error").toString().contains("Interval"));
+        QVERIFY(jobs->editor().value("open").toBool());
+        jobs->endEdit();
+
+        // Edit Job sends only what changed.
+        jobs->beginEdit("default|j1");
+        form = jobs->editor().value("form").toMap();
+        QCOMPARE(form.value("kind").toString(), QString("weekdays"));
+        QCOMPARE(form.value("hour").toInt(), 9);
+        QCOMPARE(form.value("name").toString(), QString("Morning mail"));
+        jobs->save(form); // nothing changed: nothing is sent
+        QVERIFY(!jobs->editor().value("open").toBool());
+        QVERIFY(lastCall("PUT").isEmpty());
+        jobs->beginEdit("default|j1");
+        form = jobs->editor().value("form").toMap();
+        form["hour"] = 8;
+        form["minute"] = 15;
+        jobs->save(form);
+        QTRY_VERIFY_WITH_TIMEOUT(!jobs->editor().value("open").toBool(), 5000);
+        QCOMPARE(notices.last().at(0).toString(), QString("Job Saved"));
+        const QJsonObject updates = lastCall("PUT").value("body").toObject().value("updates").toObject();
+        QCOMPARE(updates.keys(), QStringList{"schedule"});
+        QCOMPARE(updates.value("schedule").toString(), QString("15 8 * * 1-5"));
+        jobs->open("default|j1");
+        QTRY_COMPARE_WITH_TIMEOUT(jobs->detail().value("schedule").toString(), QString("Weekdays at 8:15 AM"), 5000);
     }
 
     void jobsAreListedRunPausedAndDeleted() {
@@ -1797,7 +1909,7 @@ private slots:
         QCOMPARE(jobs->detail().value("title").toString(), QString("Morning mail"));
         QCOMPARE(jobs->detail().value("rawName").toString(), QString("morning-mail"));
         QCOMPARE(jobs->detail().value("schedule").toString(), QString("Weekdays at 9:00 AM"));
-        QCOMPARE(jobs->detail().value("delivers").toString(), QString("Keep in Hermes (no message)"));
+        QCOMPARE(jobs->detail().value("delivers").toString(), QString("Run History Only"));
         QCOMPARE(jobs->detail().value("status").toString(), QString("Scheduled"));
         QTRY_COMPARE_WITH_TIMEOUT(jobs->runs()->count(), 1, 5000);
         QCOMPARE(jobs->runs()->rows().at(0).detail, QString("3 messages · Inbox sorted"));
@@ -4379,6 +4491,23 @@ private slots:
         QMetaObject::invokeMethod(item(window->contentItem(), "jobBack"), "clicked");
         QTRY_VERIFY(!detail->isVisible());
 
+        // New Job: a prompt and Weekdays, then Create.
+        QMetaObject::invokeMethod(item(window->contentItem(), "newJobButton"), "clicked");
+        auto *jobEditor = window->findChild<QObject *>("jobEditor");
+        QVERIFY(jobEditor);
+        QTRY_VERIFY(jobEditor->property("opened").toBool());
+        QCOMPARE(jobEditor->property("title").toString(), QString("New Job"));
+        auto *editorItem = qvariant_cast<QQuickItem *>(jobEditor->property("contentItem"));
+        item(editorItem, "jobEditorPrompt")->setProperty("text", QString("Check the backups"));
+        QMetaObject::invokeMethod(item(editorItem, "jobKind-weekdays"), "clicked");
+        QCOMPARE(item(editorItem, "jobEditorSummary")->property("text").toString(), QString("Weekdays at 9:00 AM"));
+        QTRY_VERIFY_WITH_TIMEOUT(item(editorItem, "jobTarget-2"), 5000);
+        QVERIFY(!item(editorItem, "jobTarget-2")->isEnabled()); // no home channel yet
+        auto *footer = qvariant_cast<QQuickItem *>(jobEditor->property("footer"));
+        QMetaObject::invokeMethod(item(footer, "jobEditorSave"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(!jobEditor->property("visible").toBool(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.jobs()->total(), 3, 5000);
+
         // Delete from a row's menu is asked about too.
         QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "jobActions-0"), "clicked"));
         auto *menu = window->findChild<QObject *>("jobMenu");
@@ -4387,7 +4516,7 @@ private slots:
         QTRY_VERIFY(question->property("opened").toBool());
         QCOMPARE(question->property("title").toString(), QString("Delete Job?"));
         QMetaObject::invokeMethod(question, "accept");
-        QTRY_COMPARE_WITH_TIMEOUT(backend.jobs()->total(), 1, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.jobs()->total(), 2, 5000);
         QTRY_VERIFY(!question->property("visible").toBool());
 
         // A bot's chat brings the chat back.

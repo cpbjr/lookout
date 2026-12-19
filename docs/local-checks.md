@@ -285,7 +285,10 @@ curl -s -X POST http://127.0.0.1:9400/__fixture/jobs -d '{"trigger_delay": 2, "j
 6. Back in Jobs, open Weekly review's ⋯ menu and press Run Now, then Run. It runs and stays paused.
 7. Press Pause on Morning mail: it moves under Paused. Resume moves it back.
 8. Choose Delete Job… from Backup check's ⋯ menu. It asks first; Delete Job removes it.
-9. On your own gateway, your real jobs show, with their schedules in your time.
+9. Press + beside the search. New Job asks for a prompt; Create with none says "Prompt is required." Type one, choose Weekly, pick Mon and Thu, set 7:30, and tick Telegram: the summary reads "Mon and Thu at 7:30 AM", and Run History Only clears itself. Slack is greyed with "set a home channel first". Create shows "Job Created" and the job in the list.
+10. Open it and press Edit. The same page opens with what you chose. Change the time to 8:15 and Save: "Job Saved", and Repeats reads "Mon and Thu at 8:15 AM".
+11. In New Job, choose Custom and type "nonsense o'clock". Create keeps the page open with "Could not save the job: Invalid schedule …".
+12. On your own gateway, your real jobs show, with their schedules in your time.
 
 ## What to send back
 

@@ -497,10 +497,30 @@ def find_job(job_id, profile):
     return None
 
 
-def cron_rest(verb, path, query):
+def cron_rest(verb, path, query, body=None):
     profile = query.get('profile') or 'default'
     with LOCK:
-        STATE['cron_calls'].append({'verb': verb, 'path': path, 'profile': profile})
+        STATE['cron_calls'].append({'verb': verb, 'path': path, 'profile': profile, 'body': body})
+    if verb == 'GET' and path == '/api/cron/delivery-targets':
+        return 200, {'targets': [{'id': 'local', 'name': 'Local (save only)', 'home_target_set': True, 'home_env_var': None},
+                                 {'id': 'telegram', 'name': 'Telegram', 'home_target_set': True, 'home_env_var': None},
+                                 {'id': 'slack', 'name': 'Slack', 'home_target_set': False, 'home_env_var': 'SLACK_HOME_CHANNEL'}]}
+    if verb == 'POST' and path == '/api/cron/jobs':
+        body = body or {}
+        if not body.get('prompt') or not body.get('schedule'):
+            return 400, {'detail': 'prompt and schedule are required'}
+        if 'nonsense' in body['schedule']:
+            return 400, {'detail': "Invalid schedule '%s'. Use:\n  - Interval: every 30m" % body['schedule']}
+        with LOCK:
+            ROOM_SEQ[0] += 1
+            job = {'id': 'new%d' % ROOM_SEQ[0], 'name': body.get('name') or body['prompt'][:50], 'prompt': body['prompt'],
+                   'enabled': True, 'state': 'scheduled', 'schedule': {'kind': 'cron', 'expr': body['schedule'], 'display': body['schedule']},
+                   'schedule_display': body['schedule'], 'deliver': body.get('deliver') or 'local', 'profile': profile,
+                   'model': body.get('model'), 'provider': body.get('provider'), '_runs': []}
+            JOBS[profile + '|' + job['id']] = job
+            answer = job_public(job)
+        cron_changed()
+        return 200, answer
     if verb == 'GET' and path == '/api/cron/jobs':
         with LOCK:
             rows = [job_public(j) for j in JOBS.values() if profile == 'all' or j.get('profile', 'default') == profile]
@@ -547,6 +567,20 @@ def cron_rest(verb, path, query):
             job['last_run_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
             job['last_status'] = 'ok'
             STATE['triggers'].append({'id': job['id'], 'was_paused': was_paused})
+            answer = job_public(job)
+        cron_changed()
+        return 200, answer
+    if verb == 'PUT' and not action:
+        updates = (body or {}).get('updates') or {}
+        if not updates:
+            return 400, {'detail': 'No updates'}
+        with LOCK:
+            for key, value in updates.items():
+                if key == 'schedule':
+                    job['schedule'] = {'kind': 'cron', 'expr': value, 'display': value}
+                    job['schedule_display'] = value
+                else:
+                    job[key] = value
             answer = job_public(job)
         cron_changed()
         return 200, answer
@@ -1275,12 +1309,19 @@ def handler(gateway):
                     del FILES[name]
             return self.reply(200, {'ok': True, 'deleted': len(gone)})
 
-        def cron(self, verb, path):
+        def cron(self, verb, path, body=None):
             if not self.session():
                 return self.reply(401, {'detail': 'unauthorized'})
             query = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
-            status, body = cron_rest(verb, path, query)
-            return self.reply(status, body)
+            status, answer = cron_rest(verb, path, query, body)
+            return self.reply(status, answer)
+
+        def do_PUT(self):
+            path = self.path.split('?')[0]
+            if path.startswith('/api/cron/jobs/'):
+                return self.cron('PUT', path, self.body_json())
+            self.rfile.read(int(self.headers.get('Content-Length') or 0))
+            return self.reply(404, {'detail': 'Not found'})
 
         def mint(self):
             access, refresh = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
@@ -1291,9 +1332,8 @@ def handler(gateway):
 
         def do_POST(self):
             path = self.path.split('?')[0]
-            if path.startswith('/api/cron/jobs/'):
-                self.rfile.read(int(self.headers.get('Content-Length') or 0))
-                return self.cron('POST', path)
+            if path.startswith('/api/cron/jobs'):
+                return self.cron('POST', path, self.body_json())
             if path == '/__fixture/jobs':
                 body = self.body_json()
                 with LOCK:
@@ -1445,8 +1485,13 @@ def handler(gateway):
 
         def do_GET(self):
             path = self.path.split('?')[0]
-            if path.startswith('/api/cron/jobs'):
+            if path.startswith('/api/cron/'):
                 return self.cron('GET', path)
+            if path == '/api/model/options':
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                return self.reply(200, {'providers': [{'slug': 'anthropic', 'name': 'Anthropic', 'models': ['claude-sonnet-5'],
+                                                       'authenticated': True}]})
             if NOUS['on'] and path == '/api/status':
                 return self.reply(200, {'version': '1.0.0', 'release_date': '2026.12.01', 'auth_required': True,
                                         'auth_providers': ['basic', 'nous'], 'auth_flows': ['cookie', 'native_pkce']})

@@ -134,4 +134,20 @@ QPair<QString, QString> runLabel(const Run &run, const QTimeZone &zone);
 // Whether a run opens: a chat ("chat"), a saved result ("document"), or nothing ("").
 QString runOpens(const Run &run);
 
+// The editor's schedule (HQ's spec 3x-jobs §6.5, §6.7, §6.10): a frequency with its time fields, or a custom line.
+struct Frequency {
+    QString kind = QStringLiteral("daily"); // daily, weekdays, weekly, monthly, hourly, quarter, custom
+    int hour = 9;
+    int minute = 0;
+    QList<int> days{1};   // weekly: 0 Sunday … 6 Saturday
+    int dayOfMonth = 1;
+    QString custom;       // a cron line or phrase, as typed
+};
+// The schedule the gateway takes for it ("0 9 * * 1-5", or the custom text trimmed).
+QString scheduleFor(const Frequency &frequency);
+// A stored cron line as the editor's fields; Custom (with the line) when no frequency says it.
+Frequency frequencyOf(const QString &expr);
+// The summary under the fields: "Weekdays at 9:00 AM", "Every hour at :05", "At the top of every hour".
+QString frequencyWords(const Frequency &frequency);
+
 } // namespace Jobs

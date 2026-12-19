@@ -2,6 +2,7 @@
 // Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
 #include "jobspage.h"
 
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QUrlQuery>
 #include <algorithm>
@@ -515,4 +516,212 @@ void JobsPage::remove(const QString &key) {
         emit stateChanged();
         emit detailChanged();
     });
+}
+
+// ---- New Job and Edit Job
+
+static Jobs::Frequency frequencyFrom(const QVariantMap &form) {
+    Jobs::Frequency f;
+    f.kind = form.value("kind", QStringLiteral("daily")).toString();
+    f.hour = form.value("hour", 9).toInt();
+    f.minute = form.value("minute", 0).toInt();
+    f.days.clear();
+    for (const QVariant &d : form.value("days").toList())
+        f.days.append(d.toInt());
+    f.dayOfMonth = form.value("dayOfMonth", 1).toInt();
+    f.custom = form.value("custom").toString();
+    return f;
+}
+
+QString JobsPage::scheduleSummary(const QVariantMap &form) const {
+    return Jobs::frequencyWords(frequencyFrom(form));
+}
+
+void JobsPage::setEditor(const QString &key, const QVariant &value) {
+    m_editor.insert(key, value);
+    emit editorChanged();
+}
+
+void JobsPage::beginNew(const QString &profile) {
+    const QString bot = profile.isEmpty() ? QStringLiteral("default") : profile;
+    // Another bot picked while making one: what was typed stays, and that bot's places and models are read.
+    if (m_editor.value("open").toBool() && m_editor.value("mode") == QLatin1String("new")) {
+        m_editor.insert(QStringLiteral("profile"), bot);
+        QVariantMap form = m_editor.value("form").toMap();
+        form.insert(QStringLiteral("deliver"), QVariantList{QStringLiteral("local")});
+        form.insert(QStringLiteral("model"), QString());
+        form.insert(QStringLiteral("provider"), QString());
+        m_editor.insert(QStringLiteral("form"), form);
+        emit editorChanged();
+        loadEditorChoices(bot);
+        return;
+    }
+    m_editor = {{"open", true}, {"mode", "new"}, {"key", QString()}, {"profile", bot}, {"saving", false}, {"error", QString()},
+                {"targets", QVariantList()}, {"models", QVariantList()},
+                {"form", QVariantMap{{"name", QString()}, {"prompt", QString()}, {"kind", "daily"}, {"hour", 9}, {"minute", 0},
+                                     {"days", QVariantList{1}}, {"dayOfMonth", 1}, {"custom", QString()},
+                                     {"deliver", QVariantList{"local"}}, {"model", QString()}, {"provider", QString()}}}};
+    emit editorChanged();
+    loadEditorChoices(bot);
+}
+
+void JobsPage::beginEdit(const QString &key) {
+    const Jobs::Job *job = find(key);
+    if (!job)
+        return;
+    const Jobs::Frequency f = Jobs::frequencyOf(!job->schedule.expr.isEmpty() ? job->schedule.expr : job->scheduleDisplay);
+    QVariantList days;
+    for (int d : f.days)
+        days.append(d);
+    QVariantList deliver;
+    for (const QString &t : job->deliver.split(QLatin1Char(','), Qt::SkipEmptyParts))
+        deliver.append(t.trimmed());
+    if (deliver.isEmpty())
+        deliver.append(QStringLiteral("local"));
+    m_editor = {{"open", true}, {"mode", "edit"}, {"key", key}, {"profile", job->owner()}, {"saving", false}, {"error", QString()},
+                {"targets", QVariantList()}, {"models", QVariantList()},
+                {"form", QVariantMap{{"name", job->name}, {"prompt", job->prompt}, {"kind", f.kind}, {"hour", f.hour},
+                                     {"minute", f.minute}, {"days", days}, {"dayOfMonth", f.dayOfMonth}, {"custom", f.custom},
+                                     {"deliver", deliver}, {"model", job->model}, {"provider", job->provider}}}};
+    emit editorChanged();
+    loadEditorChoices(job->owner());
+}
+
+void JobsPage::endEdit() {
+    m_editor.clear();
+    emit editorChanged();
+}
+
+void JobsPage::loadEditorChoices(const QString &profile) {
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), profile);
+    const int generation = m_generation;
+    // Where results can go; a failed read leaves Run History Only, which always works.
+    m_client->get(QStringLiteral("/api/cron/delivery-targets"), query, [this, generation](int status, const QByteArray &body) {
+        if (generation != m_generation || !m_editor.value("open").toBool())
+            return;
+        QVariantList targets;
+        if (status == 200)
+            for (const QJsonValue &t : QJsonDocument::fromJson(body).object().value("targets").toArray()) {
+                const QJsonObject o = t.toObject();
+                const QString id = o.value("id").toString();
+                if (id.isEmpty())
+                    continue;
+                targets.append(QVariantMap{{"id", id},
+                                           {"name", id == "local" ? tr("Run History Only") : o.value("name").toString(id)},
+                                           {"homeSet", o.value("home_target_set").toBool(true)},
+                                           {"homeVar", o.value("home_env_var").toString()}});
+            }
+        if (targets.isEmpty())
+            targets.append(QVariantMap{{"id", "local"}, {"name", tr("Run History Only")}, {"homeSet", true}, {"homeVar", QString()}});
+        setEditor(QStringLiteral("targets"), targets);
+    });
+    QUrlQuery models = query;
+    models.addQueryItem(QStringLiteral("explicit_only"), QStringLiteral("1"));
+    m_client->get(QStringLiteral("/api/model/options"), models, [this, generation](int status, const QByteArray &body) {
+        if (generation != m_generation || !m_editor.value("open").toBool())
+            return;
+        QVariantList choices{QVariantMap{{"label", tr("Default (global model)")}, {"model", QString()}, {"provider", QString()}}};
+        if (status == 200)
+            for (const QJsonValue &p : QJsonDocument::fromJson(body).object().value("providers").toArray()) {
+                const QJsonObject o = p.toObject();
+                if (o.contains("authenticated") && !o.value("authenticated").toBool())
+                    continue;
+                for (const QJsonValue &m : o.value("models").toArray()) {
+                    const QString model = m.isString() ? m.toString() : m.toObject().value("id").toString();
+                    if (!model.isEmpty())
+                        choices.append(QVariantMap{{"label", model + QStringLiteral(" · ") + o.value("name").toString(o.value("slug").toString())},
+                                                   {"model", model}, {"provider", o.value("slug").toString()}});
+                }
+            }
+        setEditor(QStringLiteral("models"), choices);
+    });
+}
+
+void JobsPage::save(const QVariantMap &form) {
+    if (!m_editor.value("open").toBool() || m_editor.value("saving").toBool())
+        return;
+    const QString prompt = form.value("prompt").toString().trimmed();
+    const QString schedule = Jobs::scheduleFor(frequencyFrom(form));
+    const bool edit = m_editor.value("mode").toString() == QLatin1String("edit");
+    const Jobs::Job *job = edit ? find(m_editor.value("key").toString()) : nullptr;
+    const bool needsPrompt = !(job && Jobs::scriptOnly(*job));
+    if ((needsPrompt && prompt.isEmpty()) || schedule.isEmpty()) {
+        setEditor(QStringLiteral("error"), needsPrompt && prompt.isEmpty() && schedule.isEmpty() ? tr("Prompt and schedule are required.")
+                                           : needsPrompt && prompt.isEmpty() ? tr("Prompt is required.") : tr("Schedule is required."));
+        return;
+    }
+    if (edit && !job) {
+        setEditor(QStringLiteral("error"), tr("This job is gone. Close and look again."));
+        return;
+    }
+    QStringList targets;
+    for (const QVariant &t : form.value("deliver").toList())
+        if (!t.toString().isEmpty() && !targets.contains(t.toString()))
+            targets << t.toString();
+    // Run History Only is its own choice: any other place clears it.
+    if (targets.size() > 1)
+        targets.removeAll(QStringLiteral("local"));
+    const QString deliver = targets.isEmpty() ? QStringLiteral("local") : targets.join(QLatin1Char(','));
+    const QString name = form.value("name").toString().trimmed();
+    const QString model = form.value("model").toString(), provider = form.value("provider").toString();
+
+    QJsonObject body;
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), m_editor.value("profile").toString());
+    if (!edit) {
+        body = {{"prompt", prompt}, {"schedule", schedule}, {"deliver", deliver}};
+        if (!name.isEmpty())
+            body.insert("name", name);
+        if (!model.isEmpty()) {
+            body.insert("model", model);
+            body.insert("provider", provider);
+        }
+    } else {
+        // Only what changed: a schedule sent again moves the next run (3x-jobs D-J1).
+        QJsonObject updates;
+        if (name != job->name.trimmed())
+            updates.insert("name", name);
+        if (needsPrompt && prompt != job->prompt.trimmed())
+            updates.insert("prompt", prompt);
+        const QString before = !job->schedule.expr.isEmpty() ? job->schedule.expr : job->scheduleDisplay;
+        if (schedule != before.trimmed())
+            updates.insert("schedule", schedule);
+        if (deliver != (job->deliver.isEmpty() ? QStringLiteral("local") : job->deliver))
+            updates.insert("deliver", deliver);
+        if (model != job->model || provider != job->provider) {
+            updates.insert("model", model.isEmpty() ? QJsonValue() : QJsonValue(model));
+            updates.insert("provider", model.isEmpty() ? QJsonValue() : QJsonValue(provider));
+        }
+        if (updates.isEmpty()) {
+            endEdit();
+            return;
+        }
+        body = {{"updates", updates}};
+    }
+    m_editor.insert(QStringLiteral("saving"), true);
+    m_editor.insert(QStringLiteral("error"), QString());
+    emit editorChanged();
+    const int generation = m_generation;
+    auto done = [this, edit, generation](int status, const QByteArray &answer) {
+        if (generation != m_generation)
+            return;
+        if (status < 200 || status >= 300) {
+            // The sheet stays, with everything typed; the gateway's reason, its first line.
+            const QString why = reason(status, answer).section(QLatin1Char('\n'), 0, 0).left(200);
+            m_editor.insert(QStringLiteral("saving"), false);
+            m_editor.insert(QStringLiteral("error"), tr("Could not save the job: %1").arg(why));
+            emit editorChanged();
+            return;
+        }
+        if (auto saved = Jobs::jobFromJson(QJsonDocument::fromJson(answer).object()); saved && edit)
+            replace(*saved);
+        endEdit();
+        emit notice(edit ? tr("Job Saved") : tr("Job Created"));
+        refresh();
+    };
+    if (edit)
+        m_client->send("PUT", path(*job), query, body, done);
+    else
+        m_client->post(QStringLiteral("/api/cron/jobs"), query, body, done);
 }
