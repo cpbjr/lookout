@@ -6,6 +6,7 @@
 #include <QHash>
 #include <QJsonObject>
 #include <QObject>
+#include <QSet>
 #include <QTimer>
 #include <QUrlQuery>
 #include <QVariantMap>
@@ -102,6 +103,13 @@ class KanbanPage : public QObject {
     Q_PROPERTY(QVariantMap undo READ undo NOTIFY undoChanged)
     Q_PROPERTY(bool creating READ creating NOTIFY creatingChanged)
     Q_PROPERTY(QString createError READ createError NOTIFY creatingChanged)
+    // The task sheet: which task is open, and what it shows (see detail()).
+    Q_PROPERTY(QString openTask READ openTask NOTIFY detailChanged)
+    Q_PROPERTY(QVariantMap detail READ detail NOTIFY detailChanged)
+    Q_PROPERTY(bool detailLoading READ detailLoading NOTIFY detailChanged)
+    Q_PROPERTY(QString detailError READ detailError NOTIFY detailChanged)
+    // The sheet's writes under way, one per kind at a time: "body", "priority", "comment".
+    Q_PROPERTY(QStringList busy READ busy NOTIFY detailChanged)
 
 public:
     KanbanPage(GatewayClient *client, BotModel *bots, QObject *parent = nullptr);
@@ -125,6 +133,11 @@ public:
     QVariantMap undo() const { return m_undo; }
     bool creating() const { return m_creating; }
     QString createError() const { return m_createError; }
+    QString openTask() const { return m_openTask; }
+    QVariantMap detail() const;
+    bool detailLoading() const { return m_detailLoading; }
+    QString detailError() const { return m_detailError; }
+    QStringList busy() const { return QStringList(m_busy.begin(), m_busy.end()); }
 
     Q_INVOKABLE void show();
     Q_INVOKABLE void hide();
@@ -149,6 +162,13 @@ public:
     // New Task: {title, body, assignee, start ("triage" or "ready"), priority, skills, goalMode}.
     Q_INVOKABLE void create(const QVariantMap &form);
     Q_INVOKABLE void clearCreateError();
+    // The task sheet: open (another task replaces the one shown), close, and its own writes.
+    Q_INVOKABLE void openTaskSheet(const QString &id);
+    Q_INVOKABLE void closeTask();
+    Q_INVOKABLE void setBody(const QString &body);
+    Q_INVOKABLE void setPriority(int priority);
+    // A comment; `restart` posts it and starts the running task over with it (Post and Start Over).
+    Q_INVOKABLE void comment(const QString &text, bool restart = false);
 
     // Probe whether the gateway has Kanban (after sign-in), and read again if the page shows.
     void connectionReady();
@@ -165,6 +185,9 @@ signals:
     void creatingChanged();
     // New Task added: its sheet closes.
     void created();
+    // A sheet write the gateway took: the editor or the comment box can clear.
+    void sheetSaved(const QString &key);
+    void detailChanged();
     void notice(const QString &text);
     // A write the gateway refused: "Couldn't Move the Task", with its reason.
     void failed(const QString &title, const QString &reason);
@@ -182,6 +205,9 @@ private:
     void write(const QString &id, const Kanban::Board &after, const QByteArray &verb, const QString &rest,
                const QJsonObject &body, const QString &failTitle, std::function<void()> done = {});
     void nudge();
+    void loadDetail();
+    void sheetWrite(const QString &key, const QByteArray &verb, const QString &rest, const QJsonObject &body,
+                    const QString &failTitle, std::function<void()> then = {});
     static QString reason(int status, const QByteArray &body);
 
     GatewayClient *m_client;
@@ -218,6 +244,14 @@ private:
     QTimer m_poll;
     QTimer m_nudge;
     QTimer m_undoTimer;
+    QTimer m_detailPoll;
+    QString m_openTask;
+    QString m_openBoard;
+    std::optional<Kanban::Detail> m_detail;
+    bool m_detailLoading = false;
+    QString m_detailError;
+    int m_opened = 0; // moves whenever the sheet leaves a task, so a late answer can't show the wrong one
+    QSet<QString> m_busy;
     std::function<QDateTime()> m_now;
     QTimeZone m_zone;
 };

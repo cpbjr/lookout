@@ -176,7 +176,7 @@ Item {
             }
             Label {
                 Layout.fillWidth: true
-                text: qsTr("Right-click a task, or press its ⋯, for Move To, Assign To and Delete.")
+                text: qsTr("Press a task to open it. Right-click it, or press its ⋯, for Move To, Assign To and Delete.")
                 wrapMode: Text.Wrap
                 color: theme.colors.muted
             }
@@ -191,6 +191,10 @@ Item {
 
     KanbanNewTask {
         id: newTask
+    }
+    KanbanTask {
+        id: taskSheet
+        onAskDelete: (id) => page.askDelete(id)
     }
 
     ColumnLayout {
@@ -435,7 +439,10 @@ Item {
                     leftPadding: 16
                     rightPadding: 8
                     Accessible.name: entry.spoken
-                    onClicked: taskMenu.show(row, entry.taskId, row.width - 40, row.height / 2)
+                    onClicked: {
+                        taskSheet.tab = 0
+                        kanban.openTaskSheet(entry.taskId)
+                    }
                     TapHandler {
                         acceptedButtons: Qt.RightButton
                         onTapped: (point) => taskMenu.show(row, entry.taskId, point.position.x, point.position.y)

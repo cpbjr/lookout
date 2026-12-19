@@ -13,6 +13,7 @@
         <file alias="JobEditor.qml">JobEditor.qml</file>
         <file alias="KanbanView.qml">KanbanView.qml</file>
         <file alias="KanbanNewTask.qml">KanbanNewTask.qml</file>
+        <file alias="KanbanTask.qml">KanbanTask.qml</file>
         <file alias="ModelPanel.qml">ModelPanel.qml</file>
         <file alias="lookout.svg">../share/lookout.svg</file>
         <file alias="i18n/en.json">i18n/en.json</file>

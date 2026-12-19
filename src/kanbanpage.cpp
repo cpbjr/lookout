@@ -98,6 +98,8 @@ KanbanPage::KanbanPage(GatewayClient *client, BotModel *bots, QObject *parent)
     connect(&m_nudge, &QTimer::timeout, this, [this] {
         m_client->post(path(QStringLiteral("dispatch")), boardQuery(m_board), {}, [](int, const QByteArray &) {});
     });
+    m_detailPoll.setInterval(30000);
+    connect(&m_detailPoll, &QTimer::timeout, this, &KanbanPage::loadDetail);
     m_undoTimer.setSingleShot(true);
     m_undoTimer.setInterval(8000);
     connect(&m_undoTimer, &QTimer::timeout, this, [this] {
@@ -172,6 +174,7 @@ void KanbanPage::hide() {
         return;
     m_shown = false;
     m_poll.stop();
+    closeTask();
     emit shownChanged();
 }
 
@@ -199,6 +202,7 @@ void KanbanPage::reset() {
     m_profilesAt = 0;
     m_undo.clear();
     m_nudge.stop();
+    closeTask();
     if (m_available) {
         m_available = false;
         emit availableChanged();
@@ -448,6 +452,8 @@ void KanbanPage::write(const QString &id, const Kanban::Board &after, const QByt
                 done();
         }
         refresh();
+        if (id == m_openTask)
+            loadDetail();
     };
     if (verb == "POST")
         m_client->post(path(rest), boardQuery(board), body, landed);
@@ -583,4 +589,215 @@ void KanbanPage::create(const QVariantMap &form) {
         else
             refresh();
     });
+}
+
+// ---- The task sheet
+
+void KanbanPage::openTaskSheet(const QString &id) {
+    ++m_opened;
+    m_openTask = id;
+    m_openBoard = m_board;
+    m_detail.reset();
+    m_detailError.clear();
+    m_busy.clear();
+    m_detailPoll.start();
+    emit detailChanged();
+    loadDetail();
+}
+
+void KanbanPage::closeTask() {
+    if (m_openTask.isEmpty())
+        return;
+    ++m_opened;
+    m_openTask.clear();
+    m_detail.reset();
+    m_detailError.clear();
+    m_detailLoading = false;
+    m_busy.clear();
+    m_detailPoll.stop();
+    emit detailChanged();
+}
+
+void KanbanPage::loadDetail() {
+    if (m_openTask.isEmpty() || m_client->status() != GatewayClient::Status::Connected)
+        return;
+    m_detailLoading = true;
+    emit detailChanged();
+    const int opened = m_opened;
+    const int generation = m_generation;
+    m_client->get(path(QStringLiteral("tasks/") + m_openTask), boardQuery(m_openBoard),
+                  [this, opened, generation](int status, const QByteArray &body) {
+                      if (opened != m_opened || generation != m_generation)
+                          return;
+                      m_detailLoading = false;
+                      if (status != 200) {
+                          // With the task on screen it stays; with none, the reason shows.
+                          if (!m_detail)
+                              m_detailError = reason(status, body);
+                          if (status == 404 && m_detail) {
+                              closeTask();
+                              emit notice(tr("This task was deleted."));
+                              return;
+                          }
+                          emit detailChanged();
+                          return;
+                      }
+                      const auto detail = Kanban::detailFromJson(QJsonDocument::fromJson(body).object());
+                      if (detail) {
+                          m_detail = detail;
+                          m_detailError.clear();
+                      } else if (!m_detail) {
+                          m_detailError = tr("The gateway couldn’t do that.");
+                      }
+                      emit detailChanged();
+                  });
+}
+
+void KanbanPage::sheetWrite(const QString &key, const QByteArray &verb, const QString &rest, const QJsonObject &body,
+                            const QString &failTitle, std::function<void()> then) {
+    if (m_openTask.isEmpty() || m_busy.contains(key))
+        return;
+    m_busy.insert(key);
+    emit detailChanged();
+    const int opened = m_opened;
+    const int generation = m_generation;
+    const QString board = m_openBoard;
+    auto landed = [this, key, opened, generation, failTitle, then](int status, const QByteArray &reply) {
+        if (generation != m_generation)
+            return;
+        const bool ok = status >= 200 && status < 300;
+        if (ok)
+            nudge();
+        refresh();
+        // Whatever the sheet shows now, only the opening that made the write hears back.
+        if (opened != m_opened)
+            return;
+        m_busy.remove(key);
+        if (!ok) {
+            emit detailChanged();
+            emit failed(failTitle, reason(status, reply));
+            return;
+        }
+        emit sheetSaved(key);
+        if (then)
+            then();
+        loadDetail();
+    };
+    if (verb == "POST")
+        m_client->post(path(rest), boardQuery(board), body, landed);
+    else
+        m_client->send(verb, path(rest), boardQuery(board), body, landed);
+}
+
+void KanbanPage::setBody(const QString &body) {
+    sheetWrite(QStringLiteral("body"), "PATCH", QStringLiteral("tasks/") + m_openTask, {{"body", body}},
+               tr("Couldn’t Save the Description"));
+}
+
+void KanbanPage::setPriority(int priority) {
+    if (priority < 0)
+        return;
+    sheetWrite(QStringLiteral("priority"), "PATCH", QStringLiteral("tasks/") + m_openTask, {{"priority", priority}},
+               tr("Couldn’t Set the Priority"));
+}
+
+void KanbanPage::comment(const QString &text, bool restart) {
+    const QString words = text.trimmed();
+    if (words.isEmpty())
+        return;
+    const QString id = m_openTask;
+    const QString board = m_openBoard;
+    sheetWrite(QStringLiteral("comment"), "POST", QStringLiteral("tasks/") + id + QStringLiteral("/comments"),
+               {{"author", "desktop"}, {"body", words}}, tr("Couldn’t Post the Comment"), [this, id, board, restart] {
+                   if (!restart)
+                       return;
+                   const int generation = m_generation;
+                   m_client->post(path(QStringLiteral("tasks/") + id + QStringLiteral("/reclaim")), boardQuery(board), {},
+                                  [this, generation, id](int status, const QByteArray &reply) {
+                                      if (generation != m_generation)
+                                          return;
+                                      if (status >= 200 && status < 300) {
+                                          emit notice(tr("Note posted. The task starts again with it."));
+                                          nudge();
+                                      } else {
+                                          emit failed(tr("Couldn’t Start the Task Again"), reason(status, reply));
+                                      }
+                                      refresh();
+                                      if (id == m_openTask)
+                                          loadDetail();
+                                  });
+               });
+}
+
+QVariantMap KanbanPage::detail() const {
+    if (!m_detail)
+        return {};
+    // The board's copy is newer while a move or an assign is on its way.
+    Kanban::Task task = m_detail->task;
+    if (const Kanban::Task *card = m_snapshot.task(task.id); card && m_openBoard == m_board) {
+        task.status = card->status;
+        task.assignee = card->assignee;
+    }
+    const QDateTime now = m_now();
+    const auto name = [this](const QString &p) { return botName(p); };
+    const QString worker = task.assignee.isEmpty() ? QString() : botName(task.assignee);
+    QVariantMap out{{"id", task.id}, {"title", task.title}, {"status", task.status}, {"statusLabel", Kanban::label(task.status)},
+                    {"line", Kanban::statusLine(task, worker)}, {"running", task.status == u"running"},
+                    {"assignee", task.assignee}, {"priority", task.priority}, {"body", task.body}, {"result", task.result},
+                    {"latestUpdate", Kanban::latestUpdate(task)}, {"lastError", task.lastFailureError},
+                    {"failures", task.consecutiveFailures}};
+    if (const auto q = Kanban::quickMove(task.status); q && !Kanban::locked(q->to))
+        out.insert("quick", QVariantMap{{"to", q->to}, {"label", q->label}});
+    out.insert("wontRun", task.status == u"ready" && task.assignee.isEmpty() && fallback().isEmpty());
+    if (!task.assignee.isEmpty())
+        out.insert("assigneeName", botName(task.assignee));
+    else
+        out.insert("assigneeName", fallback().isEmpty() ? tr("No One") : tr("%1 (default)").arg(botName(fallback())));
+    out.insert("assigneeHead", headOf(Kanban::runner(task, fallback())));
+    out.insert("priorityWords", task.priority == 0 ? tr("None") : tr("%1 (higher goes first)").arg(task.priority));
+    if (task.createdAt > 0)
+        out.insert("created", Kanban::when(task.createdAt, m_zone));
+    if (!task.createdBy.isEmpty())
+        out.insert("createdBy", task.createdBy == u"desktop" ? tr("You") : botName(task.createdBy));
+    if (task.status == u"done" && task.completedAt > 0)
+        out.insert("finished", Kanban::when(task.completedAt, m_zone));
+    if (task.status == u"running")
+        out.insert("runningFor", Kanban::runningFor(task.currentRunStartedAt > 0 ? task.currentRunStartedAt : task.startedAt, now));
+    // The status button: every column but archived; the locked ones only as the current one.
+    QVariantList targets;
+    QStringList names;
+    for (const Kanban::Column &column : m_snapshot.columns)
+        names << column.name;
+    if (names.isEmpty())
+        names = Kanban::statusOrder();
+    for (const QString &status : Kanban::chipOrder(names))
+        targets.append(QVariantMap{{"status", status}, {"label", Kanban::label(status)},
+                                   {"enabled", status == task.status || !Kanban::locked(status)}, {"current", status == task.status}});
+    out.insert("targets", targets);
+    const auto links = [](const QList<Kanban::Link> &list) {
+        QVariantList l;
+        for (const Kanban::Link &link : list)
+            l.append(QVariantMap{{"id", link.id}, {"title", link.title}, {"status", Kanban::label(link.status)}});
+        return l;
+    };
+    out.insert("waitingOn", links(m_detail->parents));
+    out.insert("holdingUp", links(m_detail->children));
+    QVariantList comments;
+    for (const Kanban::Comment &c : m_detail->comments)
+        comments.append(QVariantMap{{"author", c.author == u"desktop" ? tr("You") : botName(c.author)}, {"body", c.body},
+                                    {"ago", Kanban::ago(c.createdAt, now)}});
+    out.insert("comments", comments);
+    QVariantList activity;
+    for (auto it = m_detail->events.crbegin(); it != m_detail->events.crend(); ++it) {
+        const Kanban::Line line = Kanban::activityLine(it->kind, it->payload, name);
+        activity.append(QVariantMap{{"label", line.label}, {"detail", line.detail}, {"ago", Kanban::ago(it->createdAt, now)}});
+    }
+    out.insert("activity", activity);
+    QVariantList runs;
+    for (auto it = m_detail->runs.crbegin(); it != m_detail->runs.crend(); ++it)
+        runs.append(QVariantMap{{"words", Kanban::runWords(*it, name)}, {"failed", Kanban::runFailed(*it)},
+                                {"detail", Kanban::runFailed(*it) && !it->error.isEmpty() ? it->error : it->summary},
+                                {"ago", Kanban::ago(it->endedAt > 0 ? it->endedAt : it->startedAt, now)}});
+    out.insert("runs", runs);
+    return out;
 }

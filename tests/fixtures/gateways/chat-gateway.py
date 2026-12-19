@@ -484,6 +484,10 @@ KANBAN = {'on': False, 'boards': {}, 'current': 'default', 'default_assignee': '
 KANBAN_COLUMNS = ['triage', 'todo', 'scheduled', 'ready', 'running', 'blocked', 'review', 'done']
 
 
+def kanban_public(task):
+    return {k: v for k, v in task.items() if not k.startswith('_')}
+
+
 def kanban_board(query):
     slug = query.get('board') or KANBAN['current']
     return slug, KANBAN['boards'].setdefault(slug, {'name': slug, 'tasks': []})
@@ -510,7 +514,7 @@ def kanban_rest(verb, path, query, body=None):
         if verb == 'GET' and rest == 'board':
             columns = []
             for name in KANBAN_COLUMNS:
-                tasks = [t for t in board['tasks'] if t['status'] == name]
+                tasks = [kanban_public(t) for t in board['tasks'] if t['status'] == name]
                 if name == 'done':
                     tasks.sort(key=lambda t: -(t.get('completed_at') or 0))
                 columns.append({'name': name, 'tasks': tasks})
@@ -525,7 +529,7 @@ def kanban_rest(verb, path, query, body=None):
                     'assignee': body.get('assignee'), 'priority': body.get('priority', 0),
                     'status': 'triage' if body.get('triage') else 'todo', 'created_at': int(time.time()), 'comment_count': 0}
             board['tasks'].append(task)
-            answer = {'task': task}
+            answer = {'task': kanban_public(task)}
             if KANBAN['warning']:
                 answer['warning'] = KANBAN['warning']
             return 200, answer
@@ -538,6 +542,32 @@ def kanban_rest(verb, path, query, body=None):
         if parts[1] in KANBAN['refuse']:
             code, detail = KANBAN['refuse'][parts[1]]
             return code, {'detail': detail}
+        if verb == 'GET' and len(parts) == 2:
+            # Seeded "_comments", "_events", "_runs" and "_parents" (ids) come back as the plugin's detail.
+            parents = task.get('_parents', [])
+            children = [t['id'] for t in board['tasks'] if task['id'] in t.get('_parents', [])]
+            linked = [{'id': t['id'], 'title': t['title'], 'status': t['status']}
+                      for t in board['tasks'] if t['id'] in parents or t['id'] in children]
+            return 200, {'task': dict(kanban_public(task), diagnostics=[]), 'comments': task.get('_comments', []),
+                         'events': task.get('_events', []), 'attachments': [], 'runs': task.get('_runs', []),
+                         'links': {'parents': parents, 'children': children}, 'link_tasks': linked, 'child_results': []}
+        if verb == 'POST' and parts[2:] == ['comments']:
+            text = ((body or {}).get('body') or '').strip()
+            if not text:
+                return 400, {'detail': 'comment body is required'}
+            ROOM_SEQ[0] += 1
+            task.setdefault('_comments', []).append({'id': ROOM_SEQ[0], 'author': (body or {}).get('author') or 'desktop',
+                                                    'body': text, 'created_at': int(time.time())})
+            task.setdefault('_events', []).append({'id': ROOM_SEQ[0], 'kind': 'commented',
+                                                  'payload': {'author': (body or {}).get('author') or 'desktop'},
+                                                  'created_at': int(time.time())})
+            task['comment_count'] = len(task['_comments'])
+            return 200, {'ok': True}
+        if verb == 'POST' and parts[2:] == ['reclaim']:
+            if task['status'] != 'running':
+                return 409, {'detail': 'cannot reclaim %s: not in a claimable state' % task['id']}
+            task['status'] = 'ready'
+            return 200, {'ok': True}
         if verb == 'PATCH' and len(parts) == 2:
             body = body or {}
             if body.get('status') == 'running':
@@ -547,7 +577,7 @@ def kanban_rest(verb, path, query, body=None):
                     task[key] = body[key]
             if body.get('status') == 'done':
                 task['completed_at'] = int(time.time())
-            return 200, {'task': task}
+            return 200, {'task': kanban_public(task)}
         if verb == 'DELETE' and len(parts) == 2:
             board['tasks'].remove(task)
             return 200, {'deleted': True, 'task_id': task['id']}

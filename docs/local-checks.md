@@ -302,7 +302,7 @@ Then restart Lookout, or sign in again, so it asks the gateway whether it has Ka
 
 1. Kanban shows under Jobs at the top of the chats list. Press it. It takes the chat's place, the header reads Kanban, and the board button reads "Default Board ▾".
 2. The chips run Blocked, Triage, Todo, Scheduled, Ready, Running, Review, Done, each with its count and coloured dot. Blocked is picked and its count is red. The row shows Deploys' head, "Approve the release notes", and "Deploys · Needs your input · …" with "Needs your input" in red.
-3. Press the ⓘ button. How Kanban Works lists each status with its dot and a line on what it means.
+3. Press the ⓘ button. How Kanban Works lists each status with its dot and a line on what it means. Close it.
 4. Press the Todo chip. Right-click Cut the 2.4 branch and choose Mark Ready. The card leaves Todo at once, then comes back, and a notice says "Couldn’t Move the Task: Cannot move to the target …".
 5. Open the Blocked task's ⋯ menu. Move To lists Triage, Todo, Ready and Done, never Running, Review or Scheduled. Choose Ready: the task moves to Ready.
 6. Open its ⋯ menu again. Assign To has a tick beside Deploys. Choose Hermes: its head and name change.
@@ -311,7 +311,12 @@ Then restart Lookout, or sign in again, so it asks the gateway whether it has Ka
 9. Type "branch" in Search Tasks. The chip counts follow the search and Todo is picked. Clear it.
 10. Press +. New Task opens with Hermes picked under Who Does It. Type a title, pick Ready under Start In, and press Add. The sheet closes, the Ready chip is picked, and the task is in it.
 11. Press the board button and choose Client Work. Its one task, Call One Truss, shows under Ready.
-12. On your own gateway, if it has the Kanban plugin, your boards and tasks show. If it doesn't, Kanban isn't in the chats list.
+12. Press Call One Truss. Its sheet opens with the Ready dot, the title, "The assigned bot picks it up within a minute." and Assigned To.
+13. In the sheet, press Edit under Description, type a line and press Save. The description shows it. Set Priority to 3.
+14. Type a comment and press ↑. It shows under Comments as You, Just now, and Activity has "Comment from you" at the top.
+15. Open the sheet's status button. Running, Review and Scheduled are greyed. Choose Done: the sheet and the board both show Done.
+16. Press ✕. The sheet closes; pressing the task again opens it again.
+17. On your own gateway, if it has the Kanban plugin, your boards and tasks show. If it doesn't, Kanban isn't in the chats list.
 
 ## What to send back
 

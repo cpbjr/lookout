@@ -4,7 +4,9 @@
 
 #include <QObject>
 #include <QRegularExpression>
+#include <QHash>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocale>
 #include <QSet>
@@ -103,6 +105,11 @@ std::optional<Task> taskFromJson(const QJsonValue &json) {
     task.blockKind = str(o, "block_kind");
     task.commentCount = whole(o, "comment_count");
     task.body = str(o, "body");
+    task.latestSummary = str(o, "latest_summary");
+    task.result = str(o, "result");
+    task.createdBy = str(o, "created_by");
+    task.lastFailureError = str(o, "last_failure_error");
+    task.consecutiveFailures = whole(o, "consecutive_failures");
     return task;
 }
 
@@ -404,6 +411,179 @@ Board restoreTask(const Board &now, const Board &before, const Board &after, con
 
 QString deleteMessage(const QString &title) {
     return QObject::tr("“%1” is deleted for every bot and device. This can’t be undone.").arg(title);
+}
+
+std::optional<Detail> detailFromJson(const QJsonValue &json) {
+    const QJsonObject o = json.toObject();
+    const auto task = taskFromJson(o.value("task"));
+    if (!task)
+        return std::nullopt;
+    Detail d;
+    d.task = *task;
+    for (const QJsonValue &v : o.value("comments").toArray()) {
+        const QJsonObject c = v.toObject();
+        if (!str(c, "id").isEmpty())
+            d.comments.append({str(c, "id"), str(c, "author"), str(c, "body"), seconds(c, "created_at")});
+    }
+    for (const QJsonValue &v : o.value("events").toArray()) {
+        const QJsonObject e = v.toObject();
+        if (!str(e, "id").isEmpty())
+            d.events.append({str(e, "id"), str(e, "kind"), e.value("payload"), seconds(e, "created_at")});
+    }
+    for (const QJsonValue &v : o.value("runs").toArray()) {
+        const QJsonObject r = v.toObject();
+        if (!str(r, "id").isEmpty())
+            d.runs.append({str(r, "id"), str(r, "profile"), str(r, "status"), str(r, "outcome"), str(r, "summary"),
+                           str(r, "error"), seconds(r, "started_at"), seconds(r, "ended_at")});
+    }
+    QHash<QString, Link> linked;
+    for (const QJsonValue &v : o.value("link_tasks").toArray()) {
+        const QJsonObject l = v.toObject();
+        linked.insert(str(l, "id"), {str(l, "id"), str(l, "title"), str(l, "status")});
+    }
+    const QJsonObject links = o.value("links").toObject();
+    for (const QJsonValue &v : links.value("parents").toArray())
+        d.parents.append(linked.value(v.toString(), Link{v.toString(), v.toString(), {}}));
+    for (const QJsonValue &v : links.value("children").toArray())
+        d.children.append(linked.value(v.toString(), Link{v.toString(), v.toString(), {}}));
+    return d;
+}
+
+QString ago(double s, const QDateTime &now) {
+    const QString age = shortAge(s, now);
+    if (age.isEmpty())
+        return {};
+    return age == u"now" ? QObject::tr("Just now") : QObject::tr("%1 ago").arg(age);
+}
+
+QString runningFor(double s, const QDateTime &now) {
+    if (s <= 0)
+        return {};
+    const double elapsed = std::max(0.0, now.toMSecsSinceEpoch() / 1000.0 - s);
+    if (elapsed < 60) return QObject::tr("Just started");
+    if (elapsed < 3600) return QObject::tr("%1 min").arg(int(elapsed / 60));
+    if (elapsed < 86400) return QObject::tr("%1 hr").arg(int(elapsed / 3600));
+    return QObject::tr("%n days", nullptr, int(elapsed / 86400));
+}
+
+QString when(double s, const QTimeZone &zone) {
+    return QLocale(QLocale::English).toString(QDateTime::fromMSecsSinceEpoch(qint64(s * 1000), zone), QStringLiteral("MMM d, h:mm AP"));
+}
+
+namespace {
+QJsonObject payloadObject(const QJsonValue &payload, bool *broken) {
+    *broken = false;
+    if (payload.isString()) {
+        if (payload.toString().isEmpty())
+            return {};
+        const QJsonDocument doc = QJsonDocument::fromJson(payload.toString().toUtf8());
+        if (!doc.isObject())
+            *broken = true;
+        return doc.object();
+    }
+    return payload.toObject();
+}
+} // namespace
+
+Line eventText(const QString &kind, const QJsonValue &payload) {
+    bool broken = false;
+    const QJsonObject p = payloadObject(payload, &broken);
+    QString raw = kind;
+    raw.replace(QLatin1Char('_'), QLatin1Char(' '));
+    if (broken)
+        return {raw, payload.toString()};
+    const auto text = [&](const char *key) { return p.value(QLatin1String(key)).isString() ? p.value(QLatin1String(key)).toString() : QString(); };
+    const auto column = [&](const char *key) { return text(key).isEmpty() ? QString() : label(text(key)); };
+    if (kind == u"created") {
+        QString out = QStringLiteral("created");
+        if (!column("status").isEmpty())
+            out += QStringLiteral(" in ") + column("status");
+        if (!text("assignee").isEmpty())
+            out += QStringLiteral(" · assigned to ") + text("assignee");
+        return {out, {}};
+    }
+    if (kind == u"status")
+        return {QStringLiteral("moved to ") + (column("status").isEmpty() ? QStringLiteral("?") : column("status")),
+                text("reason") == u"parent_reopened" ? QStringLiteral("parent %1 reopened").arg(text("parent")) : text("reason")};
+    if (kind == u"assigned")
+        return {text("assignee").isEmpty() ? QStringLiteral("unassigned") : QStringLiteral("assigned to ") + text("assignee"), {}};
+    if (kind == u"commented")
+        return {QStringLiteral("comment by ") + (text("author").isEmpty() ? QStringLiteral("someone") : text("author")), {}};
+    if (kind == u"claimed")
+        return {text("source_status") == u"review" ? QStringLiteral("claimed by a review agent") : QStringLiteral("claimed by a worker"), {}};
+    if (kind == u"spawned")
+        return {QStringLiteral("worker started"), p.contains("pid") && !p.value("pid").isNull()
+                                                       ? QStringLiteral("pid ") + p.value("pid").toVariant().toString() : QString()};
+    if (kind == u"completed") return {QStringLiteral("completed"), {}};
+    if (kind == u"blocked") return {QStringLiteral("blocked — needs human input"), text("reason")};
+    if (kind == u"unblocked")
+        return {QStringLiteral("unblocked → ") + (column("status").isEmpty() ? label(QStringLiteral("ready")) : column("status")), {}};
+    if (kind == u"reclaimed") return {QStringLiteral("reclaimed — returned to the queue"), text("reason")};
+    if (kind == u"specified") return {QStringLiteral("spec written by the triage agent"), {}};
+    if (kind == u"promoted") return {QStringLiteral("dependencies done — promoted to Ready"), {}};
+    if (kind == u"scheduled") return {QStringLiteral("scheduled for later"), text("reason")};
+    if (kind == u"archived") return {QStringLiteral("archived"), {}};
+    if (kind == u"reprioritized")
+        return {QStringLiteral("priority set to ") + (p.contains("priority") ? p.value("priority").toVariant().toString() : QStringLiteral("?")), {}};
+    QStringList detail;
+    QStringList keys = p.keys();
+    keys.sort();
+    for (const QString &key : keys) {
+        const QJsonValue v = p.value(key);
+        if (v.isObject() || v.isArray() || v.isNull() || v.isUndefined())
+            continue;
+        detail << key + QLatin1Char('=') + v.toVariant().toString();
+    }
+    return {raw, detail.join(QLatin1Char(' '))};
+}
+
+Line activityLine(const QString &kind, const QJsonValue &payload, const std::function<QString(const QString &)> &botName) {
+    bool broken = false;
+    const QJsonObject p = payloadObject(payload, &broken);
+    const Line line = eventText(kind, payload);
+    if (kind == u"heartbeat") {
+        if (p.value("note").isString() && !p.value("note").toString().isEmpty())
+            return {QObject::tr("Progress update"), p.value("note").toString()};
+        QString d = line.detail;
+        if (d.startsWith(QLatin1String("note=")))
+            d = d.mid(5);
+        return {QObject::tr("Progress update"), d};
+    }
+    if (kind == u"commented" && p.value("author").isString() && !p.value("author").toString().isEmpty()) {
+        const QString author = p.value("author").toString();
+        return {author == u"desktop" ? QObject::tr("Comment from you") : QObject::tr("Comment from %1").arg(botName(author)), {}};
+    }
+    return line;
+}
+
+QString latestUpdate(const Task &task) {
+    static const QRegularExpression admin(QStringLiteral("^status changed to \\w+ \\(dashboard/direct\\)$"));
+    const QString s = task.latestSummary;
+    if (s.isEmpty() || admin.match(s).hasMatch() || s == task.result)
+        return {};
+    return s;
+}
+
+QString runWords(const Run &run, const std::function<QString(const QString &)> &botName) {
+    QString outcome = run.outcome.isEmpty() ? run.status : run.outcome;
+    outcome.replace(QLatin1Char('_'), QLatin1Char(' '));
+    QStringList words;
+    for (const QString &word : outcome.split(QLatin1Char(' '), Qt::SkipEmptyParts))
+        words << word.at(0).toUpper() + word.mid(1);
+    return words.join(QLatin1Char(' ')) + (run.profile.isEmpty() ? QString() : QStringLiteral(" · ") + botName(run.profile));
+}
+
+bool runFailed(const Run &run) {
+    const QString o = run.outcome.isEmpty() ? run.status : run.outcome;
+    return o == u"crashed" || o == u"failed" || o == u"timed_out" || o == u"gave_up";
+}
+
+QString statusLine(const Task &task, const QString &worker) {
+    if (task.status == u"blocked")
+        return blockReason(task.blockKind) + QLatin1Char('.');
+    if (task.status == u"running" && !worker.isEmpty())
+        return QObject::tr("%1 is working on it.").arg(worker);
+    return help(task.status);
 }
 
 } // namespace Kanban

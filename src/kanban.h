@@ -28,6 +28,11 @@ struct Task {
     QString blockKind;
     int commentCount = 0;
     QString body;
+    QString latestSummary;
+    QString result;
+    QString createdBy;
+    QString lastFailureError;
+    int consecutiveFailures = 0;
     // Set by an optimistic edit here, never by the gateway: a failed write puts back only what it left.
     int editToken = 0;
 
@@ -117,5 +122,64 @@ Board assignCard(const Board &board, const QString &id, const QString &assignee,
 Board restoreTask(const Board &now, const Board &before, const Board &after, const QString &id);
 
 QString deleteMessage(const QString &title);
+
+// A task's sheet: the task with its comments, activity, runs and links (GET tasks/<id>).
+struct Comment {
+    QString id;
+    QString author;
+    QString body;
+    double createdAt = 0;
+};
+struct Event {
+    QString id;
+    QString kind;
+    QJsonValue payload;
+    double createdAt = 0;
+};
+struct Run {
+    QString id;
+    QString profile;
+    QString status;
+    QString outcome;
+    QString summary;
+    QString error;
+    double startedAt = 0;
+    double endedAt = 0;
+};
+struct Link {
+    QString id;
+    QString title;
+    QString status;
+};
+struct Detail {
+    Task task;
+    QList<Comment> comments;
+    QList<Event> events;
+    QList<Run> runs;
+    QList<Link> parents;  // Waiting On
+    QList<Link> children; // Holding Up
+};
+std::optional<Detail> detailFromJson(const QJsonValue &json);
+
+// "3h ago", "Just now", "".
+QString ago(double seconds, const QDateTime &now);
+// Running For, units spelled out: "Just started", "12 min", "3 hr", "2 days".
+QString runningFor(double seconds, const QDateTime &now);
+// The sheet's dates: "Nov 6, 11:31 AM".
+QString when(double seconds, const QTimeZone &zone);
+// The plugin's wording for an event, then the bot's own words for the two lines it leaves raw.
+struct Line {
+    QString label;
+    QString detail;
+};
+Line eventText(const QString &kind, const QJsonValue &payload);
+Line activityLine(const QString &kind, const QJsonValue &payload, const std::function<QString(const QString &)> &botName);
+// The agent's latest summary, when it says more than the board's own bookkeeping or the result.
+QString latestUpdate(const Task &task);
+// A run's outcome in words ("Timed Out · Deploys").
+QString runWords(const Run &run, const std::function<QString(const QString &)> &botName);
+bool runFailed(const Run &run);
+// The help line under a task's title.
+QString statusLine(const Task &task, const QString &worker);
 
 } // namespace Kanban

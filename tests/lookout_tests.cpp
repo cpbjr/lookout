@@ -4649,6 +4649,119 @@ private slots:
         }(), 5000);
     }
 
+    void kanbanTaskSheetReadsAndWrites() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        // HQ's activity and run words.
+        QCOMPARE(Kanban::eventText("status", QJsonObject{{"status", "ready"}, {"reason", "unblocked"}}).label, QString("moved to Ready"));
+        QCOMPARE(Kanban::eventText("created", QJsonObject{{"status", "triage"}, {"assignee", "deploys"}}).label,
+                 QString("created in Triage · assigned to deploys"));
+        QCOMPARE(Kanban::eventText("odd_thing", QJsonObject{{"b", 2}, {"a", "x"}}).detail, QString("a=x b=2"));
+        QCOMPARE(Kanban::eventText("status", QJsonValue("{not json")).detail, QString("{not json"));
+        const auto name = [](const QString &p) { return p == "deploys" ? QString("Deploys") : QString("Hermes"); };
+        QCOMPARE(Kanban::activityLine("heartbeat", QJsonObject{{"note", "Half done"}}, name).detail, QString("Half done"));
+        QCOMPARE(Kanban::activityLine("commented", QJsonObject{{"author", "desktop"}}, name).label, QString("Comment from you"));
+        QCOMPARE(Kanban::activityLine("commented", QJsonObject{{"author", "deploys"}}, name).label, QString("Comment from Deploys"));
+        Kanban::Run run;
+        run.outcome = "timed_out";
+        run.profile = "deploys";
+        QCOMPARE(Kanban::runWords(run, name), QString("Timed Out · Deploys"));
+        QVERIFY(Kanban::runFailed(run));
+        Kanban::Task t;
+        t.latestSummary = "status changed to ready (dashboard/direct)";
+        QCOMPARE(Kanban::latestUpdate(t), QString());
+        t.latestSummary = "Branch cut";
+        QCOMPARE(Kanban::latestUpdate(t), QString("Branch cut"));
+        t.result = "Branch cut";
+        QCOMPARE(Kanban::latestUpdate(t), QString());
+        const QDateTime now = QDateTime::currentDateTime();
+        const double s = now.toMSecsSinceEpoch() / 1000.0;
+        QCOMPARE(Kanban::runningFor(s - 30, now), QString("Just started"));
+        QCOMPARE(Kanban::runningFor(s - 12 * 60, now), QString("12 min"));
+        QCOMPARE(Kanban::runningFor(s - 86400 * 2, now), QString("2 days"));
+        QCOMPARE(Kanban::ago(s - 3 * 3600, now), QString("3h ago"));
+        QCOMPARE(Kanban::when(QDateTime(QDate(2026, 11, 6), QTime(11, 31), QTimeZone::utc()).toMSecsSinceEpoch() / 1000.0,
+                              QTimeZone::utc()), QString("Nov 6, 11:31 AM"));
+
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double at = QDateTime::currentSecsSinceEpoch() - 3600;
+        gateway.post("/__fixture/kanban", {{"on", true}, {"boards", QJsonObject{{"default", QJsonObject{{"name", "default"}, {"tasks", QJsonArray{
+            QJsonObject{{"id", "t1"}, {"title", "Cut the 2.4 branch"}, {"status", "todo"}, {"created_at", at}, {"created_by", "default"},
+                        {"body", "Cut it from main."}, {"_parents", QJsonArray{"t2"}},
+                        {"_events", QJsonArray{QJsonObject{{"id", 1}, {"kind", "created"}, {"payload", QJsonObject{{"status", "todo"}}}, {"created_at", at}},
+                                               QJsonObject{{"id", 2}, {"kind", "heartbeat"}, {"payload", QJsonObject{{"note", "Looking"}}}, {"created_at", at + 60}}}},
+                        {"_runs", QJsonArray{QJsonObject{{"id", 1}, {"profile", "deploys"}, {"status", "done"}, {"outcome", "crashed"},
+                                                         {"error", "OOM"}, {"started_at", at}, {"ended_at", at + 30}}}}},
+            QJsonObject{{"id", "t2"}, {"title", "Approve the notes"}, {"status", "running"}, {"assignee", "deploys"},
+                        {"created_at", at}, {"current_run_started_at", at}}}}}}}}});
+        Backend backend;
+        auto *kanban = backend.kanban();
+        QSignalSpy notices(&backend, &Backend::notice);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        kanban->show();
+        QTRY_VERIFY_WITH_TIMEOUT(kanban->loaded(), 5000);
+
+        // The sheet: its facts, what it waits on, its activity newest first, its runs.
+        kanban->openTaskSheet("t1");
+        QTRY_COMPARE_WITH_TIMEOUT(kanban->detail().value("title").toString(), QString("Cut the 2.4 branch"), 5000);
+        QVariantMap d = kanban->detail();
+        QCOMPARE(d.value("statusLabel").toString(), QString("Todo"));
+        QCOMPARE(d.value("line").toString(), QString("Waits until the tasks it depends on are done."));
+        QCOMPARE(d.value("quick").toMap().value("label").toString(), QString("Mark Ready"));
+        QCOMPARE(d.value("assigneeName").toString(), QString("No One"));
+        QCOMPARE(d.value("priorityWords").toString(), QString("None"));
+        QCOMPARE(d.value("createdBy").toString(), QString("Hermes"));
+        QCOMPARE(d.value("waitingOn").toList().first().toMap().value("title").toString(), QString("Approve the notes"));
+        QCOMPARE(d.value("activity").toList().first().toMap().value("label").toString(), QString("Progress update"));
+        QCOMPARE(d.value("activity").toList().first().toMap().value("detail").toString(), QString("Looking"));
+        QCOMPARE(d.value("activity").toList().at(1).toMap().value("label").toString(), QString("created in Todo"));
+        QCOMPARE(d.value("runs").toList().first().toMap().value("words").toString(), QString("Crashed · Deploys"));
+        QCOMPARE(d.value("runs").toList().first().toMap().value("detail").toString(), QString("OOM"));
+        bool runningLocked = false, readyOpen = false;
+        for (const QVariant &v : d.value("targets").toList()) {
+            const QVariantMap m = v.toMap();
+            runningLocked |= m.value("status") == "running" && !m.value("enabled").toBool();
+            readyOpen |= m.value("status") == "ready" && m.value("enabled").toBool();
+        }
+        QVERIFY(runningLocked && readyOpen);
+
+        // Edit the description, set the priority, and comment.
+        QSignalSpy saved(kanban, &KanbanPage::sheetSaved);
+        kanban->setBody("Cut it from main, after the notes.");
+        QVERIFY(kanban->busy().contains("body"));
+        QTRY_COMPARE_WITH_TIMEOUT(saved.count(), 1, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(kanban->detail().value("body").toString(), QString("Cut it from main, after the notes."), 5000);
+        kanban->setPriority(3);
+        QTRY_COMPARE_WITH_TIMEOUT(kanban->detail().value("priorityWords").toString(), QString("3 (higher goes first)"), 5000);
+        kanban->comment("  Please wait for the notes ");
+        QTRY_COMPARE_WITH_TIMEOUT(kanban->detail().value("comments").toList().size(), 1, 5000);
+        const QVariantMap c = kanban->detail().value("comments").toList().first().toMap();
+        QCOMPARE(c.value("author").toString(), QString("You"));
+        QCOMPARE(c.value("body").toString(), QString("Please wait for the notes"));
+        QCOMPARE(kanban->detail().value("activity").toList().first().toMap().value("label").toString(), QString("Comment from you"));
+
+        // A move from the sheet shows on it at once.
+        kanban->move("t1", "ready");
+        QCOMPARE(kanban->detail().value("status").toString(), QString("ready"));
+
+        // A linked task opens in the same sheet; on a running one, Post and Start Over starts it again.
+        kanban->openTaskSheet("t2");
+        QTRY_COMPARE_WITH_TIMEOUT(kanban->detail().value("title").toString(), QString("Approve the notes"), 5000);
+        QVERIFY(kanban->detail().value("running").toBool());
+        QCOMPARE(kanban->detail().value("line").toString(), QString("Deploys is working on it."));
+        QVERIFY(!kanban->detail().value("runningFor").toString().isEmpty());
+        kanban->comment("Use the new template", true);
+        QTRY_VERIFY_WITH_TIMEOUT(notices.count() > 0 && notices.last().at(0).toString() == "Note posted. The task starts again with it.", 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(kanban->detail().value("status").toString(), QString("ready"), 5000);
+
+        kanban->closeTask();
+        QVERIFY(kanban->detail().isEmpty());
+        QCOMPARE(kanban->openTask(), QString());
+    }
+
     void windowShowsTheKanbanBoard() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
@@ -4697,6 +4810,32 @@ private slots:
         QCOMPARE(item(window->contentItem(), "kanbanBoardButton")->property("text").toString(), QString("Default Board  ▾"));
         QCOMPARE(item(window->contentItem(), "kanbanHeading")->property("text").toString(),
                  QString("1 Task · Waiting on something, often you"));
+
+        // A press opens the task's sheet; a comment posts from it.
+        QMetaObject::invokeMethod(item(window->contentItem(), "kanbanTask-0"), "clicked");
+        auto *taskSheet = window->findChild<QObject *>("kanbanSheet");
+        QTRY_VERIFY(taskSheet->property("opened").toBool());
+        auto *sheetBody = qvariant_cast<QQuickItem *>(taskSheet->property("contentItem"));
+        QTRY_COMPARE_WITH_TIMEOUT(item(sheetBody, "kanbanSheetTitle")->property("text").toString(), QString("Approve the release notes"), 5000);
+        QCOMPARE(item(sheetBody, "kanbanSheetLine")->property("text").toString(), QString("Needs your input."));
+        QCOMPARE(item(sheetBody, "kanbanSheetQuick")->property("text").toString(), QString("Unblock"));
+        item(sheetBody, "kanbanSheetCommentField")->setProperty("text", QString("Approved, ship it"));
+        QMetaObject::invokeMethod(item(sheetBody, "kanbanSheetPost"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(item(sheetBody, "kanbanSheetComment-0"), 5000);
+        QTRY_COMPARE(item(sheetBody, "kanbanSheetCommentField")->property("text").toString(), QString());
+        QMetaObject::invokeMethod(item(sheetBody, "kanbanSheetEdit"), "clicked");
+        item(sheetBody, "kanbanSheetBodyField")->setProperty("text", QString("The notes are drafted."));
+        QMetaObject::invokeMethod(item(sheetBody, "kanbanSheetBodySave"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(item(sheetBody, "kanbanSheetBody")->property("text").toString(), QString("The notes are drafted."), 5000);
+        QTRY_VERIFY(item(sheetBody, "kanbanSheetBody")->isVisible());
+        QMetaObject::invokeMethod(taskSheet, "close");
+        QTRY_VERIFY(!taskSheet->property("opened").toBool());
+        QTRY_COMPARE(backend.kanban()->openTask(), QString());
+        // It opens again for the next press.
+        QMetaObject::invokeMethod(item(window->contentItem(), "kanbanTask-0"), "clicked");
+        QTRY_VERIFY(taskSheet->property("opened").toBool());
+        QMetaObject::invokeMethod(item(qvariant_cast<QQuickItem *>(taskSheet->property("header")), "kanbanSheetClose"), "clicked");
+        QTRY_COMPARE(backend.kanban()->openTask(), QString());
 
         // Todo's chip, then a task's menu: Mark Ready moves it.
         QMetaObject::invokeMethod(item(window->contentItem(), "kanbanChip-todo"), "clicked");
