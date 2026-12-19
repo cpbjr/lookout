@@ -2,7 +2,7 @@
 
 CI builds Lookout and runs its tests on Arch Linux, but some of the Omarchy acceptance checks need a real Hyprland desktop: the window, the keyboard and clipboard, and notifications. These steps run them on your own machine against Lookout's fake gateway, so nothing touches a real Hermes gateway until you choose to add one.
 
-Phase 0 should pass O1 and O2, plus a first pass of O3 and O4. Each step says what you should see.
+Phase 2 should pass all of O1 to O8. Each step says what you should see.
 
 ## 1. Build and install
 
@@ -65,7 +65,7 @@ You should see `xwayland: 0`, and the window should appear the moment you press 
 ## O3: approvals from a notification (first pass)
 
 1. Type "please approve" and press Enter. A card shows in the window, and an Omarchy notification asks to run `rm -rf build/` with Approve once and Deny. (The fake gateway runs nothing.)
-2. Press Approve once in the notification. The card goes, and the chat says "Approved once, so I ran it."
+2. Press Approve once in the notification. The card goes, and the chat says "Approved once, so I ran it." If your notification daemon draws no buttons (some third-party ones don't), click the notification instead: it opens the window, and Approve once on the card there does the same.
 3. Now with the window closed: type "approve later", press Enter, and close the window with Ctrl+W within 10 seconds. The notification arrives. Press Deny, then run `lookout`. The chat says "Denied, so I left it alone."
 
 `lookout status` lists anything still waiting, and `lookout approve N` or `lookout deny N` answers it from a terminal.
@@ -88,11 +88,90 @@ stat -c '%a %n' "$XDG_RUNTIME_DIR/lookout/control.sock"
 
 You should see `listening: 1` (no port open) and `600`.
 
+## O5, the service after a crash
+
+```bash
+systemctl --user kill -s KILL lookout; sleep 7; systemctl --user status lookout | head -3
+lookout status
+```
+
+The service is `active (running)` again within a few seconds, and `Fixture: connected`.
+
+## O6: theme and language
+
+With the window open:
+
+```bash
+omarchy-theme-set catppuccin-latte
+omarchy-theme-set tokyo-night
+omarchy-language da
+omarchy-language ar
+omarchy-language en
+```
+
+- Each theme change recolours the window at once, with no restart: a light background with catppuccin-latte, dark again with tokyo-night. Code in a reply ("use tools", then open a step) and the cards stay readable in both.
+- In Danish, the window's words change at once ("Besked" in the message box). In Arabic, the window mirrors: your messages on the left, the send button on the left. Back in English, everything reads as before.
+
+## O7: the bar widget
+
+```bash
+lookout setup
+```
+
+It shows each change and asks before making it: the SUPER + SHIFT + L keybind (unless that key is taken), the bar widget, and the service if it isn't enabled yet. Answer y to each. Then:
+
+- Binoculars show on the right of the bar. Hovering says "Lookout is connected. Nothing waits for you."
+- Type "please approve" in Lookout. The bar shows the binoculars with 1 beside them, in the bar's urgent colour, and the tooltip says "1 thing waits for you in Lookout". Answer it, and the count goes.
+- Stop the fake gateway with Ctrl+C. Within a few seconds the bar shows an eye struck through, and the tooltip says Lookout can't reach 1 of 1 gateways. Start it again with the same command, and the binoculars come back.
+- Click the widget. The Lookout window opens, or comes forward.
+- SUPER + SHIFT + L opens it too.
+- `systemctl --user stop lookout` dims the widget, and its tooltip says Lookout isn't running. `systemctl --user start lookout` brings it back.
+
+If the widget doesn't show, `omarchy agent look plugin ~/.config/omarchy/plugins/lookout.bar` (on an Omarchy that has it) prints the QML errors it logged; send them back.
+
+## More of Phase 2, in the window
+
+- **Questions:** type "ask me". The message box gives way to a card with three questions, a page each: pick one, pick any (with Something else…), and one to type. Send on the last page. The reply lists what you answered, and the message box comes back. Try again and press Skip: the reply says the questions were cancelled.
+- **Password prompts:** type "sudo". A card asks for the administrator password, with the command `apt update` and a masked field. Send stays dim until you type. The reply says "sudo came back with a value." Try "unlock", "save login", "verify code" and "secret" the same way, and Don't Send (or Keep Locked, Don't Save, Skip) once: the reply says it came back empty.
+- **Tool steps:** type "use tools". The reply shows "Thinking", then "Let me look.", a row "Ran 2 commands, explored app.ts · 2 s", a row "Edited app.ts" and "Fixed it.". Click the run row to see its steps, and click "Ran npm test" to see its command, error output and exit code. Esc closes it.
+- **Notifications while you're away:** type "reply later" and switch to another workspace within 5 seconds. A notification shows "Hermes" and the reply's first words. Coming back to the window takes it away, on a notification daemon that closes notifications when asked. Type "fail please later" and switch away the same way: the chat shows "Partly", then the error in red, and a notification says it couldn't finish.
+- **Shortcuts:** press ? outside the message box to see them all. Esc stops a reply while it streams. Ctrl+Shift+D denies the oldest approval.
+
+## O8: install and remove the package
+
+First take away the copy installed under `~/.local`, so the package's is the only one:
+
+```bash
+lookout teardown --yes
+xargs rm < build/install_manifest.txt
+cd packaging/arch
+git -C ../.. archive --prefix=lookout-0.1.0/ -o "$PWD/lookout-0.1.0.tar.gz" HEAD
+makepkg -si
+namcap lookout-0.1.0-1-*.pkg.tar.zst
+lookout setup
+lookout status
+```
+
+- `makepkg -si` builds and installs it with no errors. `namcap` may warn that the bar widget needs Quickshell and `qs.*` modules: those come with Omarchy's shell, so that's expected. Anything else it says, send back.
+- After `lookout setup`, the bar widget, the keybind and the service work as in O7, now from `/usr`.
+- Then take it all away again:
+
+```bash
+lookout teardown
+sudo pacman -R lookout
+ls ~/.config/omarchy/plugins/lookout.bar /usr/share/lookout /usr/bin/lookout 2>&1 | grep -c "No such file"
+grep -c "lookout open" ~/.config/hypr/bindings.lua
+```
+
+`teardown` asks before each change. The first count is `3` (all three gone), and the second is `0` (the keybind is out of `bindings.lua`). Your saved gateways stay in `~/.config/lookout` and the keyring until you remove them, as in Clean up below.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.
 
 ## Clean up
+
+If Lookout is still installed, run `lookout teardown --yes` first. Then:
 
 ```bash
 systemctl --user disable --now lookout
