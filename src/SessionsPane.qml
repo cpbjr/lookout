@@ -396,7 +396,8 @@ Rectangle {
             MenuItem {
                 objectName: "groupRename"
                 text: qsTr("Rename…")
-                onTriggered: groupRenameDialog.ask(groupMenu.roomKey, groupMenu.name)
+                // After the menu has finished closing: its own focus restore would take the field's back.
+                onTriggered: Qt.callLater(() => groupRenameDialog.ask(groupMenu.roomKey, groupMenu.name))
             }
             MenuItem {
                 objectName: "groupUnread"
@@ -562,7 +563,7 @@ Rectangle {
                 MenuItem {
                     objectName: "sessionRename"
                     text: qsTr("Rename…")
-                    onTriggered: renameDialog.ask(rowMenu.row.profile, rowMenu.row.sessionId, rowMenu.row.title)
+                    onTriggered: Qt.callLater(() => renameDialog.ask(rowMenu.row.profile, rowMenu.row.sessionId, rowMenu.row.title))
                 }
                 MenuItem {
                     objectName: "sessionUnread"
@@ -617,6 +618,8 @@ Rectangle {
             renameDialog.sessionId = sessionId
             nameField.text = title
             open()
+        }
+        onOpened: {
             nameField.forceActiveFocus()
             nameField.selectAll()
         }
@@ -642,6 +645,10 @@ Rectangle {
             groupRenameDialog.roomKey = roomKey
             groupNameField.text = name
             open()
+        }
+        // Opened first, focused after: a menu is still letting go of focus when ask() runs,
+        // and a field focused before that hands the keyboard back to the chat's composer.
+        onOpened: {
             groupNameField.forceActiveFocus()
             groupNameField.selectAll()
         }

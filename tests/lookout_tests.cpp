@@ -5150,6 +5150,25 @@ private slots:
         };
         QTRY_VERIFY_WITH_TIMEOUT(stopAsked(), 3000);
 
+        // Rename… opens with its field focused, though the menu it came from is still letting go of focus.
+        auto *groupRow = item(window->contentItem(), "groupRow-0");
+        QVERIFY(groupRow);
+        QTest::mouseClick(window, Qt::RightButton, Qt::NoModifier,
+                          groupRow->mapToScene(QPointF(groupRow->width() / 2, groupRow->height() / 2)).toPoint());
+        auto *groupMenu = window->findChild<QObject *>("groupMenu");
+        QVERIFY(groupMenu);
+        QTRY_VERIFY(groupMenu->property("opened").toBool());
+        QVERIFY(QMetaObject::invokeMethod(groupMenu->findChild<QQuickItem *>("groupRename"), "triggered"));
+        auto *groupRename = window->findChild<QObject *>("groupRenameDialog");
+        QVERIFY(groupRename);
+        QTRY_VERIFY(groupRename->property("opened").toBool());
+        auto *groupField = groupRename->findChild<QQuickItem *>("groupRenameField");
+        QVERIFY(groupField);
+        QTRY_VERIFY(groupField->hasActiveFocus());
+        QCOMPARE(groupField->property("selectedText").toString(), QString("Plans"));
+        QMetaObject::invokeMethod(groupRename, "reject");
+        QTRY_VERIFY(!groupRename->property("opened").toBool());
+
         // A bot that asks before it runs something gets a card with Allow Once and Deny.
         gateway.post("/__fixture/groups", {{"approval", "research"}});
         composer->forceActiveFocus();
