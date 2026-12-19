@@ -5209,7 +5209,7 @@ private slots:
         };
         QTRY_VERIFY_WITH_TIMEOUT(stopAsked(), 3000);
 
-        // Rename… opens with its field focused, though the menu it came from is still letting go of focus.
+        // Rename… in the row's menu opens a dialog whose field has the focus and the name selected.
         auto *groupRow = item(window->contentItem(), "groupRow-0");
         QVERIFY(groupRow);
         QTest::mouseClick(window, Qt::RightButton, Qt::NoModifier,
@@ -5218,12 +5218,18 @@ private slots:
         QVERIFY(groupMenu);
         QTRY_VERIFY(groupMenu->property("opened").toBool());
         QVERIFY(QMetaObject::invokeMethod(groupMenu->findChild<QQuickItem *>("groupRename"), "triggered"));
+        // Rename opens once the menu has closed, so its focus restore can't take the field's.
+        QVERIFY(QMetaObject::invokeMethod(groupMenu, "close"));
         auto *groupRename = window->findChild<QObject *>("groupRenameDialog");
         QVERIFY(groupRename);
         QTRY_VERIFY(groupRename->property("opened").toBool());
         auto *groupField = groupRename->findChild<QQuickItem *>("groupRenameField");
         QVERIFY(groupField);
-        QTRY_VERIFY(groupField->hasActiveFocus());
+        QTRY_VERIFY2_WITH_TIMEOUT(groupField->hasActiveFocus(),
+                                  qPrintable(QStringLiteral("window active=%1, field focus=%2, dialog focus=%3")
+                                                 .arg(window->isActive()).arg(groupField->hasFocus())
+                                                 .arg(groupField->property("activeFocus").toBool())),
+                                  5000);
         QCOMPARE(groupField->property("selectedText").toString(), QString("Plans"));
         QMetaObject::invokeMethod(groupRename, "reject");
         QTRY_VERIFY(!groupRename->property("opened").toBool());

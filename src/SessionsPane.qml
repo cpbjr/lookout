@@ -387,17 +387,25 @@ Rectangle {
             property string roomKey: ""
             property string name: ""
             property bool unread: false
+            property bool renameNext: false
             function show(from, x, y) {
                 roomKey = from.roomKey
                 name = from.name
                 unread = from.unread
                 popup(from, x, y)
             }
+            // Once the menu has closed: while it closes it puts focus back where it found it, and a
+            // dialog opened before that would have its field's focus taken away again.
+            onClosed: {
+                if (!renameNext)
+                    return
+                renameNext = false
+                groupRenameDialog.ask(roomKey, name)
+            }
             MenuItem {
                 objectName: "groupRename"
                 text: qsTr("Rename…")
-                // After the menu has finished closing: its own focus restore would take the field's back.
-                onTriggered: Qt.callLater(() => groupRenameDialog.ask(groupMenu.roomKey, groupMenu.name))
+                onTriggered: groupMenu.renameNext = true
             }
             MenuItem {
                 objectName: "groupUnread"
@@ -554,6 +562,14 @@ Rectangle {
                 id: rowMenu
                 objectName: "sessionMenu"
                 property var row: null
+                property bool renameNext: false
+                onClosed: {
+                    if (!renameNext)
+                        return
+                    renameNext = false
+                    if (row)
+                        renameDialog.ask(row.profile, row.sessionId, row.title)
+                }
                 MenuItem {
                     objectName: "sessionPin"
                     text: rowMenu.row && rowMenu.row.pinned ? qsTr("Unpin") : qsTr("Pin")
@@ -563,7 +579,7 @@ Rectangle {
                 MenuItem {
                     objectName: "sessionRename"
                     text: qsTr("Rename…")
-                    onTriggered: Qt.callLater(() => renameDialog.ask(rowMenu.row.profile, rowMenu.row.sessionId, rowMenu.row.title))
+                    onTriggered: rowMenu.renameNext = true
                 }
                 MenuItem {
                     objectName: "sessionUnread"
@@ -619,10 +635,13 @@ Rectangle {
             nameField.text = title
             open()
         }
-        onOpened: {
+        function takeFocus(left) {
             nameField.forceActiveFocus()
             nameField.selectAll()
+            if (!nameField.activeFocus && left > 0)
+                Qt.callLater(() => takeFocus(left - 1))
         }
+        onOpened: takeFocus(8)
         parent: Overlay.overlay
         anchors.centerIn: parent
         modal: true
@@ -646,12 +665,15 @@ Rectangle {
             groupNameField.text = name
             open()
         }
-        // Opened first, focused after: a menu is still letting go of focus when ask() runs,
-        // and a field focused before that hands the keyboard back to the chat's composer.
-        onOpened: {
+        // The menu that opened this has only just let go of the keyboard, and a dialog that takes focus
+        // while another window still holds it loses it again; keep asking for a few turns until it sticks.
+        function takeFocus(left) {
             groupNameField.forceActiveFocus()
             groupNameField.selectAll()
+            if (!groupNameField.activeFocus && left > 0)
+                Qt.callLater(() => takeFocus(left - 1))
         }
+        onOpened: takeFocus(8)
         parent: Overlay.overlay
         anchors.centerIn: parent
         modal: true
