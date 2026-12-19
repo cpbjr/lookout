@@ -32,6 +32,7 @@
 #include "controlserver.h"
 #include "notifier.h"
 #include "secretstore.h"
+#include "setup.h"
 #include "nous.h"
 #include "replystyle.h"
 #include "transcript.h"
@@ -1609,6 +1610,69 @@ private slots:
         // What it shows comes from a file, so its words are plain text, never markup.
         const QString qml = QString::fromUtf8(read(folder + "/BarWidget.qml"));
         QVERIFY(!qml.contains("RichText") && !qml.contains("StyledText"));
+    }
+
+    void setupAndTeardownTakeBackWhatTheyAdd() {
+        QTemporaryDir dir;
+        QDir().mkpath(dir.path() + "/hypr");
+        const QString bindings = dir.path() + "/hypr/bindings.lua";
+        const QByteArray mine = "o.bind(\"SUPER + RETURN\", \"Terminal\", { launch = \"alacritty\" })";
+        QVERIFY(write(bindings, mine)); // no newline at the end, as an editor may leave it
+        QStringList ran;
+        bool enabled = false;
+        Setup::Environment environment;
+        environment.config = dir.path();
+        environment.pluginSource = QFileInfo(QFINDTESTDATA("../share/omarchy-plugin/lookout.bar")).absoluteFilePath();
+        environment.has = [](const QString &) { return true; };
+        environment.run = [&](const QString &program, const QStringList &arguments) {
+            ran << (program + " " + arguments.join(' '));
+            if (arguments.contains("is-enabled"))
+                return enabled ? 0 : 1;
+            if (arguments.contains("enable"))
+                enabled = true;
+            if (arguments.contains("disable"))
+                enabled = false;
+            return 0;
+        };
+        const auto apply = [](const QList<Setup::Step> &steps) {
+            for (const Setup::Step &step : steps) {
+                QString error;
+                if (!step.apply(&error))
+                    return false;
+            }
+            return true;
+        };
+
+        QStringList notes;
+        QList<Setup::Step> steps = Setup::setupSteps(environment, &notes);
+        QCOMPARE(steps.size(), 4);
+        QVERIFY(steps.at(0).what.startsWith("Add SUPER + SHIFT + L"));
+        QVERIFY(apply(steps));
+        QCOMPARE(QString::fromUtf8(read(bindings)), QString::fromUtf8(mine) + "\n\n" + Setup::bindingBlock());
+        QVERIFY(QFileInfo(dir.path() + "/omarchy/plugins/lookout.bar").isSymLink());
+        QVERIFY(QFile::exists(dir.path() + "/omarchy/plugins/lookout.bar/manifest.json"));
+        QVERIFY(ran.contains("omarchy bar put lookout.bar --section right"));
+        QVERIFY(ran.contains("systemctl --user enable --now lookout.service"));
+        // Run again, it has nothing left to do.
+        QVERIFY(Setup::setupSteps(environment, &notes).isEmpty());
+
+        // Teardown leaves bindings.lua as it found it, and removes the link, not the installed widget.
+        steps = Setup::teardownSteps(environment, &notes);
+        QCOMPARE(steps.size(), 3);
+        QVERIFY(apply(steps));
+        QCOMPARE(QString::fromUtf8(read(bindings)), QString::fromUtf8(mine) + "\n");
+        QVERIFY(!QFileInfo(dir.path() + "/omarchy/plugins/lookout.bar").exists());
+        QVERIFY(QFile::exists(environment.pluginSource + "/manifest.json"));
+        QVERIFY(ran.contains("omarchy plugin disable lookout.bar"));
+        QVERIFY(!enabled);
+        QVERIFY(Setup::teardownSteps(environment, &notes).isEmpty());
+
+        // A key that's taken, or a bind of your own, is left alone, and setup says so.
+        QVERIFY(write(bindings, "o.bind(\"SUPER + SHIFT + L\", \"Lock\", { launch = \"hyprlock\" })\n"));
+        notes.clear();
+        steps = Setup::setupSteps(environment, &notes);
+        QVERIFY(std::none_of(steps.cbegin(), steps.cend(), [](const Setup::Step &s) { return s.what.contains("SUPER + SHIFT + L"); }));
+        QVERIFY(notes.join('\n').contains("already bound"));
     }
 
     void aRefusedPasswordIsPostedOnce() {

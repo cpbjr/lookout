@@ -1,0 +1,31 @@
+# Maintainer: The Lookout authors
+# The AUR package's PKGBUILD. CI builds it from the checkout (a tarball of the same name made with
+# `git archive`, which makepkg uses instead of downloading) and checks it with namcap.
+pkgname=lookout
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Hermes HQ as a native Omarchy app: chat with your Hermes agents and answer their approvals'
+arch=('x86_64' 'aarch64')
+url='https://github.com/cpbjr/lookout'
+license=('GPL-3.0-or-later')
+depends=('gcc-libs' 'glibc' 'qt6-base' 'qt6-declarative' 'qt6-websockets' 'qt6-svg' 'qt6-wayland'
+         'libsecret' 'syntax-highlighting')
+optdepends=('gnome-keyring: keeps gateway passwords'
+            'xdg-utils: opens Sign in with Nous in your browser')
+makedepends=('cmake' 'ninja')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+# A release fills this in with the tarball's sum.
+sha256sums=('SKIP')
+
+build() {
+  cmake -S "$pkgname-$pkgver" -B build -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr \
+    -DLOOKOUT_TESTS=OFF \
+    -DLOOKOUT_REQUIRE_HIGHLIGHTING=ON
+  cmake --build build
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+}

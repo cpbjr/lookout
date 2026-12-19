@@ -42,11 +42,15 @@ add_executable(lookout src/main.cpp src/resources.qrc)
 target_link_libraries(lookout PRIVATE lookout_core)
 
 # The tests load the real Main.qml, so they carry the resources too.
-enable_testing()
-add_executable(lookout_tests tests/lookout_tests.cpp src/resources.qrc)
-target_link_libraries(lookout_tests PRIVATE lookout_core Qt6::Test)
-add_test(NAME lookout_tests COMMAND lookout_tests)
-set_tests_properties(lookout_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen TIMEOUT 300)
+# A package build leaves them out (-DLOOKOUT_TESTS=OFF).
+option(LOOKOUT_TESTS "Build the tests" ON)
+if(LOOKOUT_TESTS)
+  enable_testing()
+  add_executable(lookout_tests tests/lookout_tests.cpp src/resources.qrc)
+  target_link_libraries(lookout_tests PRIVATE lookout_core Qt6::Test)
+  add_test(NAME lookout_tests COMMAND lookout_tests)
+  set_tests_properties(lookout_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen TIMEOUT 300)
+endif()
 
 # `cmake --install build --prefix ~/.local` puts the app in the launcher
 # before it is packaged; a package installs the same files under /usr.

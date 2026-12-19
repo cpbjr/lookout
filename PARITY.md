@@ -82,4 +82,4 @@ Lookout is only done when it passes these on Omarchy. [docs/local-checks.md](doc
 | O5 No listener | Nothing from Lookout in `ss -ltnp`; control socket 0600; service survives reboot and `kill -9` | Socket mode tested in CI |
 | O6 Theme and language | Theme and language changes apply live, light and right-to-left included | From the template; Phase 1 |
 | O7 Bar | An Omarchy shell bar widget with the waiting count and whether every gateway is reached; clicking opens Lookout | Widget written and its state file tested in CI; `lookout setup` puts it on the bar; to check locally with `omarchy agent look plugin` |
-| O8 Install and remove | Package, `lookout setup` and `teardown` | Phase 2 |
+| O8 Install and remove | Package, `lookout setup` and `teardown` | PKGBUILD built, checked with namcap, installed and removed in CI; setup and teardown tested; to check locally |

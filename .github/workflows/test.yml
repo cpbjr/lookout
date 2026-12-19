@@ -48,3 +48,22 @@ jobs:
 
       - name: Test
         run: su tester -c 'LANG=en_US.UTF-8 LOOKOUT_REQUIRE_KEYRING=1 LOOKOUT_REQUIRE_HIGHLIGHTING=1 LOOKOUT_CMAKE_ARGS=-DLOOKOUT_REQUIRE_HIGHLIGHTING=ON dbus-run-session -- tests/with-keyring bin/test -V'
+
+      - name: Package
+        # The AUR package, built from this checkout and checked with namcap, then installed and removed
+        # again to see that it leaves nothing behind.
+        run: |
+          pacman -S --noconfirm --needed namcap
+          pkgver=$(source packaging/arch/PKGBUILD && echo "$pkgver")
+          su tester -c "git archive --prefix=lookout-$pkgver/ -o packaging/arch/lookout-$pkgver.tar.gz HEAD"
+          su tester -c 'cd packaging/arch && makepkg --noconfirm --nodeps'
+          namcap packaging/arch/PKGBUILD
+          namcap packaging/arch/lookout-*.pkg.tar.zst
+          pacman -U --noconfirm packaging/arch/lookout-*.pkg.tar.zst
+          lookout --version
+          test -f /usr/share/lookout/omarchy-plugin/lookout.bar/manifest.json
+          test -f /usr/lib/systemd/user/lookout.service
+          test -f /usr/share/applications/lookout.desktop
+          pacman -R --noconfirm lookout
+          ! test -e /usr/share/lookout
+          ! test -e /usr/bin/lookout

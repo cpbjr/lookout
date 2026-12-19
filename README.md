@@ -34,13 +34,27 @@ lookout use Work         # move to another; Ctrl+G or the name in the header doe
 lookout remove-gateway Work                                     # also takes its password out of the keyring
 ```
 
-`share/lookout.service.in` becomes a systemd user unit that keeps `lookout --background` running. [docs/local-checks.md](docs/local-checks.md) walks through installing it and the checks that need a real Omarchy desktop.
+Then `lookout setup` adds what lives in your home folder: SUPER + SHIFT + L to open Lookout (in `~/.config/hypr/bindings.lua`, unless that key is taken), the bar widget on Omarchy's bar, and the `lookout.service` user unit that keeps `lookout --background` running from login. It shows each change and asks before making it; `lookout teardown` takes each one back and leaves your gateways alone. [docs/local-checks.md](docs/local-checks.md) walks through the checks that need a real Omarchy desktop.
+
+### As an Arch package
+
+`packaging/arch/PKGBUILD` is the AUR package. Until it's published there, build it from a checkout:
+
+```bash
+cd packaging/arch
+git -C ../.. archive --prefix=lookout-0.1.0/ -o "$PWD/lookout-0.1.0.tar.gz" HEAD
+makepkg -si
+lookout setup
+```
+
+CI builds the same package on every push, checks it with `namcap`, installs it and removes it again.
 
 ## Where things live
 
 - Gateways: `~/.config/lookout/gateways.json` (name, address and username only, mode 0600).
 - Transcripts: `~/.local/share/lookout/transcripts/<gateway>.json` (the newest 40 messages of the chat, mode 0600, so it paints before the gateway answers).
 - Passwords and Nous sign-ins: your keyring, through the Secret Service (gnome-keyring on Omarchy). Never on disk. A Nous sign-in is kept as its access and refresh tokens, renewed as they near their end.
+- Bar state: `$XDG_RUNTIME_DIR/lookout/bar.json`, mode 0600, the counts the bar widget shows, gone when Lookout stops.
 - Control socket: `$XDG_RUNTIME_DIR/lookout/control.sock`, mode 0600. It's how the command line and the notification buttons reach the running app. Lookout opens no network port.
 
 ## License

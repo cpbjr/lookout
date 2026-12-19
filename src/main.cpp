@@ -13,6 +13,7 @@
 // `lookout remove-gateway NAME` forgets a gateway and takes its password out of the keyring
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QEventLoop>
 #include <QFileInfo>
 #include <QSocketNotifier>
@@ -26,6 +27,7 @@
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QStandardPaths>
 #include <QTextStream>
 #include <QTimer>
 #include <QUrl>
@@ -43,6 +45,7 @@
 #include "nous.h"
 #include "notifier.h"
 #include "secretstore.h"
+#include "setup.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -64,7 +67,7 @@ int usage(int code) {
     (code ? err() : out())
         << "Usage: lookout [open | --background | approve N | deny N | status [--json] |\n"
            "               add-gateway NAME URL (USERNAME | --nous) | sign-in NAME | gateways | use NAME |\n"
-           "               remove-gateway NAME |\n"
+           "               remove-gateway NAME | setup [--yes] | teardown [--yes] |\n"
            "               --help | --version]\n"
            "\n"
            "  open           open the window, or bring the running one forward (the default)\n"
@@ -77,6 +80,9 @@ int usage(int code) {
            "  gateways       list the saved gateways; * marks the one in use\n"
            "  use            move to another saved gateway\n"
            "  remove-gateway forget a gateway and take its password out of the keyring\n"
+           "  setup          add the SUPER+SHIFT+L keybind and the bar widget, and start Lookout at\n"
+           "                 login; each change is shown and asked about first (--yes makes them all)\n"
+           "  teardown       take back what setup added\n"
         << Qt::flush;
     return code;
 }
@@ -320,6 +326,57 @@ int ask(const QJsonObject &request, bool json) {
     return 0;
 }
 
+int setUp(bool teardown, bool yes) {
+    Setup::Environment environment;
+    environment.config = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
+    environment.pluginSource = QDir(QCoreApplication::applicationDirPath()
+                                    + QStringLiteral("/../share/lookout/omarchy-plugin/lookout.bar")).absolutePath();
+    environment.run = [](const QString &program, const QStringList &arguments) {
+        QProcess process;
+        process.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+        process.setStandardOutputFile(QProcess::nullDevice());
+        process.start(program, arguments);
+        if (!process.waitForStarted() || !process.waitForFinished(120000))
+            return -1;
+        return process.exitStatus() == QProcess::NormalExit ? process.exitCode() : -1;
+    };
+    environment.has = [](const QString &program) { return !QStandardPaths::findExecutable(program).isEmpty(); };
+    QStringList notes;
+    const QList<Setup::Step> steps = teardown ? Setup::teardownSteps(environment, &notes)
+                                              : Setup::setupSteps(environment, &notes);
+    if (!yes && !steps.isEmpty() && !::isatty(STDIN_FILENO)) {
+        err() << "lookout: " << (teardown ? "teardown" : "setup")
+              << " asks before each change; pass --yes to make them all\n" << Qt::flush;
+        return 2;
+    }
+    if (steps.isEmpty())
+        out() << "Nothing to change.\n";
+    int failed = 0;
+    QTextStream in(stdin);
+    for (const Setup::Step &step : steps) {
+        out() << step.what << "\n" << Qt::flush;
+        if (!yes) {
+            out() << "  Do this? [y/N] " << Qt::flush;
+            const QString answer = in.readLine().trimmed().toLower();
+            if (answer != QLatin1String("y") && answer != QLatin1String("yes")) {
+                out() << "  Left as it is.\n" << Qt::flush;
+                continue;
+            }
+        }
+        QString error;
+        if (step.apply(&error)) {
+            out() << "  Done.\n" << Qt::flush;
+        } else {
+            err() << "  lookout: " << error << "\n" << Qt::flush;
+            ++failed;
+        }
+    }
+    for (const QString &note : std::as_const(notes))
+        out() << note << "\n";
+    out() << Qt::flush;
+    return failed ? 1 : 0;
+}
+
 int cli(int argc, char *argv[]) {
     QCoreApplication app(argc, argv);
     app.setApplicationName("lookout");
@@ -343,6 +400,11 @@ int cli(int argc, char *argv[]) {
         return removeGateway(args);
     if (command == "status")
         return ask({{"command", "status"}}, args.value(2) == "--json");
+    if (command == "setup" || command == "teardown") {
+        if (args.size() > 3 || (args.size() == 3 && args[2] != "--yes"))
+            return usage(2);
+        return setUp(command == "teardown", args.size() == 3);
+    }
     if (command == "approve" || command == "deny") {
         bool number = false;
         const int n = args.value(2).toInt(&number);
