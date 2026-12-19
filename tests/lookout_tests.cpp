@@ -4590,6 +4590,25 @@ private slots:
         QCOMPARE(item(window->contentItem(), "roomName-2")->property("text").toString(), QString("Hermes"));
         QTRY_VERIFY_WITH_TIMEOUT(!backend.groups()->running(), 5000);
 
+        // Stop is pressed where it is drawn: the round ends at once and the gateway is told to cancel it.
+        composer->forceActiveFocus();
+        for (const char c : QByteArray("stop this"))
+            QTest::keyClick(window, c);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.groups()->running(), 3000);
+        auto *stopButton = item(window->contentItem(), "roomStop");
+        QVERIFY(stopButton && stopButton->isVisible());
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          stopButton->mapToScene(QPointF(stopButton->width() / 2, stopButton->height() / 2)).toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.groups()->running(), 3000);
+        const auto stopAsked = [&] {
+            for (const QJsonValue &call : gateway.state().value("group_calls").toArray())
+                if (call.toObject().value("method").toString() == "groups.stop")
+                    return true;
+            return false;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(stopAsked(), 3000);
+
         // A bot that asks before it runs something gets a card with Allow Once and Deny.
         gateway.post("/__fixture/groups", {{"approval", "research"}});
         composer->forceActiveFocus();
