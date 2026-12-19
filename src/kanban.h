@@ -153,8 +153,22 @@ struct Link {
     QString title;
     QString status;
 };
+struct Diagnostic {
+    struct Action {
+        QString kind;  // "reclaim", "unblock", "cli_hint" or another the plugin adds
+        QString label;
+        QString command; // a cli_hint's command
+    };
+    QString kind;
+    QString severity;
+    QString title;
+    QString detail;
+    int count = 1;
+    QList<Action> actions;
+};
 struct Detail {
     Task task;
+    QList<Diagnostic> diagnostics;
     QList<Comment> comments;
     QList<Event> events;
     QList<Run> runs;

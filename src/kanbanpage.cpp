@@ -100,6 +100,9 @@ KanbanPage::KanbanPage(GatewayClient *client, BotModel *bots, QObject *parent)
     });
     m_detailPoll.setInterval(30000);
     connect(&m_detailPoll, &QTimer::timeout, this, &KanbanPage::loadDetail);
+    // Only to know there is a log, with the task; often while its tab shows.
+    connect(&m_detailPoll, &QTimer::timeout, this, &KanbanPage::loadLog);
+    connect(&m_logPoll, &QTimer::timeout, this, &KanbanPage::loadLog);
     m_undoTimer.setSingleShot(true);
     m_undoTimer.setInterval(8000);
     connect(&m_undoTimer, &QTimer::timeout, this, [this] {
@@ -601,8 +604,13 @@ void KanbanPage::openTaskSheet(const QString &id) {
     m_detailError.clear();
     m_busy.clear();
     m_detailPoll.start();
+    m_log.clear();
+    m_logExists = false;
+    m_logTruncated = false;
     emit detailChanged();
+    emit logChanged();
     loadDetail();
+    loadLog();
 }
 
 void KanbanPage::closeTask() {
@@ -615,7 +623,12 @@ void KanbanPage::closeTask() {
     m_detailLoading = false;
     m_busy.clear();
     m_detailPoll.stop();
+    m_logPoll.stop();
+    m_watchingLog = false;
+    m_log.clear();
+    m_logExists = false;
     emit detailChanged();
+    emit logChanged();
 }
 
 void KanbanPage::loadDetail() {
@@ -799,6 +812,20 @@ QVariantMap KanbanPage::detail() const {
                                 {"detail", Kanban::runFailed(*it) && !it->error.isEmpty() ? it->error : it->summary},
                                 {"ago", Kanban::ago(it->endedAt > 0 ? it->endedAt : it->startedAt, now)}});
     out.insert("runs", runs);
+    QVariantList diagnostics;
+    for (const Kanban::Diagnostic &diag : m_detail->diagnostics) {
+        QVariantList actions;
+        for (const Kanban::Diagnostic::Action &action : diag.actions)
+            actions.append(QVariantMap{{"kind", action.kind},
+                                       {"label", action.kind == u"cli_hint" && !action.command.isEmpty()
+                                                     ? tr("Copies %1").arg(action.command) : action.label},
+                                       {"command", action.command}});
+        diagnostics.append(QVariantMap{{"title", diag.count > 1 ? QStringLiteral("%1 ×%2").arg(diag.title).arg(diag.count) : diag.title},
+                                       {"detail", diag.detail},
+                                       {"error", diag.severity == u"error" || diag.severity == u"critical"},
+                                       {"actions", actions}});
+    }
+    out.insert("diagnostics", diagnostics);
     return out;
 }
 
@@ -867,4 +894,50 @@ void KanbanPage::deleteBoard() {
                        }
                        refresh();
                    });
+}
+
+void KanbanPage::loadLog() {
+    if (m_openTask.isEmpty() || m_client->status() != GatewayClient::Status::Connected)
+        return;
+    QUrlQuery query = boardQuery(m_openBoard);
+    query.addQueryItem(QStringLiteral("tail"), QStringLiteral("16384"));
+    const int opened = m_opened;
+    const int generation = m_generation;
+    m_client->get(path(QStringLiteral("tasks/") + m_openTask + QStringLiteral("/log")), query,
+                  [this, opened, generation](int status, const QByteArray &body) {
+                      if (opened != m_opened || generation != m_generation || status != 200)
+                          return;
+                      const QJsonObject o = QJsonDocument::fromJson(body).object();
+                      const bool exists = o.value("exists").toBool() && !o.value("content").toString().isEmpty();
+                      const QString content = o.value("content").toString();
+                      const bool truncated = o.value("truncated").toBool();
+                      if (exists == m_logExists && content == m_log && truncated == m_logTruncated)
+                          return;
+                      m_logExists = exists;
+                      m_log = content;
+                      m_logTruncated = truncated;
+                      emit logChanged();
+                  });
+}
+
+void KanbanPage::watchLog(bool on) {
+    m_watchingLog = on;
+    if (!on || m_openTask.isEmpty()) {
+        m_logPoll.stop();
+        return;
+    }
+    const bool running = m_detail && m_detail->task.status == u"running";
+    m_logPoll.start(running ? 3000 : 15000);
+    loadLog();
+}
+
+void KanbanPage::runAction(const QString &kind) {
+    if (m_openTask.isEmpty())
+        return;
+    if (kind == u"unblock") {
+        move(m_openTask, QStringLiteral("ready"));
+    } else if (kind == u"reclaim") {
+        sheetWrite(QStringLiteral("reclaim"), "POST", QStringLiteral("tasks/") + m_openTask + QStringLiteral("/reclaim"), {},
+                   tr("Couldn’t Start the Task Again"));
+    }
 }

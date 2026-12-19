@@ -562,9 +562,14 @@ def kanban_rest(verb, path, query, body=None):
             children = [t['id'] for t in board['tasks'] if task['id'] in t.get('_parents', [])]
             linked = [{'id': t['id'], 'title': t['title'], 'status': t['status']}
                       for t in board['tasks'] if t['id'] in parents or t['id'] in children]
-            return 200, {'task': dict(kanban_public(task), diagnostics=[]), 'comments': task.get('_comments', []),
+            return 200, {'task': dict(kanban_public(task), diagnostics=task.get('_diagnostics', [])), 'comments': task.get('_comments', []),
                          'events': task.get('_events', []), 'attachments': [], 'runs': task.get('_runs', []),
                          'links': {'parents': parents, 'children': children}, 'link_tasks': linked, 'child_results': []}
+        if verb == 'GET' and parts[2:] == ['log']:
+            content = task.get('_log', '')
+            tail = int(query.get('tail') or 16384)
+            return 200, {'task_id': task['id'], 'path': '/tmp/%s.log' % task['id'], 'exists': bool(content),
+                         'size_bytes': len(content), 'content': content[-tail:], 'truncated': len(content) > tail}
         if verb == 'POST' and parts[2:] == ['comments']:
             text = ((body or {}).get('body') or '').strip()
             if not text:

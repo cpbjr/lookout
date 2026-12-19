@@ -425,6 +425,21 @@ std::optional<Detail> detailFromJson(const QJsonValue &json) {
         return std::nullopt;
     Detail d;
     d.task = *task;
+    for (const QJsonValue &v : o.value("task").toObject().value("diagnostics").toArray()) {
+        const QJsonObject n = v.toObject();
+        Diagnostic diag{str(n, "kind"), str(n, "severity"), str(n, "title"), str(n, "detail"), std::max(1, whole(n, "count")), {}};
+        if (diag.severity.isEmpty())
+            diag.severity = QStringLiteral("warning");
+        for (const QJsonValue &a : n.value("actions").toArray()) {
+            const QJsonObject action = a.toObject();
+            if (str(action, "kind").isEmpty())
+                continue;
+            diag.actions.append({str(action, "kind"), str(action, "label").isEmpty() ? str(action, "kind") : str(action, "label"),
+                                 str(action.value("payload").toObject(), "command")});
+        }
+        if (!diag.title.isEmpty())
+            d.diagnostics.append(diag);
+    }
     for (const QJsonValue &v : o.value("comments").toArray()) {
         const QJsonObject c = v.toObject();
         if (!str(c, "id").isEmpty())

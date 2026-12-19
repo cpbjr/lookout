@@ -4689,7 +4689,12 @@ private slots:
         const double at = QDateTime::currentSecsSinceEpoch() - 3600;
         gateway.post("/__fixture/kanban", {{"on", true}, {"boards", QJsonObject{{"default", QJsonObject{{"name", "default"}, {"tasks", QJsonArray{
             QJsonObject{{"id", "t1"}, {"title", "Cut the 2.4 branch"}, {"status", "todo"}, {"created_at", at}, {"created_by", "default"},
-                        {"body", "Cut it from main."}, {"_parents", QJsonArray{"t2"}},
+                        {"body", "Cut it from main."}, {"_parents", QJsonArray{"t2"}}, {"_log", "step 1\nstep 2\n"},
+                        {"_diagnostics", QJsonArray{QJsonObject{{"kind", "needs_input"}, {"severity", "warning"}, {"title", "Waiting on you"},
+                            {"detail", "The worker asked a question it cannot answer itself."}, {"count", 2},
+                            {"actions", QJsonArray{QJsonObject{{"kind", "unblock"}, {"label", "Unblock"}},
+                                                   QJsonObject{{"kind", "cli_hint"}, {"label", "Copy"},
+                                                               {"payload", QJsonObject{{"command", "hermes kanban show t1"}}}}}}}}},
                         {"_events", QJsonArray{QJsonObject{{"id", 1}, {"kind", "created"}, {"payload", QJsonObject{{"status", "todo"}}}, {"created_at", at}},
                                                QJsonObject{{"id", 2}, {"kind", "heartbeat"}, {"payload", QJsonObject{{"note", "Looking"}}}, {"created_at", at + 60}}}},
                         {"_runs", QJsonArray{QJsonObject{{"id", 1}, {"profile", "deploys"}, {"status", "done"}, {"outcome", "crashed"},
@@ -4728,6 +4733,15 @@ private slots:
         }
         QVERIFY(runningLocked && readyOpen);
 
+        // What the board noticed, and the worker's log.
+        const QVariantMap note = d.value("diagnostics").toList().first().toMap();
+        QCOMPARE(note.value("title").toString(), QString("Waiting on you ×2"));
+        QCOMPARE(note.value("actions").toList().at(1).toMap().value("label").toString(), QString("Copies hermes kanban show t1"));
+        QTRY_VERIFY_WITH_TIMEOUT(kanban->logExists(), 5000);
+        QCOMPARE(kanban->log(), QString("step 1\nstep 2\n"));
+        kanban->watchLog(true);
+        kanban->watchLog(false);
+
         // Edit the description, set the priority, and comment.
         QSignalSpy saved(kanban, &KanbanPage::sheetSaved);
         kanban->setBody("Cut it from main, after the notes.");
@@ -4743,8 +4757,8 @@ private slots:
         QCOMPARE(c.value("body").toString(), QString("Please wait for the notes"));
         QCOMPARE(kanban->detail().value("activity").toList().first().toMap().value("label").toString(), QString("Comment from you"));
 
-        // A move from the sheet shows on it at once.
-        kanban->move("t1", "ready");
+        // A note's Unblock moves it to Ready, and shows on the sheet at once.
+        kanban->runAction("unblock");
         QCOMPARE(kanban->detail().value("status").toString(), QString("ready"));
 
         // A linked task opens in the same sheet; on a running one, Post and Start Over starts it again.

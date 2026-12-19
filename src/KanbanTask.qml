@@ -14,6 +14,8 @@ Dialog {
     readonly property bool ready: d.id !== undefined
     property bool editing: false
     property int tab: 0
+    // The log is read often only while its tab shows.
+    onTabChanged: kanban.watchLog(tab === 3 && visible)
     signal askDelete(string id)
 
     function busy(key) { return kanban.busy.indexOf(key) >= 0 }
@@ -38,6 +40,7 @@ Dialog {
     padding: 16
     onClosed: {
         editing = false
+        tab = 0
         kanban.closeTask()
     }
     background: Rectangle {
@@ -221,6 +224,69 @@ Dialog {
                 visible: !!sheet.d.quick
                 text: sheet.d.quick ? sheet.d.quick.label : ""
                 onClicked: sheet.kanban.move(sheet.d.id, sheet.d.quick.to)
+            }
+
+            // What the board noticed about the task, with what can be done about it.
+            Repeater {
+                model: sheet.d.diagnostics || []
+                delegate: Rectangle {
+                    id: note
+                    required property var modelData
+                    required property int index
+                    objectName: "kanbanSheetNote-" + index
+                    property bool more: false
+                    Layout.fillWidth: true
+                    implicitHeight: noteColumn.implicitHeight + 20
+                    radius: theme.radius
+                    color: Qt.rgba(theme.colors.orange.r, theme.colors.orange.g, theme.colors.orange.b, 0.12)
+                    border.color: modelData.error ? theme.colors.red : theme.colors.orange
+                    ColumnLayout {
+                        id: noteColumn
+                        anchors.fill: parent
+                        anchors.margins: 10
+                        spacing: 4
+                        Label {
+                            Layout.fillWidth: true
+                            text: note.modelData.title
+                            font.bold: true
+                            wrapMode: Text.Wrap
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            visible: note.modelData.detail.length > 0
+                            text: note.more || note.modelData.detail.length <= 180 ? note.modelData.detail
+                                                                                   : note.modelData.detail.substring(0, 180) + "…"
+                            wrapMode: Text.Wrap
+                        }
+                        Button {
+                            visible: note.modelData.detail.length > 180
+                            flat: true
+                            font.capitalization: Font.MixedCase
+                            text: note.more ? qsTr("Show Less") : qsTr("Show More")
+                            onClicked: note.more = !note.more
+                        }
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Repeater {
+                                model: note.modelData.actions
+                                delegate: Button {
+                                    required property var modelData
+                                    required property int index
+                                    objectName: "kanbanSheetNote-" + note.index + "-" + index
+                                    font.capitalization: Font.MixedCase
+                                    text: modelData.label
+                                    onClicked: {
+                                        if (modelData.kind === "cli_hint")
+                                            backend.copyText(modelData.command)
+                                        else
+                                            sheet.kanban.runAction(modelData.kind)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             // The facts.
@@ -407,6 +473,11 @@ Dialog {
                     text: qsTr("Runs")
                     font.capitalization: Font.MixedCase
                 }
+                TabButton {
+                    objectName: "kanbanSheetLogTab"
+                    text: qsTr("Log")
+                    font.capitalization: Font.MixedCase
+                }
             }
             ColumnLayout {
                 Layout.fillWidth: true
@@ -528,6 +599,34 @@ Dialog {
                             wrapMode: Text.Wrap
                         }
                     }
+                }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: sheet.tab === 3
+                spacing: 4
+                Label {
+                    visible: !sheet.kanban.logExists
+                    text: qsTr("No log yet.")
+                    color: theme.colors.muted
+                }
+                Label {
+                    visible: sheet.kanban.logTruncated
+                    text: qsTr("Showing the end of the log.")
+                    color: theme.colors.muted
+                    font.pixelSize: 12
+                }
+                TextEdit {
+                    objectName: "kanbanSheetLog"
+                    Layout.fillWidth: true
+                    visible: sheet.kanban.logExists
+                    text: sheet.kanban.log
+                    readOnly: true
+                    selectByMouse: true
+                    wrapMode: TextEdit.WrapAnywhere
+                    font.family: "monospace"
+                    font.pixelSize: 12
+                    color: theme.foreground
                 }
             }
         }

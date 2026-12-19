@@ -316,9 +316,16 @@ Then restart Lookout, or sign in again, so it asks the gateway whether it has Ka
 14. Type a comment and press ↑. It shows under Comments as You, Just now, and Activity has "Comment from you" at the top.
 15. Open the sheet's status button. Running, Review and Scheduled are greyed. Choose Done: the sheet and the board both show Done.
 16. Press ✕. The sheet closes; pressing the task again opens it again.
-17. Open the board button. Delete Board… is greyed on the default board. Choose Rename Board…, type "Releases" and press Rename: the button reads "Releases ▾".
-18. Choose Client Work, then Delete Board…. It asks first and says its tasks go with it. Delete Board removes it from the list, and the page moves back to Releases.
-19. On your own gateway, if it has the Kanban plugin, your boards and tasks show. If it doesn't, Kanban isn't in the chats list.
+17. Run this to give a task a problem note and a log:
+
+    ```bash
+    curl -s -X POST http://127.0.0.1:9400/__fixture/kanban -d '{"boards": {"default": {"name": "default", "tasks": [{"id": "t1", "title": "Approve the release notes", "status": "blocked", "assignee": "deploys", "block_kind": "needs_input", "created_at": 1797000000, "_log": "reading the notes\nwaiting for an answer\n", "_diagnostics": [{"kind": "needs_input", "severity": "warning", "title": "Waiting on you", "detail": "The worker asked a question it cannot answer itself.", "count": 2, "actions": [{"kind": "unblock", "label": "Unblock"}, {"kind": "cli_hint", "label": "Copy", "payload": {"command": "hermes kanban show t1"}}]}]}]}, "client-work": {"name": "Client Work", "tasks": [{"id": "c1", "title": "Call One Truss", "status": "ready", "created_at": 1797000000}]}}}'
+    ```
+
+    Press the board button, choose Default Board, press the Blocked chip and open Approve the release notes. An orange note reads "Waiting on you ×2" with Unblock and "Copies hermes kanban show t1". Press the copy button and paste somewhere: the command is there. The Log tab shows the two log lines. Press the note's Unblock: the task moves to Ready.
+18. Open the board button. Delete Board… is greyed on the default board. Choose Rename Board…, type "Releases" and press Rename: the button reads "Releases ▾".
+19. Choose Client Work, then Delete Board…. It asks first and says its tasks go with it. Delete Board removes it from the list, and the page moves back to Releases.
+20. On your own gateway, if it has the Kanban plugin, your boards and tasks show. If it doesn't, Kanban isn't in the chats list.
 
 ## What to send back
 

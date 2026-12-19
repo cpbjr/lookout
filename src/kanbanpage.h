@@ -112,6 +112,10 @@ class KanbanPage : public QObject {
     Q_PROPERTY(QString detailError READ detailError NOTIFY detailChanged)
     // The sheet's writes under way, one per kind at a time: "body", "priority", "comment".
     Q_PROPERTY(QStringList busy READ busy NOTIFY detailChanged)
+    // The open task's worker log: whether there is one, its tail, and whether older lines were cut.
+    Q_PROPERTY(bool logExists READ logExists NOTIFY logChanged)
+    Q_PROPERTY(QString log READ log NOTIFY logChanged)
+    Q_PROPERTY(bool logTruncated READ logTruncated NOTIFY logChanged)
 
 public:
     KanbanPage(GatewayClient *client, BotModel *bots, QObject *parent = nullptr);
@@ -140,6 +144,9 @@ public:
     bool detailLoading() const { return m_detailLoading; }
     QString detailError() const { return m_detailError; }
     QStringList busy() const { return QStringList(m_busy.begin(), m_busy.end()); }
+    bool logExists() const { return m_logExists; }
+    QString log() const { return m_log; }
+    bool logTruncated() const { return m_logTruncated; }
 
     Q_INVOKABLE void show();
     Q_INVOKABLE void hide();
@@ -176,6 +183,11 @@ public:
     Q_INVOKABLE void setPriority(int priority);
     // A comment; `restart` posts it and starts the running task over with it (Post and Start Over).
     Q_INVOKABLE void comment(const QString &text, bool restart = false);
+    // A problem note's action: "reclaim" puts the task back in the queue, "unblock" moves it to Ready, and
+    // "cli_hint" copies its command (the page copies; this only says so).
+    Q_INVOKABLE void runAction(const QString &kind);
+    // While the sheet's Log tab shows, the log is read every 3 s for a running task and every 15 s otherwise.
+    Q_INVOKABLE void watchLog(bool on);
 
     // Probe whether the gateway has Kanban (after sign-in), and read again if the page shows.
     void connectionReady();
@@ -195,6 +207,7 @@ signals:
     // A sheet write the gateway took: the editor or the comment box can clear.
     void sheetSaved(const QString &key);
     void detailChanged();
+    void logChanged();
     void notice(const QString &text);
     // A write the gateway refused: "Couldn't Move the Task", with its reason.
     void failed(const QString &title, const QString &reason);
@@ -214,6 +227,7 @@ private:
                const QJsonObject &body, const QString &failTitle, std::function<void()> done = {});
     void nudge();
     void loadDetail();
+    void loadLog();
     void sheetWrite(const QString &key, const QByteArray &verb, const QString &rest, const QJsonObject &body,
                     const QString &failTitle, std::function<void()> then = {});
     static QString reason(int status, const QByteArray &body);
@@ -260,6 +274,11 @@ private:
     QString m_detailError;
     int m_opened = 0; // moves whenever the sheet leaves a task, so a late answer can't show the wrong one
     QSet<QString> m_busy;
+    QTimer m_logPoll;
+    bool m_watchingLog = false;
+    bool m_logExists = false;
+    bool m_logTruncated = false;
+    QString m_log;
     std::function<QDateTime()> m_now;
     QTimeZone m_zone;
 };
