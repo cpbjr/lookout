@@ -1662,6 +1662,109 @@ private slots:
         QCOMPARE(Groups::preview(applied.entries.at(1), "Ivy"), QString("Ivy: On it."));
         QCOMPARE(Groups::preview(mine, "x"), QString("You: plan it"));
         QCOMPARE(Groups::plainReason("no_slot"), QString("no slot"));
+
+        // A member waiting on you: Allow Once only for a command you can read, under its exact request id.
+        const auto asked = Groups::pendingFromJson(QJsonObject{
+            {"kind", "approval"}, {"member_id", "m-ivy"}, {"task_id", "t1"}, {"execution_generation", 2},
+            {"approval", QJsonObject{{"prompt_id", " p9 "}, {"command", "rm -rf build"}, {"choices", QJsonArray{"once", "deny"}}}}});
+        QVERIFY(asked);
+        QCOMPARE(asked->requestId, QString("p9"));
+        QCOMPARE(asked->id(), QString("approval:t1:2:p9"));
+        QVERIFY(asked->reviewable());
+        QVERIFY(asked->offers("deny") && !asked->offers("always"));
+        QVERIFY(!Groups::pendingFromJson(QJsonObject{{"kind", "approval"}, {"member_id", "m"}, {"task_id", "t"}}));
+        const auto blind = Groups::pendingFromJson(QJsonObject{{"kind", "approval"}, {"member_id", "m"}, {"task_id", "t"},
+                                                               {"execution_generation", 1}, {"request_id", "r"}});
+        QVERIFY(blind && !blind->reviewable());
+
+        // What the room is for, and a round paused at its limit until Continue.
+        QCOMPARE(Groups::normalizePurpose("  ship\n the   release "), QString("ship the release"));
+        QCOMPARE(Groups::normalizePurpose(QString(600, 'a')).size(), 500);
+        QCOMPARE(Groups::contextFromJson(QJsonObject{{"notes", "n"}})->routing, QString("everyone"));
+        const Groups::Applied paused = Groups::read({
+            QJsonObject{{"kind", "room.context_set"}, {"payload", QJsonObject{{"purpose", "Launch"}, {"notes", "Friday"}}}},
+            QJsonObject{{"kind", "room.activity"}, {"payload", QJsonObject{{"status", "bounded"}, {"discussion_event_id", "d1"}}}}}, {});
+        QCOMPARE(paused.pausedAt, QString("d1"));
+        QVERIFY(paused.settled);
+        QCOMPARE(paused.context->purpose, QString("Launch"));
+        const Groups::Applied resumed = Groups::read({QJsonObject{{"kind", "room.continued"}}}, {});
+        QVERIFY(resumed.unpaused && resumed.pausedAt.isEmpty());
+    }
+
+    void groupChatsAskApprovalsAndPauseAtTheirLimit() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/bots", {{"research", QJsonObject{{"ui_meta", QJsonObject{}}}}});
+        gateway.post("/__fixture/groups", {{"approval", "research"},
+                                           {"rooms", QJsonArray{QJsonObject{{"room_id", "r-ship"}, {"owner", "default"}, {"name", "Ship"},
+                                                                            {"members", QJsonArray{"default", "research"}}}}}});
+        Backend backend;
+        auto *groups = backend.groups();
+        groups->setPollInterval(150);
+        QSignalSpy failed(groups, &GroupRooms::failed);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(groups->rooms()->count(), 1, 5000);
+        groups->open(groups->rooms()->rows().at(0).key);
+        auto *messages = groups->messages();
+
+        // Research asks before it runs a command; the room shows what and waits on you.
+        QVERIFY(groups->send("push the release"));
+        QTRY_COMPARE_WITH_TIMEOUT(groups->openPending().size(), 1, 5000);
+        QVariantMap asking = groups->openPending().first().toMap();
+        QCOMPARE(asking.value("name").toString(), QString("Research"));
+        QCOMPARE(asking.value("command").toString(), QString("git push origin main"));
+        QVERIFY(asking.value("canAllow").toBool() && asking.value("canDeny").toBool());
+        QCOMPARE(groups->openLine(), QString("Waiting for your answer"));
+        QCOMPARE(groups->rooms()->rows().at(0).line, QString("Waiting for your answer"));
+        groups->approve(asking.value("id").toString(), true);
+        QVERIFY(groups->openPending().isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(!messages->rows().isEmpty() && messages->rows().last().text == "Pushed it.", 5000);
+        QJsonObject approve;
+        for (const QJsonValue &call : gateway.state().value("group_calls").toArray())
+            if (call.toObject().value("method").toString() == "groups.approve")
+                approve = call.toObject().value("params").toObject();
+        QCOMPARE(approve.value("choice").toString(), QString("once"));
+        QCOMPARE(approve.value("member_id").toString(), QString("research"));
+        QCOMPARE(approve.value("execution_generation").toInt(), 1);
+        QVERIFY(approve.value("request_id").toString().startsWith("req-"));
+        QTRY_VERIFY_WITH_TIMEOUT(!groups->running(), 5000);
+
+        // Deny is an answer too.
+        QVERIFY(groups->send("push again"));
+        QTRY_COMPARE_WITH_TIMEOUT(groups->openPending().size(), 1, 5000);
+        groups->approve(groups->openPending().first().toMap().value("id").toString(), false);
+        QTRY_VERIFY_WITH_TIMEOUT(messages->rows().last().text == "I left it alone.", 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!groups->running(), 5000);
+        QCOMPARE(failed.count(), 0);
+
+        // A round that stops at the room's limit waits for Continue, which starts the next.
+        gateway.post("/__fixture/groups", {{"approval", QJsonValue()}, {"bound", true}});
+        QVERIFY(groups->send("debate it"));
+        QTRY_VERIFY_WITH_TIMEOUT(groups->openPaused(), 5000);
+        QVERIFY(!groups->running());
+        const int before = int(messages->count());
+        groups->continueRound();
+        QVERIFY(!groups->openPaused());
+        QVERIFY(groups->running());
+        QTRY_COMPARE_WITH_TIMEOUT(messages->count(), before + 2, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(groups->openPaused(), 5000);
+        gateway.post("/__fixture/groups", {{"bound", false}});
+
+        // What the room is for and its shared notes, kept on the gateway.
+        QVERIFY(groups->setContext("  Ship the   release ", "Freeze on Friday"));
+        QCOMPARE(groups->openPurpose(), QString("Ship the release"));
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            for (const QJsonValue &call : gateway.state().value("group_calls").toArray())
+                if (call.toObject().value("method").toString() == "groups.context")
+                    return call.toObject().value("params").toObject().value("notes").toString() == "Freeze on Friday";
+            return false;
+        }(), 3000);
+        QVERIFY(!groups->setContext("x", QString(5000, 'n')));
+        QCOMPARE(failed.count(), 1);
+        groups->close();
+        groups->open(groups->rooms()->rows().at(0).key);
+        QTRY_COMPARE_WITH_TIMEOUT(groups->openNotes(), QString("Freeze on Friday"), 3000);
     }
 
     void groupChatsAreListedOpenedAndRun() {
@@ -3980,6 +4083,44 @@ private slots:
         QTRY_VERIFY(item(window->contentItem(), "roomName-2"));
         QCOMPARE(item(window->contentItem(), "roomName-2")->property("text").toString(), QString("Hermes"));
         QTRY_VERIFY_WITH_TIMEOUT(!backend.groups()->running(), 5000);
+
+        // A bot that asks before it runs something gets a card with Allow Once and Deny.
+        gateway.post("/__fixture/groups", {{"approval", "research"}});
+        composer->forceActiveFocus();
+        for (const char c : QByteArray("push it"))
+            QTest::keyClick(window, c);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "roomAsk-0") && item(window->contentItem(), "roomAsk-0")->isVisible(), 5000);
+        QCOMPARE(item(window->contentItem(), "roomTyping")->property("text").toString(), QString("Waiting for your answer"));
+        QMetaObject::invokeMethod(item(window->contentItem(), "roomAllow-0"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(backend.groups()->messages()->rows().last().text == "Pushed it.", 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.groups()->running(), 5000);
+        QVERIFY(!item(window->contentItem(), "roomAsk-0"));
+
+        // A round at the room's limit waits for Continue.
+        gateway.post("/__fixture/groups", {{"approval", QJsonValue()}, {"bound", true}});
+        QVERIFY(backend.groups()->send("debate it"));
+        auto *paused = item(window->contentItem(), "roomPaused");
+        QTRY_VERIFY_WITH_TIMEOUT(paused->isVisible(), 5000);
+        gateway.post("/__fixture/groups", {{"bound", false}});
+        QMetaObject::invokeMethod(item(window->contentItem(), "roomContinue"), "clicked");
+        QTRY_VERIFY(!paused->isVisible());
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.groups()->running(), 5000);
+
+        // Group info sets what the room is for, its notes and its name.
+        QMetaObject::invokeMethod(item(window->contentItem(), "roomInfoButton"), "clicked");
+        auto *info = window->findChild<QObject *>("roomInfo");
+        QVERIFY(info);
+        QTRY_VERIFY(info->property("opened").toBool());
+        info->findChild<QQuickItem *>("roomInfoPurpose")->setProperty("text", QString("Plan the week"));
+        info->findChild<QQuickItem *>("roomInfoNotes")->setProperty("text", QString("Mondays off"));
+        info->findChild<QQuickItem *>("roomInfoName")->setProperty("text", QString("Week plans"));
+        QMetaObject::invokeMethod(info, "accept");
+        QTRY_COMPARE_WITH_TIMEOUT(backend.groups()->openName(), QString("Week plans"), 5000);
+        QCOMPARE(backend.groups()->openPurpose(), QString("Plan the week"));
+        QCOMPARE(backend.groups()->openNotes(), QString("Mondays off"));
+        QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Week plans"));
+        QTRY_VERIFY(!info->property("visible").toBool());
 
         // New group chat: a name and two bots.
         QMetaObject::invokeMethod(item(window->contentItem(), "newGroupButton"), "clicked");

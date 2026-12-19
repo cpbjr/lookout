@@ -109,6 +109,53 @@ QString newRoomId() {
     return QStringLiteral("r") + QString::number(QDateTime::currentMSecsSinceEpoch(), 36) + QLatin1Char('-') + random;
 }
 
+QString PendingAction::id() const {
+    return kind + QLatin1Char(':') + taskId + QLatin1Char(':') + QString::number(generation) + QLatin1Char(':') + requestId;
+}
+
+bool PendingAction::reviewable() const {
+    return isApproval() && !requestId.isEmpty() && (!command.trimmed().isEmpty() || !description.trimmed().isEmpty());
+}
+
+std::optional<PendingAction> pendingFromJson(const QJsonValue &json) {
+    const QJsonObject object = json.toObject();
+    PendingAction action;
+    action.kind = object.value("kind").toString();
+    action.memberId = object.value("member_id").toString();
+    action.taskId = object.value("task_id").toString();
+    action.generation = object.value("execution_generation").toInt();
+    if (action.kind.isEmpty() || action.memberId.isEmpty() || action.taskId.isEmpty() || action.generation < 1)
+        return std::nullopt;
+    const QJsonObject approval = object.value("approval").toObject();
+    QString request = object.value("request_id").toString();
+    if (request.isEmpty())
+        request = approval.value("request_id").toString(approval.value("prompt_id").toString());
+    action.requestId = request.trimmed();
+    action.command = approval.value("command").toString();
+    action.description = approval.value("description").toString();
+    for (const QJsonValue &choice : approval.value("choices").toArray())
+        if (!choice.toString().isEmpty())
+            action.choices.append(choice.toString());
+    return action;
+}
+
+std::optional<Context> contextFromJson(const QJsonValue &json) {
+    if (!json.isObject())
+        return std::nullopt;
+    const QJsonObject object = json.toObject();
+    Context context;
+    context.purpose = object.value("purpose").toString();
+    context.notes = object.value("notes").toString();
+    const QString routing = object.value("routing").toString();
+    context.routing = routing.isEmpty() ? QStringLiteral("everyone") : routing;
+    context.lead = object.value("lead_member_id").toString();
+    return context;
+}
+
+QString normalizePurpose(const QString &purpose) {
+    return purpose.simplified().left(Context::MaxPurpose);
+}
+
 QString plainReason(const QString &code) {
     return code.contains(QLatin1Char(' ')) ? code : QString(code).replace(QLatin1Char('_'), QLatin1Char(' '));
 }
@@ -146,6 +193,8 @@ Applied read(const QJsonArray &events, const QList<Member> &members) {
                                                                                          : QStringLiteral("user");
             out.entries.append(message);
             out.settled = false;
+            out.pausedAt.clear();
+            out.unpaused = true;
         } else if (kind == QLatin1String("message.member")) {
             if (text.isEmpty())
                 continue;
@@ -163,9 +212,30 @@ Applied read(const QJsonArray &events, const QList<Member> &members) {
             out.failures.append(reason.isEmpty() ? who : who + QStringLiteral(": ") + plainReason(reason));
         } else if (kind == QLatin1String("room.stop_requested")) {
             out.stopped = true;
+            out.pausedAt.clear();
+            out.unpaused = true;
+        } else if (kind == QLatin1String("room.continued") || kind == QLatin1String("discussion.continued")) {
+            out.pausedAt.clear();
+            out.unpaused = true;
+        } else if (kind == QLatin1String("room.context_set") || kind == QLatin1String("room.context")
+                   || kind == QLatin1String("room.context_updated")) {
+            if (auto context = contextFromJson(payload))
+                out.context = context;
         } else if (kind == QLatin1String("room.activity")) {
-            if (payload.value("status").toString() == QLatin1String("settled"))
+            const QString status = payload.value("status").toString();
+            if (status == QLatin1String("settled")) {
                 out.settled = true;
+                out.pausedAt.clear();
+                out.unpaused = true;
+            } else if (status == QLatin1String("bounded")) {
+                // The bots stopped at the room's round limit; Continue lets them go on.
+                out.settled = true;
+                const QString discussion = payload.value("discussion_event_id").toString().trimmed();
+                if (!discussion.isEmpty()) {
+                    out.pausedAt = discussion;
+                    out.unpaused = false;
+                }
+            }
         } else if (kind == QLatin1String("room.renamed")) {
             const QString name = payload.value("name").toString().trimmed();
             if (!name.isEmpty())

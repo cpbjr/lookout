@@ -8,6 +8,7 @@
 #include <QObject>
 #include <QSet>
 #include <QTimer>
+#include <QVariantList>
 
 #include "groups.h"
 
@@ -94,6 +95,12 @@ class GroupRooms : public QObject {
     Q_PROPERTY(QString openLine READ openLine NOTIFY stateChanged)
     Q_PROPERTY(bool running READ running NOTIFY stateChanged)
     Q_PROPERTY(bool creating READ creating NOTIFY creatingChanged)
+    // What waits on you in the open room: [{id, name, head, command, description, canAllow, canDeny, approval}].
+    Q_PROPERTY(QVariantList openPending READ openPending NOTIFY stateChanged)
+    // The bots stopped at the room's round limit; Continue lets them go on.
+    Q_PROPERTY(bool openPaused READ openPaused NOTIFY stateChanged)
+    Q_PROPERTY(QString openPurpose READ openPurpose NOTIFY openChanged)
+    Q_PROPERTY(QString openNotes READ openNotes NOTIFY openChanged)
 
 public:
     GroupRooms(GatewayClient *client, BotModel *bots, QObject *parent = nullptr);
@@ -107,6 +114,10 @@ public:
     QString openLine() const;
     bool running() const;
     bool creating() const { return m_creating; }
+    QVariantList openPending() const;
+    bool openPaused() const { return !m_runtime.value(m_open).pausedAt.isEmpty(); }
+    QString openPurpose() const { return m_runtime.value(m_open).context.purpose; }
+    QString openNotes() const { return m_runtime.value(m_open).context.notes; }
 
     // A new socket: every bot's rooms are listed again (a gateway that said "no such method" may have been updated).
     void connectionReady();
@@ -134,6 +145,12 @@ public:
     // New Group Chat on the gateway, owned by the default bot, with 2 to 6 of these profiles.
     Q_INVOKABLE void create(const QString &name, const QStringList &profiles);
     Q_INVOKABLE void setUnread(const QString &key, bool unread);
+    // Allow Once or Deny for a member's approval in the open room (groups.approve).
+    Q_INVOKABLE void approve(const QString &id, bool allow);
+    // Lets the bots go on after the room's round limit (groups.continue).
+    Q_INVOKABLE void continueRound();
+    // What the open room is for and its shared notes (groups.context): 500 characters and 4,096 bytes at most.
+    Q_INVOKABLE bool setContext(const QString &purpose, const QString &notes);
     Q_INVOKABLE QString nameOf(const QString &key) const;
 
     // For tests: how often an open or busy room is read.
@@ -157,6 +174,9 @@ private:
         bool unread = false;
         bool reading = false; // a groups.log read is going
         bool readOnce = false;
+        QList<Groups::PendingAction> pending;
+        QString pausedAt;
+        Groups::Context context;
     };
     void list(const QStringList &owners, int generation);
     void upsert(const Groups::Room &fresh);

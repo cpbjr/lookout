@@ -67,6 +67,37 @@ QString userEventId(const QString &clientEventId);
 // A new room id, "r<base36 ms>-<5 random>".
 QString newRoomId();
 
+// A member waiting on your answer inside a room (groups.state's driver_status.pending_actions), answered with
+// groups.approve. Rooms take Allow Once or Deny only, and Allow Once only for a command or description you can read.
+struct PendingAction {
+    QString kind; // "approval", or another kind of question
+    QString memberId;
+    QString taskId;
+    int generation = 0;
+    QString requestId;
+    QString command;
+    QString description;
+    QStringList choices;
+    QString id() const;
+    bool isApproval() const { return kind == QLatin1String("approval"); }
+    bool reviewable() const;
+    bool offers(const QString &choice) const { return choices.isEmpty() || choices.contains(choice); }
+};
+std::optional<PendingAction> pendingFromJson(const QJsonValue &json);
+
+// What the room is for and the notes its bots share (groups.context).
+struct Context {
+    QString purpose;
+    QString notes;
+    QString routing = QStringLiteral("everyone");
+    QString lead;
+    static constexpr int MaxNotesBytes = 4096;
+    static constexpr int MaxPurpose = 500;
+};
+std::optional<Context> contextFromJson(const QJsonValue &json);
+// Whitespace collapsed and trimmed, 500 characters at most, as groups.context keeps it.
+QString normalizePurpose(const QString &purpose);
+
 // What one page of groups.log adds.
 struct Applied {
     QList<Message> entries;
@@ -75,6 +106,9 @@ struct Applied {
     bool settled = false;   // the discussion came to rest
     bool stopped = false;
     QStringList failures;   // "<member>: <reason>" for turns that failed
+    QString pausedAt;       // a discussion paused at its round limit: its event id, for groups.continue
+    bool unpaused = false;  // a later event ends any pause
+    std::optional<Context> context;
 };
 Applied read(const QJsonArray &events, const QList<Member> &members);
 // The log with a page merged in, by id. Your own send keeps the id its bubble was drawn with; the gateway's copy

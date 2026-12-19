@@ -572,6 +572,17 @@ ApplicationWindow {
                     font.pixelSize: 20
                     font.bold: true
                 }
+                Button {
+                    objectName: "roomInfoButton"
+                    visible: win.roomOpen
+                    flat: true
+                    focusPolicy: Qt.NoFocus
+                    text: "ⓘ"
+                    Accessible.name: qsTr("Group info")
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Group info")
+                    onClicked: roomView.showInfo()
+                }
                 // A chat besides the bot's own goes by its name.
                 Label {
                     objectName: "chatTitle"

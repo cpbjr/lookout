@@ -272,9 +272,10 @@ def thread_turn(stored, text):
 # Group chats Hermes runs on its gateway (groups.*), as Hermes Desktop 0.23 makes every new one. Each room keeps an
 # append-only log of events with a seq; a send runs one round, each member answering in turn after GROUPS['delay'].
 # POST /__fixture/groups sets GROUPS (on: false answers -32601 to every groups.* call, like an older Hermes; driver:
-# false says no room driver runs) and seeds rooms: {"rooms": [{"room_id", "owner", "name", "members": [profile, …],
+# false says no room driver runs; approval: a profile that asks to run a command on its turn and waits for
+# groups.approve; bound: a round ends at the room's limit, paused until groups.continue) and seeds rooms: {"rooms": [{"room_id", "owner", "name", "members": [profile, …],
 # "messages": [[profile or "you", text], …]}]}.
-GROUPS = {'on': True, 'driver': True, 'delay': 0.05, 'answer': None, 'fail': None}
+GROUPS = {'on': True, 'driver': True, 'delay': 0.05, 'answer': None, 'fail': None, 'approval': None, 'bound': False}
 ROOMS = {}       # room_id -> room
 ROOM_SEQ = [0]
 
@@ -305,12 +306,14 @@ def room_changed(room_id):
 
 def make_room(room_id, owner, name, members):
     room = {'room_id': room_id, 'owner': owner, 'name': name, 'members': members, 'events': [], 'revision': 1,
-            'created_at': time.time(), 'working': None, 'cancel': threading.Event(), 'disbanded': False}
+            'created_at': time.time(), 'working': None, 'cancel': threading.Event(), 'disbanded': False,
+            'pending': None, 'answered': threading.Event(), 'choice': None, 'paused': None,
+            'context': {'purpose': '', 'notes': '', 'routing': 'everyone', 'lead_member_id': ''}}
     ROOMS[room_id] = room
     return room
 
 
-def room_round(room, text, thread):
+def room_round(room, text, thread, discussion=None):
     # One round: every member answers in turn, unless Stop came first.
     room['cancel'].clear()
     for member in list(room['members']):
@@ -319,6 +322,27 @@ def room_round(room, text, thread):
         time.sleep(GROUPS['delay'])
         if room['cancel'].is_set():
             break
+        if GROUPS['approval'] == member['profile']:
+            with LOCK:
+                ROOM_SEQ[0] += 1
+                room['answered'].clear()
+                room['pending'] = {'kind': 'approval', 'member_id': member['member_id'], 'task_id': 'task-%d' % ROOM_SEQ[0],
+                                   'execution_generation': 1,
+                                   'approval': {'request_id': 'req-%d' % ROOM_SEQ[0], 'command': 'git push origin main',
+                                                'description': 'Push the release', 'choices': ['once', 'deny']}}
+            room_changed(room['room_id'])
+            room['answered'].wait(30)
+            if room['cancel'].is_set():
+                break
+            with LOCK:
+                room['pending'] = None
+                ran = room['choice'] == 'once'
+                room_event(room, 'message.member', {'text': 'Pushed it.' if ran else 'I left it alone.', 'thread_id': thread,
+                                                    'member_id': member['member_id']},
+                           {'id': member['member_id'], 'profile': member['profile']})
+                room_event(room, 'turn.settled', {'member_id': member['member_id'], 'thread_id': thread})
+            room_changed(room['room_id'])
+            continue
         with LOCK:
             if GROUPS['fail'] == member['profile']:
                 room_event(room, 'turn.failed', {'member_id': member['member_id'], 'reason': 'member_offline',
@@ -331,7 +355,11 @@ def room_round(room, text, thread):
         room_changed(room['room_id'])
     with LOCK:
         room['working'] = None
-        room_event(room, 'room.activity', {'status': 'settled', 'thread_id': thread})
+        if GROUPS['bound'] and not room['cancel'].is_set():
+            room['paused'] = discussion or 'disc-%d' % ROOM_SEQ[0]
+            room_event(room, 'room.activity', {'status': 'bounded', 'thread_id': thread, 'discussion_event_id': room['paused']})
+        else:
+            room_event(room, 'room.activity', {'status': 'settled', 'thread_id': thread})
     room_changed(room['room_id'])
 
 
@@ -375,8 +403,9 @@ def groups_rpc(method, params):
     if method == 'groups.state':
         with LOCK:
             working = room['working']
-            return {'room': room_json(room), 'change_events': True,
-                    'driver_status': {'working': working is not None, 'pending_actions': [],
+            return {'room': room_json(room), 'change_events': True, 'context': dict(room['context']),
+                    'driver_status': {'working': working is not None,
+                                      'pending_actions': [room['pending']] if room['pending'] else [],
                                       'member_activity': [{'member_id': working, 'status': 'running'}] if working else []}}
     if method == 'groups.send':
         payload = params.get('payload') or {}
@@ -391,11 +420,44 @@ def groups_rpc(method, params):
         return {'accepted': True}
     if method == 'groups.stop':
         room['cancel'].set()
+        room['answered'].set()
         with LOCK:
             room['working'] = None
+            room['pending'] = None
+            room['paused'] = None
             room_event(room, 'room.stop_requested', {})
         room_changed(room['room_id'])
         return {'stopped': True}
+    if method == 'groups.approve':
+        with LOCK:
+            pending = room['pending']
+            if (pending is None or params.get('request_id') != pending['approval']['request_id']
+                    or params.get('task_id') != pending['task_id'] or params.get('choice') not in ('once', 'deny')):
+                raise RpcError(4409, 'stale_approval')
+            room['choice'] = params['choice']
+        room['answered'].set()
+        return {'ok': True}
+    if method == 'groups.continue':
+        with LOCK:
+            if not room['paused'] or params.get('discussion_event_id') != room['paused']:
+                raise RpcError(4409, 'not_paused')
+            discussion = room['paused']
+            room['paused'] = None
+            room_event(room, 'room.continued', {'discussion_event_id': discussion})
+            room['working'] = room['members'][0]['member_id']
+        room_changed(room['room_id'])
+        threading.Thread(target=room_round, args=(room, 'go on', None, discussion), daemon=True).start()
+        return {'ok': True}
+    if method == 'groups.context':
+        notes = params.get('notes') or ''
+        if len(notes.encode()) > 4096:
+            raise RpcError(4000, 'invalid_params')
+        with LOCK:
+            room['context'].update({'purpose': params.get('purpose') or '', 'notes': notes})
+            room_event(room, 'room.context_set', dict(room['context']))
+            answer = {'context': dict(room['context'])}
+        room_changed(room['room_id'])
+        return answer
     if method == 'groups.rename':
         with LOCK:
             room['name'] = params['name']

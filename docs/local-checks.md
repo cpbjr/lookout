@@ -264,7 +264,10 @@ Then quit Lookout and open it again, so it reads the bots.
 5. Send one more, then open Hermes's own chat before the answers come. Plans gets a dot and its row shows the last answer. If another window was in front when the answers came, a notification says "Hermes in Plans".
 6. Press + beside "Group chats". Name it "Launch", tick Otto and Research, and press Create. It opens, empty, and asks you to say something to its two bots.
 7. Right-click Launch: Rename… changes its name; Delete group chat… asks first, then removes it and puts the bot's chat back.
-8. On your own gateway, group chats that Hermes runs there (the kind Hermes Desktop 0.23 makes) show here, and one you make here shows in Hermes Desktop and HQ. If its Hermes is older, + tells you so when you try to make one.
+8. Run `curl -s -X POST http://127.0.0.1:9400/__fixture/groups -d '{"approval": "research"}'` and send a message in Plans. Research's turn shows a card, "Research asks to run a command", with `git push origin main`. Allow Once has Research answer "Pushed it."; Deny has it answer "I left it alone."
+9. Run `curl -s -X POST http://127.0.0.1:9400/__fixture/groups -d '{"approval": null, "bound": true}'` and send again. After both answers, a line says the bots paused at the round limit. Continue has them answer again.
+10. Press ⓘ beside the name. Group info shows both bots; give it a purpose and notes, press Save, and open it again: they're kept.
+11. On your own gateway, group chats that Hermes runs there (the kind Hermes Desktop 0.23 makes) show here, and one you make here shows in Hermes Desktop and HQ. If its Hermes is older, + tells you so when you try to make one.
 
 ## What to send back
 

@@ -11,6 +11,7 @@ ColumnLayout {
     objectName: "roomView"
     spacing: 8
     function focusComposer() { roomComposer.forceActiveFocus() }
+    function showInfo() { roomInfo.show() }
     function sendComposer() {
         if (backend.groups.send(roomComposer.text))
             roomComposer.clear()
@@ -145,6 +146,101 @@ ColumnLayout {
         }
     }
 
+    // A bot waiting on your answer before it runs something: what, and Allow Once or Deny, as HQ asks in a room.
+    Repeater {
+        model: backend.groups.openPending
+        delegate: Rectangle {
+            required property int index
+            required property var modelData
+            objectName: "roomAsk-" + index
+            Layout.fillWidth: true
+            implicitHeight: askColumn.implicitHeight + 24
+            radius: theme.radius
+            color: "transparent"
+            border.color: theme.accent
+            ColumnLayout {
+                id: askColumn
+                anchors.fill: parent
+                anchors.margins: 12
+                spacing: 6
+                RowLayout {
+                    spacing: 8
+                    Image {
+                        Layout.preferredWidth: 24
+                        Layout.preferredHeight: 24
+                        sourceSize: Qt.size(48, 48)
+                        source: modelData.head + (theme.light ? "" : "&dark=1")
+                    }
+                    Label {
+                        text: modelData.approval ? qsTr("%1 asks to run a command").arg(modelData.name)
+                                                 : qsTr("%1 is waiting on you").arg(modelData.name)
+                        font.bold: true
+                    }
+                }
+                Label {
+                    visible: modelData.description.length > 0
+                    Layout.fillWidth: true
+                    text: modelData.description
+                    wrapMode: Text.Wrap
+                }
+                TextEdit {
+                    visible: modelData.command.length > 0
+                    Layout.fillWidth: true
+                    text: modelData.command
+                    font.family: "monospace"
+                    wrapMode: TextEdit.WrapAnywhere
+                    readOnly: true
+                    selectByMouse: true
+                    color: theme.foreground
+                }
+                Label {
+                    visible: !modelData.canAllow && !modelData.canDeny
+                    Layout.fillWidth: true
+                    text: qsTr("Answer this in Hermes Desktop or HQ.")
+                    color: theme.colors.muted
+                    wrapMode: Text.Wrap
+                }
+                RowLayout {
+                    spacing: 8
+                    AccentButton {
+                        objectName: "roomAllow-" + index
+                        visible: modelData.canAllow
+                        text: qsTr("Allow Once")
+                        onClicked: backend.groups.approve(modelData.id, true)
+                    }
+                    Button {
+                        objectName: "roomDeny-" + index
+                        visible: modelData.canDeny
+                        flat: true
+                        font.capitalization: Font.MixedCase
+                        text: qsTr("Deny")
+                        onClicked: backend.groups.approve(modelData.id, false)
+                    }
+                }
+            }
+        }
+    }
+
+    // The bots stopped at the room's round limit.
+    RowLayout {
+        objectName: "roomPaused"
+        Layout.fillWidth: true
+        visible: backend.groups.openPaused
+        spacing: 8
+        Label {
+            Layout.fillWidth: true
+            text: qsTr("The bots paused here, at this group chat's round limit.")
+            color: theme.colors.muted
+            wrapMode: Text.Wrap
+        }
+        Button {
+            objectName: "roomContinue"
+            text: qsTr("Continue")
+            font.capitalization: Font.MixedCase
+            onClicked: backend.groups.continueRound()
+        }
+    }
+
     Label {
         objectName: "roomTyping"
         Layout.fillWidth: true
@@ -178,6 +274,7 @@ ColumnLayout {
         Button {
             objectName: "roomStop"
             visible: backend.groups.running
+            font.capitalization: Font.MixedCase
             text: qsTr("Stop")
             onClicked: backend.groups.stop()
         }
@@ -186,6 +283,110 @@ ColumnLayout {
             text: qsTr("Send")
             enabled: roomComposer.text.trim().length > 0
             onClicked: room.sendComposer()
+        }
+    }
+    // Group Info: who is in the room, what it is for and the notes its bots share, and its name.
+    Dialog {
+        id: roomInfo
+        objectName: "roomInfo"
+        function show() {
+            purposeField.text = backend.groups.openPurpose
+            notesField.text = backend.groups.openNotes
+            infoName.text = backend.groups.openName
+            open()
+        }
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        width: Math.min(room.width, 460)
+        title: qsTr("Group info")
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        footer: DialogButtonBox {
+            Button {
+                text: qsTr("Cancel")
+                flat: true
+                font.capitalization: Font.MixedCase
+                DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+            }
+            AccentButton {
+                objectName: "roomInfoSave"
+                text: qsTr("Save")
+                DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+            }
+        }
+        ColumnLayout {
+            width: roomInfo.availableWidth
+            spacing: 6
+            Label {
+                text: qsTr("Name")
+                color: theme.colors.muted
+                font.pixelSize: 12
+            }
+            TextField {
+                id: infoName
+                objectName: "roomInfoName"
+                Layout.fillWidth: true
+                maximumLength: 64
+                selectByMouse: true
+            }
+            Label {
+                text: qsTr("Bots")
+                color: theme.colors.muted
+                font.pixelSize: 12
+            }
+            Repeater {
+                model: backend.groups.openMembers
+                delegate: RowLayout {
+                    required property int index
+                    required property string modelData
+                    spacing: 8
+                    Image {
+                        Layout.preferredWidth: 24
+                        Layout.preferredHeight: 24
+                        sourceSize: Qt.size(48, 48)
+                        source: (backend.groups.openFaces[index] || "") + (theme.light ? "" : "&dark=1")
+                        visible: index < backend.groups.openFaces.length
+                    }
+                    Label { text: modelData }
+                }
+            }
+            Label {
+                text: qsTr("What it's for")
+                color: theme.colors.muted
+                font.pixelSize: 12
+            }
+            TextField {
+                id: purposeField
+                objectName: "roomInfoPurpose"
+                Layout.fillWidth: true
+                maximumLength: 500
+                selectByMouse: true
+            }
+            Label {
+                text: qsTr("Shared notes, which every bot here reads")
+                color: theme.colors.muted
+                font.pixelSize: 12
+            }
+            ScrollView {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 120
+                TextArea {
+                    id: notesField
+                    objectName: "roomInfoNotes"
+                    wrapMode: TextArea.Wrap
+                    selectByMouse: true
+                }
+            }
+        }
+        onAccepted: {
+            if (infoName.text.trim() !== backend.groups.openName)
+                backend.groups.rename(backend.groups.openKey, infoName.text)
+            if (purposeField.text !== backend.groups.openPurpose || notesField.text !== backend.groups.openNotes)
+                backend.groups.setContext(purposeField.text, notesField.text)
         }
     }
 }

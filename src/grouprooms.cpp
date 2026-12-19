@@ -172,6 +172,8 @@ QString GroupRooms::openLine() const {
         return {};
     const Runtime runtime = m_runtime.value(m_open);
     const Groups::Room room = m_rooms.value(m_open);
+    if (!runtime.pending.isEmpty())
+        return tr("Waiting for your answer");
     if (runtime.running)
         return Groups::replying(runtime.turn.isEmpty() ? QStringList() : QStringList{speakerName(runtime.turn, room.members)});
     const QString joined = openMembers().join(QStringLiteral(", "));
@@ -181,6 +183,24 @@ QString GroupRooms::openLine() const {
 }
 
 bool GroupRooms::running() const { return m_runtime.value(m_open).running; }
+
+QVariantList GroupRooms::openPending() const {
+    QVariantList out;
+    const Runtime runtime = m_runtime.value(m_open);
+    const Groups::Room room = m_rooms.value(m_open);
+    for (const Groups::PendingAction &action : runtime.pending) {
+        QString profile = action.memberId;
+        for (const Groups::Member &member : room.members)
+            if (member.id == action.memberId)
+                profile = member.profile;
+        out.append(QVariantMap{{"id", action.id()}, {"name", speakerName(profile, room.members)}, {"head", headOf(profile)},
+                               {"command", action.command}, {"description", action.description},
+                               {"approval", action.isApproval()},
+                               {"canAllow", action.reviewable() && action.offers(QStringLiteral("once"))},
+                               {"canDeny", action.isApproval() && !action.requestId.isEmpty() && action.offers(QStringLiteral("deny"))}});
+    }
+    return out;
+}
 
 void GroupRooms::reset() {
     ++m_generation;
@@ -369,6 +389,12 @@ void GroupRooms::pull(const QString &key) {
                            runtime.running = false;
                            runtime.turn.clear();
                        }
+                       if (!applied.pausedAt.isEmpty())
+                           runtime.pausedAt = applied.pausedAt;
+                       else if (applied.unpaused)
+                           runtime.pausedAt.clear();
+                       if (applied.context)
+                           runtime.context = *applied.context;
                        const int cursor = result.value("cursor").toInt(room.cursor);
                        const bool more = result.value("has_more").toBool() && cursor > room.cursor;
                        room.cursor = std::max(cursor, room.cursor);
@@ -420,6 +446,21 @@ void GroupRooms::readState(const QString &key) {
                        Runtime &runtime = m_runtime[key];
                        runtime.running = working;
                        runtime.turn.clear();
+                       runtime.pending.clear();
+                       for (const QJsonValue &item : driver.value("pending_actions").toArray())
+                           if (auto action = Groups::pendingFromJson(item))
+                               runtime.pending.append(*action);
+                       if (working) {
+                           runtime.pausedAt.clear();
+                       } else {
+                           QString paused = driver.value("paused_discussion").toObject().value("discussion_event_id").toString().trimmed();
+                           if (paused.isEmpty())
+                               paused = driver.value("bounded_discussion_event_id").toString().trimmed();
+                           if (!paused.isEmpty())
+                               runtime.pausedAt = paused;
+                       }
+                       if (auto context = Groups::contextFromJson(result.value("context")))
+                           runtime.context = *context;
                        if (working) {
                            const QString id = busy.value("member_id").toString();
                            for (const Groups::Member &member : m_rooms.value(key).members)
@@ -429,8 +470,10 @@ void GroupRooms::readState(const QString &key) {
                        if (auto fresh = Groups::roomFromJson(result.value("room"), m_rooms.value(key).owner))
                            upsert(*fresh);
                        redrawList();
-                       if (key == m_open)
+                       if (key == m_open) {
                            emit stateChanged();
+                           emit openChanged();
+                       }
                        updatePolling();
                    });
 }
@@ -498,7 +541,9 @@ void GroupRooms::redrawList() {
             if (row.faces.size() == 3)
                 break;
         }
-        if (runtime.running)
+        if (!runtime.pending.isEmpty())
+            row.line = tr("Waiting for your answer");
+        else if (runtime.running)
             row.line = Groups::replying(runtime.turn.isEmpty() ? QStringList() : QStringList{speakerName(runtime.turn, room.members)});
         else if (!room.log.isEmpty())
             row.line = Groups::preview(room.log.last(), speakerName(room.log.last().name, room.members));
@@ -787,4 +832,103 @@ void GroupRooms::create(const QString &rawName, const QStringList &profiles) {
                                           open(room->key());
                                       });
                    });
+}
+
+void GroupRooms::approve(const QString &id, bool allow) {
+    if (!m_rooms.contains(m_open))
+        return;
+    const QString key = m_open;
+    const Groups::Room room = m_rooms.value(key);
+    const QList<Groups::PendingAction> pending = m_runtime.value(key).pending;
+    const auto found = std::find_if(pending.begin(), pending.end(), [&](const Groups::PendingAction &a) { return a.id() == id; });
+    if (found == pending.end())
+        return;
+    const Groups::PendingAction action = *found;
+    // Allow Once only for what you could read; a room never takes "for this session" or "always".
+    if (allow ? !(action.reviewable() && action.offers(QStringLiteral("once")))
+              : !(action.isApproval() && !action.requestId.isEmpty() && action.offers(QStringLiteral("deny")))) {
+        emit failed(tr("This group chat approval is no longer available."));
+        return;
+    }
+    m_runtime[key].pending.removeIf([&](const Groups::PendingAction &a) { return a.id() == id; });
+    emit stateChanged();
+    redrawList();
+    const int generation = m_generation;
+    m_client->call(QStringLiteral("groups.approve"),
+                   QJsonObject{{"profile", room.owner}, {"room_id", room.roomId}, {"member_id", action.memberId},
+                               {"task_id", action.taskId}, {"execution_generation", action.generation},
+                               {"choice", allow ? "once" : "deny"}, {"request_id", action.requestId}},
+                   [this, key, generation](const QJsonValue &, const QJsonObject &error) {
+                       if (generation != m_generation || !m_rooms.contains(key))
+                           return;
+                       if (!error.isEmpty())
+                           emit failed(tr("Couldn’t answer the approval: %1").arg(words(error)));
+                       readState(key);
+                       pull(key);
+                   });
+}
+
+void GroupRooms::continueRound() {
+    if (!m_rooms.contains(m_open) || m_runtime.value(m_open).pausedAt.isEmpty())
+        return;
+    const QString key = m_open;
+    const Groups::Room room = m_rooms.value(key);
+    const QString discussion = m_runtime.value(key).pausedAt;
+    m_runtime[key].pausedAt.clear();
+    m_runtime[key].running = true;
+    emit stateChanged();
+    redrawList();
+    updatePolling();
+    const int generation = m_generation;
+    m_client->call(QStringLiteral("groups.continue"),
+                   QJsonObject{{"profile", room.owner}, {"room_id", room.roomId}, {"discussion_event_id", discussion}},
+                   [this, key, discussion, generation](const QJsonValue &, const QJsonObject &error) {
+                       if (generation != m_generation || !m_rooms.contains(key))
+                           return;
+                       if (!error.isEmpty()) {
+                           m_runtime[key].pausedAt = discussion;
+                           m_runtime[key].running = false;
+                           emit failed(tr("Couldn’t continue %1: %2").arg(nameOf(key), words(error)));
+                           if (key == m_open)
+                               emit stateChanged();
+                           redrawList();
+                       }
+                       readState(key);
+                       pull(key);
+                   });
+}
+
+bool GroupRooms::setContext(const QString &rawPurpose, const QString &rawNotes) {
+    if (!m_rooms.contains(m_open))
+        return false;
+    const QString notes = rawNotes.trimmed();
+    if (notes.toUtf8().size() > Groups::Context::MaxNotesBytes) {
+        emit failed(tr("Shared notes can be at most %1 bytes.").arg(Groups::Context::MaxNotesBytes));
+        return false;
+    }
+    const QString purpose = Groups::normalizePurpose(rawPurpose);
+    const QString key = m_open;
+    const Groups::Room room = m_rooms.value(key);
+    Groups::Context before = m_runtime.value(key).context;
+    m_runtime[key].context.purpose = purpose;
+    m_runtime[key].context.notes = notes;
+    emit openChanged();
+    const int generation = m_generation;
+    m_client->call(QStringLiteral("groups.context"),
+                   QJsonObject{{"profile", room.owner}, {"room_id", room.roomId},
+                               {"event_id", QUuid::createUuid().toString(QUuid::WithoutBraces)},
+                               {"purpose", purpose}, {"notes", notes}},
+                   [this, key, before, generation](const QJsonValue &value, const QJsonObject &error) {
+                       if (generation != m_generation || !m_rooms.contains(key))
+                           return;
+                       if (!error.isEmpty()) {
+                           m_runtime[key].context = before;
+                           emit failed(tr("Couldn’t save the group chat’s notes: %1").arg(words(error)));
+                       } else if (auto saved = Groups::contextFromJson(value.toObject().value("context"))) {
+                           m_runtime[key].context = *saved;
+                       }
+                       if (key == m_open)
+                           emit openChanged();
+                   });
+    return true;
 }
