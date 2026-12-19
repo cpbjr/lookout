@@ -316,7 +316,9 @@ Then restart Lookout, or sign in again, so it asks the gateway whether it has Ka
 14. Type a comment and press ↑. It shows under Comments as You, Just now, and Activity has "Comment from you" at the top.
 15. Open the sheet's status button. Running, Review and Scheduled are greyed. Choose Done: the sheet and the board both show Done.
 16. Press ✕. The sheet closes; pressing the task again opens it again.
-17. On your own gateway, if it has the Kanban plugin, your boards and tasks show. If it doesn't, Kanban isn't in the chats list.
+17. Open the board button. Delete Board… is greyed on the default board. Choose Rename Board…, type "Releases" and press Rename: the button reads "Releases ▾".
+18. Choose Client Work, then Delete Board…. It asks first and says its tasks go with it. Delete Board removes it from the list, and the page moves back to Releases.
+19. On your own gateway, if it has the Kanban plugin, your boards and tasks show. If it doesn't, Kanban isn't in the chats list.
 
 ## What to send back
 

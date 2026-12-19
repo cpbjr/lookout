@@ -189,6 +189,79 @@ Item {
         }
     }
 
+    Dialog {
+        id: renameDialog
+        objectName: "kanbanRenameDialog"
+        title: qsTr("Rename Board")
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        width: Math.min(page.width, 420)
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        TextField {
+            id: boardName
+            objectName: "kanbanBoardNameField"
+            width: parent.width
+            selectByMouse: true
+            onAccepted: if (text.trim().length > 0) renameDialog.accept()
+        }
+        footer: DialogButtonBox {
+            Button {
+                text: qsTr("Cancel")
+                flat: true
+                font.capitalization: Font.MixedCase
+                DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+            }
+            AccentButton {
+                objectName: "kanbanBoardNameSave"
+                text: qsTr("Rename")
+                enabled: boardName.text.trim().length > 0
+                DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+            }
+        }
+        onAccepted: kanban.renameBoard(boardName.text)
+    }
+
+    Dialog {
+        id: deleteBoardDialog
+        objectName: "kanbanDeleteBoardDialog"
+        title: qsTr("Delete “%1”?").arg(kanban.boardTitle)
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        width: Math.min(page.width, 420)
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        Label {
+            width: parent.width
+            text: deleteBoardDialog.visible ? kanban.deleteBoardMessage() : ""
+            wrapMode: Text.Wrap
+        }
+        footer: DialogButtonBox {
+            Button {
+                text: qsTr("Cancel")
+                flat: true
+                font.capitalization: Font.MixedCase
+                DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+            }
+            Button {
+                objectName: "kanbanDeleteBoardYes"
+                text: qsTr("Delete Board")
+                font.capitalization: Font.MixedCase
+                palette.buttonText: theme.colors.red
+                DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+            }
+        }
+        onAccepted: kanban.deleteBoard()
+    }
+
     KanbanNewTask {
         id: newTask
     }
@@ -229,6 +302,23 @@ Item {
                         }
                         onObjectAdded: (index, object) => boardMenu.insertItem(index, object)
                         onObjectRemoved: (index, object) => boardMenu.removeItem(object)
+                    }
+                    MenuSeparator {}
+                    MenuItem {
+                        objectName: "kanbanRenameBoard"
+                        text: qsTr("Rename Board…")
+                        onTriggered: {
+                            boardName.text = kanban.boardTitle
+                            renameDialog.open()
+                            boardName.selectAll()
+                            boardName.forceActiveFocus()
+                        }
+                    }
+                    MenuItem {
+                        objectName: "kanbanDeleteBoard"
+                        text: qsTr("Delete Board…")
+                        enabled: kanban.boardDeletable
+                        onTriggered: deleteBoardDialog.open()
                     }
                 }
             }

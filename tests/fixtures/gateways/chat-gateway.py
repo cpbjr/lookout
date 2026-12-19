@@ -510,6 +510,20 @@ def kanban_rest(verb, path, query, body=None):
                          'resolved_default_assignee': KANBAN['resolved_default_assignee']}
         if rest == 'dispatch':
             return 200, {'spawned': []}
+        if rest.startswith('boards/'):
+            slug = rest[len('boards/'):]
+            if slug not in KANBAN['boards']:
+                return 404, {'detail': 'Board not found'}
+            if verb == 'PATCH':
+                KANBAN['boards'][slug]['name'] = ((body or {}).get('name') or '').strip() or KANBAN['boards'][slug]['name']
+                return 200, {'ok': True, 'slug': slug}
+            if verb == 'DELETE':
+                if slug == 'default':
+                    return 400, {'detail': 'The default board cannot be deleted'}
+                del KANBAN['boards'][slug]
+                if KANBAN['current'] == slug:
+                    KANBAN['current'] = 'default'
+                return 200, {'ok': True, 'archived': True}
         slug, board = kanban_board(query)
         if verb == 'GET' and rest == 'board':
             columns = []

@@ -202,12 +202,14 @@
   "Couldn’t Archive the Task": "Kunne ikke arkivere opgaven",
   "Couldn’t Assign the Task": "Kunne ikke tildele opgaven",
   "Couldn’t Delete Job": "Kunne ikke slette job",
+  "Couldn’t Delete the Board": "Kunne ikke slette tavlen",
   "Couldn’t Delete the Task": "Kunne ikke slette opgaven",
   "Couldn’t Load This Task": "Kunne ikke indlæse opgaven",
   "Couldn’t Load the Board": "Kunne ikke indlæse tavlen",
   "Couldn’t Move the Task": "Kunne ikke flytte opgaven",
   "Couldn’t Pause Job": "Kunne ikke sætte job på pause",
   "Couldn’t Post the Comment": "Kunne ikke sende kommentaren",
+  "Couldn’t Rename the Board": "Kunne ikke omdøbe tavlen",
   "Couldn’t Restore Pause": "Kunne ikke genoprette pausen",
   "Couldn’t Resume Job": "Kunne ikke genoptage job",
   "Couldn’t Run Job": "Kunne ikke køre job",
@@ -244,6 +246,8 @@
     "other": "Uddelegerer %n opgaver"
   },
   "Delete": "Slet",
+  "Delete Board": "Slet tavle",
+  "Delete Board…": "Slet tavle…",
   "Delete Job": "Slet job",
   "Delete Job?": "Slet job?",
   "Delete Job…": "Slet job…",
@@ -340,8 +344,13 @@
   "How Kanban Works": "Sådan virker Kanban",
   "In What Was Said": "I det, der blev sagt",
   "Input": "Input",
+  "It has no tasks.": "Den har ingen opgaver.",
   "It's limiting sign-ins right now. Lookout will try again shortly.": "Den begrænser logins lige nu. Lookout prøver igen om lidt.",
   "It's over 512 MB.": "Den er over 512 MB.",
+  "Its %n tasks go with it.": {
+    "one": "Dens %n opgave forsvinder med den.",
+    "other": "Dens %n opgaver forsvinder med den."
+  },
   "Job Created": "Job oprettet",
   "Job Removed": "Job fjernet",
   "Job Saved": "Job gemt",
@@ -503,6 +512,9 @@
   "Refresh": "Opdater",
   "Regenerate": "Generér igen",
   "Remove %1": "Fjern %1",
+  "Rename": "Omdøb",
+  "Rename Board": "Omdøb tavle",
+  "Rename Board…": "Omdøb tavle…",
   "Rename chat": "Omdøb chat",
   "Rename group chat": "Omdøb gruppechat",
   "Rename…": "Omdøb…",
@@ -615,6 +627,7 @@
   "The chat and everything in it are deleted from your gateway. This can't be undone.": "Chatten og alt i den slettes fra din gateway. Det kan ikke fortrydes.",
   "The computer running Hermes isn't reachable right now. Try again when it reconnects.": "Computeren, der kører Hermes, kan ikke nås lige nu. Prøv igen, når den er forbundet igen.",
   "The computer running Hermes may be asleep or on another network. Lookout keeps trying.": "Computeren, der kører Hermes, sover måske eller er på et andet netværk. Lookout bliver ved med at prøve.",
+  "The default board can’t be deleted. You can rename it.": "Standardtavlen kan ikke slettes. Du kan omdøbe den.",
   "The gateway answered %1.": "Gatewayen svarede %1.",
   "The gateway could not make speech.": "Gatewayen kunne ikke lave tale.",
   "The gateway couldn’t do that.": "Gatewayen kunne ikke gøre det.",
@@ -715,5 +728,6 @@
   "translation, github": "oversættelse, github",
   "“%1” is deleted for every bot and device. This can’t be undone.": "“%1” slettes for alle botter og enheder. Det kan ikke fortrydes.",
   "“%1” is over 32 MB.": "“%1” er over 32 MB.",
-  "“%1” is too big for your gateway.": "“%1” er for stor til din gateway."
+  "“%1” is too big for your gateway.": "“%1” er for stor til din gateway.",
+  "“%1” leaves Kanban on every device. %2 Hermes keeps an archived copy on your gateway computer.": "“%1” forsvinder fra Kanban på alle enheder. %2 Hermes gemmer en arkiveret kopi på din gateway-computer."
 }

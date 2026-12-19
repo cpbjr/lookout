@@ -311,6 +311,11 @@ QString boardTitle(const QString &slug, const QString &name) {
 
 bool canDeleteBoard(const QString &slug) { return !slug.isEmpty() && slug != u"default"; }
 
+QString deleteBoardMessage(const QString &title, int total) {
+    const QString tasks = total <= 0 ? QObject::tr("It has no tasks.") : QObject::tr("Its %n tasks go with it.", nullptr, total);
+    return QObject::tr("“%1” leaves Kanban on every device. %2 Hermes keeps an archived copy on your gateway computer.").arg(title, tasks);
+}
+
 QString runner(const Task &task, const QString &fallback) {
     if (!task.assignee.isEmpty())
         return task.assignee;

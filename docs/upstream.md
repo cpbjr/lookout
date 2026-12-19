@@ -25,7 +25,7 @@ What HQ 2 has that native HQ doesn't:
 - Bot Info with the default model and reasoning effort, and a face editor with themes.
 - Live tool calls shown as one line, rows, bubbles, at the bottom or in the header; window tabs.
 
-Lookout keeps following native HQ until a decision says otherwise. HQ 2's list is kept here so its features can be planned once that is settled.
+Decided Dec 19, 2026: Lookout follows native HQ through Phase 7, then takes the HQ 2 features that suit it, chosen one by one rather than porting HQ 2 whole. HQ 2's list is kept here for that choice.
 
 ## Checking for changes
 

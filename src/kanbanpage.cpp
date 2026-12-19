@@ -801,3 +801,70 @@ QVariantMap KanbanPage::detail() const {
     out.insert("runs", runs);
     return out;
 }
+
+// ---- Boards
+
+bool KanbanPage::canDeleteBoard() const { return Kanban::canDeleteBoard(shownBoard()); }
+
+QString KanbanPage::deleteBoardMessage() const {
+    int total = 0;
+    for (const Kanban::BoardMeta &meta : m_boardList.boards)
+        if (meta.slug == shownBoard())
+            total = meta.total;
+    return Kanban::deleteBoardMessage(boardTitle(), total);
+}
+
+void KanbanPage::renameBoard(const QString &name) {
+    const QString slug = shownBoard();
+    const QString title = name.trimmed();
+    if (slug.isEmpty() || title.isEmpty())
+        return;
+    const Kanban::Boards before = m_boardList;
+    for (Kanban::BoardMeta &meta : m_boardList.boards)
+        if (meta.slug == slug)
+            meta.name = title;
+    emit stateChanged();
+    const int generation = m_generation;
+    m_client->send("PATCH", path(QStringLiteral("boards/") + slug), {}, {{"name", title}},
+                   [this, generation, before](int status, const QByteArray &body) {
+                       if (generation != m_generation)
+                           return;
+                       if (status < 200 || status >= 300) {
+                           m_boardList = before;
+                           emit stateChanged();
+                           emit failed(tr("Couldn’t Rename the Board"), reason(status, body));
+                       }
+                       loadBoards();
+                   });
+}
+
+void KanbanPage::deleteBoard() {
+    const QString slug = shownBoard();
+    if (!Kanban::canDeleteBoard(slug)) {
+        emit notice(tr("The default board can’t be deleted. You can rename it."));
+        return;
+    }
+    const Kanban::Boards before = m_boardList;
+    m_boardList.boards.removeIf([&](const Kanban::BoardMeta &meta) { return meta.slug == slug; });
+    if (m_boardList.current == slug)
+        m_boardList.current = QStringLiteral("default");
+    // The page moves to the server's current board.
+    m_board.clear();
+    m_snapshot = {};
+    m_loaded = false;
+    redraw();
+    emit stateChanged();
+    const int generation = m_generation;
+    m_client->send("DELETE", path(QStringLiteral("boards/") + slug), {}, {},
+                   [this, generation, before, slug](int status, const QByteArray &body) {
+                       if (generation != m_generation)
+                           return;
+                       if (status < 200 || status >= 300) {
+                           m_boardList = before;
+                           if (m_board.isEmpty() && before.current != slug)
+                               m_board = slug;
+                           emit failed(tr("Couldn’t Delete the Board"), reason(status, body));
+                       }
+                       refresh();
+                   });
+}

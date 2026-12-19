@@ -4762,6 +4762,58 @@ private slots:
         QCOMPARE(kanban->openTask(), QString());
     }
 
+    void kanbanBoardsAreRenamedAndDeleted() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        QCOMPARE(Kanban::deleteBoardMessage("Client Work", 3),
+                 QString("“Client Work” leaves Kanban on every device. Its 3 tasks go with it. Hermes keeps an archived copy on your gateway computer."));
+        QCOMPARE(Kanban::deleteBoardMessage("Empty", 0),
+                 QString("“Empty” leaves Kanban on every device. It has no tasks. Hermes keeps an archived copy on your gateway computer."));
+        QVERIFY(!Kanban::canDeleteBoard("default"));
+
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/kanban", {{"on", true}, {"boards", QJsonObject{
+            {"default", QJsonObject{{"name", "default"}, {"tasks", QJsonArray{}}}},
+            {"client-work", QJsonObject{{"name", "Client Work"}, {"tasks", QJsonArray{
+                QJsonObject{{"id", "c1"}, {"title", "Call One Truss"}, {"status", "ready"}}}}}}}}});
+        Backend backend;
+        auto *kanban = backend.kanban();
+        QSignalSpy notices(&backend, &Backend::notice);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        kanban->show();
+        QTRY_COMPARE_WITH_TIMEOUT(kanban->boards().size(), 2, 5000);
+        // The default board can be renamed, never deleted.
+        QVERIFY(!kanban->canDeleteBoard());
+        kanban->deleteBoard();
+        QCOMPARE(notices.last().at(0).toString(), QString("The default board can’t be deleted. You can rename it."));
+        kanban->renameBoard("  Home  ");
+        QCOMPARE(kanban->boardTitle(), QString("Home"));
+        const auto call = [&](const QString &verb, const QString &path) {
+            for (const QJsonValue &c : gateway.state().value("kanban_calls").toArray())
+                if (c.toObject().value("verb").toString() == verb && c.toObject().value("path").toString() == path)
+                    return c.toObject();
+            return QJsonObject();
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(!call("PATCH", "boards/default").isEmpty(), 5000);
+        QCOMPARE(call("PATCH", "boards/default").value("body").toObject().value("name").toString(), QString("Home"));
+
+        // Another board is deleted (archived by the gateway), and the page moves to the current one.
+        kanban->pickBoard("client-work");
+        QTRY_COMPARE_WITH_TIMEOUT(kanban->tasks()->count(), 1, 5000);
+        QVERIFY(kanban->canDeleteBoard());
+        QCOMPARE(kanban->deleteBoardMessage(),
+                 QString("“Client Work” leaves Kanban on every device. Its 1 task goes with it. Hermes keeps an archived copy on your gateway computer."));
+        kanban->deleteBoard();
+        QCOMPARE(kanban->boards().size(), 1);
+        QCOMPARE(kanban->boardTitle(), QString("Home"));
+        QTRY_VERIFY_WITH_TIMEOUT(!call("DELETE", "boards/client-work").isEmpty(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(kanban->loaded() && kanban->tasks()->count() == 0, 5000);
+        QCOMPARE(kanban->board(), QString());
+    }
+
     void windowShowsTheKanbanBoard() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
@@ -4879,6 +4931,18 @@ private slots:
         QMetaObject::invokeMethod(item(footer, "kanbanNewAdd"), "clicked");
         QTRY_VERIFY_WITH_TIMEOUT(!sheet->property("opened").toBool(), 5000);
         QTRY_COMPARE_WITH_TIMEOUT(backend.kanban()->status(), QString("ready"), 5000);
+
+        // Rename Board, from the board button's menu.
+        QMetaObject::invokeMethod(item(window->contentItem(), "kanbanBoardButton"), "clicked");
+        auto *boards = window->findChild<QObject *>("kanbanBoards");
+        QTRY_VERIFY(boards->property("opened").toBool());
+        QVERIFY(!window->findChild<QObject *>("kanbanDeleteBoard")->property("enabled").toBool());
+        QMetaObject::invokeMethod(window->findChild<QObject *>("kanbanRenameBoard"), "triggered");
+        auto *rename = window->findChild<QObject *>("kanbanRenameDialog");
+        QTRY_VERIFY(rename->property("opened").toBool());
+        item(qvariant_cast<QQuickItem *>(rename->property("contentItem")), "kanbanBoardNameField")->setProperty("text", QString("Releases"));
+        QMetaObject::invokeMethod(rename, "accept");
+        QTRY_COMPARE(item(window->contentItem(), "kanbanBoardButton")->property("text").toString(), QString("Releases  ▾"));
 
         // Opening a chat puts the chat back.
         QMetaObject::invokeMethod(item(window->contentItem(), "jobsPlace"), "clicked");

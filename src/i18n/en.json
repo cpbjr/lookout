@@ -202,12 +202,14 @@
   "Couldn’t Archive the Task": "Couldn’t Archive the Task",
   "Couldn’t Assign the Task": "Couldn’t Assign the Task",
   "Couldn’t Delete Job": "Couldn’t Delete Job",
+  "Couldn’t Delete the Board": "Couldn’t Delete the Board",
   "Couldn’t Delete the Task": "Couldn’t Delete the Task",
   "Couldn’t Load This Task": "Couldn’t Load This Task",
   "Couldn’t Load the Board": "Couldn’t Load the Board",
   "Couldn’t Move the Task": "Couldn’t Move the Task",
   "Couldn’t Pause Job": "Couldn’t Pause Job",
   "Couldn’t Post the Comment": "Couldn’t Post the Comment",
+  "Couldn’t Rename the Board": "Couldn’t Rename the Board",
   "Couldn’t Restore Pause": "Couldn’t Restore Pause",
   "Couldn’t Resume Job": "Couldn’t Resume Job",
   "Couldn’t Run Job": "Couldn’t Run Job",
@@ -244,6 +246,8 @@
     "other": "Delegating %n tasks"
   },
   "Delete": "Delete",
+  "Delete Board": "Delete Board",
+  "Delete Board…": "Delete Board…",
   "Delete Job": "Delete Job",
   "Delete Job?": "Delete Job?",
   "Delete Job…": "Delete Job…",
@@ -340,8 +344,13 @@
   "How Kanban Works": "How Kanban Works",
   "In What Was Said": "In What Was Said",
   "Input": "Input",
+  "It has no tasks.": "It has no tasks.",
   "It's limiting sign-ins right now. Lookout will try again shortly.": "It's limiting sign-ins right now. Lookout will try again shortly.",
   "It's over 512 MB.": "It's over 512 MB.",
+  "Its %n tasks go with it.": {
+    "one": "Its %n task goes with it.",
+    "other": "Its %n tasks go with it."
+  },
   "Job Created": "Job Created",
   "Job Removed": "Job Removed",
   "Job Saved": "Job Saved",
@@ -503,6 +512,9 @@
   "Refresh": "Refresh",
   "Regenerate": "Regenerate",
   "Remove %1": "Remove %1",
+  "Rename": "Rename",
+  "Rename Board": "Rename Board",
+  "Rename Board…": "Rename Board…",
   "Rename chat": "Rename chat",
   "Rename group chat": "Rename group chat",
   "Rename…": "Rename…",
@@ -615,6 +627,7 @@
   "The chat and everything in it are deleted from your gateway. This can't be undone.": "The chat and everything in it are deleted from your gateway. This can't be undone.",
   "The computer running Hermes isn't reachable right now. Try again when it reconnects.": "The computer running Hermes isn't reachable right now. Try again when it reconnects.",
   "The computer running Hermes may be asleep or on another network. Lookout keeps trying.": "The computer running Hermes may be asleep or on another network. Lookout keeps trying.",
+  "The default board can’t be deleted. You can rename it.": "The default board can’t be deleted. You can rename it.",
   "The gateway answered %1.": "The gateway answered %1.",
   "The gateway could not make speech.": "The gateway could not make speech.",
   "The gateway couldn’t do that.": "The gateway couldn’t do that.",
@@ -715,5 +728,6 @@
   "translation, github": "translation, github",
   "“%1” is deleted for every bot and device. This can’t be undone.": "“%1” is deleted for every bot and device. This can’t be undone.",
   "“%1” is over 32 MB.": "“%1” is over 32 MB.",
-  "“%1” is too big for your gateway.": "“%1” is too big for your gateway."
+  "“%1” is too big for your gateway.": "“%1” is too big for your gateway.",
+  "“%1” leaves Kanban on every device. %2 Hermes keeps an archived copy on your gateway computer.": "“%1” leaves Kanban on every device. %2 Hermes keeps an archived copy on your gateway computer."
 }

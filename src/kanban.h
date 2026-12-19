@@ -102,6 +102,8 @@ QString doneGroup(double seconds, const QDateTime &now, const QTimeZone &zone);
 // A board's name as people read it: its own name, else its slug in words.
 QString boardTitle(const QString &slug, const QString &name);
 bool canDeleteBoard(const QString &slug);
+// What deleting a board says in its question.
+QString deleteBoardMessage(const QString &title, int total);
 
 struct Bit {
     QString text;

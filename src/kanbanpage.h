@@ -95,6 +95,8 @@ class KanbanPage : public QObject {
     Q_PROPERTY(QString board READ board NOTIFY stateChanged)
     Q_PROPERTY(QString boardTitle READ boardTitle NOTIFY stateChanged)
     Q_PROPERTY(QVariantList boards READ boards NOTIFY stateChanged)
+    // The board shown can be deleted (not the default one).
+    Q_PROPERTY(bool boardDeletable READ canDeleteBoard NOTIFY stateChanged)
     // [{profile, name, head}] from the plugin's bots.
     Q_PROPERTY(QVariantList profiles READ profiles NOTIFY stateChanged)
     // The bot New Task picks first.
@@ -162,6 +164,11 @@ public:
     // New Task: {title, body, assignee, start ("triage" or "ready"), priority, skills, goalMode}.
     Q_INVOKABLE void create(const QVariantMap &form);
     Q_INVOKABLE void clearCreateError();
+    // The board shown: rename it (its slug never changes), or delete it, which the gateway archives. Not the default.
+    Q_INVOKABLE void renameBoard(const QString &name);
+    Q_INVOKABLE void deleteBoard();
+    Q_INVOKABLE QString deleteBoardMessage() const;
+    Q_INVOKABLE bool canDeleteBoard() const;
     // The task sheet: open (another task replaces the one shown), close, and its own writes.
     Q_INVOKABLE void openTaskSheet(const QString &id);
     Q_INVOKABLE void closeTask();
@@ -194,6 +201,7 @@ signals:
 
 private:
     QString path(const QString &rest) const;
+    QString shownBoard() const { return m_board.isEmpty() ? m_boardList.current : m_board; }
     QUrlQuery boardQuery(const QString &board) const;
     void loadBoards();
     void loadProfiles();
