@@ -482,6 +482,8 @@ private:
     void unsealSteer();
     void readSettings();
     void writeSettings();
+    // Records the chat that's open on this gateway, or forgets it for the bot's own chat.
+    void rememberChat();
     void settleStopped();
     void settleInterrupted(const QString &text, const QString &status);
     void sendHeldQueued();
@@ -585,6 +587,8 @@ private:
     ReadAloud m_reader;
     QString m_settingsPath;
     QString m_sendMode = QStringLiteral("auto");
+    // The chat that was open on each gateway, {profile, stored id}, so a restart comes back to it.
+    QHash<QString, QStringList> m_rememberedChats;
     // Chats that have had Auto's whole guidance once; after that, its tag is enough.
     QStringList m_autoNoted;
     // The gateway said it can't redirect a running turn (4010, -32601), or can't steer one.
