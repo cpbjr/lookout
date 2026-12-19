@@ -277,6 +277,15 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+W"; onActivated: win.close() }
     Shortcut { sequence: "Ctrl+L"; onActivated: composer.forceActiveFocus() }
     Shortcut { sequence: "Ctrl+F"; onActivated: win.openFind() }
+    Shortcut { sequence: "Ctrl+B"; onActivated: win.toggleSidebar() }
+    Shortcut { sequence: "Ctrl+N"; onActivated: backend.newChat() }
+    Shortcut {
+        sequence: "Ctrl+K"
+        onActivated: {
+            win.sidebarOpen = true
+            sessionsPane.focusSearch()
+        }
+    }
     Shortcut {
         sequence: "Ctrl+G"
         enabled: backend.gateways.length > 1
@@ -446,25 +455,76 @@ ApplicationWindow {
         onAccepted: if (action) action()
     }
 
+    // The chats list, beside the chat when there's room for both, over it when there isn't (Ctrl+B).
+    property bool sidebarOpen: width >= 760
+    readonly property bool sidebarOver: width < 760
+    function toggleSidebar() { sidebarOpen = !sidebarOpen }
+    Connections {
+        target: backend
+        // Another chat: what was being edited or found was this one's.
+        function onChatChanged() {
+            if (win.editingKey !== 0)
+                win.endMessageEdit()
+            if (win.finding)
+                win.closeFind()
+        }
+    }
+
     Item {
         anchors.fill: parent
         LayoutMirroring.enabled: win.rightToLeft
         LayoutMirroring.childrenInherit: true
 
+        SessionsPane {
+            id: sessionsPane
+            visible: win.sidebarOpen
+            z: win.sidebarOver ? 5 : 0
+            width: Math.min(300, win.width - 40)
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            anchors.left: parent.left
+            onOpened: {
+                if (win.sidebarOver)
+                    win.sidebarOpen = false
+                composer.forceActiveFocus()
+            }
+        }
+
         ColumnLayout {
             anchors.fill: parent
             anchors.margins: 16
+            anchors.leftMargin: win.sidebarOpen && !win.sidebarOver ? sessionsPane.width + 16 : 16
             spacing: 12
 
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 12
 
+                Button {
+                    objectName: "sessionsButton"
+                    flat: true
+                    focusPolicy: Qt.NoFocus
+                    text: "☰"
+                    font.pixelSize: 18
+                    Accessible.name: qsTr("Chats")
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Show or hide your chats (Ctrl+B)")
+                    onClicked: win.toggleSidebar()
+                }
                 Label {
                     objectName: "botName"
                     text: backend.botName.length > 0 ? backend.botName : "Lookout"
                     font.pixelSize: 20
                     font.bold: true
+                }
+                // A chat besides the bot's own goes by its name.
+                Label {
+                    objectName: "chatTitle"
+                    visible: backend.chatTitle.length > 0
+                    Layout.maximumWidth: 260
+                    text: "· " + backend.chatTitle
+                    font.pixelSize: 20
+                    elide: Text.ElideRight
                 }
                 Rectangle {
                     width: 10
@@ -1436,6 +1496,9 @@ ApplicationWindow {
                     { keys: "Esc", action: qsTr("Stop the reply") },
                     { keys: "Ctrl+L", action: qsTr("Go to the message box") },
                     { keys: "Ctrl+F", action: qsTr("Find in the chat") },
+                    { keys: "Ctrl+B", action: qsTr("Show or hide your chats") },
+                    { keys: "Ctrl+K", action: qsTr("Search your chats") },
+                    { keys: "Ctrl+N", action: qsTr("Start a new chat") },
                     { keys: "Ctrl+Shift+A", action: qsTr("Approve the oldest command once") },
                     { keys: "Ctrl+Shift+D", action: qsTr("Deny the oldest command") },
                     { keys: "Ctrl+End", action: qsTr("Go to the newest message") },

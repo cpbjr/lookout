@@ -1,0 +1,196 @@
+// Lookout: HQ for Hermes agents, as a native Omarchy app.
+// Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+// The chats beside the bot's own (HQ's spec 02 §9 and 3x-sessions): the bot's chat at the top, a search, and the
+// rest newest first in date groups. Typing searches the listed chats at once and then what was said in them.
+Rectangle {
+    id: pane
+    objectName: "sessionsPane"
+    signal opened()
+    color: theme.background
+    function focusSearch() { search.forceActiveFocus(); search.selectAll() }
+
+    // The match in a hit's words, marked; everything else is shown as text.
+    function marked(line) {
+        const escaped = line.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+        return escaped.replace(/&gt;&gt;&gt;/g, "<b>").replace(/&lt;&lt;&lt;/g, "</b>")
+    }
+
+    Rectangle {
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        anchors.right: parent.right
+        width: 1
+        color: theme.colors.selection
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: 12
+        anchors.rightMargin: 13
+        spacing: 8
+
+        RowLayout {
+            Layout.fillWidth: true
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Chats")
+                font.pixelSize: 16
+                font.bold: true
+            }
+            Button {
+                objectName: "newChatButton"
+                flat: true
+                focusPolicy: Qt.NoFocus
+                font.capitalization: Font.MixedCase
+                text: qsTr("New chat")
+                enabled: backend.status === "connected"
+                ToolTip.visible: hovered
+                ToolTip.text: qsTr("A new chat with %1 (Ctrl+N)").arg(backend.botName)
+                onClicked: if (backend.newChat()) pane.opened()
+            }
+        }
+
+        // The bot's own chat, always first.
+        ItemDelegate {
+            objectName: "botChatRow"
+            Layout.fillWidth: true
+            highlighted: backend.onBotChat
+            text: backend.botName.length > 0 ? backend.botName : qsTr("Your bot")
+            font.bold: true
+            onClicked: if (backend.openBotChat()) pane.opened()
+        }
+
+        TextField {
+            id: search
+            objectName: "sessionSearch"
+            Layout.fillWidth: true
+            placeholderText: qsTr("Search chats")
+            selectByMouse: true
+            onTextChanged: searchSoon.restart()
+            Keys.onEscapePressed: (event) => {
+                if (text.length > 0) {
+                    clear()
+                    event.accepted = true
+                } else {
+                    event.accepted = false
+                }
+            }
+            // Enter opens the first match.
+            onAccepted: if (list.count > 0) list.itemAtIndex(0).open()
+            Timer {
+                id: searchSoon
+                interval: 250
+                onTriggered: backend.searchSessions(search.text)
+            }
+        }
+
+        ListView {
+            id: list
+            objectName: "sessionList"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            model: backend.sessions
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar {}
+            section.property: "section"
+            section.delegate: Label {
+                required property string section
+                width: ListView.view.width
+                topPadding: 12
+                bottomPadding: 4
+                text: section
+                color: theme.colors.muted
+                font.pixelSize: 12
+                font.bold: true
+            }
+            delegate: ItemDelegate {
+                id: row
+                required property int index
+                required property string sessionId
+                required property string profile
+                required property string title
+                required property string line
+                required property string time
+                required property bool unread
+                required property bool pinned
+                required property bool current
+                required property bool hit
+                objectName: "sessionRow-" + index
+                width: ListView.view.width
+                highlighted: current
+                topPadding: 8
+                bottomPadding: 8
+                function open() {
+                    // The list may be read again as the chat opens, and this row with it.
+                    const list = pane
+                    if (backend.openChat(profile, sessionId))
+                        list.opened()
+                }
+                onClicked: open()
+                contentItem: ColumnLayout {
+                    spacing: 2
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Rectangle {
+                            visible: row.unread
+                            width: 8
+                            height: 8
+                            radius: 4
+                            color: theme.accent
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: (row.pinned ? "📌 " : "") + row.title
+                            font.bold: row.unread
+                            elide: Text.ElideRight
+                        }
+                        Label {
+                            text: row.time
+                            color: theme.colors.muted
+                            font.pixelSize: 12
+                        }
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: row.hit ? pane.marked(row.line) : row.line
+                        textFormat: row.hit ? Text.StyledText : Text.PlainText
+                        color: theme.colors.muted
+                        font.pixelSize: 12
+                        elide: Text.ElideRight
+                        maximumLineCount: row.hit ? 2 : 1
+                        wrapMode: row.hit ? Text.Wrap : Text.NoWrap
+                    }
+                }
+            }
+
+            Label {
+                objectName: "sessionsEmpty"
+                anchors.centerIn: parent
+                width: parent.width - 16
+                visible: list.count === 0 && !backend.sessionsLoading
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                color: theme.colors.muted
+                text: backend.sessionsError.length > 0 ? backend.sessionsError
+                    : backend.sessionQuery.length > 0 ? qsTr("No chats match “%1”.").arg(backend.sessionQuery)
+                    : qsTr("Chats you start show here.")
+            }
+        }
+
+        Button {
+            objectName: "sessionsRetry"
+            Layout.alignment: Qt.AlignHCenter
+            visible: backend.sessionsError.length > 0
+            flat: true
+            font.capitalization: Font.MixedCase
+            text: qsTr("Try Again")
+            onClicked: backend.loadSessions()
+        }
+    }
+}

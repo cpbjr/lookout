@@ -212,6 +212,16 @@ You need one photo and one other file, for example a screenshot and a PDF.
 6. Drag a file from the file manager onto the window. "Drop to attach" shows while you hold it there, and the file goes into the tray when you let go.
 7. Run `systemctl --user restart lookout` and open the window. The photos and the PDF chip are still in their bubbles.
 
+## O13: your chats (Phase 3)
+
+Your chats are listed on the left when the window is wide enough. With the fake gateway the list starts empty, so step 1 makes a chat.
+
+1. Press Ctrl+N. The header reads "Hermes · New chat" and the chat is empty. Send `planning a trip to Lisbon`. Once the reply ends, the chat shows in the list under Today, named by your message.
+2. Press Hermes at the top of the list. You're back in the bot's own chat, as you left it. Press the Lisbon chat: its two messages come back.
+3. Press Ctrl+K and type `fake gateway`. A search shows the chats that said those words under "In What Was Said", with the words in bold. The bot's own chat is never among them. Press Esc to empty the search.
+4. Press Ctrl+B. The list hides and the chat takes the room. Press it again to bring the list back. Make the window narrow: the list covers the chat, and goes once you pick a chat.
+5. Run `systemctl --user restart lookout` while the Lisbon chat is open, and open the window. The chat shows again at once from this computer's copy, then the gateway's.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

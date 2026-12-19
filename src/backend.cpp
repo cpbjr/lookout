@@ -20,6 +20,7 @@
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSet>
 #include <QUrlQuery>
 #include <QStandardPaths>
 
@@ -35,10 +36,12 @@ namespace {
 constexpr int CacheMessages = 40;
 
 // A gateway's name, safe to put in a file name.
-QString cacheFile(const QString &directory, const QString &gateway) {
+QString cacheFile(const QString &directory, const QString &gateway, const QString &chat = {}) {
     QString name;
-    for (const QChar character : gateway)
+    // The bot's own chat keeps the gateway's name; any other has its id after it.
+    for (const QChar character : chat.isEmpty() ? gateway : gateway + QLatin1Char('~') + chat)
         name += character.isLetterOrNumber() || character == QLatin1Char('-') || character == QLatin1Char('_')
+                        || character == QLatin1Char('~')
                     ? character : QLatin1Char('-');
     if (name.isEmpty())
         name = QStringLiteral("gateway");
@@ -261,6 +264,9 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
                                       QStringLiteral("vault.save_login"), QStringLiteral("vault.code")});
     m_settleTimer.setSingleShot(true);
     m_settleTimer.setInterval(6000);
+    m_sessionsSoon.setSingleShot(true);
+    m_sessionsSoon.setInterval(1200);
+    connect(&m_sessionsSoon, &QTimer::timeout, this, &Backend::loadSessions);
     connect(&m_settleTimer, &QTimer::timeout, this, &Backend::sendHeldQueued);
     connect(&m_client, &GatewayClient::statusChanged, this, [this](GatewayClient::Status status) {
         if (status != GatewayClient::Status::Connected) {
@@ -456,8 +462,11 @@ void Backend::setBusy(bool busy) {
     emit busyChanged();
     emit canSteerChanged();
     // The reply ended: the queue's oldest message goes, unless something holds it back.
-    if (!busy)
+    if (!busy) {
         drainSoon();
+        // A turn can name a chat or list a new one.
+        m_sessionsSoon.start();
+    }
 }
 
 void Backend::onReady() {
@@ -467,43 +476,69 @@ void Backend::onReady() {
         const QJsonObject list = result.toObject();
         const QString active = list.value("active").toString();
         QJsonObject chosen;
+        m_botNames.clear();
         for (const QJsonValue &value : list.value("profiles").toArray()) {
             const QJsonObject profile = value.toObject();
-            if (chosen.isEmpty() || profile.value("name").toString() == active || profile.value("is_active").toBool())
+            const QString name = profile.value("name").toString();
+            const QString display = profile.value("ui_meta").toObject().value("hermes-bots").toObject().value("display_name").toString();
+            if (!name.isEmpty())
+                m_botNames.insert(name, !display.isEmpty() ? display : name == QLatin1String("default") ? QStringLiteral("Hermes") : name);
+            if (chosen.isEmpty() || name == active || profile.value("is_active").toBool())
                 chosen = profile;
         }
         if (chosen.isEmpty())
             return;
-        m_profile = chosen.value("name").toString(QStringLiteral("default"));
-        // Until the chat's own info comes, the bot's model is the best guess.
-        if (m_model.isEmpty() && !chosen.value("model").toString().isEmpty())
-            setModelState(chosen.value("model").toString(), m_modelProvider);
+        const QString bot = chosen.value("name").toString(QStringLiteral("default"));
+        m_botChatId = chosen.value("canonical_session").toObject().value("id").toString();
         const QString display = chosen.value("ui_meta").toObject().value("hermes-bots").toObject().value("display_name").toString();
-        m_botName = display.isEmpty() ? m_profile : display;
+        m_botName = display.isEmpty() ? bot : display;
         emit botChanged();
-        const QString stored = chosen.value("canonical_session").toObject().value("id").toString();
-        // HQ's one resume (spec 03, §3.1.1): the call only binds the live session, and the transcript is
-        // read over REST, which is the authority on what the chat holds.
-        QJsonObject params{{"profile", m_profile}, {"cols", 96}, {"source", "desktop"},
-                           {"defer_history", true}, {"omit_messages", true}};
-        if (!stored.isEmpty())
-            params.insert("session_id", stored);
-        m_client.call(QStringLiteral("session.resume"), params,
-                      [this, stored](const QJsonValue &resumed, const QJsonObject &failed) {
-            if (failed.isEmpty()) {
-                const QJsonObject result = resumed.toObject();
-                m_sessionId = result.value("session_id").toString();
-                m_storedId = stored;
-                for (const char *key : {"stored_session_id", "resumed"})
-                    if (m_storedId.isEmpty())
-                        m_storedId = result.value(QLatin1String(key)).toString();
-                applyOpenRequests(m_config.name, m_sessionId, result);
-                applyInfo(result.value("info").toObject());
-            }
-            readHistory();
-            readDisplayConfig();
-            syncPending(m_config.name);
-        });
+        // Back after a drop, the chat that was open stays open; otherwise the bot's own.
+        const bool keep = !m_storedId.isEmpty() && m_storedId != m_botChatId;
+        if (!keep) {
+            m_profile = bot;
+            // Until the chat's own info comes, the bot's model is the best guess.
+            if (m_model.isEmpty() && !chosen.value("model").toString().isEmpty())
+                setModelState(chosen.value("model").toString(), m_modelProvider);
+        }
+        resumeChat(keep ? m_storedId : m_botChatId, ++m_openGeneration);
+        emit chatChanged();
+        loadSessions();
+    });
+}
+
+// HQ's one resume (spec 03, §3.1.1): the call only binds the live session, and the transcript is read over
+// REST, which is the authority on what the chat holds. A chat that can't be opened gives way to the bot's own.
+void Backend::resumeChat(const QString &stored, int generation) {
+    QJsonObject params{{"profile", m_profile}, {"cols", 96}, {"source", "desktop"},
+                       {"defer_history", true}, {"omit_messages", true}};
+    if (!stored.isEmpty())
+        params.insert("session_id", stored);
+    m_client.call(QStringLiteral("session.resume"), params,
+                  [this, stored, generation](const QJsonValue &resumed, const QJsonObject &failed) {
+        if (generation != m_openGeneration)
+            return; // another chat was opened meanwhile
+        if (!failed.isEmpty() && !stored.isEmpty() && stored != m_botChatId) {
+            emit notice(tr("Couldn't open that chat. %1").arg(failed.value("message").toString()));
+            openBotChat();
+            return;
+        }
+        if (failed.isEmpty()) {
+            const QJsonObject result = resumed.toObject();
+            m_sessionId = result.value("session_id").toString();
+            m_storedId = stored;
+            for (const char *key : {"stored_session_id", "resumed"})
+                if (m_storedId.isEmpty())
+                    m_storedId = result.value(QLatin1String(key)).toString();
+            if (m_botChatId.isEmpty() && stored.isEmpty())
+                m_botChatId = m_storedId;
+            applyOpenRequests(m_config.name, m_sessionId, result);
+            applyInfo(result.value("info").toObject());
+            emit chatChanged();
+        }
+        readHistory();
+        readDisplayConfig();
+        syncPending(m_config.name);
     });
 }
 
@@ -860,6 +895,10 @@ void Backend::onEvent(const QString &type, const QString &sessionId, const QJson
     if (!sessionId.isEmpty() && !m_sessionId.isEmpty() && sessionId != m_sessionId)
         return;
     scheduleProbe(m_config.name, type, payload);
+    if (type == QLatin1String("sessions.changed")) {
+        m_sessionsSoon.start();
+        return;
+    }
     if (type == QLatin1String("message.start")) {
         if (m_stopPending) {
             // The agent is ready now, so the stop the gateway refused will land this time.
@@ -1679,6 +1718,18 @@ void Backend::leaveGateway() {
     m_reader.stop();
     m_uploadRoot.clear();
     m_media.clear();
+    m_botNames.clear();
+    m_botChatId.clear();
+    m_chatTitle.clear();
+    m_sessionRows.clear();
+    m_sessionsError.clear();
+    m_sessionQuery.clear();
+    m_searchHits.clear();
+    ++m_searchGeneration;
+    ++m_openGeneration;
+    m_sessionModel.set({}, {}, {});
+    emit sessionsChanged();
+    emit chatChanged();
     m_redirectUnsupported = false;
     m_steerUnsupported = false;
     m_reactionsMissing = false;
@@ -1713,7 +1764,7 @@ QString Backend::cachePath() {
 void Backend::paintCache() {
     if (m_cachePath.isEmpty() || m_config.name.isEmpty() || m_messages.count() > 0)
         return;
-    QFile file(cacheFile(m_cachePath, m_config.name));
+    QFile file(cacheFile(m_cachePath, m_config.name, onBotChat() ? QString() : m_storedId));
     if (!file.open(QIODevice::ReadOnly))
         return;
     const QJsonObject cached = QJsonDocument::fromJson(file.readAll()).object();
@@ -1762,7 +1813,7 @@ void Backend::saveCache() {
         messages.append(entry);
     }
     QDir().mkpath(m_cachePath);
-    QSaveFile file(cacheFile(m_cachePath, m_config.name));
+    QSaveFile file(cacheFile(m_cachePath, m_config.name, onBotChat() ? QString() : m_storedId));
     if (!file.open(QIODevice::WriteOnly))
         return;
     file.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
@@ -2932,4 +2983,244 @@ void Backend::fetchMedia(const QString &path, std::function<void(const QByteArra
         m_media.insert(path, new QByteArray(body), int(qMin<qsizetype>(body.size(), 64 * 1024 * 1024)));
         done(body, {});
     });
+}
+
+// ---- Sessions (HQ's spec 02 §9 and 3x-sessions)
+
+namespace {
+// The sources HQ leaves out of the dated list (spec 02 §9.1): scheduled and background runs, other apps' chats.
+const char *RecentsExclude = "acp,cron,kanban,oneshot,subagent,telegram,discord,slack,mattermost,matrix,signal,whatsapp,"
+                             "bluebubbles,photon,homeassistant,email,sms,webhook,api_server,weixin,wecom,qqbot,yuanbao,"
+                             "dingtalk,feishu";
+const char *MessagingExclude = "cron,acp,cli,codex,desktop,gateway,kanban,local,tui";
+} // namespace
+
+QString Backend::chatTitle() const {
+    if (onBotChat())
+        return {};
+    return m_chatTitle.isEmpty() ? tr("New chat") : m_chatTitle;
+}
+
+void Backend::loadSessions() {
+    if (m_client.status() != GatewayClient::Status::Connected || m_sessionsLoading)
+        return;
+    m_sessionsLoading = true;
+    emit sessionsChanged();
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("recents_profile"), QStringLiteral("all"));
+    query.addQueryItem(QStringLiteral("recents_limit"), QStringLiteral("50"));
+    query.addQueryItem(QStringLiteral("cron_limit"), QStringLiteral("50"));
+    query.addQueryItem(QStringLiteral("messaging_limit"), QStringLiteral("100"));
+    query.addQueryItem(QStringLiteral("recents_exclude"), QString::fromLatin1(RecentsExclude));
+    query.addQueryItem(QStringLiteral("messaging_exclude"), QString::fromLatin1(MessagingExclude));
+    query.addQueryItem(QStringLiteral("profile"), m_profile);
+    const QString gateway = m_config.name;
+    const auto apply = [this, gateway](int status, const QByteArray &body) {
+        m_sessionsLoading = false;
+        if (gateway != m_config.name) {
+            emit sessionsChanged();
+            return;
+        }
+        const QJsonObject answer = QJsonDocument::fromJson(body).object();
+        const QJsonValue recents = answer.value("recents");
+        // A failed scan answers a slice without its sessions: "couldn't list", not "no chats".
+        if (status != 200 || (recents.isObject() && !recents.toObject().contains("sessions"))) {
+            m_sessionsError = status == 0 ? tr("Your gateway didn't answer.") : tr("Your gateway couldn't list your chats.");
+        } else {
+            m_sessionsError.clear();
+            m_sessionRows = Sessions::fromList(answer);
+            for (const Sessions::Row &row : std::as_const(m_sessionRows))
+                if (row.id == m_storedId && !row.title.trimmed().isEmpty() && row.title != m_chatTitle) {
+                    m_chatTitle = Sessions::titleOf(row);
+                    emit chatChanged();
+                }
+        }
+        showSessions();
+        emit sessionsChanged();
+    };
+    m_client.get(QStringLiteral("/api/profiles/sessions/sidebar"), query, [this, apply](int status, const QByteArray &body) {
+        if (status != 404) {
+            apply(status, body);
+            return;
+        }
+        // An older gateway has no sidebar route: the plain list, every bot's.
+        QUrlQuery older;
+        older.addQueryItem(QStringLiteral("limit"), QStringLiteral("50"));
+        older.addQueryItem(QStringLiteral("offset"), QStringLiteral("0"));
+        older.addQueryItem(QStringLiteral("min_messages"), QStringLiteral("1"));
+        older.addQueryItem(QStringLiteral("archived"), QStringLiteral("exclude"));
+        older.addQueryItem(QStringLiteral("order"), QStringLiteral("recent"));
+        older.addQueryItem(QStringLiteral("profile"), QStringLiteral("all"));
+        older.addQueryItem(QStringLiteral("exclude_sources"), QString::fromLatin1(RecentsExclude));
+        m_client.get(QStringLiteral("/api/profiles/sessions"), older, apply);
+    });
+}
+
+void Backend::showSessions() {
+    const QString current = onBotChat() ? QString() : m_storedId;
+    if (m_sessionQuery.isEmpty()) {
+        m_sessionModel.set(m_sessionRows, m_botNames, current);
+        return;
+    }
+    // What's listed first, as you type; then what was said, from the gateway.
+    QList<Sessions::Row> rows = Sessions::matching(m_sessionRows, m_sessionQuery, m_botNames);
+    QSet<QString> shown;
+    for (const Sessions::Row &row : std::as_const(rows))
+        shown.insert(row.profile + '\n' + row.id);
+    for (Sessions::Row hit : Sessions::merge(m_searchHits)) {
+        if (Sessions::isHiddenHit(hit) || hit.id == m_botChatId || shown.contains(hit.profile + '\n' + hit.id))
+            continue;
+        hit.hit = true;
+        rows.append(hit);
+    }
+    m_sessionModel.set(rows, m_botNames, current);
+}
+
+void Backend::searchSessions(const QString &query) {
+    const QString trimmed = query.simplified();
+    if (trimmed == m_sessionQuery)
+        return;
+    m_sessionQuery = trimmed;
+    const int generation = ++m_searchGeneration;
+    QStringList profiles = m_botNames.keys();
+    profiles.sort();
+    if (profiles.isEmpty())
+        profiles << m_profile;
+    m_searchHits = QList<QList<Sessions::Row>>(profiles.size());
+    showSessions();
+    emit sessionsChanged();
+    // One letter matches nearly everything said: the gateway is asked from two.
+    if (trimmed.size() < 2 || m_client.status() != GatewayClient::Status::Connected)
+        return;
+    for (int slot = 0; slot < profiles.size(); ++slot) {
+        QUrlQuery params;
+        params.addQueryItem(QStringLiteral("q"), trimmed);
+        params.addQueryItem(QStringLiteral("profile"), profiles.at(slot));
+        m_client.get(QStringLiteral("/api/sessions/search"), params,
+                     [this, generation, slot, profile = profiles.at(slot)](int status, const QByteArray &body) {
+            if (generation != m_searchGeneration || status != 200)
+                return; // a newer search, or none from this bot
+            QList<Sessions::Row> hits;
+            for (const QJsonValue &value : QJsonDocument::fromJson(body).object().value("results").toArray()) {
+                Sessions::Row hit = Sessions::fromJson(value.toObject(), profile);
+                if (!hit.id.isEmpty())
+                    hits.append(hit);
+            }
+            m_searchHits[slot] = hits;
+            showSessions();
+        });
+    }
+}
+
+void Backend::leaveChat() {
+    // The queue is saved with the transcript, so it goes before the turn is let go, and doesn't drain.
+    m_queue.clear();
+    m_resyncAfterTurn = false;
+    forgetTurn();
+    const int serial = m_steer.serial + 1;
+    m_steer = {};
+    m_steer.serial = serial;
+    m_reader.stop();
+    m_sessionId.clear();
+    m_storedId.clear();
+    m_chatTitle.clear();
+    m_historyRead = false;
+    m_rows = {};
+    m_historyEntries = 0;
+    m_liveRows = 0;
+    m_hasOlder = false;
+    m_loadingOlder = false;
+    emit olderChanged();
+    m_messages.reset({});
+    m_model.clear();
+    m_modelProvider.clear();
+    m_reasoning.clear();
+    m_fast = false;
+    m_switching = false;
+    emit modelChanged();
+    emit readyChanged();
+}
+
+bool Backend::openChat(const QString &profile, const QString &id) {
+    if (m_client.status() != GatewayClient::Status::Connected || id.trimmed().isEmpty())
+        return false;
+    if (id == m_storedId)
+        return true;
+    const auto listed = std::find_if(m_sessionRows.begin(), m_sessionRows.end(),
+                                     [&](const Sessions::Row &row) { return row.id == id && row.profile == profile; });
+    const Sessions::Row *hit = nullptr;
+    for (const Sessions::Row &row : m_sessionModel.rows())
+        if (row.id == id && row.profile == profile)
+            hit = &row;
+    const QString title = listed != m_sessionRows.end() ? Sessions::titleOf(*listed) : hit ? Sessions::titleOf(*hit) : QString();
+    saveCache();
+    leaveChat();
+    m_profile = profile.isEmpty() ? QStringLiteral("default") : profile;
+    m_storedId = id;
+    m_chatTitle = id == m_botChatId ? QString() : title;
+    m_sessionModel.setCurrent(id == m_botChatId ? QString() : id);
+    emit chatChanged();
+    paintCache();
+    resumeChat(id, ++m_openGeneration);
+    // Read here, so read everywhere: only when the gateway had it unread (spec 02 §9.3).
+    if (listed != m_sessionRows.end() && listed->unread) {
+        listed->unread = false;
+        m_sessionModel.markRead(listed->profile, id);
+        QUrlQuery query;
+        query.addQueryItem(QStringLiteral("profile"), m_profile);
+        m_client.send("PATCH", QStringLiteral("/api/sessions/%1").arg(QString::fromUtf8(QUrl::toPercentEncoding(id))), query,
+                      QJsonObject{{"unread", false}, {"profile", m_profile}}, {});
+    }
+    return true;
+}
+
+bool Backend::openBotChat() {
+    if (m_client.status() != GatewayClient::Status::Connected)
+        return false;
+    if (onBotChat() && !m_sessionId.isEmpty())
+        return true;
+    const QString bot = m_botNames.contains(m_profile) ? m_profile : QStringLiteral("default");
+    if (m_botChatId.isEmpty()) {
+        saveCache();
+        leaveChat();
+        m_sessionModel.setCurrent({});
+        emit chatChanged();
+        resumeChat({}, ++m_openGeneration);
+        return true;
+    }
+    return openChat(bot, m_botChatId);
+}
+
+bool Backend::newChat() {
+    if (m_client.status() != GatewayClient::Status::Connected)
+        return false;
+    const QString profile = m_profile;
+    saveCache();
+    leaveChat();
+    m_profile = profile;
+    m_sessionModel.setCurrent({});
+    const int generation = ++m_openGeneration;
+    m_client.call(QStringLiteral("session.create"), QJsonObject{{"profile", profile}, {"source", "desktop"}},
+                  [this, generation](const QJsonValue &result, const QJsonObject &error) {
+        if (generation != m_openGeneration)
+            return;
+        const QJsonObject made = result.toObject();
+        const QString runtime = made.value("session_id").toString();
+        if (!error.isEmpty() || runtime.isEmpty()) {
+            emit notice(tr("Couldn't start a new chat. %1").arg(error.value("message").toString()));
+            m_storedId = m_botChatId;
+            resumeChat(m_botChatId, ++m_openGeneration);
+            return;
+        }
+        m_sessionId = runtime;
+        m_storedId = made.value("stored_session_id").toString(runtime);
+        m_sessionModel.setCurrent(m_storedId);
+        applyInfo(made.value("info").toObject());
+        // Nothing has been said yet, so there's no history to read.
+        m_historyRead = true;
+        emit chatChanged();
+        emit readyChanged();
+    });
+    emit chatChanged();
+    return true;
 }

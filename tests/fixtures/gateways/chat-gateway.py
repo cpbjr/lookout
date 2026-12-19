@@ -90,7 +90,7 @@ import threading
 import time
 import uuid
 from http.server import ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 _spec = importlib.util.spec_from_file_location('fake_gateway', pathlib.Path(__file__).with_name('fake-gateway.py'))
 auth = importlib.util.module_from_spec(_spec)
@@ -102,7 +102,8 @@ LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
          'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'model_options': [],
-         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': []}
+         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [],
+         'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': []}
 QUEUE = {}       # request_id -> entry
 ASKS = {}        # srq id -> Ask, the questions and prompts still waiting
 DISPLAY = {'show_reasoning': True, 'tool_progress': 'all'}   # GET /api/config's display section
@@ -110,7 +111,13 @@ SOCKETS = []
 MODE = {}        # set by /__fixture/mode: how the sign-in and ticket answer instead
 NOUS = {'on': False, 'ttl': 300, 'deny': False, 'codes': {}, 'access': {}, 'refresh': {}, 'spent': set(),
         'exchanges': 0, 'refreshes': 0, 'revoked': 0, 'bearer_reads': 0, 'user': 'user_lookout'}
-HISTORY = []     # the chat's stored rows, as the gateway's database keeps them
+HISTORY = []     # the open chat's stored rows, as the gateway's database keeps them
+BOT_CHAT = STORED   # the bot's own chat: hidden from Sessions, named by profiles.list
+# Every chat the gateway keeps, by stored id. One is open at a time (session.resume or session.create switches),
+# and HISTORY, SESSION and STORED are that one's. Seeded by POST /__fixture/chats.
+CHATS = {STORED: {'runtime': SESSION, 'profile': 'default', 'title': 'Bot Chat', 'hidden': True, 'archived': False,
+                  'pinned': False, 'unread': False, 'started': 1797508800, 'last_active': None, 'history': HISTORY}}
+CHAT_SEQ = [0]
 ROW_SEQ = [0]    # the last row id handed out
 TURN = {'cancel': threading.Event(), 'partial': '', 'unwind': 0.3, 'redirect': None}   # the turn in flight, as far as it has streamed
 RUNNING = threading.Event()   # a turn is running
@@ -249,6 +256,62 @@ def settle(entry, choice, how):
     if how == 'approval.respond':
         emit('request.cancel', {'id': entry.srq, 'method': 'approval', 'reason': 'resolved'})
     return 1
+
+
+def switch(stored):
+    global HISTORY, SESSION, STORED
+    chat = CHATS[stored]
+    HISTORY, SESSION, STORED = chat['history'], chat['runtime'], stored
+
+
+def chat_row(stored):
+    chat = CHATS[stored]
+    rows = chat['history']
+    words = [row['content'] for row in rows if row['role'] == 'user' and isinstance(row.get('content'), str)]
+    last = max([chat['last_active'] or 0, chat['started']] + [row.get('timestamp') or 0 for row in rows])
+    return {'id': stored, 'title': chat['title'], 'preview': (words[0][:60] if words else None), 'source': 'desktop',
+            'started_at': chat['started'], 'last_active': last, 'ended_at': None, 'message_count': len(rows),
+            'tool_call_count': 0, 'model': MODEL['model'], 'profile': chat['profile'],
+            'is_default_profile': chat['profile'] == 'default', 'archived': chat['archived'], 'pinned': chat['pinned'],
+            'unread': chat['unread'], 'hidden': chat['hidden']}
+
+
+def seed_chat(stored, spec):
+    CHAT_SEQ[0] += 1
+    chat = CHATS.get(stored) or {'runtime': f'live{CHAT_SEQ[0]:04d}', 'profile': 'default', 'title': None,
+                                 'hidden': False, 'archived': False, 'pinned': False, 'unread': False,
+                                 'started': 1797508800, 'last_active': None, 'history': []}
+    for key in ('profile', 'title', 'hidden', 'archived', 'pinned', 'unread', 'started', 'last_active'):
+        if key in spec:
+            chat[key] = spec[key]
+    if 'messages' in spec:
+        chat['history'][:] = []
+        for message in spec['messages']:
+            ROW_SEQ[0] += 1
+            chat['history'].append(dict({'id': ROW_SEQ[0], 'session_id': stored, 'timestamp': chat['last_active'] or chat['started']},
+                                        **message))
+    CHATS[stored] = chat
+
+
+def search(query, profile):
+    terms = [t.lower() for t in query.split() if t.strip()]
+    results = []
+    for stored, chat in CHATS.items():
+        if chat['profile'] != profile or not terms:
+            continue
+        texts = [chat['title'] or ''] + [m['content'] for m in chat['history'] if isinstance(m.get('content'), str)]
+        if not all(t in ' '.join(texts).lower() for t in terms):
+            continue
+        hit = next((text for text in texts[1:] if terms[0] in text.lower()), texts[0])
+        at = hit.lower().find(terms[0])
+        snippet = hit[:at] + '>>>' + hit[at:at + len(terms[0])] + '<<<' + hit[at + len(terms[0]):] if at >= 0 else hit
+        row = chat_row(stored)
+        # Hermes' search leaves nothing out: the bot's own chat and hidden ones come back too.
+        results.append({'session_id': stored, 'snippet': snippet, 'title': chat['title'], 'source': 'desktop',
+                        'model': MODEL['model'], 'role': 'assistant', 'session_started': chat['started'],
+                        'last_active': row['last_active'], 'lineage_root': stored, 'profile': profile,
+                        'preview': row['preview'], 'hidden': chat['hidden']})
+    return sorted(results, key=lambda r: -(r['last_active'] or 0))
 
 
 def store(role, text, **extra):
@@ -420,13 +483,33 @@ def rpc(sock, method, params):
     if method == 'gateway.ping':
         return {'ok': True}
     if method == 'profiles.list':
-        session = {'id': STORED, 'title': 'Hermes', 'profile': 'default', 'message_count': 0,
+        session = {'id': BOT_CHAT, 'title': 'Hermes', 'profile': 'default', 'message_count': 0,
                    'started_at': 1797508800, 'last_active': 1797508800}
         return {'active': 'default', 'profiles': [{'name': 'default', 'is_active': True, 'model': 'fixture-model',
                                                    'canonical_session': session, 'sessions': [session],
-                                                   'ui_meta': {'hermes-bots': {'display_name': 'Hermes'}}}]}
+                                                   'ui_meta': {'hermes-bots': {'display_name': 'Hermes'}}}]
+                + [{'name': name, 'is_active': False, 'model': 'fixture-model',
+                    'ui_meta': {'hermes-bots': {'display_name': name.title()}}}
+                   for name in sorted({chat['profile'] for chat in CHATS.values()} - {'default'})]}
+    if method == 'session.create':
+        if set(params) - {'profile', 'title', 'hidden', 'follow_profile_config', 'source', 'cols'}:
+            raise ValueError('invalid params for session.create: Extra inputs are not permitted')
+        with LOCK:
+            CHAT_SEQ[0] += 1
+            stored = f'20261219_1200{CHAT_SEQ[0]:02d}_new{CHAT_SEQ[0]:04d}'
+            seed_chat(stored, {'profile': params.get('profile') or 'default', 'title': params.get('title'),
+                               'hidden': bool(params.get('hidden')), 'started': time.time()})
+            switch(stored)
+            STATE['created'].append(dict(params, stored=stored))
+            info = dict(MODEL, running=False)
+        return {'session_id': SESSION, 'stored_session_id': stored, 'lazy': True, 'messages': [], 'info': info}
     if method == 'session.resume':
         with LOCK:
+            wanted = params.get('session_id') or BOT_CHAT
+            if wanted not in CHATS:
+                raise RpcError(4041, f'session {wanted} not found')
+            switch(wanted)
+            STATE['resumes'].append(wanted)
             info = dict(MODEL, running=RUNNING.is_set())
         result = {'session_id': SESSION, 'resumed': STORED, 'messages': [], 'status': 'idle', 'running': False, 'info': info}
         waiting = open_requests()
@@ -742,8 +825,44 @@ def handler(gateway):
                 fields[name] = (filename, data[:-2] if data.endswith(b'\r\n') else data)
             return fields
 
+        def do_PATCH(self):
+            path = self.path.split('?')[0]
+            if not path.startswith('/api/sessions/'):
+                return self.reply(404, {'detail': 'Not found'})
+            if not self.session():
+                return self.reply(401, {'detail': 'unauthorized'})
+            stored = unquote(path[len('/api/sessions/'):])
+            body = self.body_json()
+            with LOCK:
+                chat = CHATS.get(stored)
+                if chat is None:
+                    return self.reply(404, {'detail': 'Session not found'})
+                if not set(body) - {'profile'}:
+                    return self.reply(400, {'detail': 'Nothing to update'})
+                STATE['session_edits'].append(dict(body, id=stored, method='PATCH'))
+                for key in ('pinned', 'archived', 'unread', 'hidden'):
+                    if key in body:
+                        chat[key] = bool(body[key])
+                answer = {'ok': True}
+                if 'title' in body:
+                    chat['title'] = (body['title'] or '').strip() or None
+                    answer['title'] = chat['title'] or ''
+                if 'unread' in body:
+                    answer['unread'] = chat['unread']
+            return self.reply(200, answer)
+
         def do_DELETE(self):
             path = self.path.split('?')[0]
+            if path.startswith('/api/sessions/'):
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                stored = unquote(path[len('/api/sessions/'):])
+                with LOCK:
+                    if stored not in CHATS or stored == BOT_CHAT:
+                        return self.reply(404, {'detail': 'Session not found'})
+                    del CHATS[stored]
+                    STATE['session_edits'].append({'id': stored, 'method': 'DELETE'})
+                return self.reply(200, {'ok': True})
             if path != '/api/files':
                 return self.reply(404, {'detail': 'Not found'})
             if not self.session():
@@ -826,6 +945,11 @@ def handler(gateway):
                 clip = ('clip:' + (payload.get('text') or '') + '\n').encode()
                 return self.reply(200, {'ok': True, 'mime_type': 'audio/wav',
                                         'data_url': 'data:audio/wav;base64,' + base64.b64encode(clip).decode()})
+            if path == '/__fixture/chats':
+                with LOCK:
+                    for stored, spec in self.body_json().items():
+                        seed_chat(stored, spec)
+                    return self.reply(200, {'chats': sorted(CHATS)})
             if path == '/__fixture/files':
                 with LOCK:
                     UPLOAD.update(self.body_json())
@@ -907,6 +1031,26 @@ def handler(gateway):
                         state['nous'] = {k: NOUS[k] for k in ('exchanges', 'refreshes', 'revoked', 'bearer_reads')}
                 return self.reply(200, state)
             path = self.path.split('?')[0]
+            if path == '/api/profiles/sessions/sidebar':
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                query = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
+                limit = int(query.get('recents_limit') or 50)
+                with LOCK:
+                    STATE['sidebar_reads'] += 1
+                    rows = [chat_row(stored) for stored, chat in CHATS.items()
+                            if not chat['hidden'] and not chat['archived'] and chat['history']]
+                rows.sort(key=lambda r: -(r['last_active'] or 0))
+                pinned = [r for r in rows[limit:] if r['pinned']]
+                return self.reply(200, {'recents': {'sessions': rows[:limit] + pinned, 'total': len(rows)},
+                                        'cron': {'sessions': []}, 'messaging': {'sessions': [], 'total': 0}})
+            if path == '/api/sessions/search':
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                query = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
+                with LOCK:
+                    STATE['searches'].append({'q': query.get('q', ''), 'profile': query.get('profile', 'default')})
+                    return self.reply(200, {'results': search(query.get('q', ''), query.get('profile', 'default'))})
             if path == '/api/files':
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})
@@ -935,21 +1079,23 @@ def handler(gateway):
             if path.startswith('/api/sessions/') and path.endswith('/messages'):
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})
-                if path != f'/api/sessions/{STORED}/messages':
+                wanted = unquote(path[len('/api/sessions/'):-len('/messages')])
+                if wanted not in CHATS:
                     return self.reply(404, {'detail': 'Session not found'})
                 query = parse_qs(urlsplit(self.path).query)
                 order = query.get('order', ['latest'])[0]
                 limit = min(int(query.get('limit', ['500'])[0]), 500)
                 offset = int(query.get('offset', ['0'])[0])
                 with LOCK:
+                    kept = CHATS[wanted]['history']
                     if order == 'latest':   # offset counts back from the newest row; still oldest first
-                        end = max(0, len(HISTORY) - offset)
-                        rows = HISTORY[max(0, end - limit):end]
+                        end = max(0, len(kept) - offset)
+                        rows = kept[max(0, end - limit):end]
                     else:
-                        rows = HISTORY[offset:offset + limit]
+                        rows = kept[offset:offset + limit]
                 with LOCK:
                     STATE['history_reads'] += 1
-                return self.reply(200, {'session_id': STORED, 'profile': query.get('profile', ['default'])[0],
+                return self.reply(200, {'session_id': wanted, 'profile': query.get('profile', ['default'])[0],
                                         'messages': rows,
                                         'pagination': {'limit': limit, 'offset': offset, 'order': order, 'returned': len(rows)}})
             return super().do_GET()

@@ -15,6 +15,7 @@
 #include <QUrl>
 
 #include "attachments.h"
+#include "sessions.h"
 #include "composerqueue.h"
 #include "gatewayclient.h"
 #include "gatewaywatch.h"
@@ -178,6 +179,15 @@ class Backend : public QObject {
     Q_PROPERTY(QString modelsError READ modelsError NOTIFY modelsChanged)
     // Photos and files for the next message (spec 1x-attachments).
     Q_PROPERTY(QObject *tray READ tray CONSTANT)
+    // The chats besides the bot's own, or what a search found (spec 02 §9, 3x-sessions).
+    Q_PROPERTY(QObject *sessions READ sessions CONSTANT)
+    Q_PROPERTY(bool sessionsLoading READ sessionsLoading NOTIFY sessionsChanged)
+    Q_PROPERTY(QString sessionsError READ sessionsError NOTIFY sessionsChanged)
+    Q_PROPERTY(QString sessionQuery READ sessionQuery NOTIFY sessionsChanged)
+    // The chat in the window: its name, unless it's the bot's own chat.
+    Q_PROPERTY(QString chatTitle READ chatTitle NOTIFY chatChanged)
+    Q_PROPERTY(bool onBotChat READ onBotChat NOTIFY chatChanged)
+    Q_PROPERTY(QString chatId READ chatId NOTIFY chatChanged)
     // Starred models, "provider::model", kept on this computer: they only order the list.
     Q_PROPERTY(QStringList favoriteModels READ favoriteModels NOTIFY favoriteModelsChanged)
 
@@ -289,6 +299,21 @@ public:
     // Opens a photo or a file from a message: this computer's copy if it has one, else the gateway's,
     // downloaded first, in the app that opens its kind.
     Q_INVOKABLE void openAttachment(const QString &path, const QString &local, const QString &name);
+
+    // Sessions: read the list again, search it (and what was said), and open a chat from it.
+    Q_INVOKABLE void loadSessions();
+    Q_INVOKABLE void searchSessions(const QString &query);
+    Q_INVOKABLE bool openChat(const QString &profile, const QString &id);
+    Q_INVOKABLE bool openBotChat();
+    // A new chat with the bot, apart from its own: it's listed once its first message goes.
+    Q_INVOKABLE bool newChat();
+    SessionModel *sessions() { return &m_sessionModel; }
+    bool sessionsLoading() const { return m_sessionsLoading; }
+    QString sessionsError() const { return m_sessionsError; }
+    QString sessionQuery() const { return m_sessionQuery; }
+    QString chatTitle() const;
+    bool onBotChat() const { return m_storedId.isEmpty() || m_storedId == m_botChatId; }
+    QString chatId() const { return m_storedId; }
     // A picture from the gateway (GET /api/fs/download), at most 32 MB, for the chat's images.
     void fetchMedia(const QString &path, std::function<void(const QByteArray &data, const QString &error)> done);
     // Where prepared copies are kept until sent, and downloads before they open. For tests.
@@ -366,6 +391,8 @@ signals:
     void retryChanged();
     void olderChanged();
     void botChanged();
+    void sessionsChanged();
+    void chatChanged();
     void busyChanged();
     void readyChanged();
     void openRequested();
@@ -551,6 +578,23 @@ private:
 
     AttachmentTray m_tray;
     QString m_attachDir;
+
+    // Sessions: the bots by profile, the list as last read, and a search's state.
+    QHash<QString, QString> m_botNames;
+    QString m_botChatId;
+    QString m_chatTitle; // the open chat's, as the list or the opener named it
+    QList<Sessions::Row> m_sessionRows;
+    SessionModel m_sessionModel;
+    bool m_sessionsLoading = false;
+    QString m_sessionsError;
+    QString m_sessionQuery;
+    QList<QList<Sessions::Row>> m_searchHits;
+    int m_searchGeneration = 0;
+    int m_openGeneration = 0;
+    QTimer m_sessionsSoon; // a read soon after a turn, which may have named or added a chat
+    void showSessions();
+    void leaveChat();
+    void resumeChat(const QString &stored, int generation);
     QString m_uploadRoot;
     QString m_uploadingId;
     bool m_rootRetried = false;

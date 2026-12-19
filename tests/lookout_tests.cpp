@@ -42,6 +42,7 @@
 #include "notifier.h"
 #include "readaloud.h"
 #include "secretstore.h"
+#include "sessions.h"
 #include "setup.h"
 #include "nous.h"
 #include "replystyle.h"
@@ -1116,6 +1117,139 @@ private slots:
         QCOMPARE(messages->count(), 6);
         QCOMPARE(tray->count(), 1);
         QCOMPARE(gateway.state().value("prompts").toArray().size(), sent);
+    }
+
+    void sessionRowsReadLikeHQs() {
+        const QDateTime now(QDate(2026, 12, 19), QTime(15, 0));
+        const auto at = [&now](int days, int hours = 0) { return double(now.addDays(-days).addSecs(-hours * 3600).toSecsSinceEpoch()); };
+        QCOMPARE(Sessions::groupOf(at(0, 2), now), QString("Today"));
+        QCOMPARE(Sessions::groupOf(at(1), now), QString("Yesterday"));
+        QCOMPARE(Sessions::groupOf(at(6), now), QString("Previous 7 Days"));
+        QCOMPARE(Sessions::groupOf(at(29), now), QString("Previous 30 Days"));
+        QCOMPARE(Sessions::groupOf(at(40), now), QString("Older"));
+        QCOMPARE(Sessions::timeLabel(at(1), now), QString("Yesterday"));
+        Sessions::Row row;
+        QCOMPARE(Sessions::titleOf(row), QString("Untitled session"));
+        row.preview = "  Which tomatoes\n grow in shade? ";
+        QCOMPARE(Sessions::titleOf(row), QString("Which tomatoes grow in shade?"));
+        row.title = " Garden ";
+        QCOMPARE(Sessions::titleOf(row), QString("Garden"));
+        // Every word, anywhere in the name, the first words or the bot's name, without regard to case or accents.
+        Sessions::Row cafe;
+        cafe.id = "c";
+        cafe.profile = "research";
+        cafe.title = "Café in Århus";
+        const QHash<QString, QString> names{{"research", "Research"}};
+        QCOMPARE(Sessions::matching({row, cafe}, "cafe research", names).size(), 1);
+        QCOMPARE(Sessions::matching({row, cafe}, "arhus garden", names).size(), 0);
+        // Round-robin by rank, each chat once.
+        Sessions::Row a1, a2, b1;
+        a1.id = "a1"; a2.id = "a2"; b1.id = "b1";
+        QCOMPARE(Sessions::merge({{a1, a2}, {b1, a1}}).size(), 3);
+        QCOMPARE(Sessions::merge({{a1, a2}, {b1}}).at(1).id, QString("b1"));
+        a1.title = "Bot Chat";
+        QVERIFY(Sessions::isHiddenHit(a1));
+        QCOMPARE(Sessions::cleanSnippet("**Three** quiet picks near the >>>river<<< and `a` [map](https://x.test)"),
+                 QString("Three quiet picks near the >>>river<<< and a map"));
+        QVERIFY(Sessions::cleanSnippet(QString(300, 'x') + " >>>river<<< end").startsWith("…"));
+        // The sidebar's recents leave out hidden, archived and doubled rows.
+        const QJsonObject answer{{"recents", QJsonObject{{"sessions", QJsonArray{
+            QJsonObject{{"id", "one"}, {"profile", "default"}, {"title", "One"}, {"last_active", 5}},
+            QJsonObject{{"id", "one"}, {"profile", "default"}, {"title", "One"}},
+            QJsonObject{{"id", "two"}, {"hidden", true}},
+            QJsonObject{{"id", "three"}, {"archived", true}},
+            QJsonObject{{"id", "four"}, {"title", "Bot Chat"}},
+            QJsonObject{{"title", "no id"}}}}}}};
+        QCOMPARE(Sessions::fromList(answer).size(), 1);
+    }
+
+    void sessionsListSearchAndOpenChats() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double now = double(QDateTime::currentSecsSinceEpoch());
+        gateway.post("/__fixture/chats", {
+            {"trip", QJsonObject{{"title", "Trip to Lisbon"}, {"last_active", now - 60}, {"unread", true},
+                                 {"messages", QJsonArray{QJsonObject{{"role", "user"}, {"content", "Plan three days in Lisbon"}},
+                                                         QJsonObject{{"role", "assistant"}, {"content", "Three quiet picks near the river."}}}}}},
+            {"garden", QJsonObject{{"profile", "research"}, {"last_active", now - 3 * 86400},
+                                   {"messages", QJsonArray{QJsonObject{{"role", "user"}, {"content", "Which tomatoes grow best in shade?"}},
+                                                           QJsonObject{{"role", "assistant"}, {"content", "Cherry tomatoes manage."}}}}}},
+            {"old", QJsonObject{{"title", "Old plans"}, {"archived", true}, {"messages", QJsonArray{QJsonObject{{"role", "user"}, {"content", "x"}}}}}},
+            {"group", QJsonObject{{"title", "Group: Team"}, {"hidden", true}, {"messages", QJsonArray{QJsonObject{{"role", "user"}, {"content", "river"}}}}}}});
+        QTemporaryDir dir;
+        Backend backend;
+        backend.setCachePath(dir.path());
+        QSignalSpy notices(&backend, &Backend::notice);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto *list = backend.sessions();
+        QTRY_COMPARE_WITH_TIMEOUT(list->count(), 2, 5000);
+        const auto at = [list](int row, int role) { return list->data(list->index(row), role); };
+        QCOMPARE(at(0, SessionModel::IdRole).toString(), QString("trip"));
+        QCOMPARE(at(0, SessionModel::SectionRole).toString(), QString("Today"));
+        QCOMPARE(at(0, SessionModel::LineRole).toString(), QString("Hermes · Plan three days in Lisbon"));
+        QVERIFY(at(0, SessionModel::UnreadRole).toBool());
+        QCOMPARE(at(1, SessionModel::TitleRole).toString(), QString("Which tomatoes grow best in shade?"));
+        QCOMPARE(at(1, SessionModel::LineRole).toString(), QString("Research"));
+        QCOMPARE(at(1, SessionModel::SectionRole).toString(), QString("Previous 7 Days"));
+        QVERIFY(backend.onBotChat());
+        QVERIFY(backend.chatTitle().isEmpty());
+
+        // A search shows the listed matches at once, then what was said, from every bot; never a hidden chat.
+        backend.searchSessions("tomatoes");
+        QCOMPARE(list->count(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("searches").toArray().size(), 2, 5000);
+        QTest::qWait(200);
+        QCOMPARE(list->count(), 1); // the gateway's hit is the same chat
+        backend.searchSessions("river");
+        QCOMPARE(list->count(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(list->count(), 1, 5000);
+        QVERIFY(at(0, SessionModel::HitRole).toBool());
+        QCOMPARE(at(0, SessionModel::SectionRole).toString(), QString("In What Was Said"));
+        QCOMPARE(at(0, SessionModel::LineRole).toString(), QString("Hermes · Three quiet picks near the >>>river<<<."));
+        backend.searchSessions("");
+        QCOMPARE(list->count(), 2);
+
+        // Opened: its history, its name, read on the gateway, and what's sent goes to it.
+        QVERIFY(backend.openChat("default", "trip"));
+        QVERIFY(!backend.onBotChat());
+        QCOMPARE(backend.chatTitle(), QString("Trip to Lisbon"));
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && backend.messages()->count() == 2, 5000);
+        QCOMPARE(backend.messages()->at(0).text, QString("Plan three days in Lisbon"));
+        QCOMPARE(gateway.state().value("resumes").toArray().last().toString(), QString("trip"));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("session_edits").toArray().size(), 1, 5000);
+        QCOMPARE(gateway.state().value("session_edits").toArray().at(0).toObject().value("unread").toBool(true), false);
+        QVERIFY(!at(0, SessionModel::UnreadRole).toBool());
+        QVERIFY(at(0, SessionModel::CurrentRole).toBool());
+        QVERIFY(backend.send("hello"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && backend.messages()->count() == 4, 5000);
+
+        // The bot's own chat again, as it was, and the other's transcript kept here for next time.
+        QVERIFY(backend.openBotChat());
+        QVERIFY(backend.onBotChat());
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready(), 5000);
+        QCOMPARE(backend.messages()->count(), 0);
+        QVERIFY(QFileInfo::exists(dir.path() + "/Test-gateway~trip.json") || !QDir(dir.path()).entryList({"*~trip.json"}).isEmpty());
+
+        // A new chat: nothing to read, and listed once its first message goes.
+        QVERIFY(backend.newChat());
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.onBotChat(), 5000);
+        QCOMPARE(backend.chatTitle(), QString("New chat"));
+        QCOMPARE(backend.messages()->count(), 0);
+        const QJsonObject created = gateway.state().value("created").toArray().last().toObject();
+        QCOMPARE(created.value("source").toString(), QString("desktop"));
+        QCOMPARE(created.value("profile").toString(), QString("default"));
+        QVERIFY(backend.send("a brand new idea"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && backend.messages()->count() == 2, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(list->count(), 3, 5000);
+        QCOMPARE(at(0, SessionModel::TitleRole).toString(), QString("a brand new idea"));
+        QVERIFY(at(0, SessionModel::CurrentRole).toBool());
+
+        // One the gateway no longer has gives way to the bot's own chat, with why.
+        QVERIFY(backend.openChat("default", "gone"));
+        QTRY_COMPARE_WITH_TIMEOUT(notices.count(), 1, 5000);
+        QVERIFY(notices.at(0).at(0).toString().startsWith("Couldn't open that chat."));
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && backend.onBotChat(), 5000);
     }
 
     void readAloudSaysTheWordsAndNotTheRest() {
@@ -3008,6 +3142,90 @@ private slots:
                  QString("What do you see in this image?"));
         // The bubble shows the photo, from this computer's copy.
         QTRY_VERIFY(item(window->contentItem(), "attachments-0-0"));
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void windowListsSearchesAndOpensChats() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double now = double(QDateTime::currentSecsSinceEpoch());
+        gateway.post("/__fixture/chats", {
+            {"trip", QJsonObject{{"title", "Trip to Lisbon"}, {"last_active", now - 60}, {"unread", true},
+                                 {"messages", QJsonArray{QJsonObject{{"role", "user"}, {"content", "Plan three days in Lisbon"}},
+                                                         QJsonObject{{"role", "assistant"}, {"content", "Three quiet picks near the river."}}}}}},
+            {"garden", QJsonObject{{"profile", "research"}, {"last_active", now - 3 * 86400},
+                                   {"messages", QJsonArray{QJsonObject{{"role", "user"}, {"content", "Which tomatoes grow best in shade?"}}}}}}});
+        Backend backend;
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto *pane = item(window->contentItem(), "sessionsPane");
+        auto *title = item(window->contentItem(), "chatTitle");
+        QVERIFY(pane && title);
+        QVERIFY(pane->isVisible()); // room for both at the window's size
+        QVERIFY(!title->isVisible());
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "sessionRow-1"), 5000);
+
+        // A press opens the chat, which goes by its name in the header.
+        auto *trip = item(window->contentItem(), "sessionRow-0");
+        QMetaObject::invokeMethod(trip, "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && backend.messages()->count() == 2, 5000);
+        QVERIFY(title->isVisible());
+        QCOMPARE(title->property("text").toString(), QString("· Trip to Lisbon"));
+        QVERIFY(trip->property("highlighted").toBool());
+
+        // Ctrl+K searches; Enter opens the first match, here one found in what was said.
+        QTest::keyClick(window, Qt::Key_K, Qt::ControlModifier);
+        auto *search = item(window->contentItem(), "sessionSearch");
+        QVERIFY(search && search->hasActiveFocus());
+        for (const char c : QByteArray("tomatoes"))
+            QTest::keyClick(window, c);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.sessionQuery(), QString("tomatoes"), 2000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.sessions()->count(), 1, 5000);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.chatId(), QString("garden"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready(), 5000);
+        QCOMPARE(title->property("text").toString(), QString("· Which tomatoes grow best in shade?"));
+        // Esc in the search empties it; the list is back.
+        search->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Escape);
+        QCOMPARE(search->property("text").toString(), QString());
+        QTRY_COMPARE_WITH_TIMEOUT(backend.sessions()->count(), 2, 2000);
+
+        // Ctrl+N starts a new chat; the bot's row goes back to its own.
+        QTest::keyClick(window, Qt::Key_N, Qt::ControlModifier);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && backend.messages()->count() == 0, 5000);
+        QCOMPARE(title->property("text").toString(), QString("· New chat"));
+        QMetaObject::invokeMethod(item(window->contentItem(), "botChatRow"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && backend.onBotChat(), 5000);
+        QVERIFY(!title->isVisible());
+
+        // Ctrl+B hides the list, and the chat takes the room.
+        QTest::keyClick(window, Qt::Key_B, Qt::ControlModifier);
+        QVERIFY(!pane->isVisible());
+        QTest::keyClick(window, Qt::Key_B, Qt::ControlModifier);
+        QVERIFY(pane->isVisible());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }
