@@ -96,7 +96,7 @@ ColumnLayout {
                         selectByMouse: true
                         color: theme.foreground
                         selectionColor: theme.accent
-                        onTextChanged: if (rich) Qt.callLater(() => theme.styleReply(words.textDocument))
+                        onTextChanged: if (rich) Qt.callLater(() => { if (typeof theme !== "undefined") theme.styleReply(words.textDocument) })
                         Component.onCompleted: if (rich) theme.styleReply(words.textDocument)
                         onLinkActivated: link => {
                             if (/^https?:\/\//i.test(link))

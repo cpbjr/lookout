@@ -1489,10 +1489,14 @@ def main():
     url = f'http://127.0.0.1:{args.port}'
     with ThreadingHTTPServer(('127.0.0.1', args.port), handler(gateway)) as server:
         if not existing or existing.get('url') != url:
-            flags = os.O_WRONLY | os.O_NOFOLLOW | (os.O_TRUNC if existing else os.O_CREAT | os.O_EXCL)
-            fd = os.open(args.credentials, flags, 0o600)
+            # Written whole beside it and moved into place, so whoever waits for the file never reads half of it.
+            if os.path.islink(args.credentials):
+                sys.exit(f'{args.credentials} is a link; give a plain file')
+            partial = args.credentials + '.partial'
+            fd = os.open(partial, os.O_WRONLY | os.O_NOFOLLOW | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, 'w') as handle:
                 json.dump({'url': url, 'username': username, 'password': password}, handle)
+            os.replace(partial, args.credentials)
         print(f'chat gateway on 127.0.0.1:{args.port}' + (' (the same account as before)' if existing else ''), flush=True)
         server.serve_forever()
 

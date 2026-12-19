@@ -1089,7 +1089,7 @@ ApplicationWindow {
                                                 selectionColor: theme.accent
                                                 selectedTextColor: theme.accentForeground
                                                 font: win.font
-                                                onTextChanged: Qt.callLater(() => theme.styleReply(words.textDocument))
+                                                onTextChanged: Qt.callLater(() => { if (typeof theme !== "undefined") theme.styleReply(words.textDocument) })
                                                 Component.onCompleted: {
                                                     theme.styleReply(words.textDocument)
                                                     paintFind()
@@ -1144,7 +1144,7 @@ ApplicationWindow {
                                      : bubble.notice ? theme.colors.muted : theme.foreground
                                 horizontalAlignment: bubble.notice ? TextEdit.AlignHCenter : TextEdit.AlignLeft
                                 // Links in a reply open in your browser; nothing else is followed.
-                                onTextChanged: if (rich) Qt.callLater(() => theme.styleReply(body.textDocument))
+                                onTextChanged: if (rich) Qt.callLater(() => { if (typeof theme !== "undefined") theme.styleReply(body.textDocument) })
                                 Component.onCompleted: {
                                     if (rich)
                                         theme.styleReply(body.textDocument)

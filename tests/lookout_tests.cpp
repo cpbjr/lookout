@@ -250,7 +250,7 @@ public:
         process.setChildProcessModifier([] { ::prctl(PR_SET_PDEATHSIG, SIGKILL); });
         // A free port can be taken between the probe and the fake binding it, so a fake that exits
         // early gets another port, three times at most.
-        for (int attempt = 0; attempt < 3 && !QFile::exists(credentials); ++attempt) {
+        for (int attempt = 0; attempt < 3 && !QFile::exists(credentials) && process.state() != QProcess::Running; ++attempt) {
             QTcpServer probe;
             probe.listen(QHostAddress::LocalHost, 0);
             port = probe.serverPort();
