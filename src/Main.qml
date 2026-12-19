@@ -78,6 +78,10 @@ ApplicationWindow {
             win.saveQueueEdit()
             return
         }
+        if (win.editingKey !== 0) {
+            win.saveMessageEdit()
+            return
+        }
         if (composer.text.trim().length === 0) {
             backend.sendFromEmptyField()
             return
@@ -89,8 +93,38 @@ ApplicationWindow {
     }
 
     // Editing a queued message borrows the composer, and gives back whatever draft was in it (spec 3x, §15.5).
+    // So does editing a message you sent, which runs the chat again from your edit.
     readonly property bool queueEditing: backend.queue.editingId !== ""
+    property int editingKey: 0
+    readonly property bool editing: queueEditing || editingKey !== 0
     property string setAside: ""
+    function editMessage(key, words) {
+        if (editing)
+            return
+        editingKey = key
+        setAside = composer.text
+        composer.text = words
+        composer.cursorPosition = composer.length
+        composer.forceActiveFocus()
+    }
+    function endMessageEdit() {
+        editingKey = 0
+        endQueueEdit()
+    }
+    function saveMessageEdit() {
+        const key = editingKey
+        const words = composer.text
+        if (words.trim().length === 0)
+            return
+        if (backend.hasLaterMessages(key)) {
+            confirm.ask(qsTr("Send edit?"),
+                        qsTr("Everything after this message is removed from the chat, and it runs again from your edit."),
+                        qsTr("Send and rerun"), () => { if (backend.editMessage(key, words)) win.endMessageEdit() })
+            return
+        }
+        if (backend.editMessage(key, words))
+            endMessageEdit()
+    }
     function editQueued(id) {
         const words = backend.editQueued(id)
         if (words === "")
@@ -137,8 +171,8 @@ ApplicationWindow {
         objectName: "stopShortcut"
         sequence: "Esc"
         // While a queued message is being edited, Esc ends the edit; Stop waits for that.
-        enabled: win.queueEditing || (backend.busy && backend.ready)
-        onActivated: win.queueEditing ? win.cancelQueueEdit() : backend.stop()
+        enabled: win.editing || (backend.busy && backend.ready)
+        onActivated: win.queueEditing ? win.cancelQueueEdit() : win.editingKey !== 0 ? win.endMessageEdit() : backend.stop()
     }
     // The oldest approval, answered from the keyboard. Two hands on purpose, so it isn't pressed by chance.
     Shortcut {
@@ -161,11 +195,20 @@ ApplicationWindow {
         onActivated: gatewayMenu.opened ? gatewayMenu.close() : gatewayMenu.open()
     }
 
-    // Copying a reply: select with the mouse and press Ctrl+C, or right-click where you selected.
+    // Right-click a message: copy what you selected, or the whole message, and its actions (HQ's spec
+    // 1x-menus, §9, with the Mac's Edit, Rewind to Here and Regenerate). An action that changes the chat
+    // waits for the reply to end.
     Menu {
         id: textMenu
         objectName: "textMenu"
         property var target: null
+        property var message: ({ key: 0, kind: "", text: "" })
+        property bool rewindable: false
+        property bool regenerable: false
+        onAboutToShow: {
+            rewindable = backend.canRewind(message.key)
+            regenerable = message.kind === "assistant" && backend.regenerateKey() === message.key
+        }
         MenuItem {
             objectName: "textMenuCopy"
             text: qsTr("Copy")
@@ -178,10 +221,86 @@ ApplicationWindow {
             enabled: textMenu.target !== null
             onTriggered: { if (textMenu.target) textMenu.target.selectAll() }
         }
+        MenuSeparator {}
+        MenuItem {
+            objectName: "messageCopy"
+            // Copy keeps the Markdown, as HQ's does.
+            text: qsTr("Copy message")
+            enabled: textMenu.message.text.length > 0
+            onTriggered: backend.copyText(textMenu.message.text)
+        }
+        MenuItem {
+            objectName: "messageEdit"
+            text: qsTr("Edit")
+            visible: textMenu.message.kind === "user"
+            height: visible ? implicitHeight : 0
+            enabled: textMenu.rewindable && !win.editing
+            onTriggered: win.editMessage(textMenu.message.key, textMenu.message.text)
+        }
+        MenuItem {
+            objectName: "messageRewind"
+            text: qsTr("Rewind to here")
+            visible: textMenu.message.kind === "user"
+            height: visible ? implicitHeight : 0
+            enabled: textMenu.rewindable && !win.editing
+            onTriggered: confirm.ask(qsTr("Rewind to here?"),
+                                     qsTr("Everything after this message is removed from the chat, and it runs again from here."),
+                                     qsTr("Rewind and rerun"), (key => () => backend.rewind(key))(textMenu.message.key))
+        }
+        MenuItem {
+            objectName: "messageRegenerate"
+            text: qsTr("Regenerate")
+            visible: textMenu.message.kind === "assistant"
+            height: visible ? implicitHeight : 0
+            enabled: textMenu.regenerable && !win.editing
+            onTriggered: confirm.ask(qsTr("Replace this reply?"),
+                                     qsTr("The prompt runs again, and a new reply takes this one's place."),
+                                     qsTr("Regenerate"), () => backend.regenerate())
+        }
     }
-    function showTextMenu(target) {
+    function showTextMenu(target, message) {
         textMenu.target = target
+        textMenu.message = message || { key: 0, kind: "", text: "" }
         textMenu.popup()
+    }
+
+    // A yes before something that removes part of the chat.
+    Dialog {
+        id: confirm
+        objectName: "confirm"
+        property var action: null
+        property string body: ""
+        property string yes: ""
+        function ask(heading, words, button, then) {
+            title = heading
+            body = words
+            yes = button
+            action = then
+            open()
+        }
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        width: Math.min(win.width - 48, 420)
+        Label {
+            width: parent.width
+            text: confirm.body
+            wrapMode: Text.Wrap
+        }
+        footer: DialogButtonBox {
+            Button {
+                objectName: "confirmCancel"
+                text: qsTr("Cancel")
+                flat: true
+                font.capitalization: Font.MixedCase
+                DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+            }
+            AccentButton {
+                objectName: "confirmYes"
+                text: confirm.yes
+                DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+            }
+        }
+        onAccepted: if (action) action()
     }
 
     Item {
@@ -392,6 +511,7 @@ ApplicationWindow {
                 delegate: Item {
                     id: row
                     required property int index
+                    required property int key
                     required property string kind
                     required property string text
                     required property string markdown
@@ -469,7 +589,7 @@ ApplicationWindow {
                                             }
                                             TapHandler {
                                                 acceptedButtons: Qt.RightButton
-                                                onTapped: win.showTextMenu(words)
+                                                onTapped: win.showTextMenu(words, { key: row.key, kind: row.kind, text: row.text })
                                             }
                                         }
                                     }
@@ -513,7 +633,7 @@ ApplicationWindow {
                             }
                             TapHandler {
                                 acceptedButtons: Qt.RightButton
-                                onTapped: win.showTextMenu(body)
+                                onTapped: win.showTextMenu(body, { key: row.key, kind: row.kind, text: row.text })
                             }
                             selectionColor: theme.accent
                             selectedTextColor: theme.accentForeground
@@ -682,18 +802,22 @@ ApplicationWindow {
             RowLayout {
                 objectName: "queueEditStrip"
                 Layout.fillWidth: true
-                visible: win.queueEditing && !backend.asking
+                visible: win.editing && !backend.asking
                 Label {
+                    objectName: "editStripText"
                     Layout.fillWidth: true
-                    text: qsTr("Editing queued message")
+                    text: win.queueEditing ? qsTr("Editing queued message")
+                        : backend.hasLaterMessages(win.editingKey) ? qsTr("Editing message · later messages will be removed")
+                        : qsTr("Editing message")
                     color: theme.colors.muted
+                    elide: Text.ElideRight
                 }
                 Button {
                     flat: true
                     focusPolicy: Qt.NoFocus
                     font.capitalization: Font.MixedCase
                     text: qsTr("Cancel")
-                    onClicked: win.cancelQueueEdit()
+                    onClicked: win.queueEditing ? win.cancelQueueEdit() : win.endMessageEdit()
                 }
             }
 
@@ -716,7 +840,7 @@ ApplicationWindow {
                         if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
                                 && (event.modifiers & Qt.ControlModifier)) {
                             event.accepted = true
-                            if (!win.queueEditing && composer.text.trim().length > 0)
+                            if (!win.editing && composer.text.trim().length > 0)
                                 win.sendComposer(backend.alternateMode())
                         }
                     }
@@ -727,15 +851,16 @@ ApplicationWindow {
                     // One button: Save while a queued message is edited, Stop while a reply runs and nothing is
                     // typed, Send otherwise. Right-click it to choose how this one message goes.
                     readonly property bool typed: composer.text.trim().length > 0
-                    readonly property bool stops: backend.busy && !typed && !win.queueEditing
-                    text: win.queueEditing ? qsTr("Save") : stops ? qsTr("Stop") : qsTr("Send")
+                    readonly property bool stops: backend.busy && !typed && !win.editing
+                    text: win.queueEditing ? qsTr("Save") : win.editingKey !== 0 ? qsTr("Send edit") : stops ? qsTr("Stop") : qsTr("Send")
                     highlighted: true
-                    enabled: backend.ready && (stops || typed)
+                    // An edit of a sent message waits for the reply to end, like the rest of its menu.
+                    enabled: backend.ready && (stops || typed) && !(win.editingKey !== 0 && backend.busy)
                     focusPolicy: Qt.NoFocus
                     onClicked: stops ? backend.stop() : win.sendComposer()
                     TapHandler {
                         acceptedButtons: Qt.RightButton
-                        enabled: sendButton.typed && !win.queueEditing && backend.ready
+                        enabled: sendButton.typed && !win.editing && backend.ready
                         onTapped: sendMenu.popup(sendButton, 0, -sendMenu.implicitHeight)
                     }
                     Menu {

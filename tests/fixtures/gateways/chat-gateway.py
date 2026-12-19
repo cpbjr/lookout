@@ -31,7 +31,11 @@ talks to anything but the client on 127.0.0.1.
       {"redirect": "queued"|"rejected"|"live"|"4010", "steer": "queued"|"4010"} says: "queued" runs it as the next
       turn, "rejected" answers delivered:false, "live" answers rejected by a live agent (so session.steer is
       tried, which answers as "steer" says), "4010" can't redirect at all; with no turn running it's rejected
-  prompt.submit's api_text (what only the model sees) is kept in the state with the prompt
+  prompt.submit's api_text (what only the model sees) is kept in the state with the prompt, and the answer's
+      user_row_id is the stored row's id
+  prompt.submit {truncate_before_row_id, confirm_truncate, confirm_empty_truncate, rebind_survivor_row_ids}
+      a rewind, an edit or Regenerate: the stored rows from that one on go first (confirm_truncate is required,
+      and an unknown row is refused), and survivor_row_id_map says what each listed row is now (null: gone)
   "fail please" starts a reply and ends it with an error frame; "reply later" replies after 5 seconds, and "fail please later" fails after 5
   POST /__fixture/settle                 settles the oldest open question or prompt as another client would: no event
   POST /__fixture/cancel                 withdraws it, with request.cancel
@@ -87,7 +91,7 @@ STORED = '20261217_120000_lookout01'
 LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
-         'steers': []}
+         'steers': [], 'truncates': []}
 QUEUE = {}       # request_id -> entry
 ASKS = {}        # srq id -> Ask, the questions and prompts still waiting
 DISPLAY = {'show_reasoning': True, 'tool_progress': 'all'}   # GET /api/config's display section
@@ -96,6 +100,7 @@ MODE = {}        # set by /__fixture/mode: how the sign-in and ticket answer ins
 NOUS = {'on': False, 'ttl': 300, 'deny': False, 'codes': {}, 'access': {}, 'refresh': {}, 'spent': set(),
         'exchanges': 0, 'refreshes': 0, 'revoked': 0, 'bearer_reads': 0, 'user': 'user_lookout'}
 HISTORY = []     # the chat's stored rows, as the gateway's database keeps them
+ROW_SEQ = [0]    # the last row id handed out
 TURN = {'cancel': threading.Event(), 'partial': '', 'unwind': 0.3, 'redirect': None}   # the turn in flight, as far as it has streamed
 RUNNING = threading.Event()   # a turn is running
 REDIRECT = {'redirect': 'redirected', 'steer': 'queued'}   # how session.redirect and session.steer answer
@@ -224,7 +229,9 @@ def settle(entry, choice, how):
 
 def store(role, text, **extra):
     with LOCK:
-        HISTORY.append(dict({'id': (HISTORY[-1]['id'] + 1) if HISTORY else 1, 'session_id': STORED, 'role': role,
+        # Ids only grow, as a database's do: a rewind's removed rows never give theirs back.
+        ROW_SEQ[0] = max([ROW_SEQ[0]] + [row['id'] for row in HISTORY]) + 1
+        HISTORY.append(dict({'id': ROW_SEQ[0], 'session_id': STORED, 'role': role,
                              'content': text, 'timestamp': time.time()}, **extra))
 
 
@@ -425,13 +432,30 @@ def rpc(sock, method, params):
     if method == 'prompt.submit':
         if not isinstance(params.get('text'), str) or not params.get('session_id'):
             raise ValueError('prompt.submit needs session_id and text')
+        survivors = None
+        if 'truncate_before_row_id' in params:
+            before = params['truncate_before_row_id']
+            if params.get('confirm_truncate') is not True:
+                raise RpcError(4022, 'truncate needs confirm_truncate')
+            with LOCK:
+                if not any(row['id'] == before for row in HISTORY):
+                    raise RpcError(4041, f'row {before} is not in this session')
+                HISTORY[:] = [row for row in HISTORY if row['id'] < before]
+                kept = {row['id'] for row in HISTORY}
+                STATE['truncates'].append({'before': before, 'text': params['text']})
+            survivors = {str(row): (row if row in kept else None) for row in params.get('rebind_survivor_row_ids') or []}
         with LOCK:
             STATE['prompts'].append({'session_id': params['session_id'], 'text': params['text'], 'profile': params.get('profile'),
                                      'queued': bool(params.get('queued')), 'mid_turn': RUNNING.is_set(),
                                      'api_text': params.get('api_text')})
         store('user', params['text'])
+        with LOCK:
+            row_id = HISTORY[-1]['id']
         threading.Thread(target=turn, args=(params['text'],), daemon=True).start()
-        return {'status': 'streaming', 'user_row_id': len(STATE['prompts'])}
+        answer = {'status': 'streaming', 'user_row_id': row_id}
+        if survivors is not None:
+            answer['survivor_row_id_map'] = survivors
+        return answer
     if method in ('session.redirect', 'session.steer'):
         if set(params) - {'session_id', 'text', 'profile'}:
             raise ValueError(f'invalid params for {method}: Extra inputs are not permitted')

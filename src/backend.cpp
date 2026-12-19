@@ -4,9 +4,11 @@
 
 #include <algorithm>
 
+#include <QClipboard>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QNetworkInformation>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -46,6 +48,8 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const {
     case KindRole: return message.kind;
     case TextRole: return message.text;
     case StreamingRole: return message.streaming;
+    case KeyRole: return message.key;
+    case RowIdRole: return message.rowId;
     case MarkdownRole: return message.kind == QLatin1String("assistant") ? Transcript::prepareMarkdown(message.text) : message.text;
     case PartsRole: {
         if (message.steps.isEmpty())
@@ -61,20 +65,52 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const {
 }
 
 QHash<int, QByteArray> MessageModel::roleNames() const {
-    return {{KindRole, "kind"}, {TextRole, "text"}, {StreamingRole, "streaming"}, {MarkdownRole, "markdown"}, {PartsRole, "parts"}};
+    return {{KindRole, "kind"}, {TextRole, "text"}, {StreamingRole, "streaming"}, {MarkdownRole, "markdown"},
+            {PartsRole, "parts"}, {KeyRole, "key"}, {RowIdRole, "rowId"}};
+}
+
+MessageModel::Message MessageModel::keyed(Message message) {
+    if (message.key == 0)
+        message.key = m_nextKey++;
+    return message;
 }
 
 void MessageModel::reset(const QList<Message> &messages) {
     beginResetModel();
-    m_messages = messages;
+    m_messages.clear();
+    for (const Message &message : messages)
+        m_messages.append(keyed(message));
     endResetModel();
     emit countChanged();
 }
 
 void MessageModel::append(const Message &message) {
     beginInsertRows({}, int(m_messages.size()), int(m_messages.size()));
-    m_messages.append(message);
+    m_messages.append(keyed(message));
     endInsertRows();
+    emit countChanged();
+}
+
+int MessageModel::rowOfKey(int key) const {
+    for (int row = int(m_messages.size()) - 1; row >= 0; --row)
+        if (m_messages.at(row).key == key)
+            return row;
+    return -1;
+}
+
+void MessageModel::setRowId(int row, qint64 rowId) {
+    if (row < 0 || row >= m_messages.size() || m_messages.at(row).rowId == rowId)
+        return;
+    m_messages[row].rowId = rowId;
+    emit dataChanged(index(row), index(row), {RowIdRole});
+}
+
+void MessageModel::truncate(int row) {
+    if (row < 0 || row >= m_messages.size())
+        return;
+    beginRemoveRows({}, row, int(m_messages.size()) - 1);
+    m_messages.resize(row);
+    endRemoveRows();
     emit countChanged();
 }
 
@@ -120,7 +156,7 @@ void MessageModel::remove(int row) {
 void MessageModel::insert(int row, const Message &message) {
     row = qBound(0, row, int(m_messages.size()));
     beginInsertRows({}, row, row);
-    m_messages.insert(row, message);
+    m_messages.insert(row, keyed(message));
     endInsertRows();
     emit countChanged();
 }
@@ -371,6 +407,10 @@ void Backend::setBusy(bool busy) {
     m_busy = busy;
     if (!busy)
         m_steerSealedText.clear();
+    if (!busy && m_resyncAfterTurn) {
+        m_resyncAfterTurn = false;
+        readHistory();
+    }
     emit busyChanged();
     emit canSteerChanged();
     // The reply ended: the queue's oldest message goes, unless something holds it back.
@@ -447,7 +487,7 @@ void Backend::readHistory() {
             m_rows = page.value("messages").toArray();
             QList<MessageModel::Message> messages;
             for (const Transcript::Entry &entry : Transcript::fromRows(m_rows))
-                messages.append(MessageModel::Message{entry.kind, entry.text, false, entry.steps});
+                messages.append(MessageModel::Message{entry.kind, entry.text, false, entry.steps, entry.rowId});
             m_messages.reset(messages);
             m_historyEntries = int(messages.size());
             m_liveRows = 0;
@@ -520,7 +560,8 @@ void Backend::loadOlder() {
                     m_messages.setSteps(0, seam.steps);
             }
             for (int i = added - 1; i >= 0; --i)
-                m_messages.insert(0, MessageModel::Message{entries.at(i).kind, entries.at(i).text, false, entries.at(i).steps});
+                m_messages.insert(0, MessageModel::Message{entries.at(i).kind, entries.at(i).text, false, entries.at(i).steps,
+                                                           entries.at(i).rowId});
             m_historyEntries = int(entries.size());
             m_rows = all;
         }
@@ -613,6 +654,7 @@ QString Backend::alternateMode() const {
 
 void Backend::deliver(const QString &text, bool autoNote, bool queued) {
     m_messages.append({QStringLiteral("user"), text, false});
+    const int key = m_messages.at(m_messages.count() - 1).key;
     saveCache();
     setBusy(true);
     if (m_interrupted) {
@@ -621,14 +663,17 @@ void Backend::deliver(const QString &text, bool autoNote, bool queued) {
         // turn's end, or for the settle timer (HQ's spec 04, §5.4).
         m_held = text;
         m_heldAuto = autoNote;
+        m_heldKey = key;
         m_heldRow = m_messages.count() - 1;
         return;
     }
-    submit(text, queued, autoNote);
+    submit(text, queued, autoNote, key);
 }
 
-void Backend::submit(const QString &text, bool queued, bool autoNote) {
+void Backend::submit(const QString &text, bool queued, bool autoNote, int key, const QJsonObject &extra) {
     QJsonObject params{{"session_id", m_sessionId}, {"text", text}, {"profile", m_profile}};
+    for (auto it = extra.begin(); it != extra.end(); ++it)
+        params.insert(it.key(), it.value());
     if (queued)
         params.insert("queued", true); // Held for the next turn, never a correction of this one.
     const QString chat = m_storedId.isEmpty() ? m_sessionId : m_storedId;
@@ -640,8 +685,12 @@ void Backend::submit(const QString &text, bool queued, bool autoNote) {
     m_awaitingStart = true;
     m_armed.start();
     ++m_liveRows; // the gateway stores the message as a row
-    m_client.call(QStringLiteral("prompt.submit"), params, [this, autoNote, noted, chat](const QJsonValue &, const QJsonObject &error) {
+    m_client.call(QStringLiteral("prompt.submit"), params, [this, autoNote, noted, chat, key](const QJsonValue &result, const QJsonObject &error) {
         if (error.isEmpty()) {
+            // The row the gateway stored the message as, so it can be edited or rewound to.
+            const qint64 row = result.toObject().value("user_row_id").toInteger();
+            if (key && row > 0)
+                m_messages.setRowId(m_messages.rowOfKey(key), row);
             if (autoNote && !noted && !m_autoNoted.contains(chat)) {
                 m_autoNoted.append(chat);
                 while (m_autoNoted.size() > 32)
@@ -670,7 +719,7 @@ void Backend::settleStopped() {
     if (!m_held.isEmpty()) {
         const QString text = m_held;
         m_held.clear();
-        submit(text, false, m_heldAuto);
+        submit(text, false, m_heldAuto, m_heldKey);
     }
 }
 
@@ -683,7 +732,7 @@ void Backend::sendHeldQueued() {
     m_held.clear();
     m_heldRow = -1;
     m_heldQueued = true;
-    submit(text, true, m_heldAuto);
+    submit(text, true, m_heldAuto, m_heldKey);
 }
 
 bool Backend::stop() {
@@ -1589,7 +1638,7 @@ void Backend::paintCache() {
         const QString text = entry.value("text").toString();
         const QJsonArray steps = entry.value("steps").toArray();
         if (!kind.isEmpty() && (!text.isEmpty() || !steps.isEmpty()))
-            m_messages.append(MessageModel::Message{kind, text, false, steps});
+            m_messages.append(MessageModel::Message{kind, text, false, steps, entry.value("row").toInteger()});
     }
     // Messages that were waiting come back paused: nothing goes out that nobody just asked for.
     if (m_queue.isEmpty())
@@ -1603,6 +1652,8 @@ void Backend::saveCache() {
     QJsonArray messages;
     for (int row = qMax(0, m_messages.count() - CacheMessages); row < m_messages.count(); ++row) {
         QJsonObject entry{{"kind", m_messages.at(row).kind}, {"text", m_messages.at(row).text}};
+        if (m_messages.at(row).rowId > 0)
+            entry.insert("row", m_messages.at(row).rowId);
         // A turn's steps are kept without their outputs, which the gateway still has.
         QJsonArray steps;
         for (const QJsonValue &step : m_messages.at(row).steps)
@@ -1952,4 +2003,117 @@ void Backend::writeSettings() {
     file.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
     file.write(QJsonDocument(settings).toJson());
     file.commit();
+}
+
+// ---- A message's actions: copy, edit, rewind to here, regenerate (the Mac's chat actions)
+
+void Backend::copyText(const QString &text) const {
+    if (QClipboard *clipboard = QGuiApplication::clipboard())
+        clipboard->setText(text);
+}
+
+bool Backend::canRewind(int key) const {
+    const int row = m_messages.rowOfKey(key);
+    if (row < 0 || m_busy || !ready())
+        return false;
+    const MessageModel::Message &message = m_messages.at(row);
+    return message.kind == QLatin1String("user") && message.rowId > 0 && !message.text.trimmed().isEmpty();
+}
+
+bool Backend::hasLaterMessages(int key) const {
+    const int row = m_messages.rowOfKey(key);
+    if (row < 0)
+        return false;
+    for (int later = row + 1; later < m_messages.count(); ++later)
+        if (m_messages.at(later).kind == QLatin1String("user"))
+            return true;
+    return false;
+}
+
+int Backend::regenerateKey() const {
+    if (m_busy || !ready())
+        return 0;
+    int reply = -1;
+    for (int row = m_messages.count() - 1; row >= 0 && reply < 0; --row)
+        if (m_messages.at(row).kind == QLatin1String("assistant"))
+            reply = row;
+    for (int row = reply - 1; row >= 0; --row) {
+        if (m_messages.at(row).kind == QLatin1String("user"))
+            return canRewind(m_messages.at(row).key) ? m_messages.at(reply).key : 0;
+    }
+    return 0;
+}
+
+bool Backend::rewind(int key) {
+    if (!canRewind(key))
+        return false;
+    const int row = m_messages.rowOfKey(key);
+    return rewindFrom(row, m_messages.at(row).text);
+}
+
+bool Backend::editMessage(int key, const QString &text) {
+    if (!canRewind(key) || text.trimmed().isEmpty())
+        return false;
+    const int row = m_messages.rowOfKey(key);
+    if (text.trimmed() == m_messages.at(row).text.trimmed())
+        return true; // nothing changed, so nothing goes
+    return rewindFrom(row, text.trimmed());
+}
+
+bool Backend::regenerate() {
+    const int reply = m_messages.rowOfKey(regenerateKey());
+    if (reply < 0)
+        return false;
+    for (int row = reply - 1; row >= 0; --row)
+        if (m_messages.at(row).kind == QLatin1String("user"))
+            return rewindFrom(row, m_messages.at(row).text);
+    return false;
+}
+
+bool Backend::rewindFrom(int row, const QString &text) {
+    const qint64 before = m_messages.at(row).rowId;
+    if (before <= 0 || m_busy)
+        return false;
+    // Every loaded row, so the gateway can say what the ones it keeps are called now.
+    QJsonArray survivors;
+    for (const MessageModel::Message &message : m_messages.all())
+        if (message.rowId > 0 && !survivors.contains(message.rowId))
+            survivors.append(message.rowId);
+    const QList<MessageModel::Message> snapshot = m_messages.all();
+    m_messages.truncate(row);
+    m_messages.append({QStringLiteral("user"), text, false});
+    const int key = m_messages.at(m_messages.count() - 1).key;
+    setBusy(true);
+    m_awaitingStart = true;
+    m_armed.start();
+    const QJsonObject params{{"session_id", m_sessionId},         {"text", text},
+                             {"profile", m_profile},              {"truncate_before_row_id", before},
+                             {"confirm_truncate", true},          {"confirm_empty_truncate", true},
+                             {"rebind_survivor_row_ids", survivors}};
+    m_client.call(QStringLiteral("prompt.submit"), params, [this, key, snapshot](const QJsonValue &result, const QJsonObject &error) {
+        if (!error.isEmpty()) {
+            // Refused: the chat as it was before, and why.
+            m_awaitingStart = false;
+            m_messages.reset(snapshot);
+            setBusy(false);
+            const QString reason = error.value("message").toString().trimmed();
+            emit notice(reason.isEmpty() ? tr("Hermes didn't accept the change.") : reason);
+            return;
+        }
+        const QJsonObject answer = result.toObject();
+        const qint64 sent = answer.value("user_row_id").toInteger();
+        if (sent > 0)
+            m_messages.setRowId(m_messages.rowOfKey(key), sent);
+        // The rows kept before the rewind may have new ids now, and a row mapped to nothing is gone.
+        const QJsonObject map = answer.value("survivor_row_id_map").toObject();
+        for (int at = 0; at < m_messages.count(); ++at) {
+            const QString old = QString::number(m_messages.at(at).rowId);
+            if (m_messages.at(at).key != key && map.contains(old))
+                m_messages.setRowId(at, map.value(old).toInteger());
+        }
+        m_resyncAfterTurn = true;
+        saveCache();
+    });
+    saveCache();
+    return true;
 }

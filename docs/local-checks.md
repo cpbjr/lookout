@@ -176,6 +176,16 @@ With the fake gateway from §2, in the window:
 5. Right-click Send with something typed. The menu offers Auto, Steer (and Queue while a reply runs), and Send while replying sets what Enter does. Pick Queue there, then run `systemctl --user restart lookout` and `lookout open`: it's still Queue, and Ctrl+Enter now steers.
 6. Queue two messages, run `systemctl --user restart lookout` while the reply runs, then `lookout open`. The two are back, paused, and nothing went while Lookout restarted.
 
+## O10: a message's menu (Phase 3)
+
+With the fake gateway, send `hello` and then `second`, and wait for both replies.
+
+1. Right-click the last reply. Copy message puts the whole reply on the clipboard (paste it somewhere to see), and Copy is there too for a selection.
+2. Right-click it again and choose Regenerate. Lookout asks "Replace this reply?" first; Regenerate there removes the reply and a new one streams in its place.
+3. Right-click your `hello` and choose Edit. The message box shows `hello`, with "Editing message · later messages will be removed" above it, and Send reads Send edit. Change it and press Enter: Lookout asks "Send edit?", and once you agree everything after it goes and the chat runs again from your edit. Esc instead leaves it as it was, with your draft back.
+4. Right-click your message and choose Rewind to here. After the question, everything after it goes, and it runs again.
+5. While a reply streams, these menu items are greyed out.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

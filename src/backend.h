@@ -33,12 +33,14 @@ class MessageModel : public QAbstractListModel {
     Q_PROPERTY(int count READ count NOTIFY countChanged)
 
 public:
-    enum Role { KindRole = Qt::UserRole + 1, TextRole, StreamingRole, MarkdownRole, PartsRole };
+    enum Role { KindRole = Qt::UserRole + 1, TextRole, StreamingRole, MarkdownRole, PartsRole, KeyRole, RowIdRole };
     struct Message {
         QString kind; // "user", "assistant", "notice" or "error"
         QString text;
         bool streaming = false;
         QJsonArray steps = {}; // an assistant turn's tool calls and thoughts (steps.h)
+        qint64 rowId = 0; // its stored row, once the gateway has said which (0 until then)
+        int key = 0; // the model's own name for it, which stays put when rows come and go above it
     };
 
     using QAbstractListModel::QAbstractListModel;
@@ -59,13 +61,20 @@ public:
     // Everything at once, as when the gateway's stored transcript replaces what was painted.
     void reset(const QList<Message> &messages);
     const Message &at(int row) const { return m_messages.at(row); }
+    const QList<Message> &all() const { return m_messages; }
+    int rowOfKey(int key) const;
+    void setRowId(int row, qint64 rowId);
+    // Everything from `row` on goes, as a rewind removes it.
+    void truncate(int row);
 
 signals:
     void countChanged();
 
 private:
+    Message keyed(Message message);
     QList<Message> m_messages;
     bool m_showReasoning = true;
+    int m_nextKey = 1;
 };
 
 // Commands waiting for a yes or no, numbered 1, 2, 3 for `lookout approve 2`.
@@ -198,6 +207,19 @@ public:
     Q_INVOKABLE void resumeQueue();
     // Enter in an empty field: the next queued message goes (idle), or Send now on it (replying).
     Q_INVOKABLE bool sendFromEmptyField();
+    // A message's menu (HQ's spec 1x-menus, §9, and the Mac's chat actions). Each works on a message by
+    // its key, and only while no reply runs.
+    Q_INVOKABLE void copyText(const QString &text) const;
+    // Your stored message, so it can be edited or rewound to.
+    Q_INVOKABLE bool canRewind(int key) const;
+    // A message of yours comes after it, which an edit or a rewind removes too.
+    Q_INVOKABLE bool hasLaterMessages(int key) const;
+    // The newest reply, if its prompt can run again; 0 if none.
+    Q_INVOKABLE int regenerateKey() const;
+    Q_INVOKABLE bool rewind(int key);
+    // An unchanged edit sends nothing, and is still true.
+    Q_INVOKABLE bool editMessage(int key, const QString &text);
+    Q_INVOKABLE bool regenerate();
     // Ends the reply in progress: sealed here now, and stopped on the gateway.
     Q_INVOKABLE bool stop();
     // For tests: how long a message sent right after Stop waits for the stopped turn to end.
@@ -278,7 +300,12 @@ signals:
 private:
     bool answer(int number, const QString &choice);
     void interrupt();
-    void submit(const QString &text, bool queued, bool autoNote);
+    // `key`: the message's own, to take its stored row id from the answer. `extra`: more params, as a
+    // rewind's truncate_before_row_id.
+    void submit(const QString &text, bool queued, bool autoNote, int key = 0, const QJsonObject &extra = {});
+    // A rewind, an edit or Regenerate: the user message at `row` and all after it go, and `text` runs
+    // again from there, truncating the stored chat before that message's row.
+    bool rewindFrom(int row, const QString &text);
     // A message going out now: its bubble, then prompt.submit, or held while a stopped turn ends.
     void deliver(const QString &text, bool autoNote, bool queued);
     // The queue's oldest message goes, if nothing holds the queue back.
@@ -415,4 +442,7 @@ private:
     // the whole turn, only adds what came after.
     QString m_steerSealedText;
     bool m_heldAuto = false;
+    int m_heldKey = 0;
+    // A rewind changed which rows the gateway keeps: the transcript is read again once its turn ends.
+    bool m_resyncAfterTurn = false;
 };

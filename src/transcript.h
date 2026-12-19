@@ -13,6 +13,8 @@ struct Entry {
     QString kind; // "user", "assistant" or "notice"
     QString text;
     QJsonArray steps = {}; // an assistant turn's tool calls and thoughts (see steps.h)
+    // The stored row it came from: a user row's own id, or the turn's last row with words.
+    qint64 rowId = 0;
 };
 
 // The stored rows of a chat (GET /api/sessions/{id}/messages) as the chat shows them, folded as HQ

@@ -763,6 +763,72 @@ private slots:
         QCOMPARE(gateway.state().value("redirects").toArray().at(0).toObject().value("text").toString(), QString("a"));
     }
 
+    void aSentMessageCanBeEditedRewoundOrRegenerated() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        QSignalSpy notices(&backend, &Backend::notice);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto *messages = backend.messages();
+        QVERIFY(backend.send("hello"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && messages->count() == 2, 5000);
+        QVERIFY(backend.send("second"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && messages->count() == 4, 5000);
+        // What you sent carries the row the gateway stored it as, so it can be addressed.
+        QTRY_VERIFY(messages->at(2).rowId > 0);
+        const qint64 secondRow = messages->at(2).rowId;
+        const int hello = messages->at(0).key;
+        QVERIFY(backend.canRewind(hello));
+        QVERIFY(!backend.canRewind(messages->at(1).key)); // a reply isn't yours to rewind to
+        QVERIFY(backend.hasLaterMessages(hello));
+        QVERIFY(!backend.hasLaterMessages(messages->at(2).key));
+        QCOMPARE(backend.regenerateKey(), messages->at(3).key);
+
+        // Regenerate: the newest prompt runs again, truncating the stored chat before its row.
+        QVERIFY(backend.regenerate());
+        QVERIFY(backend.busy());
+        QCOMPARE(messages->count(), 3);
+        QVERIFY(!backend.canRewind(hello)); // nothing changes the chat while a reply runs
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && messages->count() == 4, 5000);
+        QJsonArray truncates = gateway.state().value("truncates").toArray();
+        QCOMPARE(truncates.size(), 1);
+        QCOMPARE(truncates.at(0).toObject().value("before").toInteger(), secondRow);
+        QCOMPARE(truncates.at(0).toObject().value("text").toString(), QString("second"));
+
+        // An edit with nothing changed sends nothing; a real one runs the chat again from it.
+        QTRY_VERIFY(backend.canRewind(messages->at(0).key));
+        QVERIFY(backend.editMessage(messages->at(0).key, " hello "));
+        QCOMPARE(gateway.state().value("prompts").toArray().size(), 3);
+        QVERIFY(!backend.editMessage(messages->at(0).key, "  "));
+        QVERIFY(backend.editMessage(messages->at(0).key, "hello there"));
+        QCOMPARE(messages->count(), 1);
+        QCOMPARE(messages->at(0).text, QString("hello there"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && messages->count() == 2, 5000);
+        // Its turn over, the chat is read again, so every row it shows is the gateway's.
+        QTRY_VERIFY_WITH_TIMEOUT(messages->at(1).rowId > 0, 5000);
+        QCOMPARE(gateway.state().value("truncates").toArray().size(), 2);
+
+        // Rewind to here runs your message again as it was.
+        QTRY_VERIFY(backend.canRewind(messages->at(0).key));
+        QVERIFY(backend.rewind(messages->at(0).key));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && messages->count() == 2, 5000);
+        truncates = gateway.state().value("truncates").toArray();
+        QCOMPARE(truncates.size(), 3);
+        QCOMPARE(truncates.at(2).toObject().value("text").toString(), QString("hello there"));
+
+        // A rewind the gateway refuses leaves the chat as it was, and says why.
+        QTRY_VERIFY(backend.canRewind(messages->at(0).key));
+        messages->setRowId(0, 999);
+        const QString shown = messages->at(1).text;
+        QVERIFY(backend.rewind(messages->at(0).key));
+        QTRY_COMPARE_WITH_TIMEOUT(notices.count(), 1, 5000);
+        QCOMPARE(notices.at(0).at(0).toString(), QString("row 999 is not in this session"));
+        QCOMPARE(messages->count(), 2);
+        QCOMPARE(messages->at(1).text, shown);
+        QVERIFY(!backend.busy());
+    }
+
     void historyFoldsLikeHQ() {
         const QJsonArray rows{
             QJsonObject{{"id", 1}, {"role", "user"}, {"content", "what's in build/?\n\n--- Attached Context ---\n@file:x"}},
@@ -1872,6 +1938,42 @@ private slots:
         QVERIFY(copyItem->property("enabled").toBool());
         QVERIFY(QMetaObject::invokeMethod(copyItem, "triggered"));
         QTRY_COMPARE(QGuiApplication::clipboard()->text(), selected);
+        QTRY_VERIFY(!menu->property("visible").toBool());
+
+        // The same menu has the message's own actions: Copy message copies all of it, as Markdown.
+        QTest::mouseClick(window, Qt::RightButton, Qt::NoModifier, from.toPoint());
+        QTRY_VERIFY(menu->property("visible").toBool());
+        auto *copyMessage = menu->findChild<QQuickItem *>("messageCopy");
+        auto *regenerate = menu->findChild<QQuickItem *>("messageRegenerate");
+        QVERIFY(copyMessage && regenerate);
+        QVERIFY(!menu->findChild<QQuickItem *>("messageEdit")->isVisible()); // a reply isn't yours to edit
+        QVERIFY(QMetaObject::invokeMethod(copyMessage, "triggered"));
+        QTRY_COMPARE(QGuiApplication::clipboard()->text(), backend.messages()->at(1).text);
+
+        // Regenerate asks first, then runs the prompt again in the reply's place.
+        QTest::mouseClick(window, Qt::RightButton, Qt::NoModifier, from.toPoint());
+        QTRY_VERIFY(menu->property("visible").toBool());
+        QVERIFY(regenerate->isVisible() && regenerate->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(regenerate, "triggered"));
+        auto *confirm = window->findChild<QObject *>("confirm");
+        QTRY_VERIFY(confirm->property("opened").toBool());
+        QCOMPARE(confirm->property("title").toString(), QString("Replace this reply?"));
+        QVERIFY(QMetaObject::invokeMethod(confirm, "accept"));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("truncates").toArray().size(), 1, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && backend.messages()->count() == 2, 5000);
+
+        // Edit borrows the composer; Send edit runs the chat again from the edit.
+        QTRY_VERIFY(backend.canRewind(backend.messages()->at(0).key));
+        QVERIFY(QMetaObject::invokeMethod(window, "editMessage", Q_ARG(QVariant, backend.messages()->at(0).key),
+                                          Q_ARG(QVariant, QString("hello"))));
+        QCOMPARE(item(window->contentItem(), "editStripText")->property("text").toString(), QString("Editing message"));
+        QCOMPARE(item(window->contentItem(), "sendButton")->property("text").toString(), QString("Send edit"));
+        for (const char c : QByteArray(" again"))
+            QTest::keyClick(window, c);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("truncates").toArray().size(), 2, 5000);
+        QCOMPARE(backend.messages()->at(0).text, QString("hello again"));
+        QCOMPARE(composer->property("text").toString(), QString());
 
         QGuiApplication::clipboard()->setText(before);
     }
