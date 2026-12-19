@@ -62,7 +62,8 @@ jobs:
           pacman -U --noconfirm packaging/arch/lookout-*.pkg.tar.zst
           lookout --version
           test -f /usr/share/lookout/omarchy-plugin/lookout.bar/manifest.json
-          test -f /usr/lib/systemd/user/lookout.service
+          test -f /usr/share/systemd/user/lookout.service
+          grep -qx 'ExecStart=/usr/bin/lookout --background' /usr/share/systemd/user/lookout.service
           test -f /usr/share/applications/lookout.desktop
           pacman -R --noconfirm lookout
           ! test -e /usr/share/lookout

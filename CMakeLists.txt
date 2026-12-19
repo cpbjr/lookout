@@ -59,8 +59,15 @@ install(TARGETS lookout RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES share/lookout.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES share/lookout.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
 install(FILES LICENSE NOTICE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/lookout)
-# Keeps Lookout connected in the background, so approvals reach you as notifications.
-configure_file(share/lookout.service.in lookout.service @ONLY)
-install(FILES ${CMAKE_BINARY_DIR}/lookout.service DESTINATION lib/systemd/user)
+# Keeps Lookout connected in the background, so approvals reach you as notifications. The unit runs
+# the binary under the prefix it is installed to, which `cmake --install --prefix` picks after
+# configure time, so the unit is written during the install rather than before it. Its destination is
+# one systemd reads user units from at any prefix, ~/.local/share/systemd/user included.
+install(CODE "
+  set(LOOKOUT_BINDIR \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}\")
+  configure_file(\"${CMAKE_SOURCE_DIR}/share/lookout.service.in\" \"${CMAKE_BINARY_DIR}/lookout.service\" @ONLY)
+  message(STATUS \"Lookout's user unit runs \${LOOKOUT_BINDIR}/lookout\")
+")
+install(FILES ${CMAKE_BINARY_DIR}/lookout.service DESTINATION ${CMAKE_INSTALL_DATADIR}/systemd/user)
 # The bar widget, which `lookout setup` puts in ~/.config/omarchy/plugins and on the bar.
 install(DIRECTORY share/omarchy-plugin/lookout.bar DESTINATION ${CMAKE_INSTALL_DATADIR}/lookout/omarchy-plugin)

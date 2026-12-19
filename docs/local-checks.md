@@ -37,8 +37,6 @@ Paste the password from the file when it asks. You should see "Saved Fixture. Th
 ## 3. Keep it running in the background
 
 ```bash
-mkdir -p ~/.config/systemd/user
-cp build/lookout.service ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now lookout
 systemctl --user status lookout
@@ -98,7 +96,6 @@ For each check, pass or fail, and for any failure what you saw. The `hyprctl cli
 
 ```bash
 systemctl --user disable --now lookout
-rm ~/.config/systemd/user/lookout.service
 secret-tool clear application lookout gateway Fixture
 rm -r ~/.config/lookout
 xargs rm < build/install_manifest.txt
