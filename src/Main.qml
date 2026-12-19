@@ -109,6 +109,29 @@ ApplicationWindow {
         onActivated: gatewayMenu.opened ? gatewayMenu.close() : gatewayMenu.open()
     }
 
+    // Copying a reply: select with the mouse and press Ctrl+C, or right-click where you selected.
+    Menu {
+        id: textMenu
+        objectName: "textMenu"
+        property var target: null
+        MenuItem {
+            objectName: "textMenuCopy"
+            text: qsTr("Copy")
+            enabled: textMenu.target !== null && textMenu.target.selectedText.length > 0
+            onTriggered: { if (textMenu.target) textMenu.target.copy() }
+        }
+        MenuItem {
+            objectName: "textMenuSelectAll"
+            text: qsTr("Select all")
+            enabled: textMenu.target !== null
+            onTriggered: { if (textMenu.target) textMenu.target.selectAll() }
+        }
+    }
+    function showTextMenu(target) {
+        textMenu.target = target
+        textMenu.popup()
+    }
+
     Item {
         anchors.fill: parent
         LayoutMirroring.enabled: win.rightToLeft
@@ -392,6 +415,10 @@ ApplicationWindow {
                                                 enabled: words.hoveredLink.length > 0
                                                 cursorShape: Qt.PointingHandCursor
                                             }
+                                            TapHandler {
+                                                acceptedButtons: Qt.RightButton
+                                                onTapped: win.showTextMenu(words)
+                                            }
                                         }
                                     }
                                 }
@@ -431,6 +458,10 @@ ApplicationWindow {
                             HoverHandler {
                                 enabled: body.hoveredLink.length > 0
                                 cursorShape: Qt.PointingHandCursor
+                            }
+                            TapHandler {
+                                acceptedButtons: Qt.RightButton
+                                onTapped: win.showTextMenu(body)
                             }
                             selectionColor: theme.accent
                             selectedTextColor: theme.accentForeground

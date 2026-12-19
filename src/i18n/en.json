@@ -48,6 +48,7 @@
   "Connected to %1": "Connected to %1",
   "Connecting to %1": "Connecting to %1",
   "Connecting…": "Connecting…",
+  "Copy": "Copy",
   "Could not send your answer": "Could not send your answer",
   "Couldn't finish this reply": "Couldn't finish this reply",
   "Couldn't finish: %1": "Couldn't finish: %1",
@@ -172,6 +173,7 @@
     "one": "Searching %n query",
     "other": "Searching %n queries"
   },
+  "Select all": "Select all",
   "Send": "Send",
   "Send the message": "Send the message",
   "Sending…": "Sending…",

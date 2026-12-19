@@ -48,6 +48,7 @@
   "Connected to %1": "Forbundet til %1",
   "Connecting to %1": "Forbinder til %1",
   "Connecting…": "Forbinder…",
+  "Copy": "Kopiér",
   "Could not send your answer": "Dit svar kunne ikke sendes",
   "Couldn't finish this reply": "Kunne ikke gøre svaret færdigt",
   "Couldn't finish: %1": "Kunne ikke gøre færdig: %1",
@@ -172,6 +173,7 @@
     "one": "Søger efter %n forespørgsel",
     "other": "Søger efter %n forespørgsler"
   },
+  "Select all": "Vælg alle",
   "Send": "Send",
   "Send the message": "Send beskeden",
   "Sending…": "Sender…",
