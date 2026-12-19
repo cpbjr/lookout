@@ -245,7 +245,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+Home"; onActivated: { chat.following = false; chat.positionViewAtBeginning() } }
     Shortcut { sequence: "Ctrl+W"; onActivated: win.close() }
     Shortcut { sequence: "Ctrl+L"; onActivated: composer.forceActiveFocus() }
-    Shortcut { sequence: StandardKey.Find; onActivated: win.openFind() }
+    Shortcut { sequence: "Ctrl+F"; onActivated: win.openFind() }
     Shortcut {
         sequence: "Ctrl+G"
         enabled: backend.gateways.length > 1
