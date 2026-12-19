@@ -53,6 +53,7 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const {
     case StreamingRole: return message.streaming;
     case KeyRole: return message.key;
     case RowIdRole: return message.rowId;
+    case ReactionsRole: return Transcript::reactionChips(message.reactions);
     case MarkdownRole: return message.kind == QLatin1String("assistant") ? Transcript::prepareMarkdown(message.text) : message.text;
     case PartsRole: {
         if (message.steps.isEmpty())
@@ -69,7 +70,7 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const {
 
 QHash<int, QByteArray> MessageModel::roleNames() const {
     return {{KindRole, "kind"}, {TextRole, "text"}, {StreamingRole, "streaming"}, {MarkdownRole, "markdown"},
-            {PartsRole, "parts"}, {KeyRole, "key"}, {RowIdRole, "rowId"}};
+            {PartsRole, "parts"}, {KeyRole, "key"}, {RowIdRole, "rowId"}, {ReactionsRole, "reactions"}};
 }
 
 MessageModel::Message MessageModel::keyed(Message message) {
@@ -106,6 +107,13 @@ void MessageModel::setRowId(int row, qint64 rowId) {
         return;
     m_messages[row].rowId = rowId;
     emit dataChanged(index(row), index(row), {RowIdRole});
+}
+
+void MessageModel::setReactions(int row, const QJsonArray &reactions) {
+    if (row < 0 || row >= m_messages.size() || m_messages.at(row).reactions == reactions)
+        return;
+    m_messages[row].reactions = reactions;
+    emit dataChanged(index(row), index(row), {ReactionsRole});
 }
 
 void MessageModel::truncate(int row) {
@@ -490,7 +498,7 @@ void Backend::readHistory() {
             m_rows = page.value("messages").toArray();
             QList<MessageModel::Message> messages;
             for (const Transcript::Entry &entry : Transcript::fromRows(m_rows))
-                messages.append(MessageModel::Message{entry.kind, entry.text, false, entry.steps, entry.rowId});
+                messages.append(MessageModel::Message{entry.kind, entry.text, false, entry.steps, entry.rowId, 0, entry.reactions});
             m_messages.reset(messages);
             m_historyEntries = int(messages.size());
             m_liveRows = 0;
@@ -564,7 +572,7 @@ void Backend::loadOlder() {
             }
             for (int i = added - 1; i >= 0; --i)
                 m_messages.insert(0, MessageModel::Message{entries.at(i).kind, entries.at(i).text, false, entries.at(i).steps,
-                                                           entries.at(i).rowId});
+                                                           entries.at(i).rowId, 0, entries.at(i).reactions});
             m_historyEntries = int(entries.size());
             m_rows = all;
         }
@@ -1610,6 +1618,7 @@ void Backend::leaveGateway() {
     m_queue.clear();
     m_redirectUnsupported = false;
     m_steerUnsupported = false;
+    m_reactionsMissing = false;
     // Its approvals stay: the gateway is watched from now on, and they can still be answered.
     forgetServerRequests(m_config.name);
     emit botChanged();
@@ -1641,7 +1650,8 @@ void Backend::paintCache() {
         const QString text = entry.value("text").toString();
         const QJsonArray steps = entry.value("steps").toArray();
         if (!kind.isEmpty() && (!text.isEmpty() || !steps.isEmpty()))
-            m_messages.append(MessageModel::Message{kind, text, false, steps, entry.value("row").toInteger()});
+            m_messages.append(MessageModel::Message{kind, text, false, steps, entry.value("row").toInteger(), 0,
+                                                    Transcript::reactions(entry)});
     }
     // Messages that were waiting come back paused: nothing goes out that nobody just asked for.
     if (m_queue.isEmpty())
@@ -1657,6 +1667,8 @@ void Backend::saveCache() {
         QJsonObject entry{{"kind", m_messages.at(row).kind}, {"text", m_messages.at(row).text}};
         if (m_messages.at(row).rowId > 0)
             entry.insert("row", m_messages.at(row).rowId);
+        if (!m_messages.at(row).reactions.isEmpty())
+            entry.insert("reactions", m_messages.at(row).reactions);
         // A turn's steps are kept without their outputs, which the gateway still has.
         QJsonArray steps;
         for (const QJsonValue &step : m_messages.at(row).steps)
@@ -2171,4 +2183,59 @@ void Backend::highlightFind(QObject *textDocument, const QString &query, int cur
         highlighter = new Find::Highlighter(document);
     }
     highlighter->set(query, current, match, currentMatch);
+}
+
+// ---- Tapbacks (message.react, as HQ's Message Reactions)
+
+bool Backend::canReact(int key) const {
+    const int row = m_messages.rowOfKey(key);
+    if (row < 0 || m_reactionsMissing || !ready())
+        return false;
+    const MessageModel::Message &message = m_messages.at(row);
+    if ((message.kind != QLatin1String("user") && message.kind != QLatin1String("assistant")) || message.streaming)
+        return false;
+    if (message.rowId > 0)
+        return true;
+    // Not stored yet as far as the chat knows: the gateway can still find the newest of its kind.
+    for (int later = row + 1; later < m_messages.count(); ++later)
+        if (m_messages.at(later).kind == message.kind)
+            return false;
+    return true;
+}
+
+bool Backend::react(int key, const QString &emoji) {
+    if (!canReact(key))
+        return false;
+    const int row = m_messages.rowOfKey(key);
+    const MessageModel::Message &message = m_messages.at(row);
+    const QJsonArray before = message.reactions;
+    QString mine;
+    for (const QJsonValue &value : before)
+        if (value.toObject().value("author").toString() == QLatin1String("user"))
+            mine = value.toObject().value("emoji").toString();
+    const QString sent = emoji == mine ? QString() : emoji;
+    m_messages.setReactions(row, Transcript::withMine(before, sent));
+    QJsonObject params{{"session_id", m_sessionId}, {"profile", m_profile}, {"author", "user"},
+                       {"emoji", sent.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(sent)}};
+    if (message.rowId > 0)
+        params.insert("row_id", message.rowId);
+    else
+        params.insert("newest_role", message.kind);
+    m_client.call(QStringLiteral("message.react"), params, [this, key, before](const QJsonValue &result, const QJsonObject &error) {
+        const int at = m_messages.rowOfKey(key);
+        if (!error.isEmpty()) {
+            if (error.value("code").toInt() == -32601)
+                m_reactionsMissing = true;
+            m_messages.setReactions(at, before);
+            emit notice(tr("Couldn't add the reaction: %1").arg(error.value("message").toString()));
+            return;
+        }
+        const QJsonObject answer = result.toObject();
+        if (answer.value("row_id").toInteger() > 0 && at >= 0 && m_messages.at(at).rowId <= 0)
+            m_messages.setRowId(at, answer.value("row_id").toInteger());
+        if (answer.value("reactions").isArray())
+            m_messages.setReactions(at, Transcript::reactions(answer));
+        saveCache();
+    });
+    return true;
 }

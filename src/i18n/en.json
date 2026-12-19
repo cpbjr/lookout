@@ -64,6 +64,7 @@
   "Copy": "Copy",
   "Copy message": "Copy message",
   "Could not send your answer": "Could not send your answer",
+  "Couldn't add the reaction: %1": "Couldn't add the reaction: %1",
   "Couldn't add this to the running reply. It'll send after this reply.": "Couldn't add this to the running reply. It'll send after this reply.",
   "Couldn't finish this reply": "Couldn't finish this reply",
   "Couldn't finish: %1": "Couldn't finish: %1",
@@ -184,6 +185,7 @@
     "one": "Ran %n command",
     "other": "Ran %n commands"
   },
+  "React": "React",
   "Read %1": "Read %1",
   "Read %n pages": {
     "one": "Read %n page",

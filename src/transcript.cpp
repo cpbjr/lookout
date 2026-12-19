@@ -353,7 +353,7 @@ QList<Entry> fromRows(const QJsonArray &rows) {
             const QString text = cleanUserText(rowText(row));
             // A background heartbeat the gateway once stored as a user row.
             if (!text.isEmpty() && !text.startsWith(QLatin1String("[Background process")))
-                entries.append(Entry{QStringLiteral("user"), text, {}, rowId});
+                entries.append(Entry{QStringLiteral("user"), text, {}, rowId, reactions(row)});
             inTurn = false;
         } else if (role == QLatin1String("assistant")) {
             const QString text = rowText(row).trimmed();
@@ -372,8 +372,10 @@ QList<Entry> fromRows(const QJsonArray &rows) {
                 turn.steps.append(Steps::thought(reasoning, int(turn.text.size()), false));
             if (!text.isEmpty())
                 turn.text += (turn.text.isEmpty() ? QString() : QStringLiteral("\n\n")) + text;
-            if (!text.isEmpty() || turn.rowId == 0)
+            if (!text.isEmpty() || turn.rowId == 0) {
                 turn.rowId = rowId;
+                turn.reactions = reactions(row);
+            }
             for (const QJsonValue &call : calls)
                 turn.steps.append(Steps::stored(call.toObject(), int(turn.text.size())));
         }
@@ -467,6 +469,75 @@ QString prepareMarkdown(const QString &text) {
         out.append(line);
     }
     return out.join(QLatin1Char('\n'));
+}
+
+QJsonArray reactions(const QJsonObject &row) {
+    QJsonArray listed = row.value("reactions").toArray();
+    if (!row.value("reactions").isArray()) {
+        QJsonValue meta = row.value("display_metadata");
+        if (meta.isString())
+            meta = QJsonDocument::fromJson(meta.toString().toUtf8()).object();
+        listed = meta.toObject().value("reactions").toArray();
+    }
+    QJsonArray kept;
+    for (const QJsonValue &value : listed) {
+        const QJsonObject item = value.toObject();
+        const QString emoji = item.value("emoji").toString().trimmed();
+        if (emoji.isEmpty() || emoji.size() > 32)
+            continue;
+        const QString author = item.value("author").toString().trimmed().toLower();
+        QJsonObject reaction{{"emoji", emoji}, {"author", author.isEmpty() ? QStringLiteral("user") : author}};
+        if (item.value("at").isDouble())
+            reaction.insert("at", item.value("at"));
+        bool replaced = false;
+        for (int i = 0; i < kept.size() && !replaced; ++i)
+            if (kept.at(i).toObject().value("author") == reaction.value("author")) {
+                kept.replace(i, reaction);
+                replaced = true;
+            }
+        if (!replaced && kept.size() < 64)
+            kept.append(reaction);
+    }
+    return kept;
+}
+
+QVariantList reactionChips(const QJsonArray &reactions) {
+    QVariantList chips;
+    for (const QJsonValue &value : reactions) {
+        const QJsonObject reaction = value.toObject();
+        const QString emoji = reaction.value("emoji").toString();
+        const bool mine = reaction.value("author").toString() == QLatin1String("user");
+        bool counted = false;
+        for (QVariant &chip : chips) {
+            QVariantMap map = chip.toMap();
+            if (map.value("emoji").toString() == emoji) {
+                map.insert("count", map.value("count").toInt() + 1);
+                map.insert("mine", map.value("mine").toBool() || mine);
+                chip = map;
+                counted = true;
+                break;
+            }
+        }
+        if (!counted)
+            chips.append(QVariantMap{{"emoji", emoji}, {"count", 1}, {"mine", mine}});
+    }
+    return chips;
+}
+
+QJsonArray withMine(const QJsonArray &reactions, const QString &emoji) {
+    QJsonArray out;
+    bool placed = false;
+    for (const QJsonValue &value : reactions) {
+        if (value.toObject().value("author").toString() != QLatin1String("user")) {
+            out.append(value);
+        } else if (!emoji.isEmpty() && !placed) {
+            out.append(QJsonObject{{"emoji", emoji}, {"author", "user"}});
+            placed = true;
+        }
+    }
+    if (!emoji.isEmpty() && !placed)
+        out.append(QJsonObject{{"emoji", emoji}, {"author", "user"}});
+    return out;
 }
 
 } // namespace Transcript

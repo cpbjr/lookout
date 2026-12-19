@@ -34,7 +34,7 @@ class MessageModel : public QAbstractListModel {
     Q_PROPERTY(int count READ count NOTIFY countChanged)
 
 public:
-    enum Role { KindRole = Qt::UserRole + 1, TextRole, StreamingRole, MarkdownRole, PartsRole, KeyRole, RowIdRole };
+    enum Role { KindRole = Qt::UserRole + 1, TextRole, StreamingRole, MarkdownRole, PartsRole, KeyRole, RowIdRole, ReactionsRole };
     struct Message {
         QString kind; // "user", "assistant", "notice" or "error"
         QString text;
@@ -42,6 +42,7 @@ public:
         QJsonArray steps = {}; // an assistant turn's tool calls and thoughts (steps.h)
         qint64 rowId = 0; // its stored row, once the gateway has said which (0 until then)
         int key = 0; // the model's own name for it, which stays put when rows come and go above it
+        QJsonArray reactions = {}; // tapbacks, [{emoji, author, at}] (transcript.h)
     };
 
     using QAbstractListModel::QAbstractListModel;
@@ -65,6 +66,7 @@ public:
     const QList<Message> &all() const { return m_messages; }
     int rowOfKey(int key) const;
     void setRowId(int row, qint64 rowId);
+    void setReactions(int row, const QJsonArray &reactions);
     // Everything from `row` on goes, as a rewind removes it.
     void truncate(int row);
 
@@ -221,6 +223,11 @@ public:
     // An unchanged edit sends nothing, and is still true.
     Q_INVOKABLE bool editMessage(int key, const QString &text);
     Q_INVOKABLE bool regenerate();
+    // A tapback (message.react): settled messages only, and only on a gateway that takes them.
+    Q_INVOKABLE bool canReact(int key) const;
+    // Yours becomes `emoji`; the one you already have, or "", takes it off. Drawn at once, and put back if
+    // the gateway turns it down.
+    Q_INVOKABLE bool react(int key, const QString &emoji);
     // Find in the chat: every match, oldest first, as {row, piece, start, length}. `piece` is the index of
     // the reply's part it's in, or -1 for a message drawn whole; `start` is a position in its drawn text.
     Q_INVOKABLE QVariantList find(const QString &query) const;
@@ -453,4 +460,6 @@ private:
     int m_heldKey = 0;
     // A rewind changed which rows the gateway keeps: the transcript is read again once its turn ends.
     bool m_resyncAfterTurn = false;
+    // The gateway has no message.react (-32601): reactions aren't offered on it.
+    bool m_reactionsMissing = false;
 };

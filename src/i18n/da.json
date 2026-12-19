@@ -64,6 +64,7 @@
   "Copy": "Kopiér",
   "Copy message": "Kopiér beskeden",
   "Could not send your answer": "Dit svar kunne ikke sendes",
+  "Couldn't add the reaction: %1": "Kunne ikke tilføje reaktionen: %1",
   "Couldn't add this to the running reply. It'll send after this reply.": "Kunne ikke føje dette til det igangværende svar. Det sendes efter dette svar.",
   "Couldn't finish this reply": "Kunne ikke gøre svaret færdigt",
   "Couldn't finish: %1": "Kunne ikke gøre færdig: %1",
@@ -184,6 +185,7 @@
     "one": "Kørte %n kommando",
     "other": "Kørte %n kommandoer"
   },
+  "React": "Reager",
   "Read %1": "Læste %1",
   "Read %n pages": {
     "one": "Læste %n side",

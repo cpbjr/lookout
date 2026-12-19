@@ -262,8 +262,10 @@ ApplicationWindow {
         property var message: ({ key: 0, kind: "", text: "" })
         property bool rewindable: false
         property bool regenerable: false
+        property bool reactable: false
         onAboutToShow: {
             rewindable = backend.canRewind(message.key)
+            reactable = backend.canReact(message.key)
             regenerable = message.kind === "assistant" && backend.regenerateKey() === message.key
         }
         MenuItem {
@@ -285,6 +287,42 @@ ApplicationWindow {
             text: qsTr("Copy message")
             enabled: textMenu.message.text.length > 0
             onTriggered: backend.copyText(textMenu.message.text)
+        }
+        Menu {
+            id: reactMenu
+            objectName: "messageReact"
+            title: qsTr("React")
+            enabled: textMenu.reactable
+            MenuItem {
+                objectName: "react-0"
+                text: "❤️"
+                onTriggered: backend.react(textMenu.message.key, text)
+            }
+            MenuItem {
+                objectName: "react-1"
+                text: "👍"
+                onTriggered: backend.react(textMenu.message.key, text)
+            }
+            MenuItem {
+                objectName: "react-2"
+                text: "👎"
+                onTriggered: backend.react(textMenu.message.key, text)
+            }
+            MenuItem {
+                objectName: "react-3"
+                text: "😂"
+                onTriggered: backend.react(textMenu.message.key, text)
+            }
+            MenuItem {
+                objectName: "react-4"
+                text: "‼️"
+                onTriggered: backend.react(textMenu.message.key, text)
+            }
+            MenuItem {
+                objectName: "react-5"
+                text: "❓"
+                onTriggered: backend.react(textMenu.message.key, text)
+            }
         }
         MenuItem {
             objectName: "messageEdit"
@@ -634,9 +672,40 @@ ApplicationWindow {
                     required property bool streaming
                     // A reply with tool steps or thoughts, in pieces: its words with the steps between them.
                     required property var parts
+                    // Tapbacks, one chip per emoji: {emoji, count, mine}.
+                    required property var reactions
                     readonly property bool stepped: parts.length > 0
                     width: chat.width
-                    implicitHeight: bubble.height
+                    implicitHeight: bubble.height + (reactions.length > 0 ? chips.height + 4 : 0)
+
+                    Flow {
+                        id: chips
+                        objectName: "reactions-" + row.index
+                        visible: row.reactions.length > 0
+                        anchors.top: bubble.bottom
+                        anchors.topMargin: 4
+                        anchors.right: bubble.mine ? bubble.right : undefined
+                        anchors.left: bubble.mine ? undefined : bubble.left
+                        spacing: 4
+                        Repeater {
+                            model: row.reactions
+                            delegate: Rectangle {
+                                required property var modelData
+                                implicitWidth: chipLabel.implicitWidth + 12
+                                implicitHeight: chipLabel.implicitHeight + 4
+                                radius: height / 2
+                                color: theme.colors.selection
+                                // Yours has the accent round it; pressing a chip makes it yours, or takes yours off.
+                                border.color: modelData.mine ? theme.accent : "transparent"
+                                Label {
+                                    id: chipLabel
+                                    anchors.centerIn: parent
+                                    text: modelData.count > 1 ? modelData.emoji + " " + modelData.count : modelData.emoji
+                                }
+                                TapHandler { onTapped: backend.react(row.key, modelData.emoji) }
+                            }
+                        }
+                    }
 
                     Rectangle {
                         id: bubble

@@ -877,6 +877,62 @@ private slots:
         QVERIFY(backend.find(" ").isEmpty());
     }
 
+    void tapbacksGoToTheGatewayAndComeBackWithTheHistory() {
+        // Stored reactions, on the row or in its display_metadata (once a JSON string), one per author.
+        const QJsonArray history{
+            QJsonObject{{"id", 1}, {"role", "user"}, {"content", "Ship it?"},
+                        {"display_metadata", R"({"reactions": [{"emoji": "👍", "author": "assistant"}]})"}},
+            QJsonObject{{"id", 2}, {"role", "assistant"}, {"content", "Shipped."},
+                        {"reactions", QJsonArray{QJsonObject{{"emoji", "❤️"}, {"author", "user"}},
+                                                 QJsonObject{{"emoji", "🎉"}, {"author", "user"}},
+                                                 QJsonObject{{"emoji", ""}, {"author", "assistant"}}}}}};
+        const QList<Transcript::Entry> folded = Transcript::fromRows(history);
+        QCOMPARE(folded.size(), 2);
+        QCOMPARE(folded.at(0).reactions.size(), 1);
+        QCOMPARE(folded.at(1).reactions.size(), 1); // the same author twice keeps the newest; a blank one goes
+        QCOMPARE(folded.at(1).reactions.at(0).toObject().value("emoji").toString(), QString("🎉"));
+        const QVariantList chips = Transcript::reactionChips(
+            QJsonArray{QJsonObject{{"emoji", "👍"}, {"author", "assistant"}}, QJsonObject{{"emoji", "👍"}, {"author", "user"}}});
+        QCOMPARE(chips.size(), 1);
+        QCOMPARE(chips.at(0).toMap().value("count").toInt(), 2);
+        QVERIFY(chips.at(0).toMap().value("mine").toBool());
+
+        Gateway gateway(history);
+        QVERIFY(gateway.running());
+        Backend backend;
+        QSignalSpy notices(&backend, &Backend::notice);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto *messages = backend.messages();
+        QTRY_COMPARE(messages->count(), 2);
+        QCOMPARE(messages->data(messages->index(0), MessageModel::ReactionsRole).toList().size(), 1);
+
+        // On a stored message, by its row; yours replaces the one you had, and the same again takes it off.
+        QVERIFY(backend.canReact(messages->at(1).key));
+        QVERIFY(backend.react(messages->at(1).key, "😂"));
+        QCOMPARE(messages->at(1).reactions.size(), 1); // drawn at once
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("reactions").toArray().size(), 1, 5000);
+        QCOMPARE(gateway.state().value("reactions").toArray().at(0).toObject().value("row_id").toInt(), 2);
+        QVERIFY(backend.react(messages->at(1).key, "😂"));
+        QTRY_VERIFY_WITH_TIMEOUT(messages->at(1).reactions.isEmpty(), 5000);
+
+        // A reply the chat has no row for yet goes as the newest of its kind, and learns its row.
+        QVERIFY(backend.send("hello"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && messages->count() == 4, 5000);
+        QCOMPARE(messages->at(3).rowId, 0);
+        QVERIFY(backend.canReact(messages->at(3).key));
+        QVERIFY(!backend.canReact(messages->at(1).key) || messages->at(1).rowId > 0);
+        QVERIFY(backend.react(messages->at(3).key, "❤️"));
+        QTRY_VERIFY_WITH_TIMEOUT(messages->at(3).rowId > 0, 5000);
+        QCOMPARE(gateway.state().value("reactions").toArray().at(2).toObject().value("by").toString(), QString("newest_role"));
+
+        // Turned down: put back as it was, with why.
+        messages->setRowId(3, 999);
+        QVERIFY(backend.react(messages->at(3).key, "👍"));
+        QTRY_COMPARE_WITH_TIMEOUT(notices.count(), 1, 5000);
+        QCOMPARE(messages->at(3).reactions.at(0).toObject().value("emoji").toString(), QString("❤️"));
+    }
+
     void historyFoldsLikeHQ() {
         const QJsonArray rows{
             QJsonObject{{"id", 1}, {"role", "user"}, {"content", "what's in build/?\n\n--- Attached Context ---\n@file:x"}},
@@ -2042,6 +2098,18 @@ private slots:
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!item(window->contentItem(), "findBar")->isVisible());
         QVERIFY(!backend.busy());
+
+        // React puts a tapback on the message, drawn as a chip under it.
+        reply = nullptr;
+        walk(window->contentItem());
+        QVERIFY(reply);
+        QTest::mouseClick(window, Qt::RightButton, Qt::NoModifier, reply->mapToScene(QPointF(8, reply->height() / 2)).toPoint());
+        QTRY_VERIFY(menu->property("visible").toBool());
+        auto *thumbs = window->findChild<QObject *>("react-1");
+        QVERIFY(thumbs);
+        QVERIFY(QMetaObject::invokeMethod(thumbs, "triggered"));
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "reactions-1") && item(window->contentItem(), "reactions-1")->isVisible(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("reactions").toArray().size(), 1, 5000);
 
         QGuiApplication::clipboard()->setText(before);
     }

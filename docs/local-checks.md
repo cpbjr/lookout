@@ -186,6 +186,7 @@ With the fake gateway, send `hello` and then `second`, and wait for both replies
 4. Right-click your message and choose Rewind to here. After the question, everything after it goes, and it runs again.
 5. While a reply streams, these menu items are greyed out.
 6. Press Ctrl+F and type `hello`. Every match is marked in the chat and the newest more strongly, with "2 of 2" (or however many) beside the field. Enter goes to the one before, Shift+Enter back, and the chat scrolls to each. Accents and case don't matter: `cafe` finds "Café". Esc puts the bar away.
+7. Right-click a reply, choose React and pick 👍. A 👍 chip shows under the reply with the accent round it (yours). Press the chip to take it off again. Restart Lookout and the chip is back from the gateway's history.
 
 ## What to send back
 

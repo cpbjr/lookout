@@ -33,6 +33,8 @@ talks to anything but the client on 127.0.0.1.
       tried, which answers as "steer" says), "4010" can't redirect at all; with no turn running it's rejected
   prompt.submit's api_text (what only the model sees) is kept in the state with the prompt, and the answer's
       user_row_id is the stored row's id
+  message.react {emoji, author, row_id | newest_role} sets or (emoji null) takes off that author's reaction on the
+      row, and answers {row_id, reactions}; a stored row's reactions come back with it in the history
   prompt.submit {truncate_before_row_id, confirm_truncate, confirm_empty_truncate, rebind_survivor_row_ids}
       a rewind, an edit or Regenerate: the stored rows from that one on go first (confirm_truncate is required,
       and an unknown row is refused), and survivor_row_id_map says what each listed row is now (null: gone)
@@ -91,7 +93,7 @@ STORED = '20261217_120000_lookout01'
 LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
-         'steers': [], 'truncates': []}
+         'steers': [], 'truncates': [], 'reactions': []}
 QUEUE = {}       # request_id -> entry
 ASKS = {}        # srq id -> Ask, the questions and prompts still waiting
 DISPLAY = {'show_reasoning': True, 'tool_progress': 'all'}   # GET /api/config's display section
@@ -477,6 +479,23 @@ def rpc(sock, method, params):
         with LOCK:
             TURN['redirect'] = params['text']
         return {'status': 'redirected' if method == 'session.redirect' else 'queued', 'text': params['text']}
+    if method == 'message.react':
+        if set(params) - {'session_id', 'profile', 'emoji', 'author', 'row_id', 'newest_role'}:
+            raise ValueError('invalid params for message.react: Extra inputs are not permitted')
+        with LOCK:
+            if 'row_id' in params:
+                target = next((row for row in HISTORY if row['id'] == params['row_id']), None)
+            else:
+                target = next((row for row in reversed(HISTORY) if row['role'] == params.get('newest_role')), None)
+            if target is None:
+                raise RpcError(4041, 'no such message')
+            author = params.get('author') or 'user'
+            kept = [r for r in target.get('reactions', []) if r['author'] != author]
+            if params.get('emoji'):
+                kept.append({'emoji': params['emoji'], 'author': author, 'at': time.time()})
+            target['reactions'] = kept
+            STATE['reactions'].append({'row_id': target['id'], 'emoji': params.get('emoji'), 'by': 'row_id' if 'row_id' in params else 'newest_role'})
+            return {'row_id': target['id'], 'reactions': kept}
     if method == 'session.interrupt':
         with LOCK:
             STATE['interrupts'].append({'session_id': params.get('session_id'), 'profile': params.get('profile')})
