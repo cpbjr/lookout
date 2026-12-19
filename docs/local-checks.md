@@ -185,6 +185,7 @@ With the fake gateway, send `hello` and then `second`, and wait for both replies
 3. Right-click your `hello` and choose Edit. The message box shows `hello`, with "Editing message · later messages will be removed" above it, and Send reads Send edit. Change it and press Enter: Lookout asks "Send edit?", and once you agree everything after it goes and the chat runs again from your edit. Esc instead leaves it as it was, with your draft back.
 4. Right-click your message and choose Rewind to here. After the question, everything after it goes, and it runs again.
 5. While a reply streams, these menu items are greyed out.
+6. Press Ctrl+F and type `hello`. Every match is marked in the chat and the newest more strongly, with "2 of 2" (or however many) beside the field. Enter goes to the one before, Shift+Enter back, and the chat scrolls to each. Accents and case don't matter: `cafe` finds "Café". Esc puts the bar away.
 
 ## What to send back
 

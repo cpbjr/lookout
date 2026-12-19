@@ -32,6 +32,7 @@
 #include "backend.h"
 #include "steps.h"
 #include "controlserver.h"
+#include "find.h"
 #include "notifier.h"
 #include "secretstore.h"
 #include "setup.h"
@@ -827,6 +828,53 @@ private slots:
         QCOMPARE(messages->count(), 2);
         QCOMPARE(messages->at(1).text, shown);
         QVERIFY(!backend.busy());
+    }
+
+    void findIgnoresCaseAndAccents() {
+        const auto spans = [](const QString &query, const QString &text) {
+            QStringList out;
+            for (const Find::Range &range : Find::ranges(query, text))
+                out << text.mid(range.start, range.length);
+            return out;
+        };
+        QCOMPARE(spans("cafe", "Café and CAFE, cafés"), (QStringList{"Café", "CAFE", "café"}));
+        QCOMPARE(spans("  arhus ", "Århus, ÅRHUS"), (QStringList{"Århus", "ÅRHUS"}));
+        QCOMPARE(spans("aa", "aaaa"), (QStringList{"aa", "aa"})); // never overlapping
+        QVERIFY(spans("", "anything").isEmpty());
+        QVERIFY(spans("   ", "anything").isEmpty());
+        // In a document, positions are the document's, a line at a time.
+        QTextDocument document;
+        document.setPlainText("one hello\ntwo Hello");
+        const QList<Find::Range> found = Find::ranges("hello", document);
+        QCOMPARE(found.size(), 2);
+        QCOMPARE(found.at(0).start, 4);
+        QCOMPARE(found.at(1).start, 14);
+    }
+
+    void findSearchesTheWordsAsDrawn() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QVERIFY(backend.send("Look at the FAKE one"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && backend.messages()->count() == 2, 5000);
+        QVERIFY(backend.send("use tools"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && backend.messages()->count() == 4, 5000);
+
+        const QVariantList fake = backend.find("fake");
+        QCOMPARE(fake.size(), 2); // yours, and the reply's "fake gateway"
+        QCOMPARE(fake.at(0).toMap().value("row").toInt(), 0);
+        QCOMPARE(fake.at(0).toMap().value("piece").toInt(), -1);
+        QCOMPARE(fake.at(0).toMap().value("start").toInt(), 12);
+        QCOMPARE(fake.at(1).toMap().value("row").toInt(), 1);
+        // A reply with steps is searched part by part, and its steps aren't searched at all.
+        const QVariantList fixed = backend.find("fixed it");
+        QCOMPARE(fixed.size(), 1);
+        QCOMPARE(fixed.at(0).toMap().value("row").toInt(), 3);
+        QVERIFY(fixed.at(0).toMap().value("piece").toInt() > 0);
+        QVERIFY(backend.find("npm test").isEmpty());
+        QVERIFY(backend.find(" ").isEmpty());
     }
 
     void historyFoldsLikeHQ() {
@@ -1974,6 +2022,26 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("truncates").toArray().size(), 2, 5000);
         QCOMPARE(backend.messages()->at(0).text, QString("hello again"));
         QCOMPARE(composer->property("text").toString(), QString());
+
+        // Ctrl+F finds in the chat: newest match first, Enter steps back through them, Esc puts the bar away.
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && backend.messages()->count() == 2, 5000);
+        QTest::keyClick(window, Qt::Key_F, Qt::ControlModifier);
+        auto *findField = item(window->contentItem(), "findField");
+        QTRY_VERIFY(findField->hasActiveFocus());
+        for (const char c : QByteArray("hello"))
+            QTest::keyClick(window, c);
+        auto *count = item(window->contentItem(), "findCount");
+        QTRY_COMPARE(count->property("text").toString(), QString("2 of 2"));
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(count->property("text").toString(), QString("1 of 2"));
+        QTest::keyClick(window, Qt::Key_Return, Qt::ShiftModifier);
+        QCOMPARE(count->property("text").toString(), QString("2 of 2"));
+        for (const char c : QByteArray("zz"))
+            QTest::keyClick(window, c);
+        QCOMPARE(count->property("text").toString(), QString("No matches"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!item(window->contentItem(), "findBar")->isVisible());
+        QVERIFY(!backend.busy());
 
         QGuiApplication::clipboard()->setText(before);
     }

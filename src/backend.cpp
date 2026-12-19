@@ -9,6 +9,8 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QQuickTextDocument>
+#include <QTextDocument>
 #include <QNetworkInformation>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -17,6 +19,7 @@
 #include <QUrlQuery>
 #include <QStandardPaths>
 
+#include "find.h"
 #include "notifier.h"
 #include "secretstore.h"
 #include "steps.h"
@@ -2116,4 +2119,56 @@ bool Backend::rewindFrom(int row, const QString &text) {
     });
     saveCache();
     return true;
+}
+
+// ---- Find in the chat (HQ's ChatFind)
+
+QVariantList Backend::find(const QString &query) const {
+    QVariantList found;
+    if (query.trimmed().isEmpty())
+        return found;
+    const auto add = [&](int row, int piece, const QTextDocument &document) {
+        for (const Find::Range &range : Find::ranges(query, document))
+            found.append(QVariantMap{{"row", row}, {"piece", piece}, {"start", range.start}, {"length", range.length}});
+    };
+    for (int row = 0; row < m_messages.count(); ++row) {
+        const MessageModel::Message &message = m_messages.at(row);
+        if (message.kind == QLatin1String("user")) {
+            QTextDocument document;
+            document.setPlainText(message.text);
+            add(row, -1, document);
+        } else if (message.kind == QLatin1String("assistant")) {
+            // The words as the chat draws them: its Markdown rendered, the steps between them left out.
+            const QVariantList parts = m_messages.data(m_messages.index(row), MessageModel::PartsRole).toList();
+            if (parts.isEmpty()) {
+                QTextDocument document;
+                document.setMarkdown(Transcript::prepareMarkdown(message.text));
+                add(row, -1, document);
+            }
+            for (int piece = 0; piece < parts.size(); ++piece) {
+                const QVariantMap part = parts.at(piece).toMap();
+                if (part.value("kind").toString() != QLatin1String("text"))
+                    continue;
+                QTextDocument document;
+                document.setMarkdown(part.value("markdown").toString());
+                add(row, piece, document);
+            }
+        }
+    }
+    return found;
+}
+
+void Backend::highlightFind(QObject *textDocument, const QString &query, int current, const QColor &match,
+                            const QColor &currentMatch) const {
+    auto *quick = qobject_cast<QQuickTextDocument *>(textDocument);
+    if (!quick || !quick->textDocument())
+        return;
+    QTextDocument *document = quick->textDocument();
+    auto *highlighter = document->findChild<Find::Highlighter *>();
+    if (!highlighter) {
+        if (query.trimmed().isEmpty())
+            return;
+        highlighter = new Find::Highlighter(document);
+    }
+    highlighter->set(query, current, match, currentMatch);
 }

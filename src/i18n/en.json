@@ -14,6 +14,7 @@
   "%1 is replying": "%1 is replying",
   "%1 is summarizing. This joins the reply at its next step.": "%1 is summarizing. This joins the reply at its next step.",
   "%1 needs a key to continue.": "%1 needs a key to continue.",
+  "%1 of %2": "%1 of %2",
   "%1 reached a sign-in page at %2 and has no login for it. Enter it once here. It is encrypted on this computer and filled into the page without %3 ever seeing the password.": "%1 reached a sign-in page at %2 and has no login for it. Enter it once here. It is encrypted on this computer and filled into the page without %3 ever seeing the password.",
   "%1 refused the username or password.": "%1 refused the username or password.",
   "%1 wants to sign in to a site with a login saved in %2. Enter your master password to unlock it for this session. It goes straight to %2 on this computer and is never stored or shown to %3.": "%1 wants to sign in to a site with a login saved in %2. Enter your master password to unlock it for this session. It goes straight to %2 on this computer and is never stored or shown to %3.",
@@ -81,6 +82,7 @@
   "Deny the oldest command": "Deny the oldest command",
   "Don't Save": "Don't Save",
   "Don't Send": "Don't Send",
+  "Done": "Done",
   "Edit": "Edit",
   "Edited %1": "Edited %1",
   "Edited %n files": {
@@ -114,6 +116,8 @@
     "other": "Exploring %n files"
   },
   "Failed": "Failed",
+  "Find in chat": "Find in chat",
+  "Find in the chat": "Find in the chat",
   "From %1": "From %1",
   "Go to the message box": "Go to the message box",
   "Go to the newest message": "Go to the newest message",
@@ -137,8 +141,10 @@
   "More": "More",
   "New reply": "New reply",
   "Next": "Next",
+  "Next match": "Next match",
   "No details were kept for this step.": "No details were kept for this step.",
   "No gateway yet. Add one with lookout add-gateway in a terminal.": "No gateway yet. Add one with lookout add-gateway in a terminal.",
+  "No matches": "No matches",
   "Open": "Open",
   "Opened %1": "Opened %1",
   "Opened %n pages": {
@@ -161,6 +167,7 @@
     "one": "Performing %n browser action",
     "other": "Performing %n browser actions"
   },
+  "Previous match": "Previous match",
   "Question": "Question",
   "Question %1 of %2": "Question %1 of %2",
   "Queue": "Queue",

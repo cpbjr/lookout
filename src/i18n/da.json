@@ -14,6 +14,7 @@
   "%1 is replying": "%1 svarer",
   "%1 is summarizing. This joins the reply at its next step.": "%1 er ved at opsummere. Dette kommer med i svaret ved næste trin.",
   "%1 needs a key to continue.": "%1 skal bruge en nøgle for at fortsætte.",
+  "%1 of %2": "%1 af %2",
   "%1 reached a sign-in page at %2 and has no login for it. Enter it once here. It is encrypted on this computer and filled into the page without %3 ever seeing the password.": "%1 er nået til en loginside på %2 og har intet login til den. Skriv det én gang her. Det krypteres på denne computer og udfyldes på siden, uden at %3 nogensinde ser adgangskoden.",
   "%1 refused the username or password.": "%1 afviste brugernavnet eller adgangskoden.",
   "%1 wants to sign in to a site with a login saved in %2. Enter your master password to unlock it for this session. It goes straight to %2 on this computer and is never stored or shown to %3.": "%1 vil logge ind på et websted med et login, der er gemt i %2. Skriv din hovedadgangskode for at låse det op i denne session. Den går direkte til %2 på denne computer og bliver aldrig gemt eller vist for %3.",
@@ -81,6 +82,7 @@
   "Deny the oldest command": "Afvis den ældste kommando",
   "Don't Save": "Gem ikke",
   "Don't Send": "Send ikke",
+  "Done": "Færdig",
   "Edit": "Rediger",
   "Edited %1": "Redigerede %1",
   "Edited %n files": {
@@ -114,6 +116,8 @@
     "other": "Udforsker %n filer"
   },
   "Failed": "Mislykkedes",
+  "Find in chat": "Find i chatten",
+  "Find in the chat": "Find i chatten",
   "From %1": "Fra %1",
   "Go to the message box": "Gå til beskedfeltet",
   "Go to the newest message": "Gå til den nyeste besked",
@@ -137,8 +141,10 @@
   "More": "Mere",
   "New reply": "Nyt svar",
   "Next": "Næste",
+  "Next match": "Næste resultat",
   "No details were kept for this step.": "Der blev ikke gemt detaljer for dette trin.",
   "No gateway yet. Add one with lookout add-gateway in a terminal.": "Ingen gateway endnu. Tilføj en med lookout add-gateway i en terminal.",
+  "No matches": "Ingen resultater",
   "Open": "Åbn",
   "Opened %1": "Åbnede %1",
   "Opened %n pages": {
@@ -161,6 +167,7 @@
     "one": "Udfører %n browserhandling",
     "other": "Udfører %n browserhandlinger"
   },
+  "Previous match": "Forrige resultat",
   "Question": "Spørgsmål",
   "Question %1 of %2": "Spørgsmål %1 af %2",
   "Queue": "Kø",

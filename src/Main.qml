@@ -146,6 +146,53 @@ ApplicationWindow {
         backend.cancelQueuedEdit()
         endQueueEdit()
     }
+    // Find in the chat (Ctrl+F): every match marked, the current one more strongly, newest first.
+    property bool finding: false
+    property string findQuery: ""
+    property var findMatches: []
+    property int findIndex: -1
+    readonly property var findCurrent: findIndex >= 0 && findIndex < findMatches.length ? findMatches[findIndex] : null
+    readonly property color findColor: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.3)
+    readonly property color findCurrentColor: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.75)
+    function openFind() {
+        finding = true
+        findField.forceActiveFocus()
+        findField.selectAll()
+    }
+    function closeFind() {
+        finding = false
+        findQuery = ""
+        findMatches = []
+        findIndex = -1
+        composer.forceActiveFocus()
+    }
+    // `keep`: the chat changed under the find, so it stays on the match it was on where it can.
+    function runFind(keep) {
+        const was = findCurrent
+        findMatches = findQuery.trim().length > 0 ? backend.find(findQuery) : []
+        let at = findMatches.length - 1
+        if (keep && was) {
+            for (let i = 0; i < findMatches.length; ++i)
+                if (findMatches[i].row === was.row && findMatches[i].piece === was.piece && findMatches[i].start === was.start)
+                    at = i
+        }
+        findIndex = at
+        if (!keep)
+            showFindMatch()
+    }
+    function stepFind(by) {
+        if (findMatches.length === 0)
+            return
+        findIndex = (findIndex + by + findMatches.length) % findMatches.length
+        showFindMatch()
+    }
+    function showFindMatch() {
+        if (!findCurrent)
+            return
+        chat.following = false
+        chat.positionViewAtIndex(findCurrent.row, ListView.Center)
+    }
+
     // What each way of sending does, for the Send button's menu.
     function modeName(mode) {
         switch (mode) {
@@ -171,8 +218,17 @@ ApplicationWindow {
         objectName: "stopShortcut"
         sequence: "Esc"
         // While a queued message is being edited, Esc ends the edit; Stop waits for that.
-        enabled: win.editing || (backend.busy && backend.ready)
-        onActivated: win.queueEditing ? win.cancelQueueEdit() : win.editingKey !== 0 ? win.endMessageEdit() : backend.stop()
+        enabled: win.editing || win.finding || (backend.busy && backend.ready)
+        onActivated: {
+            if (win.finding)
+                win.closeFind()
+            else if (win.queueEditing)
+                win.cancelQueueEdit()
+            else if (win.editingKey !== 0)
+                win.endMessageEdit()
+            else
+                backend.stop()
+        }
     }
     // The oldest approval, answered from the keyboard. Two hands on purpose, so it isn't pressed by chance.
     Shortcut {
@@ -189,6 +245,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+Home"; onActivated: { chat.following = false; chat.positionViewAtBeginning() } }
     Shortcut { sequence: "Ctrl+W"; onActivated: win.close() }
     Shortcut { sequence: "Ctrl+L"; onActivated: composer.forceActiveFocus() }
+    Shortcut { sequence: StandardKey.Find; onActivated: win.openFind() }
     Shortcut {
         sequence: "Ctrl+G"
         enabled: backend.gateways.length > 1
@@ -476,6 +533,65 @@ ApplicationWindow {
                 }
             }
 
+            RowLayout {
+                objectName: "findBar"
+                Layout.fillWidth: true
+                visible: win.finding
+                spacing: 8
+                TextField {
+                    id: findField
+                    objectName: "findField"
+                    Layout.fillWidth: true
+                    placeholderText: qsTr("Find in chat")
+                    onTextChanged: {
+                        win.findQuery = text
+                        win.runFind(false)
+                    }
+                    Keys.onReturnPressed: (event) => win.stepFind(event.modifiers & Qt.ShiftModifier ? -1 : 1)
+                    Keys.onEnterPressed: (event) => win.stepFind(event.modifiers & Qt.ShiftModifier ? -1 : 1)
+                    Keys.onUpPressed: win.stepFind(-1)
+                    Keys.onDownPressed: win.stepFind(1)
+                }
+                Label {
+                    objectName: "findCount"
+                    color: theme.colors.muted
+                    text: win.findMatches.length > 0 ? qsTr("%1 of %2").arg(win.findIndex + 1).arg(win.findMatches.length)
+                        : win.findQuery.trim().length > 0 ? qsTr("No matches") : ""
+                }
+                Button {
+                    objectName: "findPrevious"
+                    flat: true
+                    focusPolicy: Qt.NoFocus
+                    text: "↑"
+                    Accessible.name: qsTr("Previous match")
+                    enabled: win.findMatches.length > 1
+                    onClicked: win.stepFind(-1)
+                }
+                Button {
+                    objectName: "findNext"
+                    flat: true
+                    focusPolicy: Qt.NoFocus
+                    text: "↓"
+                    Accessible.name: qsTr("Next match")
+                    enabled: win.findMatches.length > 1
+                    onClicked: win.stepFind(1)
+                }
+                Button {
+                    objectName: "findDone"
+                    flat: true
+                    focusPolicy: Qt.NoFocus
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Done")
+                    onClicked: win.closeFind()
+                }
+                // The chat moving on, a reply streaming in or older messages coming in above, keeps the find current.
+                Connections {
+                    target: backend.messages
+                    enabled: win.finding
+                    function onCountChanged() { Qt.callLater(win.runFind, true) }
+                }
+            }
+
             ListView {
                 id: chat
                 objectName: "chat"
@@ -563,6 +679,14 @@ ApplicationWindow {
                                         id: replyPiece
                                         TextEdit {
                                             id: words
+                                            readonly property int findStart: win.findCurrent && win.findCurrent.row === row.index
+                                                                            && win.findCurrent.piece === piece.index ? win.findCurrent.start : -1
+                                            readonly property string findQuery: win.finding ? win.findQuery : ""
+                                            function paintFind() {
+                                                backend.highlightFind(textDocument, findQuery, findStart, win.findColor, win.findCurrentColor)
+                                            }
+                                            onFindStartChanged: paintFind()
+                                            onFindQueryChanged: paintFind()
                                             text: piece.modelData.markdown
                                             textFormat: TextEdit.MarkdownText
                                             wrapMode: TextEdit.Wrap
@@ -574,7 +698,10 @@ ApplicationWindow {
                                             selectedTextColor: theme.accentForeground
                                             font: win.font
                                             onTextChanged: Qt.callLater(() => theme.styleReply(words.textDocument))
-                                            Component.onCompleted: theme.styleReply(words.textDocument)
+                                            Component.onCompleted: {
+                                                theme.styleReply(words.textDocument)
+                                                paintFind()
+                                            }
                                             Connections {
                                                 target: theme
                                                 function onChanged() { theme.styleReply(words.textDocument) }
@@ -601,6 +728,14 @@ ApplicationWindow {
                         TextEdit {
                             id: body
                             visible: !row.stepped
+                            readonly property int findStart: win.findCurrent && win.findCurrent.row === row.index
+                                                            && win.findCurrent.piece === -1 ? win.findCurrent.start : -1
+                            readonly property string findQuery: win.finding && (row.kind === "user" || row.kind === "assistant") ? win.findQuery : ""
+                            function paintFind() {
+                                backend.highlightFind(textDocument, findQuery, findStart, win.findColor, win.findCurrentColor)
+                            }
+                            onFindStartChanged: paintFind()
+                            onFindQueryChanged: paintFind()
                             anchors.fill: parent
                             anchors.margins: 8
                             anchors.leftMargin: 12
@@ -618,7 +753,11 @@ ApplicationWindow {
                             horizontalAlignment: bubble.notice ? TextEdit.AlignHCenter : TextEdit.AlignLeft
                             // Links in a reply open in your browser; nothing else is followed.
                             onTextChanged: if (rich) Qt.callLater(() => theme.styleReply(body.textDocument))
-                            Component.onCompleted: if (rich) theme.styleReply(body.textDocument)
+                            Component.onCompleted: {
+                                if (rich)
+                                    theme.styleReply(body.textDocument)
+                                paintFind()
+                            }
                             Connections {
                                 target: theme
                                 function onChanged() { if (body.rich) theme.styleReply(body.textDocument) }
@@ -1052,6 +1191,7 @@ ApplicationWindow {
                     { keys: "Ctrl+Enter", action: qsTr("Queue the message, or steer it if Queue is chosen") },
                     { keys: "Esc", action: qsTr("Stop the reply") },
                     { keys: "Ctrl+L", action: qsTr("Go to the message box") },
+                    { keys: "Ctrl+F", action: qsTr("Find in the chat") },
                     { keys: "Ctrl+Shift+A", action: qsTr("Approve the oldest command once") },
                     { keys: "Ctrl+Shift+D", action: qsTr("Deny the oldest command") },
                     { keys: "Ctrl+End", action: qsTr("Go to the newest message") },

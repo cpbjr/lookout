@@ -3,6 +3,7 @@
 #pragma once
 
 #include <QAbstractListModel>
+#include <QColor>
 #include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -220,6 +221,13 @@ public:
     // An unchanged edit sends nothing, and is still true.
     Q_INVOKABLE bool editMessage(int key, const QString &text);
     Q_INVOKABLE bool regenerate();
+    // Find in the chat: every match, oldest first, as {row, piece, start, length}. `piece` is the index of
+    // the reply's part it's in, or -1 for a message drawn whole; `start` is a position in its drawn text.
+    Q_INVOKABLE QVariantList find(const QString &query) const;
+    // Lays the find's colours over a message's document (a TextEdit's textDocument); `current` is where the
+    // current match starts in it, or -1.
+    Q_INVOKABLE void highlightFind(QObject *textDocument, const QString &query, int current, const QColor &match,
+                                   const QColor &currentMatch) const;
     // Ends the reply in progress: sealed here now, and stopped on the gateway.
     Q_INVOKABLE bool stop();
     // For tests: how long a message sent right after Stop waits for the stopped turn to end.
