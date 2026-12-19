@@ -558,6 +558,15 @@ void Backend::onReady() {
         if (chosen.isEmpty())
             return;
         const QString bot = chosen.value("name").toString(QStringLiteral("default"));
+        // The chat you left comes back first; a gateway that no longer has it falls back to the bot's
+        // own chat in resumeChat's failure path.
+        if (m_storedId.isEmpty() && !m_config.name.isEmpty()) {
+            const QStringList remembered = m_rememberedChats.value(m_config.name);
+            if (remembered.size() == 2 && m_botModel.find(remembered.at(0))) {
+                m_profile = remembered.at(0);
+                m_storedId = remembered.at(1);
+            }
+        }
         // Back after a drop, the chat that was open stays open, with its bot; otherwise the active bot's own.
         const bool keep = !m_storedId.isEmpty() && m_botModel.find(m_profile);
         const QString owner = keep ? m_profile : bot;
@@ -2279,6 +2288,30 @@ void Backend::readSettings() {
         m_sendMode = mode;
         emit sendModeChanged();
     }
+    const QJsonObject remembered = settings.value("open_chats").toObject();
+    m_rememberedChats.clear();
+    for (auto it = remembered.begin(); it != remembered.end(); ++it) {
+        const QJsonArray pair = it.value().toArray();
+        if (pair.size() == 2 && !pair.at(1).toString().isEmpty())
+            m_rememberedChats.insert(it.key(), {pair.at(0).toString(), pair.at(1).toString()});
+    }
+}
+
+// A restart should come back to the chat you left, not to the bot's own chat. Real HQ keeps that on the
+// gateway; Lookout keeps it here, one per gateway, beside its other settings.
+void Backend::rememberChat() {
+    if (m_config.name.isEmpty())
+        return;
+    const QString chat = onBotChat() ? QString() : m_storedId;
+    if (chat.isEmpty()) {
+        if (m_rememberedChats.remove(m_config.name) == 0)
+            return;
+    } else if (m_rememberedChats.value(m_config.name) == QStringList{m_profile, chat}) {
+        return;
+    } else {
+        m_rememberedChats.insert(m_config.name, {m_profile, chat});
+    }
+    writeSettings();
 }
 
 void Backend::writeSettings() {
@@ -2295,6 +2328,14 @@ void Backend::writeSettings() {
         settings.remove("favorite_models");
     else
         settings.insert("favorite_models", QJsonArray::fromStringList(m_favorites));
+    if (m_rememberedChats.isEmpty()) {
+        settings.remove("open_chats");
+    } else {
+        QJsonObject chats;
+        for (auto it = m_rememberedChats.cbegin(); it != m_rememberedChats.cend(); ++it)
+            chats.insert(it.key(), QJsonArray{it.value().value(0), it.value().value(1)});
+        settings.insert("open_chats", chats);
+    }
     QDir().mkpath(QFileInfo(m_settingsPath).absolutePath());
     QSaveFile file(m_settingsPath);
     if (!file.open(QIODevice::WriteOnly))
@@ -3301,6 +3342,7 @@ bool Backend::openChat(const QString &profile, const QString &id) {
     m_storedId = id;
     m_chatTitle = id == m_botChatId ? QString() : title;
     m_sessionModel.setCurrent(id == m_botChatId ? QString() : id);
+    rememberChat();
     emit chatChanged();
     showBots();
     paintCache();
@@ -3365,6 +3407,7 @@ bool Backend::newChat() {
         m_sessionId = runtime;
         m_storedId = made.value("stored_session_id").toString(runtime);
         m_sessionModel.setCurrent(m_storedId);
+        rememberChat();
         applyInfo(made.value("info").toObject());
         // Nothing has been said yet, so there's no history to read.
         m_historyRead = true;

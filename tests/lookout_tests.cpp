@@ -683,6 +683,34 @@ private slots:
         QCOMPARE(gateway.state().value("interrupts").toArray().size(), 2);
     }
 
+    // Issue #9: quitting on a chat came back to the bot's own chat instead of the one you left.
+    void theChatYouLeftComesBackAfterARestart() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        QTemporaryDir dir;
+        QString chat;
+        {
+            Backend backend;
+            backend.setSettingsPath(dir.path() + "/settings.json");
+            backend.start(gateway.config(), gateway.password);
+            QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+            QVERIFY(backend.onBotChat());
+            QVERIFY(backend.newChat());
+            QTRY_VERIFY_WITH_TIMEOUT(!backend.chatId().isEmpty() && !backend.onBotChat(), 5000);
+            chat = backend.chatId();
+            QVERIFY(backend.send("plan the week"));
+            QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && backend.messages()->count() == 2, 5000);
+        }
+        // A fresh Lookout, reading the same settings: the chat is back, with what was said in it.
+        Backend again;
+        again.setSettingsPath(dir.path() + "/settings.json");
+        again.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(again.ready(), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(again.chatId(), chat, 5000);
+        QVERIFY(!again.onBotChat());
+        QTRY_COMPARE_WITH_TIMEOUT(again.messages()->count(), 2, 5000);
+    }
+
     void aCorrectionTheReplyCantTakeWaitsForTheNextTurn() {
         Gateway gateway;
         QVERIFY(gateway.running());
