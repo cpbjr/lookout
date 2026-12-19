@@ -38,6 +38,7 @@
 #include "controlserver.h"
 #include "find.h"
 #include "groups.h"
+#include "jobs.h"
 #include "heads.h"
 #include "headprovider.h"
 #include "mediaprovider.h"
@@ -1575,6 +1576,173 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(notices.count(), 1, 5000);
         QCOMPARE(notices.at(0).at(0).toString(), QString("Couldn't show Research. profile.yaml is read-only"));
         QVERIFY(bots->data(bots->index(1), BotModel::HiddenRole).toBool());
+    }
+
+    void jobsSayTheirSchedulesAsHQDoes() {
+        // HQ's own cases (Tests/Pages/JobWordsTests), in its tests' zone.
+        const QTimeZone c("America/Chicago");
+        QVERIFY(c.isValid());
+        const auto at = [&](int y, int m0, int d, int h = 0, int mi = 0) { return QDateTime(QDate(y, m0 + 1, d), QTime(h, mi), c); };
+        const auto parse = [&](const QString &iso) { return Jobs::parseDate(iso, c); };
+        QCOMPARE(Jobs::describeCron("15 8 * * 1-5"), QString("Weekdays at 8:15 AM"));
+        QCOMPARE(Jobs::describeCron("0 9 * * *"), QString("Every day at 9:00 AM"));
+        QCOMPARE(Jobs::describeCron("0 8,18 * * *"), QString("Every day at 8:00 AM and 6:00 PM"));
+        QCOMPARE(Jobs::describeCron("30 7 * * 1"), QString("Every Monday at 7:30 AM"));
+        QCOMPARE(Jobs::describeCron("0 10 * * 1,3,5"), QString("Mon, Wed and Fri at 10:00 AM"));
+        QCOMPARE(Jobs::describeCron("0 9 1 * *"), QString("Monthly on day 1 at 9:00 AM"));
+        QCOMPARE(Jobs::describeCron("*/15 * * * *"), QString("Every 15 minutes"));
+        QCOMPARE(Jobs::describeCron("*/30 9-17 * * 1-5"), QString("Every 30 minutes, 9:00 AM–5:59 PM (weekdays)"));
+        QCOMPARE(Jobs::describeCron("0 * * * *"), QString("Every hour, on the hour"));
+        QCOMPARE(Jobs::describeCron("5 */2 * * *"), QString("Every 2 hours at :05"));
+        QVERIFY(Jobs::describeCron("0 9 * 6 *").isEmpty());
+        const QDateTime now = at(2026, 8, 27, 10);
+        QCOMPARE(Jobs::describeSchedule("every 30m", now, c), QString("Every 30 minutes"));
+        QCOMPARE(Jobs::describeSchedule("every 1440m", now, c), QString("Every day"));
+        QCOMPARE(Jobs::describeSchedule("every 120m", now, c), QString("Every 2 hours"));
+        QCOMPARE(Jobs::describeSchedule("once at 2026-09-30 09:00", now, c), QString("Once on Wed, Sep 30 at 9:00 AM"));
+        QCOMPARE(Jobs::describeSchedule("once at 2027-01-04 09:00", now, c), QString("Once on Mon, Jan 4, 2027 at 9:00 AM"));
+        // A gateway in another zone: said in this computer's time.
+        QCOMPARE(Jobs::localCronSchedule("0 6 * * 1", "2026-09-28T06:00:00+00:00", c), QString("Every Monday at 1:00 AM"));
+        QCOMPARE(Jobs::localCronSchedule("0 6 * * *", "2026-09-28T06:00:00+00:00", c), QString("Every day at 1:00 AM"));
+        QVERIFY(Jobs::localCronSchedule("0 6 * * *", "2026-09-28T06:00:00-05:00", c).isEmpty());
+
+        // When it runs next.
+        const QDateTime mon9pm = parse("2026-09-28T21:05:00-05:00");
+        QCOMPARE(Jobs::nextCronFire("0 13 * * 1-5", mon9pm, -300, c), parse("2026-09-29T13:00:00-05:00"));
+        QCOMPARE(Jobs::nextCronFire("0 18 * * 0", mon9pm, -300, c), parse("2026-10-04T18:00:00-05:00"));
+        QCOMPARE(Jobs::nextCronFire("*/30 9-19 * * *", mon9pm, -300, c), parse("2026-09-29T09:00:00-05:00"));
+        QCOMPARE(Jobs::nextCronFire("0 6 * * 7", mon9pm, -300, c), parse("2026-10-04T06:00:00-05:00"));
+        QCOMPARE(Jobs::nextCronFire("0 13 * * 1-5", mon9pm, -420, c), parse("2026-09-29T13:00:00-07:00"));
+        QVERIFY(!Jobs::nextCronFire("61 * * * *", mon9pm, std::nullopt, c).isValid());
+        QVERIFY(!Jobs::nextCronFire("0 0 31 2 *", mon9pm, std::nullopt, c).isValid());
+        const auto cron = [&](const QString &expr, const QString &next, const QString &state, const QString &words,
+                              const QDateTime &when = {}) {
+            Jobs::Job job;
+            job.schedule.kind = "cron";
+            job.schedule.expr = expr;
+            job.nextRunAt = next;
+            job.state = state;
+            return Jobs::nextWords(job, words, when.isValid() ? when : mon9pm, c);
+        };
+        const auto every = [&](const QString &next, const QString &words) {
+            Jobs::Job job;
+            job.schedule.kind = "interval";
+            job.nextRunAt = next;
+            job.state = "scheduled";
+            return Jobs::nextWords(job, words, mon9pm, c);
+        };
+        QCOMPARE(cron("0 13 * * 1-5", "2026-10-05T13:00:00-05:00", "scheduled", "Weekdays at 1:00 PM"), QString("Skipped until Mon, Oct 5"));
+        const QDateTime sat = parse("2026-10-31T09:30:00-05:00");
+        QVERIFY(!cron("0 9 * * *", "2026-11-01T09:00:00-06:00", "scheduled", "Daily at 9:00 AM", sat).contains("Skipped"));
+        QVERIFY(cron("0 9 * * *", "2026-11-03T09:00:00-06:00", "scheduled", "Daily at 9:00 AM", sat).startsWith("Skipped"));
+        QCOMPARE(cron("0 13 * * 1-5", "2026-09-29T13:00:00-05:00", "scheduled", "Weekdays at 1:00 PM"), QString("Next tomorrow"));
+        QCOMPARE(cron("0 18 * * 0", "2026-10-04T18:00:00-05:00", "scheduled", "Every Sunday at 6:00 PM"), QString("Next Sunday"));
+        QCOMPARE(cron("0 22 * * *", "2026-09-28T22:00:00-05:00", "scheduled", "Every day at 10:00 PM", parse("2026-09-28T20:00:00-05:00")),
+                 QString("Next today"));
+        QCOMPARE(every("2026-09-28T23:11:00-05:00", "Every 6 hours"), QString("Next 11:11 PM"));
+        QCOMPARE(every("2026-09-29T05:12:00-05:00", "Every 6 hours"), QString("Next tomorrow 5:12 AM"));
+        QCOMPARE(cron("0 9,13,17 * * *", "2026-09-29T09:00:00-05:00", "scheduled", "Every day at 9:00 AM, 1:00 PM and 5:00 PM"),
+                 QString("Next tomorrow 9:00 AM"));
+        QCOMPARE(every("2026-09-28T21:17:00-05:00", "Every 30 minutes"), QString("Next in 12 min"));
+        QCOMPARE(every("2026-09-28T21:05:20-05:00", "Every 30 minutes"), QString("Next in 1 min"));
+        QCOMPARE(every("2026-09-28T21:04:00-05:00", "Every 30 minutes"), QString("Due now"));
+        QCOMPARE(every("2026-09-28T20:51:00-05:00", "Every 30 minutes"), QString("Due now"));
+        QCOMPARE(every("2026-09-28T20:49:00-05:00", "Every 30 minutes"), QString("Overdue"));
+        QCOMPARE(cron("0 16 * * 5", "2026-10-02T16:00:00-05:00", "paused", "Every Friday at 4:00 PM"), QString());
+        QCOMPARE(cron("0 9 * * *", "", "scheduled", "Every day at 9:00 AM"), QString());
+        QCOMPARE(cron("0 6 1 * *", "2026-10-01T06:00:00-05:00", "scheduled", "Monthly on day 1 at 6:00 AM", parse("2026-09-20T12:00:00-05:00")),
+                 QString("Next Thu, Oct 1"));
+        QCOMPARE(every("2026-10-06T06:00:00-05:00", "Every 14 days"), QString("Next Tue, Oct 6, 6:00 AM"));
+
+        // Times, runs, deliveries and the Run Now question.
+        QCOMPARE(Jobs::relativeDateTime(at(2026, 8, 27, 9, 5), now, c), QString("Today at 9:05 AM"));
+        QCOMPARE(Jobs::relativeDateTime(at(2026, 8, 26, 16, 7), now, c), QString("Yesterday at 4:07 PM"));
+        QCOMPARE(Jobs::relativeDateTime(at(2026, 8, 28, 6, 0), now, c), QString("Tomorrow at 6:00 AM"));
+        QCOMPARE(Jobs::relativeDateTime(at(2026, 8, 23, 6, 1), now, c), QString("Wed at 6:01 AM"));
+        QCOMPARE(Jobs::relativeDateTime(at(2026, 9, 1, 6, 0), now, c), QString("Thu at 6:00 AM"));
+        QCOMPARE(Jobs::relativeDateTime(at(2026, 8, 12, 16, 7), now, c), QString("Sep 12 at 4:07 PM"));
+        QCOMPARE(Jobs::relativeDateTime(at(2025, 11, 31, 23, 0), now, c), QString("Dec 31, 2025 at 11:00 PM"));
+        Jobs::Run run;
+        run.id = "r1";
+        run.startedAt = parse("2026-06-01T15:17:00Z").toSecsSinceEpoch();
+        run.messageCount = 4;
+        run.title = "[IMPORTANT: You are running as a sch…";
+        QCOMPARE(Jobs::runLabel(run, c).first, QString("Mon, Jun 1, 10:17 AM"));
+        QCOMPARE(Jobs::runLabel(run, c).second, QString("4 messages"));
+        run.messageCount = 6;
+        run.title = "alex-weekly-review · Sep 20 18:00";
+        run.preview = "Weekly review sent";
+        QCOMPARE(Jobs::runLabel(run, c).second, QString("6 messages · Weekly review sent"));
+        QCOMPARE(Jobs::runOpens(run), QString("chat"));
+        Jobs::Run doc;
+        doc.id = "cron_output:j-script:2026-10-09_08-00-00";
+        doc.source = "cron_output";
+        doc.title = "COMPLETED · Disk 71% used";
+        QCOMPARE(Jobs::runLabel(doc, c).second, QString("Completed"));
+        QCOMPARE(Jobs::runOpens(doc), QString("document"));
+        doc.id = "cron_output:j-script:exec:3";
+        doc.title = "FAILED · PermissionError: Permission denied";
+        QCOMPARE(Jobs::runLabel(doc, c).second, QString("Failed · Permission denied"));
+        QVERIFY(Jobs::runOpens(doc).isEmpty());
+
+        Jobs::Job job;
+        job.id = "j1";
+        job.name = "weekly-review";
+        job.origin = {"telegram", "100000001", "Alex Rivera"};
+        const auto delivers = [&](const QString &deliver) { job.deliver = deliver; return Jobs::humanDeliver(job); };
+        QCOMPARE(delivers("origin"), QString("Where it was created · Telegram · Alex Rivera"));
+        QCOMPARE(delivers("telegram:-1003994007489:24"), QString("Telegram · group …7489 (topic 24)"));
+        QCOMPARE(delivers("email:ops@example.com"), QString("Email · ops@example.com"));
+        QCOMPARE(delivers("telegram"), QString("Telegram"));
+        QCOMPARE(delivers("local"), QString("Keep in Hermes (no message)"));
+        QCOMPARE(delivers("local,telegram"), QString("Telegram"));
+        QCOMPARE(delivers(""), QString("Keep in Hermes (no message)"));
+        QCOMPARE(delivers("homeassistant"), QString("Home Assistant"));
+        QCOMPARE(delivers("my_bridge"), QString("My Bridge"));
+        job.deliver = "local";
+        QCOMPARE(Jobs::runNowCopy(job).first, QString("Run “Weekly review” Now?"));
+        QCOMPARE(Jobs::runNowCopy(job).second, QString("Its result is kept in its Run History. Its schedule does not change."));
+        job.deliver = "origin";
+        QCOMPARE(Jobs::runNowCopy(job).second, QString("It delivers to Alex Rivera on Telegram. Its schedule does not change."));
+
+        // Titles, states and sections.
+        QCOMPARE(Jobs::humanTitle("alex-midday-filtered-alert"), QString("Alex midday filtered alert"));
+        QCOMPARE(Jobs::humanTitle("daily-seo-report"), QString("Daily SEO report"));
+        QCOMPARE(Jobs::humanTitle("Morning inbox"), QString("Morning inbox"));
+        Jobs::Job bare;
+        bare.id = "x";
+        bare.prompt = QString(70, 'p');
+        QCOMPARE(Jobs::title(bare), QString(60, 'p') + "…");
+        QCOMPARE(Jobs::state(bare), QString("scheduled"));
+        bare.enabled = false;
+        QCOMPARE(Jobs::state(bare), QString("disabled"));
+        QVERIFY(Jobs::section(bare, mon9pm) == Jobs::Section::Paused);
+        bare.enabled = true;
+        bare.lastStatus = "error";
+        QVERIFY(Jobs::section(bare, mon9pm) == Jobs::Section::NeedsAttention);
+        QCOMPARE(Jobs::statusWord(bare, mon9pm), QString("Last run failed"));
+        bare.state = "completed";
+        QVERIFY(Jobs::section(bare, mon9pm) == Jobs::Section::Completed);
+        bare.state.clear();
+        bare.lastStatus.clear();
+        bare.latestRunStatus = "running";
+        QCOMPARE(Jobs::state(bare), QString("running"));
+        QCOMPARE(Jobs::lastErrorSummary("RuntimeError: The model timed out. Try again later."), QString("The model timed out."));
+        QCOMPARE(Jobs::lastErrorSummary("[cron:error] ⚠️ Job has no model configured"),
+                 QString("No model is set for this job. Choose one in Edit Job."));
+
+        // The gateway's record.
+        const auto read = Jobs::jobFromJson(QJsonObject{
+            {"id", "a1"}, {"name", "x"}, {"enabled", true}, {"profile", "inbox"},
+            {"schedule", QJsonObject{{"kind", "cron"}, {"expr", "0 13 * * 1-5"}}},
+            {"origin", QJsonObject{{"platform", "telegram"}, {"chat_id", 100000001}}},
+            {"latest_execution", QJsonObject{{"status", "claimed"}, {"claimed_at", "2026-10-09T13:00:00Z"}}}});
+        QVERIFY(read);
+        QCOMPARE(read->key(), QString("inbox|a1"));
+        QCOMPARE(read->origin.chatId, QString("100000001"));
+        QCOMPARE(read->schedule.expr, QString("0 13 * * 1-5"));
+        QCOMPARE(Jobs::jobsFromJson(QJsonArray{QJsonObject{{"id", "a"}}, QJsonObject{}}).size(), 1);
+        QCOMPARE(Jobs::jobFromJson(QJsonObject{{"id", "b"}})->owner(), QString("default"));
     }
 
     void groupChatsReadAsHQReadsThem() {
