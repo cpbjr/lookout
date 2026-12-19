@@ -1014,6 +1014,12 @@ def rpc(sock, method, params):
             # A chat made with seed rows is a thread beside the open one, which stays open; any other is opened.
             if seed is None:
                 switch(stored)
+            # A bot's own chat, made hidden on its first open, is that bot's canonical session from then on;
+            # HQ's profiles.list reports it, the way it reports the default bot's.
+            if params.get('hidden') and (params.get('profile') or 'default') != 'default':
+                BOTS.setdefault(params['profile'], {})['canonical_session'] = {
+                    'id': stored, 'title': params.get('title') or 'Bot Chat', 'profile': params['profile'],
+                    'message_count': 0, 'started_at': int(time.time()), 'last_active': int(time.time())}
             STATE['created'].append(dict(params, stored=stored))
             info = dict(MODEL, running=False)
         return {'session_id': CHATS[stored]['runtime'], 'stored_session_id': stored, 'lazy': True, 'messages': [], 'info': info}

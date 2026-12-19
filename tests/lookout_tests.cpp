@@ -683,6 +683,63 @@ private slots:
         QCOMPARE(gateway.state().value("interrupts").toArray().size(), 2);
     }
 
+    // Issue #9: quitting on a chat came back to the bot's own chat instead of the one you left.
+    void theChatYouLeftComesBackAfterARestart() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        QTemporaryDir dir;
+        QString chat;
+        {
+            Backend backend;
+            backend.setSettingsPath(dir.path() + "/settings.json");
+            backend.start(gateway.config(), gateway.password);
+            QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+            QVERIFY(backend.onBotChat());
+            QVERIFY(backend.newChat());
+            QTRY_VERIFY_WITH_TIMEOUT(!backend.chatId().isEmpty() && !backend.onBotChat(), 5000);
+            chat = backend.chatId();
+            QVERIFY(backend.send("plan the week"));
+            QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && backend.messages()->count() == 2, 5000);
+        }
+        // A fresh Lookout, reading the same settings: the chat is back, with what was said in it.
+        Backend again;
+        again.setSettingsPath(dir.path() + "/settings.json");
+        again.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(again.ready(), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(again.chatId(), chat, 5000);
+        QVERIFY(!again.onBotChat());
+        QTRY_COMPARE_WITH_TIMEOUT(again.messages()->count(), 2, 5000);
+    }
+
+    // Issue #10: a bot other than default began a new chat after every restart. Its own chat is the
+    // gateway's canonical_session for that profile, and profiles.list is where Lookout learns it again.
+    void aBotsOwnChatIsFoundAgainAfterARestart() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/bots", {{"research", QJsonObject{{"ui_meta", QJsonObject{{"hermes-bots",
+            QJsonObject{{"display_name", "Research"}}}}}}}});
+        QString chat;
+        {
+            Backend backend;
+            backend.start(gateway.config(), gateway.password);
+            QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+            QVERIFY(backend.openBot("research"));
+            QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && backend.onBotChat(), 5000);
+            QVERIFY(backend.send("what's new?"));
+            QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && backend.messages()->count() == 2, 5000);
+            chat = backend.chatId();
+            QVERIFY(!chat.isEmpty());
+        }
+        // A fresh Lookout comes up on the default bot; Research is a click away, with his chat intact.
+        Backend again;
+        again.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(again.ready() && !again.busy(), 10000);
+        QVERIFY(again.openBot("research"));
+        QTRY_COMPARE_WITH_TIMEOUT(again.chatId(), chat, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(again.messages()->count(), 2, 5000);
+        QCOMPARE(gateway.state().value("created").toArray().size(), 1);
+    }
+
     void aCorrectionTheReplyCantTakeWaitsForTheNextTurn() {
         Gateway gateway;
         QVERIFY(gateway.running());
@@ -5130,6 +5187,44 @@ private slots:
         QTRY_VERIFY(item(window->contentItem(), "roomName-2"));
         QCOMPARE(item(window->contentItem(), "roomName-2")->property("text").toString(), QString("Hermes"));
         QTRY_VERIFY_WITH_TIMEOUT(!backend.groups()->running(), 5000);
+
+        // Stop is pressed where it is drawn: the round ends at once and the gateway is told to cancel it.
+        composer->forceActiveFocus();
+        for (const char c : QByteArray("stop this"))
+            QTest::keyClick(window, c);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.groups()->running(), 3000);
+        auto *stopButton = item(window->contentItem(), "roomStop");
+        QVERIFY(stopButton && stopButton->isVisible());
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          stopButton->mapToScene(QPointF(stopButton->width() / 2, stopButton->height() / 2)).toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.groups()->running(), 3000);
+        const auto stopAsked = [&] {
+            for (const QJsonValue &call : gateway.state().value("group_calls").toArray())
+                if (call.toObject().value("method").toString() == "groups.stop")
+                    return true;
+            return false;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(stopAsked(), 3000);
+
+        // Rename… opens with its field focused, though the menu it came from is still letting go of focus.
+        auto *groupRow = item(window->contentItem(), "groupRow-0");
+        QVERIFY(groupRow);
+        QTest::mouseClick(window, Qt::RightButton, Qt::NoModifier,
+                          groupRow->mapToScene(QPointF(groupRow->width() / 2, groupRow->height() / 2)).toPoint());
+        auto *groupMenu = window->findChild<QObject *>("groupMenu");
+        QVERIFY(groupMenu);
+        QTRY_VERIFY(groupMenu->property("opened").toBool());
+        QVERIFY(QMetaObject::invokeMethod(groupMenu->findChild<QQuickItem *>("groupRename"), "triggered"));
+        auto *groupRename = window->findChild<QObject *>("groupRenameDialog");
+        QVERIFY(groupRename);
+        QTRY_VERIFY(groupRename->property("opened").toBool());
+        auto *groupField = groupRename->findChild<QQuickItem *>("groupRenameField");
+        QVERIFY(groupField);
+        QTRY_VERIFY(groupField->hasActiveFocus());
+        QCOMPARE(groupField->property("selectedText").toString(), QString("Plans"));
+        QMetaObject::invokeMethod(groupRename, "reject");
+        QTRY_VERIFY(!groupRename->property("opened").toBool());
 
         // A bot that asks before it runs something gets a card with Allow Once and Deny.
         gateway.post("/__fixture/groups", {{"approval", "research"}});
