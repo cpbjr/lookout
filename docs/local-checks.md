@@ -165,6 +165,17 @@ grep -c "lookout open" ~/.config/hypr/bindings.lua
 
 `teardown` asks before each change. The first count is `3` (all three gone), and the second is `0` (the keybind is out of `bindings.lua`). Your saved gateways stay in `~/.config/lookout` and the keyring until you remove them, as in Clean up below.
 
+## O9: sending while a reply runs (Phase 3)
+
+With the fake gateway from §2, in the window:
+
+1. Send `slow reply`. While it streams, type `also mention the tests` and press Enter. Your words appear under the part of the reply so far, and the reply carries on below them with "Noted: also mention the tests."
+2. Send `slow reply` again. While it streams, type `first` and press Ctrl+Enter, then `second` and Ctrl+Enter. A card above the message box reads "2 queued · send after this reply", and neither has a bubble yet. When the reply ends, `first` goes, then `second`.
+3. Send `slow reply`, queue two messages with Ctrl+Enter, then press Esc. The card reads "Queue paused · 2 messages" and nothing goes. Resume sends them one after the other.
+4. Queue a message, open its ⋯ menu and choose Edit. The message box shows its words and a Cancel button, and Send reads Save. Type something in it first and it comes back after Save or Cancel.
+5. Right-click Send with something typed. The menu offers Auto, Steer (and Queue while a reply runs), and Send while replying sets what Enter does. Pick Queue there, then run `systemctl --user restart lookout` and `lookout open`: it's still Queue, and Ctrl+Enter now steers.
+6. Queue two messages, run `systemctl --user restart lookout` while the reply runs, then `lookout open`. The two are back, paused, and nothing went while Lookout restarted.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

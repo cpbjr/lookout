@@ -4,6 +4,7 @@
         <file alias="AccentButton.qml">AccentButton.qml</file>
         <file alias="PromptCard.qml">PromptCard.qml</file>
         <file alias="StepRun.qml">StepRun.qml</file>
+        <file alias="QueueCard.qml">QueueCard.qml</file>
         <file alias="lookout.svg">../share/lookout.svg</file>
         <file alias="i18n/en.json">i18n/en.json</file>
         <file alias="i18n/da.json">i18n/da.json</file>

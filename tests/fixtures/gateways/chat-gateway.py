@@ -25,6 +25,13 @@ talks to anything but the client on 127.0.0.1.
   "use tools" thinks, says a word, runs two commands and reads a file, edits one with a diff, updates its to-do list,
       then replies; the stored rows hold the same turn: reasoning, tool_calls, the tool rows, the reply
   GET /api/config                        the display section: show_reasoning (POST /__fixture/display changes it)
+  "slow reply" streams a long reply over about 4 seconds, for sends while a reply runs (HQ's spec 3x-composer)
+  session.redirect {session_id,text,profile} puts words into the running turn: "redirected" (the reply goes on
+      with "Noted: <text>." and its message.complete repeats the whole turn), or as POST /__fixture/redirect
+      {"redirect": "queued"|"rejected"|"live"|"4010", "steer": "queued"|"4010"} says: "queued" runs it as the next
+      turn, "rejected" answers delivered:false, "live" answers rejected by a live agent (so session.steer is
+      tried, which answers as "steer" says), "4010" can't redirect at all; with no turn running it's rejected
+  prompt.submit's api_text (what only the model sees) is kept in the state with the prompt
   "fail please" starts a reply and ends it with an error frame; "reply later" replies after 5 seconds, and "fail please later" fails after 5
   POST /__fixture/settle                 settles the oldest open question or prompt as another client would: no event
   POST /__fixture/cancel                 withdraws it, with request.cancel
@@ -79,7 +86,8 @@ SESSION = 'c0ffee01'
 STORED = '20261217_120000_lookout01'
 LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
-         'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': []}
+         'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
+         'steers': []}
 QUEUE = {}       # request_id -> entry
 ASKS = {}        # srq id -> Ask, the questions and prompts still waiting
 DISPLAY = {'show_reasoning': True, 'tool_progress': 'all'}   # GET /api/config's display section
@@ -88,8 +96,15 @@ MODE = {}        # set by /__fixture/mode: how the sign-in and ticket answer ins
 NOUS = {'on': False, 'ttl': 300, 'deny': False, 'codes': {}, 'access': {}, 'refresh': {}, 'spent': set(),
         'exchanges': 0, 'refreshes': 0, 'revoked': 0, 'bearer_reads': 0, 'user': 'user_lookout'}
 HISTORY = []     # the chat's stored rows, as the gateway's database keeps them
-TURN = {'cancel': threading.Event(), 'partial': '', 'unwind': 0.3}   # the turn in flight, as far as it has streamed
+TURN = {'cancel': threading.Event(), 'partial': '', 'unwind': 0.3, 'redirect': None}   # the turn in flight, as far as it has streamed
 RUNNING = threading.Event()   # a turn is running
+REDIRECT = {'redirect': 'redirected', 'steer': 'queued'}   # how session.redirect and session.steer answer
+
+
+class RpcError(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
 SERIAL = threading.Lock()     # one turn at a time
 
 
@@ -276,6 +291,30 @@ def reply(text):
     emit('message.complete', {'text': text})
 
 
+def slow_reply():
+    """A long reply, a chunk at a time, that a redirect turns toward the correction it carries."""
+    TURN['partial'] = ''
+    emit('message.start')
+    words = ('Here is a long answer that takes a while, so there is time to send more while it runs. ' * 3).split(' ')
+    for word in words:
+        time.sleep(0.12)
+        if TURN['cancel'].is_set():
+            stopped()
+            return
+        with LOCK:
+            correction, TURN['redirect'] = TURN['redirect'], None
+        if correction:
+            emit('message.delta', {'text': f'Noted: {correction}.'})
+            TURN['partial'] += f'\n\nNoted: {correction}.'
+            break
+        chunk = word + ' '
+        emit('message.delta', {'text': chunk})
+        TURN['partial'] += chunk
+    RUNNING.clear()
+    store('assistant', TURN['partial'])
+    emit('message.complete', {'text': TURN['partial']})
+
+
 def turn(text):
     with SERIAL:
         RUNNING.set()
@@ -291,6 +330,9 @@ def turn(text):
 def run_turn(text):
     time.sleep(0.05)
     lowered = text.lower()
+    if 'slow reply' in lowered:
+        slow_reply()
+        return
     if 'reply later' in lowered:
         time.sleep(5)   # time to switch away, for the notification check
         reply('Here is the reply you waited for.')
@@ -385,10 +427,32 @@ def rpc(sock, method, params):
             raise ValueError('prompt.submit needs session_id and text')
         with LOCK:
             STATE['prompts'].append({'session_id': params['session_id'], 'text': params['text'], 'profile': params.get('profile'),
-                                     'queued': bool(params.get('queued')), 'mid_turn': RUNNING.is_set()})
+                                     'queued': bool(params.get('queued')), 'mid_turn': RUNNING.is_set(),
+                                     'api_text': params.get('api_text')})
         store('user', params['text'])
         threading.Thread(target=turn, args=(params['text'],), daemon=True).start()
         return {'status': 'streaming', 'user_row_id': len(STATE['prompts'])}
+    if method in ('session.redirect', 'session.steer'):
+        if set(params) - {'session_id', 'text', 'profile'}:
+            raise ValueError(f'invalid params for {method}: Extra inputs are not permitted')
+        if not params.get('text'):
+            raise RpcError(4002, 'text is required')
+        with LOCK:
+            how = REDIRECT['redirect' if method == 'session.redirect' else 'steer']
+            STATE['redirects' if method == 'session.redirect' else 'steers'].append({'text': params['text'], 'answer': how})
+        if how == '4010':
+            raise RpcError(4010, 'agent does not support active-turn redirect')
+        if not RUNNING.is_set() or how == 'rejected':
+            return {'status': 'rejected', 'text': params['text'], 'delivered': False}
+        if how == 'live':
+            return {'status': 'rejected', 'text': params['text']}
+        store('user', params['text'])
+        if how == 'queued' and method == 'session.redirect':
+            threading.Thread(target=turn, args=(params['text'],), daemon=True).start()
+            return {'status': 'queued', 'text': params['text']}
+        with LOCK:
+            TURN['redirect'] = params['text']
+        return {'status': 'redirected' if method == 'session.redirect' else 'queued', 'text': params['text']}
     if method == 'session.interrupt':
         with LOCK:
             STATE['interrupts'].append({'session_id': params.get('session_id'), 'profile': params.get('profile')})
@@ -478,6 +542,8 @@ def websocket(connection, key):
                 answer['result'] = rpc(sock, frame['method'], frame.get('params') or {})
             except LookupError:
                 answer['error'] = {'code': -32601, 'message': 'not in this fake gateway'}
+            except RpcError as error:
+                answer['error'] = {'code': error.code, 'message': str(error)}
             except ValueError as error:
                 answer['error'] = {'code': 4000, 'message': str(error)}
             sock.send(answer)
@@ -565,6 +631,11 @@ def handler(gateway):
                 elif settle_ask(oldest, None, 'cancelled'):
                     emit('request.cancel', {'id': oldest.srq, 'method': oldest.method, 'reason': 'interrupted'})
                 return self.reply(200, {'id': oldest.srq})
+            if path == '/__fixture/redirect':
+                body = self.rfile.read(int(self.headers.get('Content-Length') or 0))
+                with LOCK:
+                    REDIRECT.update(json.loads(body or b'{}'))
+                return self.reply(200, dict(REDIRECT))
             if path == '/__fixture/mode':
                 body = self.rfile.read(int(self.headers.get('Content-Length') or 0))
                 with LOCK:

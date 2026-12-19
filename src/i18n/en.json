@@ -12,15 +12,25 @@
   "%1 has a question for you": "%1 has a question for you",
   "%1 is asking for a one-time code (text message, email or authenticator app). Enter it here and it's typed into the page. %2 never sees it.": "%1 is asking for a one-time code (text message, email or authenticator app). Enter it here and it's typed into the page. %2 never sees it.",
   "%1 is replying": "%1 is replying",
+  "%1 is summarizing. This joins the reply at its next step.": "%1 is summarizing. This joins the reply at its next step.",
   "%1 needs a key to continue.": "%1 needs a key to continue.",
   "%1 reached a sign-in page at %2 and has no login for it. Enter it once here. It is encrypted on this computer and filled into the page without %3 ever seeing the password.": "%1 reached a sign-in page at %2 and has no login for it. Enter it once here. It is encrypted on this computer and filled into the page without %3 ever seeing the password.",
   "%1 refused the username or password.": "%1 refused the username or password.",
   "%1 wants to sign in to a site with a login saved in %2. Enter your master password to unlock it for this session. It goes straight to %2 on this computer and is never stored or shown to %3.": "%1 wants to sign in to a site with a login saved in %2. Enter your master password to unlock it for this session. It goes straight to %2 on this computer and is never stored or shown to %3.",
   "%1 · %2 s": "%1 · %2 s",
+  "%n queued": {
+    "one": "%n queued",
+    "other": "%n queued"
+  },
+  "%n queued · send after this reply": {
+    "one": "%n queued · sends after this reply",
+    "other": "%n queued · send after this reply"
+  },
   "%n tool calls failed": {
     "one": "%n tool call failed",
     "other": "%n tool calls failed"
   },
+  "Add a detail or correction to guide the current reply.": "Add a detail or correction to guide the current reply.",
   "Administrator Password": "Administrator Password",
   "Analyzed %1": "Analyzed %1",
   "Analyzed %n images": {
@@ -36,10 +46,12 @@
   "Approval %1: %2": "Approval %1: %2",
   "Approve once": "Approve once",
   "Approve the oldest command once": "Approve the oldest command once",
+  "Auto": "Auto",
   "Back": "Back",
   "Can't reach %1. Trying again.": "Can't reach %1. Trying again.",
   "Can't reach Hermes": "Can't reach Hermes",
   "Can't verify Hermes": "Can't verify Hermes",
+  "Cancel": "Cancel",
   "Changes": "Changes",
   "Choose any that apply.": "Choose any that apply.",
   "Close the window": "Close the window",
@@ -50,6 +62,7 @@
   "Connecting…": "Connecting…",
   "Copy": "Copy",
   "Could not send your answer": "Could not send your answer",
+  "Couldn't add this to the running reply. It'll send after this reply.": "Couldn't add this to the running reply. It'll send after this reply.",
   "Couldn't finish this reply": "Couldn't finish this reply",
   "Couldn't finish: %1": "Couldn't finish: %1",
   "Delegated %1": "Delegated %1",
@@ -62,20 +75,24 @@
     "one": "Delegating %n task",
     "other": "Delegating %n tasks"
   },
+  "Delete": "Delete",
   "Deny": "Deny",
   "Deny the oldest command": "Deny the oldest command",
   "Don't Save": "Don't Save",
   "Don't Send": "Don't Send",
+  "Edit": "Edit",
   "Edited %1": "Edited %1",
   "Edited %n files": {
     "one": "Edited %n file",
     "other": "Edited %n files"
   },
+  "Editing": "Editing",
   "Editing %1": "Editing %1",
   "Editing %n files": {
     "one": "Editing %n file",
     "other": "Editing %n files"
   },
+  "Editing queued message": "Editing queued message",
   "Email or username": "Email or username",
   "Enter Code": "Enter Code",
   "Error": "Error",
@@ -96,6 +113,7 @@
   "Go to the message box": "Go to the message box",
   "Go to the newest message": "Go to the newest message",
   "Go to the oldest message shown": "Go to the oldest message shown",
+  "Hermes can hand longer work to a helper while you keep chatting.": "Hermes can hand longer work to a helper while you keep chatting.",
   "Hermes is busy": "Hermes is busy",
   "Hermes isn't accepting this address": "Hermes isn't accepting this address",
   "Hermes isn't answering": "Hermes isn't answering",
@@ -110,6 +128,7 @@
   "Loading skill %1": "Loading skill %1",
   "Master password": "Master password",
   "Message": "Message",
+  "More": "More",
   "New reply": "New reply",
   "Next": "Next",
   "No details were kept for this step.": "No details were kept for this step.",
@@ -138,6 +157,15 @@
   },
   "Question": "Question",
   "Question %1 of %2": "Question %1 of %2",
+  "Queue": "Queue",
+  "Queue paused": "Queue paused",
+  "Queue paused · %n messages": {
+    "one": "Queue paused · %n message",
+    "other": "Queue paused · %n messages"
+  },
+  "Queue the message, or steer it if Queue is chosen": "Queue the message, or steer it if Queue is chosen",
+  "Queued": "Queued",
+  "Queued · sends after this reply": "Queued · sends after this reply",
   "Ran %1": "Ran %1",
   "Ran %n commands": {
     "one": "Ran %n command",
@@ -154,12 +182,15 @@
     "other": "Reading %n pages"
   },
   "Recommended": "Recommended",
+  "Resume": "Resume",
+  "Resume queue": "Resume queue",
   "Review the command before entering your sudo password. Your password is sent to %1 to run it and kept for this session.": "Review the command before entering your sudo password. Your password is sent to %1 to run it and kept for this session.",
   "Running %1": "Running %1",
   "Running %n commands": {
     "one": "Running %n command",
     "other": "Running %n commands"
   },
+  "Save": "Save",
   "Save Your %1 Login?": "Save Your %1 Login?",
   "Save and Sign In": "Save and Sign In",
   "Say something to %1.": "Say something to %1.",
@@ -175,7 +206,11 @@
   },
   "Select all": "Select all",
   "Send": "Send",
+  "Send directly.": "Send directly.",
+  "Send now": "Send now",
   "Send the message": "Send the message",
+  "Send while replying": "Send while replying",
+  "Send your message separately after the current reply finishes.": "Send your message separately after the current reply finishes.",
   "Sending…": "Sending…",
   "Show or hide the shortcuts": "Show or hide the shortcuts",
   "Signing in to %1": "Signing in to %1",
@@ -183,7 +218,9 @@
   "Skip": "Skip",
   "Something else": "Something else",
   "Something else…": "Something else…",
+  "Steer": "Steer",
   "Stop": "Stop",
+  "Stop and send": "Stop and send",
   "Stop the reply": "Stop the reply",
   "Switch to %1": "Switch to %1",
   "Switch to another gateway": "Switch to another gateway",

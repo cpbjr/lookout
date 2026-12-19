@@ -226,6 +226,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     }
     connect(&m_client, &GatewayClient::event, this, &Backend::onEvent);
     connect(&m_prompts, &PromptModel::countChanged, this, &Backend::askingChanged);
+    connect(this, &Backend::askingChanged, this, &Backend::canSteerChanged);
     // The bar is told a moment after things settle, not on every change.
     m_barTimer.setSingleShot(true);
     m_barTimer.setInterval(150);
@@ -368,7 +369,13 @@ void Backend::setBusy(bool busy) {
     if (m_busy == busy)
         return;
     m_busy = busy;
+    if (!busy)
+        m_steerSealedText.clear();
     emit busyChanged();
+    emit canSteerChanged();
+    // The reply ended: the queue's oldest message goes, unless something holds it back.
+    if (!busy)
+        drainSoon();
 }
 
 void Backend::onReady() {
@@ -550,37 +557,103 @@ void Backend::syncPending(const QString &gateway) {
     });
 }
 
-bool Backend::send(const QString &text) {
+namespace {
+// Auto's guidance, ahead of the words only the model sees (prompt.submit's api_text). The chat shows what
+// was typed. The whole note goes once per chat; after that its first line, the tag, is enough.
+const char AutoNote[] =
+    "[Lookout Auto]\n"
+    "[This tag marks a request sent from Lookout in Auto mode. Apply this guidance only to tagged requests, "
+    "this one included, and follow the user's instructions and this agent's rules first. Answer quick questions "
+    "directly. For longer work that can run on its own, if delegate_task can deliver in the background, hand it "
+    "off with the goal and the constraints, say so briefly, and end the turn without polling. Keep approvals in "
+    "this chat. Answer other questions while that work runs. For a correction or a stop, find the helper it is "
+    "about and steer or stop it. Ask when something is unclear. Report a change only once a tool confirms it.]";
+
+QString normalMode(const QString &mode) {
+    return mode == QLatin1String("steer") || mode == QLatin1String("queue") ? mode : QStringLiteral("auto");
+}
+
+bool unsupported(const QJsonObject &error) {
+    const int code = error.value("code").toInt();
+    return code == 4010 || code == -32601;
+}
+} // namespace
+
+bool Backend::send(const QString &text, const QString &mode) {
     const QString trimmed = text.trimmed();
-    if (trimmed.isEmpty() || !ready() || m_busy)
+    if (trimmed.isEmpty() || !ready())
         return false;
-    m_messages.append({QStringLiteral("user"), trimmed, false});
+    const QString chosen = normalMode(mode.isEmpty() ? m_sendMode : mode);
+    if (m_busy) {
+        // Plain words go into the running reply, unless Queue is chosen or the reply can't take them now.
+        if (chosen != QLatin1String("queue") && canSteer() && QueueModel::steerable(trimmed)) {
+            steer(trimmed, {});
+            return true;
+        }
+        m_queue.add(trimmed);
+        m_queue.setPaused(false); // a new message is new intent: a pause left by Stop doesn't hold it back
+        saveCache();
+        return true;
+    }
+    if (!m_queue.isEmpty() || m_steer.active) {
+        // Older messages still wait: this one goes after them.
+        m_queue.add(trimmed);
+        m_queue.setPaused(false);
+        saveCache();
+        drainHead();
+        return true;
+    }
+    deliver(trimmed, chosen == QLatin1String("auto") && !QueueModel::isSlashCommand(trimmed), false);
+    return true;
+}
+
+QString Backend::alternateMode() const {
+    return m_sendMode == QLatin1String("queue") ? QStringLiteral("steer") : QStringLiteral("queue");
+}
+
+void Backend::deliver(const QString &text, bool autoNote, bool queued) {
+    m_messages.append({QStringLiteral("user"), text, false});
     saveCache();
     setBusy(true);
     if (m_interrupted) {
         // The stopped turn is still ending on the gateway. Sent now, the message would become a
         // correction of that turn and its last frames would land under this one, so it waits for the
         // turn's end, or for the settle timer (HQ's spec 04, §5.4).
-        m_held = trimmed;
+        m_held = text;
+        m_heldAuto = autoNote;
         m_heldRow = m_messages.count() - 1;
-        return true;
+        return;
     }
-    submit(trimmed, false);
-    return true;
+    submit(text, queued, autoNote);
 }
 
-void Backend::submit(const QString &text, bool queued) {
+void Backend::submit(const QString &text, bool queued, bool autoNote) {
     QJsonObject params{{"session_id", m_sessionId}, {"text", text}, {"profile", m_profile}};
     if (queued)
         params.insert("queued", true); // Held for the next turn, never a correction of this one.
+    const QString chat = m_storedId.isEmpty() ? m_sessionId : m_storedId;
+    const bool noted = m_autoNoted.contains(chat);
+    if (autoNote) {
+        const QString note = QString::fromUtf8(AutoNote);
+        params.insert("api_text", (noted ? note.section('\n', 0, 0) : note) + QStringLiteral("\n\n") + text);
+    }
     m_awaitingStart = true;
     m_armed.start();
     ++m_liveRows; // the gateway stores the message as a row
-    m_client.call(QStringLiteral("prompt.submit"), params, [this](const QJsonValue &, const QJsonObject &error) {
-        if (error.isEmpty())
+    m_client.call(QStringLiteral("prompt.submit"), params, [this, autoNote, noted, chat](const QJsonValue &, const QJsonObject &error) {
+        if (error.isEmpty()) {
+            if (autoNote && !noted && !m_autoNoted.contains(chat)) {
+                m_autoNoted.append(chat);
+                while (m_autoNoted.size() > 32)
+                    m_autoNoted.removeFirst();
+                writeSettings();
+            }
             return;
+        }
         m_awaitingStart = false;
         m_heldQueued = false;
+        // A refused send never lets the rest of the queue run on after it.
+        m_queue.setPaused(true);
         setBusy(false);
         m_messages.append({QStringLiteral("error"), error.value("message").toString(), false});
     });
@@ -597,7 +670,7 @@ void Backend::settleStopped() {
     if (!m_held.isEmpty()) {
         const QString text = m_held;
         m_held.clear();
-        submit(text, false);
+        submit(text, false, m_heldAuto);
     }
 }
 
@@ -610,7 +683,7 @@ void Backend::sendHeldQueued() {
     m_held.clear();
     m_heldRow = -1;
     m_heldQueued = true;
-    submit(text, true);
+    submit(text, true, m_heldAuto);
 }
 
 bool Backend::stop() {
@@ -625,6 +698,8 @@ bool Backend::stop() {
         saveCache();
         return true;
     }
+    // Stop holds the queue too, until Resume, Send now or a new message (spec 3x, §16).
+    m_queue.setPaused(true);
     // Sealed here first, as HQ does: the gateway takes a moment to end the turn, and the composer
     // should come back the moment someone presses Stop.
     m_stoppedRow = sealReply();
@@ -703,10 +778,17 @@ void Backend::onEvent(const QString &type, const QString &sessionId, const QJson
     } else if (type == QLatin1String("message.complete")) {
         // A stopped turn ends with the part it had already sent, and that part belongs in the bubble
         // the stop sealed. A completed reply is never dropped, even when a stop did not reach it.
-        const QString text = payload.value("text").toString();
+        QString text = payload.value("text").toString();
         if (m_interrupted) {
             settleInterrupted(text, payload.value("status").toString());
             return;
+        }
+        if (!m_steerSealedText.isEmpty()) {
+            // A correction sealed the reply partway: the turn's whole text repeats what that bubble shows,
+            // and only what came after belongs in the one below the correction.
+            const qsizetype at = text.lastIndexOf(m_steerSealedText);
+            if (at >= 0)
+                text = text.mid(at + m_steerSealedText.size()).trimmed();
         }
         m_awaitingStart = false;
         const int row = m_messages.streamingRow();
@@ -1453,6 +1535,7 @@ void Backend::forgetTurn() {
     m_held.clear();
     m_heldRow = -1;
     m_stoppedRow = -1;
+    m_steerSealedText.clear();
     setBusy(false);
 }
 
@@ -1471,6 +1554,10 @@ void Backend::leaveGateway() {
     m_botName.clear();
     m_profile = QStringLiteral("default");
     m_messages.reset({});
+    // The queue is the chat's, kept with its transcript, and back when the chat is.
+    m_queue.clear();
+    m_redirectUnsupported = false;
+    m_steerUnsupported = false;
     // Its approvals stay: the gateway is watched from now on, and they can still be answered.
     forgetServerRequests(m_config.name);
     emit botChanged();
@@ -1495,7 +1582,8 @@ void Backend::paintCache() {
     QFile file(cacheFile(m_cachePath, m_config.name));
     if (!file.open(QIODevice::ReadOnly))
         return;
-    for (const QJsonValue &value : QJsonDocument::fromJson(file.readAll()).object().value("messages").toArray()) {
+    const QJsonObject cached = QJsonDocument::fromJson(file.readAll()).object();
+    for (const QJsonValue &value : cached.value("messages").toArray()) {
         const QJsonObject entry = value.toObject();
         const QString kind = entry.value("kind").toString();
         const QString text = entry.value("text").toString();
@@ -1503,6 +1591,9 @@ void Backend::paintCache() {
         if (!kind.isEmpty() && (!text.isEmpty() || !steps.isEmpty()))
             m_messages.append(MessageModel::Message{kind, text, false, steps});
     }
+    // Messages that were waiting come back paused: nothing goes out that nobody just asked for.
+    if (m_queue.isEmpty())
+        m_queue.fromJson(cached.value("queue").toArray());
 }
 
 // Written once a turn has something worth keeping, never for every delta.
@@ -1525,7 +1616,10 @@ void Backend::saveCache() {
     if (!file.open(QIODevice::WriteOnly))
         return;
     file.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
-    file.write(QJsonDocument(QJsonObject{{"gateway", m_config.name}, {"messages", messages}}).toJson());
+    QJsonObject cache{{"gateway", m_config.name}, {"messages", messages}};
+    if (!m_queue.isEmpty())
+        cache.insert("queue", m_queue.toJson());
+    file.write(QJsonDocument(cache).toJson());
     file.commit();
 }
 
@@ -1579,4 +1673,283 @@ bool Backend::writeGateways(const QString &path, const QList<GatewayConfig> &gat
         return false;
     }
     return true;
+}
+
+// ---- The queue, and corrections that go into a running reply (HQ's spec 3x-composer, §1, §15, §16)
+
+bool Backend::canSteer() const {
+    return m_busy && ready() && !m_interrupted && !m_stopPending && m_held.isEmpty() && !m_redirectUnsupported
+           && !m_steer.active && !asking();
+}
+
+void Backend::drainSoon() {
+    QTimer::singleShot(0, this, &Backend::drainHead);
+}
+
+void Backend::drainHead() {
+    if (m_queue.isEmpty() || m_queue.paused() || m_busy || !ready() || m_steer.active
+        || m_queue.first().id == m_queue.editingId())
+        return;
+    const QString text = m_queue.takeFirst();
+    // queued: it waits for any turn still ending on the gateway rather than correcting it.
+    deliver(text, false, true);
+}
+
+bool Backend::sendQueuedNow(const QString &id) {
+    const QString text = m_queue.textOf(id);
+    if (text.isEmpty() || !m_queue.editingId().isEmpty() || m_steer.active || !ready())
+        return false;
+    if (m_busy) {
+        if (!canSteer() || !QueueModel::steerable(text))
+            return false;
+        steer(text, id);
+        return true;
+    }
+    m_queue.moveToFront(id);
+    m_queue.setPaused(false);
+    drainHead();
+    return true;
+}
+
+bool Backend::stopAndSend(const QString &id) {
+    if (m_queue.indexOf(id) < 0 || !m_queue.editingId().isEmpty() || m_steer.active || !ready())
+        return false;
+    if (!m_busy)
+        return sendQueuedNow(id);
+    m_queue.moveToFront(id);
+    stop(); // pauses the queue, so it's let go again here: this one goes once the stop lands
+    m_queue.setPaused(false);
+    saveCache();
+    drainSoon();
+    return true;
+}
+
+void Backend::deleteQueued(const QString &id) {
+    if (id == m_queue.sendingId())
+        return;
+    m_queue.remove(id);
+    saveCache();
+    drainSoon();
+}
+
+QString Backend::editQueued(const QString &id) {
+    if (!m_queue.editingId().isEmpty() || id == m_queue.sendingId())
+        return {};
+    const QString text = m_queue.textOf(id);
+    if (!text.isEmpty())
+        m_queue.setEditingId(id);
+    return text;
+}
+
+bool Backend::saveQueued(const QString &text) {
+    const QString id = m_queue.editingId();
+    if (id.isEmpty() || text.trimmed().isEmpty())
+        return false;
+    m_queue.setText(id, text.trimmed());
+    m_queue.setEditingId({});
+    saveCache();
+    drainSoon();
+    return true;
+}
+
+void Backend::cancelQueuedEdit() {
+    m_queue.setEditingId({});
+    drainSoon();
+}
+
+void Backend::resumeQueue() {
+    m_queue.setPaused(false);
+    drainSoon();
+}
+
+bool Backend::sendFromEmptyField() {
+    if (m_queue.isEmpty() || m_queue.paused() || !m_queue.editingId().isEmpty() || !ready())
+        return false;
+    if (m_busy)
+        return sendQueuedNow(m_queue.first().id);
+    drainHead();
+    return true;
+}
+
+// The reply is sealed where it stands and the correction's bubble goes under it, so whatever the bot says
+// after it lands below (HQ's appendMidTurnUserMessage). Then session.redirect hands it to the turn.
+void Backend::steer(const QString &text, const QString &queueId) {
+    const int serial = m_steer.serial + 1;
+    m_steer = Steer();
+    m_steer.serial = serial;
+    m_steer.active = true;
+    m_steer.queueId = queueId;
+    m_steer.text = text;
+    m_steer.wasStreaming = m_messages.streamingRow() >= 0;
+    m_steer.sealedRow = sealReply();
+    if (m_steer.sealedRow >= 0)
+        m_steerSealedText = m_messages.at(m_steer.sealedRow).text;
+    m_messages.append({QStringLiteral("user"), text, false});
+    m_steer.row = m_messages.count() - 1;
+    if (!queueId.isEmpty())
+        m_queue.setSendingId(queueId);
+    emit canSteerChanged();
+    m_client.call(QStringLiteral("session.redirect"),
+                  QJsonObject{{"session_id", m_sessionId}, {"text", text}, {"profile", m_profile}},
+                  [this, serial](const QJsonValue &result, const QJsonObject &error) {
+        if (serial != m_steer.serial || !m_steer.active)
+            return;
+        if (!error.isEmpty()) {
+            if (unsupported(error))
+                m_redirectUnsupported = true; // so Send now isn't offered while a reply runs from now on
+            steerFailed(serial);
+            return;
+        }
+        const QJsonObject answer = result.toObject();
+        const QString status = answer.value("status").toString();
+        if (status == QLatin1String("redirected"))
+            steerTaken(serial, false);
+        else if (status == QLatin1String("queued"))
+            steerTaken(serial, true); // the gateway runs it as the next turn
+        else if (status == QLatin1String("rejected") && answer.value("delivered").toBool(true))
+            steerFallback(serial); // a live agent that is summarizing can still take it at its next step
+        else if (status == QLatin1String("rejected"))
+            steerFailed(serial);
+        else
+            steerTaken(serial, false); // the gateway may have it: never send it a second time
+    });
+}
+
+// session.steer feeds the running reply after its next tool batch, where redirect couldn't (spec 3x, §15.4).
+void Backend::steerFallback(int serial) {
+    if (m_steerUnsupported || !m_busy || m_interrupted) {
+        steerFailed(serial);
+        return;
+    }
+    m_client.call(QStringLiteral("session.steer"),
+                  QJsonObject{{"session_id", m_sessionId}, {"text", m_steer.text}, {"profile", m_profile}},
+                  [this, serial](const QJsonValue &result, const QJsonObject &error) {
+        if (serial != m_steer.serial || !m_steer.active)
+            return;
+        if (!error.isEmpty()) {
+            if (unsupported(error))
+                m_steerUnsupported = true;
+            steerFailed(serial);
+            return;
+        }
+        const QJsonObject answer = result.toObject();
+        const QString status = answer.value("status").toString();
+        if (status == QLatin1String("queued") || status == QLatin1String("redirected")) {
+            steerTaken(serial, false);
+            emit notice(tr("%1 is summarizing. This joins the reply at its next step.").arg(m_botName));
+        } else if (answer.value("delivered").toBool(true) && status != QLatin1String("rejected")) {
+            steerTaken(serial, false);
+        } else {
+            steerFailed(serial);
+        }
+    });
+}
+
+void Backend::steerTaken(int serial, bool nextTurn) {
+    if (serial != m_steer.serial)
+        return;
+    if (nextTurn) {
+        // The reply carries on in its own bubble, and the correction moves to the newest end.
+        unsealSteer();
+        if (m_steer.row >= 0 && m_steer.row < m_messages.count() && m_steer.row != m_messages.count() - 1) {
+            const MessageModel::Message moved = m_messages.at(m_steer.row);
+            m_messages.remove(m_steer.row);
+            m_messages.append(moved);
+        }
+    }
+    ++m_liveRows; // the gateway stores the correction as a row
+    if (!m_steer.queueId.isEmpty())
+        m_queue.remove(m_steer.queueId);
+    endSteer();
+    saveCache();
+}
+
+// Not taken: the bubble goes, the reply carries on where it was, and the words wait for the next turn.
+void Backend::steerFailed(int serial) {
+    if (serial != m_steer.serial)
+        return;
+    unsealSteer();
+    if (m_steer.row >= 0 && m_steer.row < m_messages.count() && m_messages.at(m_steer.row).kind == QLatin1String("user")
+        && m_messages.at(m_steer.row).text == m_steer.text)
+        m_messages.remove(m_steer.row);
+    if (m_steer.queueId.isEmpty())
+        m_queue.add(m_steer.text);
+    m_queue.setSendingId({});
+    if (m_busy)
+        emit notice(tr("Couldn't add this to the running reply. It'll send after this reply."));
+    endSteer();
+    saveCache();
+    drainSoon();
+}
+
+void Backend::endSteer() {
+    m_steer.active = false;
+    m_steer.row = -1;
+    m_steer.sealedRow = -1;
+    m_steer.queueId.clear();
+    m_steer.text.clear();
+    emit canSteerChanged();
+}
+
+// Only while the turn runs and nothing opened since: the sealed bubble streams on.
+void Backend::unsealSteer() {
+    const int sealed = m_steer.sealedRow;
+    if (m_busy && sealed >= 0 && m_steer.row == sealed + 1 && m_steer.row == m_messages.count() - 1
+        && m_messages.streamingRow() < 0)
+        m_messages.update(sealed, m_messages.at(sealed).text, m_steer.wasStreaming);
+    m_steerSealedText.clear();
+}
+
+// ---- Lookout's own settings
+
+QString Backend::settingsPath() {
+    return QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + QStringLiteral("/lookout/settings.json");
+}
+
+void Backend::setSettingsPath(const QString &path) {
+    m_settingsPath = path;
+    readSettings();
+}
+
+void Backend::setSendMode(const QString &mode) {
+    const QString chosen = normalMode(mode);
+    if (chosen == m_sendMode)
+        return;
+    m_sendMode = chosen;
+    writeSettings();
+    emit sendModeChanged();
+}
+
+void Backend::readSettings() {
+    QFile file(m_settingsPath);
+    if (m_settingsPath.isEmpty() || !file.open(QIODevice::ReadOnly))
+        return;
+    const QJsonObject settings = QJsonDocument::fromJson(file.readAll()).object();
+    const QString mode = normalMode(settings.value("send_while_replying").toString());
+    m_autoNoted.clear();
+    for (const QJsonValue &chat : settings.value("auto_noted").toArray())
+        m_autoNoted.append(chat.toString());
+    if (mode != m_sendMode) {
+        m_sendMode = mode;
+        emit sendModeChanged();
+    }
+}
+
+void Backend::writeSettings() {
+    if (m_settingsPath.isEmpty())
+        return;
+    QJsonObject settings;
+    QFile current(m_settingsPath);
+    if (current.open(QIODevice::ReadOnly))
+        settings = QJsonDocument::fromJson(current.readAll()).object(); // what this version doesn't know stays
+    current.close();
+    settings.insert("send_while_replying", m_sendMode);
+    settings.insert("auto_noted", QJsonArray::fromStringList(m_autoNoted));
+    QDir().mkpath(QFileInfo(m_settingsPath).absolutePath());
+    QSaveFile file(m_settingsPath);
+    if (!file.open(QIODevice::WriteOnly))
+        return;
+    file.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
+    file.write(QJsonDocument(settings).toJson());
+    file.commit();
 }

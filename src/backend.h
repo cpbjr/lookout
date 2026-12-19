@@ -11,6 +11,7 @@
 #include <QTimer>
 #include <QUrl>
 
+#include "composerqueue.h"
 #include "gatewayclient.h"
 #include "gatewaywatch.h"
 #include "prompts.h"
@@ -136,6 +137,12 @@ class Backend : public QObject {
     Q_PROPERTY(QObject *prompts READ prompts CONSTANT)
     // The window's own bot is asking questions, so they take the composer's place (spec 1x, §4.3).
     Q_PROPERTY(bool asking READ asking NOTIFY askingChanged)
+    // Messages waiting for the running reply to end (spec 3x-composer, §15 and §16).
+    Q_PROPERTY(QObject *queue READ queue CONSTANT)
+    // What a message sent while a reply runs does: "auto", "steer" or "queue" (Send While Replying).
+    Q_PROPERTY(QString sendMode READ sendMode WRITE setSendMode NOTIFY sendModeChanged)
+    // Words typed now can go into the running reply.
+    Q_PROPERTY(bool canSteer READ canSteer NOTIFY canSteerChanged)
 
 public:
     explicit Backend(SecretStore *secrets = nullptr, Notifier *notifier = nullptr, QObject *parent = nullptr);
@@ -161,6 +168,10 @@ public:
     ApprovalModel *approvals() { return &m_approvals; }
     PromptModel *prompts() { return &m_prompts; }
     bool asking() const;
+    QueueModel *queue() { return &m_queue; }
+    QString sendMode() const { return m_sendMode; }
+    void setSendMode(const QString &mode);
+    bool canSteer() const;
     GatewayClient *client() { return &m_client; }
 
     // Looks the password up in the keyring, then signs in.
@@ -168,7 +179,25 @@ public:
     // For tests, which bring their own password.
     void start(const GatewayConfig &config, const QString &secret);
 
-    Q_INVOKABLE bool send(const QString &text);
+    // Sends a message. While a reply runs, `mode` (or Send While Replying, when it's empty) decides
+    // whether it goes into that reply or waits in the queue; plain words steer, a /command always waits.
+    Q_INVOKABLE bool send(const QString &text, const QString &mode = QString());
+    // Ctrl+Enter's mode: Queue, or Steer when Queue is what Enter does.
+    Q_INVOKABLE QString alternateMode() const;
+    // The queue card's Send now: idle, the message goes first and at once; while a reply runs, it goes
+    // into that reply if it can (and otherwise isn't offered).
+    Q_INVOKABLE bool sendQueuedNow(const QString &id);
+    // Stops the reply and sends the message as soon as the stop has landed; the rest follow.
+    Q_INVOKABLE bool stopAndSend(const QString &id);
+    Q_INVOKABLE void deleteQueued(const QString &id);
+    // Holds a queued message for editing and gives its words, or "" if another is being edited.
+    Q_INVOKABLE QString editQueued(const QString &id);
+    Q_INVOKABLE bool saveQueued(const QString &text);
+    Q_INVOKABLE void cancelQueuedEdit();
+    // Lets a paused queue go: now if the chat is idle, after the reply if one runs.
+    Q_INVOKABLE void resumeQueue();
+    // Enter in an empty field: the next queued message goes (idle), or Send now on it (replying).
+    Q_INVOKABLE bool sendFromEmptyField();
     // Ends the reply in progress: sealed here now, and stopped on the gateway.
     Q_INVOKABLE bool stop();
     // For tests: how long a message sent right after Stop waits for the stopped turn to end.
@@ -224,6 +253,9 @@ public:
     static QString cachePath();
     // For tests, which bring their own file.
     void setCachePath(const QString &path) { m_cachePath = path; }
+    // Where Lookout's own settings are (settings.json beside gateways.json). Off until set; main.cpp sets it.
+    static QString settingsPath();
+    void setSettingsPath(const QString &path);
 
 signals:
     void statusChanged();
@@ -238,11 +270,29 @@ signals:
     // An answer to a prompt couldn't be sent; its card is back, as it was.
     void promptFailed(int number);
     void askingChanged();
+    void sendModeChanged();
+    void canSteerChanged();
+    // A word for under the composer, gone after a moment: a correction that couldn't join the reply.
+    void notice(const QString &text);
 
 private:
     bool answer(int number, const QString &choice);
     void interrupt();
-    void submit(const QString &text, bool queued);
+    void submit(const QString &text, bool queued, bool autoNote);
+    // A message going out now: its bubble, then prompt.submit, or held while a stopped turn ends.
+    void deliver(const QString &text, bool autoNote, bool queued);
+    // The queue's oldest message goes, if nothing holds the queue back.
+    void drainHead();
+    void drainSoon();
+    // Puts words into the running reply (session.redirect), from the composer or from a queued row.
+    void steer(const QString &text, const QString &queueId);
+    void steerFallback(int serial);
+    void steerTaken(int serial, bool nextTurn);
+    void steerFailed(int serial);
+    void endSteer();
+    void unsealSteer();
+    void readSettings();
+    void writeSettings();
     void settleStopped();
     void settleInterrupted(const QString &text, const QString &status);
     void sendHeldQueued();
@@ -341,4 +391,28 @@ private:
     QElapsedTimer m_lastForcedDial;
     bool m_networkDown = false;
     int m_nextNumber = 1;
+
+    QueueModel m_queue;
+    QString m_settingsPath;
+    QString m_sendMode = QStringLiteral("auto");
+    // Chats that have had Auto's whole guidance once; after that, its tag is enough.
+    QStringList m_autoNoted;
+    // The gateway said it can't redirect a running turn (4010, -32601), or can't steer one.
+    bool m_redirectUnsupported = false;
+    bool m_steerUnsupported = false;
+    // A correction on its way into the running reply: its bubble, the reply it sealed, and the queued row
+    // it came from, if any.
+    struct Steer {
+        int serial = 0;
+        bool active = false;
+        int row = -1;
+        int sealedRow = -1;
+        bool wasStreaming = false;
+        QString queueId;
+        QString text;
+    } m_steer;
+    // What the reply sealed by the last correction already showed, so its message.complete, which repeats
+    // the whole turn, only adds what came after.
+    QString m_steerSealedText;
+    bool m_heldAuto = false;
 };

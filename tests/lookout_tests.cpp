@@ -532,6 +532,237 @@ private slots:
         QCOMPARE(messages->count(), 2);
     }
 
+    void autoSendsSteerIntoTheRunningReply() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        QTemporaryDir dir;
+        Backend backend;
+        backend.setSettingsPath(dir.path() + "/settings.json");
+        QCOMPARE(backend.sendMode(), QString("auto"));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QVERIFY(!backend.canSteer());
+
+        // Auto: the model gets the guidance once, then its tag; the chat and the stored row get what was typed.
+        QVERIFY(backend.send("slow reply"));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("prompts").toArray().size(), 1, 5000);
+        const QJsonObject first = gateway.state().value("prompts").toArray().at(0).toObject();
+        QCOMPARE(first.value("text").toString(), QString("slow reply"));
+        QVERIFY(first.value("api_text").toString().startsWith("[Lookout Auto]\n[This tag marks"));
+        QVERIFY(first.value("api_text").toString().endsWith("]\n\nslow reply"));
+
+        auto *messages = backend.messages();
+        QTRY_VERIFY_WITH_TIMEOUT(messages->count() == 2 && messages->at(1).text.size() > 10, 5000);
+        QTRY_VERIFY(backend.canSteer());
+        // Words typed while it replies go into the reply: the reply is sealed, the words go under it, and
+        // what the bot says next comes below them.
+        QVERIFY(backend.send("also mention the tests"));
+        QCOMPARE(messages->count(), 3);
+        QVERIFY(!messages->at(1).streaming);
+        QCOMPARE(messages->at(2).kind, QString("user"));
+        QCOMPARE(messages->at(2).text, QString("also mention the tests"));
+        const QString sealed = messages->at(1).text;
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && messages->count() == 4, 8000);
+        QCOMPARE(messages->at(1).text, sealed);
+        QCOMPARE(messages->at(3).text, QString("Noted: also mention the tests."));
+        QCOMPARE(backend.queue()->count(), 0);
+        const QJsonArray redirects = gateway.state().value("redirects").toArray();
+        QCOMPARE(redirects.size(), 1);
+        QCOMPARE(redirects.at(0).toObject().value("text").toString(), QString("also mention the tests"));
+        QCOMPARE(gateway.state().value("prompts").toArray().size(), 1); // one admission, never a second copy
+
+        // The next Auto message carries only the tag, and a /command none at all.
+        QVERIFY(backend.send("hello"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && messages->count() == 6, 5000);
+        QVERIFY(backend.send("/help"));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("prompts").toArray().size(), 3, 5000);
+        const QJsonArray prompts = gateway.state().value("prompts").toArray();
+        QCOMPARE(prompts.at(1).toObject().value("api_text").toString(), QString("[Lookout Auto]\n\nhello"));
+        QVERIFY(prompts.at(2).toObject().value("api_text").isNull());
+
+        // The choice and the chats that had the guidance are kept for next time.
+        backend.setSendMode("queue");
+        Backend again;
+        again.setSettingsPath(dir.path() + "/settings.json");
+        QCOMPARE(again.sendMode(), QString("queue"));
+        QFile settings(dir.path() + "/settings.json");
+        QVERIFY(settings.open(QIODevice::ReadOnly));
+        QCOMPARE(QJsonDocument::fromJson(settings.readAll()).object().value("auto_noted").toArray().size(), 1);
+        QCOMPARE(QFileInfo(settings).permissions() & (QFile::ReadGroup | QFile::ReadOther), QFile::Permissions());
+    }
+
+    void queuedMessagesWaitAndGoInOrder() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.setSendMode("queue");
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QCOMPARE(backend.alternateMode(), QString("steer"));
+
+        QVERIFY(backend.send("slow reply"));
+        auto *messages = backend.messages();
+        QTRY_VERIFY_WITH_TIMEOUT(messages->count() == 2 && !messages->at(1).text.isEmpty(), 5000);
+        QVERIFY(backend.send("first"));
+        QVERIFY(backend.send("second"));
+        // Queue only: they wait, with no bubble yet and nothing sent.
+        QCOMPARE(backend.queue()->count(), 2);
+        QCOMPARE(messages->count(), 2);
+        QVERIFY(!backend.queue()->paused());
+        // Ctrl+Enter does the other thing: with Queue chosen, it steers.
+        QVERIFY(backend.send("one more thing", backend.alternateMode()));
+        QCOMPARE(messages->count(), 3);
+        QCOMPARE(backend.queue()->count(), 2);
+
+        // Each goes when the reply before it ends, oldest first, held for the next turn.
+        QTRY_VERIFY_WITH_TIMEOUT(gateway.state().value("prompts").toArray().size() == 3 && !backend.busy()
+                                 && backend.queue()->count() == 0, 15000);
+        const QJsonArray prompts = gateway.state().value("prompts").toArray();
+        QCOMPARE(prompts.at(1).toObject().value("text").toString(), QString("first"));
+        QCOMPARE(prompts.at(2).toObject().value("text").toString(), QString("second"));
+        QVERIFY(prompts.at(1).toObject().value("queued").toBool());
+        QVERIFY(prompts.at(0).toObject().value("api_text").isNull()); // Queue never carries Auto's guidance
+        QStringList kinds;
+        for (int row = 0; row < messages->count(); ++row)
+            kinds << messages->at(row).kind + ":" + messages->at(row).text.left(12);
+        QCOMPARE(kinds, (QStringList{"user:slow reply", kinds.at(1), "user:one more thi", "assistant:Noted: one m",
+                                     "user:first", "assistant:Hello from t", "user:second", "assistant:Hello from t"}));
+    }
+
+    void stopPausesTheQueueUntilItIsLetGo() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+
+        QVERIFY(backend.send("slow reply"));
+        QTRY_VERIFY_WITH_TIMEOUT(backend.messages()->count() == 2 && !backend.messages()->at(1).text.isEmpty(), 5000);
+        QVERIFY(backend.send("one", "queue"));
+        QVERIFY(backend.send("two", "queue"));
+        QVERIFY(backend.stop());
+        QVERIFY(backend.queue()->paused());
+        QTest::qWait(1500);
+        QCOMPARE(gateway.state().value("prompts").toArray().size(), 1);
+        QVERIFY(!backend.busy());
+
+        // Enter in an empty field doesn't let a paused queue go; Resume does.
+        QVERIFY(!backend.sendFromEmptyField());
+        backend.resumeQueue();
+        QTRY_VERIFY_WITH_TIMEOUT(gateway.state().value("prompts").toArray().size() == 3 && !backend.busy()
+                                 && backend.queue()->count() == 0, 10000);
+        QCOMPARE(gateway.state().value("prompts").toArray().at(1).toObject().value("text").toString(), QString("one"));
+
+        // Stop and send: the reply stops, that one goes first once the stop has landed, and the rest follow.
+        QVERIFY(backend.send("slow reply"));
+        QTRY_VERIFY(backend.busy());
+        QVERIFY(backend.send("three", "queue"));
+        QVERIFY(backend.send("four", "queue"));
+        QVERIFY(backend.stopAndSend(backend.queue()->items().at(1).id));
+        QVERIFY(!backend.queue()->paused());
+        QTRY_VERIFY_WITH_TIMEOUT(gateway.state().value("prompts").toArray().size() == 6 && !backend.busy()
+                                 && backend.queue()->count() == 0, 10000);
+        const QJsonArray prompts = gateway.state().value("prompts").toArray();
+        QCOMPARE(prompts.at(4).toObject().value("text").toString(), QString("four"));
+        QCOMPARE(prompts.at(5).toObject().value("text").toString(), QString("three"));
+        QCOMPARE(gateway.state().value("interrupts").toArray().size(), 2);
+    }
+
+    void aCorrectionTheReplyCantTakeWaitsForTheNextTurn() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        QSignalSpy notices(&backend, &Backend::notice);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto *messages = backend.messages();
+
+        // Refused: the bubble goes, the reply carries on where it was, and the words send after it.
+        gateway.post("/__fixture/redirect", {{"redirect", "rejected"}});
+        QVERIFY(backend.send("slow reply"));
+        QTRY_VERIFY_WITH_TIMEOUT(messages->count() == 2 && !messages->at(1).text.isEmpty(), 5000);
+        QVERIFY(backend.send("fix that"));
+        QTRY_COMPARE_WITH_TIMEOUT(notices.count(), 1, 5000);
+        QCOMPARE(notices.at(0).at(0).toString(), QString("Couldn't add this to the running reply. It'll send after this reply."));
+        QCOMPARE(messages->count(), 2);
+        QVERIFY(messages->at(1).streaming);
+        QCOMPARE(backend.queue()->count(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(gateway.state().value("prompts").toArray().size() == 2 && !backend.busy(), 10000);
+        QCOMPARE(gateway.state().value("prompts").toArray().at(1).toObject().value("text").toString(), QString("fix that"));
+        QCOMPARE(messages->at(2).text, QString("fix that"));
+
+        // A live agent that turns redirect down still takes it with session.steer, at its next step.
+        gateway.post("/__fixture/redirect", {{"redirect", "live"}, {"steer", "queued"}});
+        QVERIFY(backend.send("slow reply"));
+        QTRY_VERIFY_WITH_TIMEOUT(backend.busy() && !messages->at(messages->count() - 1).text.isEmpty()
+                                 && messages->at(messages->count() - 1).kind == "assistant", 5000);
+        QVERIFY(backend.send("and the docs"));
+        QTRY_COMPARE_WITH_TIMEOUT(notices.count(), 2, 5000);
+        QCOMPARE(notices.at(1).at(0).toString(), QString("Hermes is summarizing. This joins the reply at its next step."));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 8000);
+        QCOMPARE(messages->at(messages->count() - 1).text, QString("Noted: and the docs."));
+        QCOMPARE(gateway.state().value("steers").toArray().size(), 1);
+
+        // A gateway that can't redirect at all: after the first try, words wait without asking again.
+        gateway.post("/__fixture/redirect", {{"redirect", "4010"}});
+        QVERIFY(backend.send("slow reply"));
+        QTRY_VERIFY_WITH_TIMEOUT(backend.canSteer(), 5000);
+        QVERIFY(backend.send("one"));
+        QTRY_COMPARE_WITH_TIMEOUT(notices.count(), 3, 5000);
+        QVERIFY(!backend.canSteer());
+        QVERIFY(backend.send("two"));
+        QCOMPARE(backend.queue()->count(), 2);
+        QCOMPARE(gateway.state().value("redirects").toArray().size(), 3);
+        QVERIFY(backend.stop());
+    }
+
+    void queuedRowsCanBeEditedSentNowAndKeptAcrossARestart() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        QTemporaryDir dir;
+        const QString cache = dir.path() + "/transcripts";
+        {
+            Backend backend;
+            backend.setCachePath(cache);
+            backend.start(gateway.config(), gateway.password);
+            QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+            QVERIFY(backend.send("slow reply"));
+            QTRY_VERIFY_WITH_TIMEOUT(backend.messages()->count() == 2 && !backend.messages()->at(1).text.isEmpty(), 5000);
+            QVERIFY(backend.send("a", "queue"));
+            QVERIFY(backend.send("b", "queue"));
+            QVERIFY(backend.send("/help", "queue"));
+            auto *queue = backend.queue();
+            const QString a = queue->items().at(0).id;
+            const QString b = queue->items().at(1).id;
+            const QString help = queue->items().at(2).id;
+
+            // One edit at a time; the words change in place.
+            QCOMPARE(backend.editQueued(b), QString("b"));
+            QCOMPARE(backend.editQueued(a), QString());
+            QVERIFY(!backend.saveQueued("  "));
+            QVERIFY(backend.saveQueued("b, changed"));
+            QCOMPARE(queue->items().at(1).text, QString("b, changed"));
+            QVERIFY(queue->editingId().isEmpty());
+
+            // Send now while it replies steers plain words in; a /command can't go into a reply.
+            QVERIFY(!backend.sendQueuedNow(help));
+            QVERIFY(backend.sendQueuedNow(a));
+            QTRY_COMPARE_WITH_TIMEOUT(queue->count(), 2, 5000);
+            backend.deleteQueued(help);
+            QCOMPARE(queue->count(), 1);
+            QVERIFY(backend.stop());
+            QVERIFY(queue->paused());
+        }
+        // Back after a restart, and paused, so nothing goes that nobody just asked for.
+        Backend backend;
+        backend.setCachePath(cache);
+        backend.start({"Test gateway", QUrl("http://127.0.0.1:9"), "user"}, "password");
+        QCOMPARE(backend.queue()->count(), 1);
+        QCOMPARE(backend.queue()->items().at(0).text, QString("b, changed"));
+        QVERIFY(backend.queue()->paused());
+        QCOMPARE(gateway.state().value("redirects").toArray().at(0).toObject().value("text").toString(), QString("a"));
+    }
+
     void historyFoldsLikeHQ() {
         const QJsonArray rows{
             QJsonObject{{"id", 1}, {"role", "user"}, {"content", "what's in build/?\n\n--- Attached Context ---\n@file:x"}},
@@ -2115,6 +2346,97 @@ private slots:
             }
         }
         QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
+    }
+
+    void windowQueuesEditsAndSteers() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.setSendMode("queue");
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto *composer = item(window->contentItem(), "composer");
+        auto *send = item(window->contentItem(), "sendButton");
+        auto *card = item(window->contentItem(), "queueCard");
+        auto *header = item(window->contentItem(), "queueHeader");
+        QVERIFY(composer && send && card && header);
+        QVERIFY(!card->isVisible());
+        auto type = [&](const QByteArray &text) {
+            for (const char c : text)
+                QTest::keyClick(window, c);
+        };
+
+        composer->forceActiveFocus();
+        type("slow reply");
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.busy() && backend.messages()->count() == 2, 5000);
+        // While it replies, the button stops it, until something is typed.
+        QCOMPARE(send->property("text").toString(), QString("Stop"));
+        type("first");
+        QCOMPARE(send->property("text").toString(), QString("Send"));
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(card->isVisible());
+        QCOMPARE(header->property("text").toString(), QString("Queued · sends after this reply"));
+        type("second");
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(header->property("text").toString(), QString("2 queued · send after this reply"));
+        QCOMPARE(composer->property("text").toString(), QString());
+
+        // Edit borrows the composer and gives the draft back; Enter saves, and Esc ends an edit, not the reply.
+        type("draft");
+        const QString second = backend.queue()->items().at(1).id;
+        QVERIFY(QMetaObject::invokeMethod(window, "editQueued", Q_ARG(QVariant, second)));
+        QCOMPARE(composer->property("text").toString(), QString("second"));
+        QVERIFY(item(window->contentItem(), "queueEditStrip")->isVisible());
+        QCOMPARE(send->property("text").toString(), QString("Save"));
+        type(", edited");
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(backend.queue()->items().at(1).text, QString("second, edited"));
+        QCOMPARE(composer->property("text").toString(), QString("draft"));
+        QVERIFY(QMetaObject::invokeMethod(window, "editQueued", Q_ARG(QVariant, second)));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QVERIFY(backend.busy());
+        QVERIFY(backend.queue()->editingId().isEmpty());
+        QCOMPARE(composer->property("text").toString(), QString("draft"));
+
+        // Ctrl+Enter does the other thing: with Queue chosen, the words go into the reply.
+        QVERIFY(QMetaObject::invokeMethod(composer, "clear"));
+        type("steered");
+        QTest::keyClick(window, Qt::Key_Return, Qt::ControlModifier);
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("redirects").toArray().size(), 1, 5000);
+        QCOMPARE(backend.queue()->count(), 2);
+
+        // Esc stops the reply and pauses the queue; Resume lets it go.
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!backend.busy());
+        QTRY_COMPARE(header->property("text").toString(), QString("Queue paused · 2 messages"));
+        auto *resume = item(window->contentItem(), "queueResume");
+        QVERIFY(resume->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(resume, "clicked"));
+        QTRY_VERIFY_WITH_TIMEOUT(gateway.state().value("prompts").toArray().size() == 3 && !backend.busy(), 15000);
+        QTRY_VERIFY(!card->isVisible());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
     }
 
     void windowChatsAndAnswersApprovals() {

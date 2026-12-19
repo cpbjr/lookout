@@ -12,15 +12,25 @@
   "%1 has a question for you": "%1 har et spørgsmål til dig",
   "%1 is asking for a one-time code (text message, email or authenticator app). Enter it here and it's typed into the page. %2 never sees it.": "%1 beder om en engangskode (sms, e-mail eller godkendelsesapp). Skriv den her, så bliver den indtastet på siden. %2 ser den aldrig.",
   "%1 is replying": "%1 svarer",
+  "%1 is summarizing. This joins the reply at its next step.": "%1 er ved at opsummere. Dette kommer med i svaret ved næste trin.",
   "%1 needs a key to continue.": "%1 skal bruge en nøgle for at fortsætte.",
   "%1 reached a sign-in page at %2 and has no login for it. Enter it once here. It is encrypted on this computer and filled into the page without %3 ever seeing the password.": "%1 er nået til en loginside på %2 og har intet login til den. Skriv det én gang her. Det krypteres på denne computer og udfyldes på siden, uden at %3 nogensinde ser adgangskoden.",
   "%1 refused the username or password.": "%1 afviste brugernavnet eller adgangskoden.",
   "%1 wants to sign in to a site with a login saved in %2. Enter your master password to unlock it for this session. It goes straight to %2 on this computer and is never stored or shown to %3.": "%1 vil logge ind på et websted med et login, der er gemt i %2. Skriv din hovedadgangskode for at låse det op i denne session. Den går direkte til %2 på denne computer og bliver aldrig gemt eller vist for %3.",
   "%1 · %2 s": "%1 · %2 s",
+  "%n queued": {
+    "one": "%n i kø",
+    "other": "%n i kø"
+  },
+  "%n queued · send after this reply": {
+    "one": "%n i kø · sendes efter dette svar",
+    "other": "%n i kø · sendes efter dette svar"
+  },
   "%n tool calls failed": {
     "one": "%n værktøjskald mislykkedes",
     "other": "%n værktøjskald mislykkedes"
   },
+  "Add a detail or correction to guide the current reply.": "Tilføj en detalje eller en rettelse, der styrer det igangværende svar.",
   "Administrator Password": "Administratoradgangskode",
   "Analyzed %1": "Analyserede %1",
   "Analyzed %n images": {
@@ -36,10 +46,12 @@
   "Approval %1: %2": "Godkendelse %1: %2",
   "Approve once": "Godkend én gang",
   "Approve the oldest command once": "Godkend den ældste kommando én gang",
+  "Auto": "Auto",
   "Back": "Tilbage",
   "Can't reach %1. Trying again.": "Kan ikke nå %1. Prøver igen.",
   "Can't reach Hermes": "Kan ikke nå Hermes",
   "Can't verify Hermes": "Kan ikke bekræfte Hermes",
+  "Cancel": "Annuller",
   "Changes": "Ændringer",
   "Choose any that apply.": "Vælg alle, der passer.",
   "Close the window": "Luk vinduet",
@@ -50,6 +62,7 @@
   "Connecting…": "Forbinder…",
   "Copy": "Kopiér",
   "Could not send your answer": "Dit svar kunne ikke sendes",
+  "Couldn't add this to the running reply. It'll send after this reply.": "Kunne ikke føje dette til det igangværende svar. Det sendes efter dette svar.",
   "Couldn't finish this reply": "Kunne ikke gøre svaret færdigt",
   "Couldn't finish: %1": "Kunne ikke gøre færdig: %1",
   "Delegated %1": "Uddelegerede %1",
@@ -62,20 +75,24 @@
     "one": "Uddelegerer %n opgave",
     "other": "Uddelegerer %n opgaver"
   },
+  "Delete": "Slet",
   "Deny": "Afvis",
   "Deny the oldest command": "Afvis den ældste kommando",
   "Don't Save": "Gem ikke",
   "Don't Send": "Send ikke",
+  "Edit": "Rediger",
   "Edited %1": "Redigerede %1",
   "Edited %n files": {
     "one": "Redigerede %n fil",
     "other": "Redigerede %n filer"
   },
+  "Editing": "Redigeres",
   "Editing %1": "Redigerer %1",
   "Editing %n files": {
     "one": "Redigerer %n fil",
     "other": "Redigerer %n filer"
   },
+  "Editing queued message": "Redigerer en besked i kø",
   "Email or username": "E-mail eller brugernavn",
   "Enter Code": "Indtast kode",
   "Error": "Fejl",
@@ -96,6 +113,7 @@
   "Go to the message box": "Gå til beskedfeltet",
   "Go to the newest message": "Gå til den nyeste besked",
   "Go to the oldest message shown": "Gå til den ældste viste besked",
+  "Hermes can hand longer work to a helper while you keep chatting.": "Hermes kan give længere opgaver til en hjælper, mens I chatter videre.",
   "Hermes is busy": "Hermes har travlt",
   "Hermes isn't accepting this address": "Hermes tager ikke imod denne adresse",
   "Hermes isn't answering": "Hermes svarer ikke",
@@ -110,6 +128,7 @@
   "Loading skill %1": "Indlæser færdigheden %1",
   "Master password": "Hovedadgangskode",
   "Message": "Besked",
+  "More": "Mere",
   "New reply": "Nyt svar",
   "Next": "Næste",
   "No details were kept for this step.": "Der blev ikke gemt detaljer for dette trin.",
@@ -138,6 +157,15 @@
   },
   "Question": "Spørgsmål",
   "Question %1 of %2": "Spørgsmål %1 af %2",
+  "Queue": "Kø",
+  "Queue paused": "Køen er sat på pause",
+  "Queue paused · %n messages": {
+    "one": "Køen er sat på pause · %n besked",
+    "other": "Køen er sat på pause · %n beskeder"
+  },
+  "Queue the message, or steer it if Queue is chosen": "Sæt beskeden i kø, eller styr med den, hvis Kø er valgt",
+  "Queued": "I kø",
+  "Queued · sends after this reply": "I kø · sendes efter dette svar",
   "Ran %1": "Kørte %1",
   "Ran %n commands": {
     "one": "Kørte %n kommando",
@@ -154,12 +182,15 @@
     "other": "Læser %n sider"
   },
   "Recommended": "Anbefalet",
+  "Resume": "Genoptag",
+  "Resume queue": "Genoptag køen",
   "Review the command before entering your sudo password. Your password is sent to %1 to run it and kept for this session.": "Gennemgå kommandoen, før du skriver din sudo-adgangskode. Adgangskoden sendes til %1 for at køre den og gemmes i denne session.",
   "Running %1": "Kører %1",
   "Running %n commands": {
     "one": "Kører %n kommando",
     "other": "Kører %n kommandoer"
   },
+  "Save": "Gem",
   "Save Your %1 Login?": "Gem dit login til %1?",
   "Save and Sign In": "Gem og log ind",
   "Say something to %1.": "Skriv noget til %1.",
@@ -175,7 +206,11 @@
   },
   "Select all": "Vælg alle",
   "Send": "Send",
+  "Send directly.": "Send med det samme.",
+  "Send now": "Send nu",
   "Send the message": "Send beskeden",
+  "Send while replying": "Send mens der svares",
+  "Send your message separately after the current reply finishes.": "Send din besked for sig, når det igangværende svar er færdigt.",
   "Sending…": "Sender…",
   "Show or hide the shortcuts": "Vis eller skjul genvejene",
   "Signing in to %1": "Logger ind på %1",
@@ -183,7 +218,9 @@
   "Skip": "Spring over",
   "Something else": "Noget andet",
   "Something else…": "Noget andet…",
+  "Steer": "Styr",
   "Stop": "Stop",
+  "Stop and send": "Stop og send",
   "Stop the reply": "Stop svaret",
   "Switch to %1": "Skift til %1",
   "Switch to another gateway": "Skift til en anden gateway",

@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import QtQml.Models
 
 ApplicationWindow {
     id: win
@@ -70,10 +71,60 @@ ApplicationWindow {
         }
     }
 
-    function sendComposer() {
-        if (backend.send(composer.text)) {
+    // Enter sends; while a reply runs, Send While Replying (or `mode`, for one message) decides whether it
+    // goes into the reply or waits in the queue. With nothing typed, the next queued message goes.
+    function sendComposer(mode) {
+        if (win.queueEditing) {
+            win.saveQueueEdit()
+            return
+        }
+        if (composer.text.trim().length === 0) {
+            backend.sendFromEmptyField()
+            return
+        }
+        if (backend.send(composer.text, mode || "")) {
             composer.clear()
             chat.following = true
+        }
+    }
+
+    // Editing a queued message borrows the composer, and gives back whatever draft was in it (spec 3x, §15.5).
+    readonly property bool queueEditing: backend.queue.editingId !== ""
+    property string setAside: ""
+    function editQueued(id) {
+        const words = backend.editQueued(id)
+        if (words === "")
+            return
+        setAside = composer.text
+        composer.text = words
+        composer.cursorPosition = composer.length
+        composer.forceActiveFocus()
+    }
+    function endQueueEdit() {
+        composer.text = setAside
+        setAside = ""
+    }
+    function saveQueueEdit() {
+        if (backend.saveQueued(composer.text))
+            endQueueEdit()
+    }
+    function cancelQueueEdit() {
+        backend.cancelQueuedEdit()
+        endQueueEdit()
+    }
+    // What each way of sending does, for the Send button's menu.
+    function modeName(mode) {
+        switch (mode) {
+        case "steer": return qsTr("Steer")
+        case "queue": return qsTr("Queue")
+        default: return qsTr("Auto")
+        }
+    }
+    function modeExplanation(mode) {
+        switch (mode) {
+        case "steer": return backend.busy ? qsTr("Add a detail or correction to guide the current reply.") : qsTr("Send directly.")
+        case "queue": return qsTr("Send your message separately after the current reply finishes.")
+        default: return qsTr("Hermes can hand longer work to a helper while you keep chatting.")
         }
     }
 
@@ -85,8 +136,9 @@ ApplicationWindow {
     Shortcut {
         objectName: "stopShortcut"
         sequence: "Esc"
-        enabled: backend.busy && backend.ready
-        onActivated: backend.stop()
+        // While a queued message is being edited, Esc ends the edit; Stop waits for that.
+        enabled: win.queueEditing || (backend.busy && backend.ready)
+        onActivated: win.queueEditing ? win.cancelQueueEdit() : backend.stop()
     }
     // The oldest approval, answered from the keyboard. Two hands on purpose, so it isn't pressed by chance.
     Shortcut {
@@ -603,6 +655,48 @@ ApplicationWindow {
                 delegate: PromptCard {}
             }
 
+            QueueCard {
+                Layout.fillWidth: true
+                visible: backend.queue.count > 0 && !backend.asking
+                onEditRequested: (queueId) => win.editQueued(queueId)
+            }
+
+            // Words that couldn't go where they were sent, for a moment.
+            Label {
+                id: noticeLabel
+                objectName: "notice"
+                Layout.fillWidth: true
+                visible: noticeTimer.running
+                wrapMode: Text.Wrap
+                color: theme.colors.muted
+                Timer { id: noticeTimer; interval: 5000 }
+                Connections {
+                    target: backend
+                    function onNotice(text) {
+                        noticeLabel.text = text
+                        noticeTimer.restart()
+                    }
+                }
+            }
+
+            RowLayout {
+                objectName: "queueEditStrip"
+                Layout.fillWidth: true
+                visible: win.queueEditing && !backend.asking
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Editing queued message")
+                    color: theme.colors.muted
+                }
+                Button {
+                    flat: true
+                    focusPolicy: Qt.NoFocus
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Cancel")
+                    onClicked: win.cancelQueueEdit()
+                }
+            }
+
             RowLayout {
                 objectName: "composerRow"
                 Layout.fillWidth: true
@@ -617,16 +711,93 @@ ApplicationWindow {
                     enabled: backend.ready
                     focus: true
                     onAccepted: win.sendComposer()
+                    // Ctrl+Enter sends the other way: Queue, or Steer when Queue is what Enter does.
+                    Keys.onPressed: (event) => {
+                        if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                                && (event.modifiers & Qt.ControlModifier)) {
+                            event.accepted = true
+                            if (!win.queueEditing && composer.text.trim().length > 0)
+                                win.sendComposer(backend.alternateMode())
+                        }
+                    }
                 }
                 Button {
                     id: sendButton
                     objectName: "sendButton"
-                    // One button either way: Stop while a reply runs, Send once it is done.
-                    text: backend.busy ? qsTr("Stop") : qsTr("Send")
+                    // One button: Save while a queued message is edited, Stop while a reply runs and nothing is
+                    // typed, Send otherwise. Right-click it to choose how this one message goes.
+                    readonly property bool typed: composer.text.trim().length > 0
+                    readonly property bool stops: backend.busy && !typed && !win.queueEditing
+                    text: win.queueEditing ? qsTr("Save") : stops ? qsTr("Stop") : qsTr("Send")
                     highlighted: true
-                    enabled: backend.busy ? backend.ready : backend.ready && composer.text.trim().length > 0
+                    enabled: backend.ready && (stops || typed)
                     focusPolicy: Qt.NoFocus
-                    onClicked: backend.busy ? backend.stop() : win.sendComposer()
+                    onClicked: stops ? backend.stop() : win.sendComposer()
+                    TapHandler {
+                        acceptedButtons: Qt.RightButton
+                        enabled: sendButton.typed && !win.queueEditing && backend.ready
+                        onTapped: sendMenu.popup(sendButton, 0, -sendMenu.implicitHeight)
+                    }
+                    Menu {
+                        id: sendMenu
+                        objectName: "sendMenu"
+                        // Queue is a choice only while a reply runs: idle, every message goes at once.
+                        Instantiator {
+                            model: backend.busy ? ["auto", "steer", "queue"] : ["auto", "steer"]
+                            onObjectAdded: (index, item) => sendMenu.insertItem(index, item)
+                            onObjectRemoved: (index, item) => sendMenu.removeItem(item)
+                            delegate: MenuItem {
+                                id: choice
+                                required property string modelData
+                                objectName: "sendAs-" + modelData
+                                text: win.modeName(modelData)
+                                onTriggered: win.sendComposer(modelData)
+                                contentItem: ColumnLayout {
+                                    spacing: 2
+                                    RowLayout {
+                                        Label { Layout.fillWidth: true; text: choice.text; font.bold: true }
+                                        Label {
+                                            text: choice.modelData === backend.sendMode ? "Enter"
+                                                : choice.modelData === backend.alternateMode() ? "Ctrl+Enter" : ""
+                                            color: theme.colors.muted
+                                        }
+                                    }
+                                    Label {
+                                        Layout.preferredWidth: 300
+                                        text: win.modeExplanation(choice.modelData)
+                                        wrapMode: Text.Wrap
+                                        color: theme.colors.muted
+                                    }
+                                }
+                            }
+                        }
+                        MenuSeparator {}
+                        Menu {
+                            objectName: "sendWhileReplying"
+                            title: qsTr("Send while replying")
+                            MenuItem {
+                                objectName: "sendWhileReplying-auto"
+                                text: win.modeName("auto")
+                                checkable: true
+                                checked: backend.sendMode === "auto"
+                                onTriggered: backend.sendMode = "auto"
+                            }
+                            MenuItem {
+                                objectName: "sendWhileReplying-steer"
+                                text: win.modeName("steer")
+                                checkable: true
+                                checked: backend.sendMode === "steer"
+                                onTriggered: backend.sendMode = "steer"
+                            }
+                            MenuItem {
+                                objectName: "sendWhileReplying-queue"
+                                text: win.modeName("queue")
+                                checkable: true
+                                checked: backend.sendMode === "queue"
+                                onTriggered: backend.sendMode = "queue"
+                            }
+                        }
+                    }
                     background: Rectangle {
                         implicitWidth: 80
                         implicitHeight: 36
@@ -753,6 +924,7 @@ ApplicationWindow {
             Repeater {
                 model: [
                     { keys: "Enter", action: qsTr("Send the message") },
+                    { keys: "Ctrl+Enter", action: qsTr("Queue the message, or steer it if Queue is chosen") },
                     { keys: "Esc", action: qsTr("Stop the reply") },
                     { keys: "Ctrl+L", action: qsTr("Go to the message box") },
                     { keys: "Ctrl+Shift+A", action: qsTr("Approve the oldest command once") },

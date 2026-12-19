@@ -459,6 +459,7 @@ int main(int argc, char *argv[]) {
     Notifier notifier(QCoreApplication::applicationFilePath());
     Backend backend(&keyring, &notifier);
     backend.setCachePath(Backend::cachePath());
+    backend.setSettingsPath(Backend::settingsPath());
     // Replies and failures come as notifications while you're not looking at the window.
     backend.setAttentive(!background);
     QObject::connect(&app, &QGuiApplication::applicationStateChanged, &backend,
