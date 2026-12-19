@@ -8,6 +8,10 @@ pkgdesc='Hermes HQ as a native Omarchy app: chat with your Hermes agents and ans
 arch=('x86_64' 'aarch64')
 url='https://github.com/cpbjr/lookout'
 license=('GPL-3.0-or-later')
+# namcap says gcc-libs, qt6-svg and qt6-wayland "may not be needed". Each stays: the binary links
+# libstdc++ from gcc-libs directly, and Qt loads the other two as plugins at run time, which namcap
+# can't see: qt6-svg draws the window's icon, and qt6-wayland is what makes the window native Wayland
+# rather than XWayland (check O1).
 depends=('gcc-libs' 'glibc' 'qt6-base' 'qt6-declarative' 'qt6-websockets' 'qt6-svg' 'qt6-wayland'
          'libsecret' 'syntax-highlighting')
 optdepends=('gnome-keyring: keeps gateway passwords'

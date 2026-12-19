@@ -52,6 +52,7 @@ talks to anything but the client on 127.0.0.1.
   GET /__fixture/state                   password posts, prompts, approval answers, interrupts (for the tests)
 
   python3 tests/fixtures/gateways/chat-gateway.py --port 9400 --credentials /tmp/lookout-fixture.json
+  (run again with the same file, it keeps the account it made, so a saved gateway signs in as before)
 """
 import argparse
 import base64
@@ -661,13 +662,25 @@ def main():
     if args.history:
         with open(args.history) as handle:
             HISTORY.extend(json.load(handle))
-    username, password = 'lookout-' + secrets.token_hex(3), secrets.token_urlsafe(12)
+    # Started again with the same file, the fake keeps the account it made, so a saved gateway signs in
+    # again with no new password.
+    existing = None
+    if os.path.lexists(args.credentials):
+        with open(args.credentials, encoding='utf-8') as handle:
+            existing = json.load(handle)
+        if not isinstance(existing.get('username'), str) or not isinstance(existing.get('password'), str):
+            sys.exit(f'{args.credentials} holds no username and password; remove it to start with a new account')
+    username = existing['username'] if existing else 'lookout-' + secrets.token_hex(3)
+    password = existing['password'] if existing else secrets.token_urlsafe(12)
     gateway = auth.Gateway(username, password, True, None)
+    url = f'http://127.0.0.1:{args.port}'
     with ThreadingHTTPServer(('127.0.0.1', args.port), handler(gateway)) as server:
-        fd = os.open(args.credentials, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        with os.fdopen(fd, 'w') as handle:
-            json.dump({'url': f'http://127.0.0.1:{args.port}', 'username': username, 'password': password}, handle)
-        print(f'chat gateway on 127.0.0.1:{args.port}', flush=True)
+        if not existing or existing.get('url') != url:
+            flags = os.O_WRONLY | os.O_NOFOLLOW | (os.O_TRUNC if existing else os.O_CREAT | os.O_EXCL)
+            fd = os.open(args.credentials, flags, 0o600)
+            with os.fdopen(fd, 'w') as handle:
+                json.dump({'url': url, 'username': username, 'password': password}, handle)
+        print(f'chat gateway on 127.0.0.1:{args.port}' + (' (the same account as before)' if existing else ''), flush=True)
         server.serve_forever()
 
 

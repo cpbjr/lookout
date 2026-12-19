@@ -25,7 +25,7 @@ In a terminal you leave open:
 python3 tests/fixtures/gateways/chat-gateway.py --port 9400 --credentials /tmp/lookout-fixture.json
 ```
 
-It makes up a username and password and writes them to that file. In a second terminal:
+It makes up a username and password and writes them to that file. Stopped and started again with the same command, it keeps that account, so Lookout signs in again as before. In a second terminal:
 
 ```bash
 cat /tmp/lookout-fixture.json
@@ -152,7 +152,7 @@ lookout setup
 lookout status
 ```
 
-- `makepkg -si` builds and installs it with no errors. `namcap` may warn that the bar widget needs Quickshell and `qs.*` modules: those come with Omarchy's shell, so that's expected. Anything else it says, send back.
+- `makepkg -si` builds and installs it with no errors. `namcap` may warn that the bar widget needs Quickshell and `qs.*` modules: those come with Omarchy's shell, so that's expected. It may also say gcc-libs, qt6-svg and qt6-wayland may not be needed: they are (the PKGBUILD says why). Anything else it says, send back.
 - After `lookout setup`, the bar widget, the keybind and the service work as in O7, now from `/usr`.
 - Then take it all away again:
 
