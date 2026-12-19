@@ -737,6 +737,8 @@ private slots:
             backend.setCachePath(cache);
             backend.start(gateway.config(), gateway.password);
             QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+            // The reply keeps going after Send now's words, so the queue doesn't drain under the test on a slow machine.
+            gateway.post("/__fixture/redirect", {{"keep_going", true}});
             QVERIFY(backend.send("slow reply"));
             QTRY_VERIFY_WITH_TIMEOUT(backend.messages()->count() == 2 && !backend.messages()->at(1).text.isEmpty(), 5000);
             QVERIFY(backend.send("a", "queue"));

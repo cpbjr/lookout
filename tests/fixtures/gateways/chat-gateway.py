@@ -407,7 +407,10 @@ def slow_reply():
         if correction:
             emit('message.delta', {'text': f'Noted: {correction}.'})
             TURN['partial'] += f'\n\nNoted: {correction}.'
-            break
+            # With keep_going the reply goes on after taking the correction, so a test has time while it runs.
+            if not REDIRECT.get('keep_going'):
+                break
+            continue
         chunk = word + ' '
         emit('message.delta', {'text': chunk})
         TURN['partial'] += chunk
