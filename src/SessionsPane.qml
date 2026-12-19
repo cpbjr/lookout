@@ -78,7 +78,7 @@ Rectangle {
             }
         }
 
-        // HQ's places above the bots: Jobs, for now.
+        // HQ's places above the bots: Jobs and Kanban, for now.
         ItemDelegate {
             objectName: "jobsPlace"
             Layout.fillWidth: true
@@ -90,6 +90,21 @@ Rectangle {
             onClicked: {
                 const list = pane
                 backend.jobs.show()
+                list.opened()
+            }
+        }
+        // Kanban, when the gateway has its plugin.
+        ItemDelegate {
+            objectName: "kanbanPlace"
+            Layout.fillWidth: true
+            visible: backend.kanban.available
+            highlighted: backend.kanban.shown
+            topPadding: 6
+            bottomPadding: 6
+            text: "▦  " + qsTr("Kanban")
+            onClicked: {
+                const list = pane
+                backend.kanban.show()
                 list.opened()
             }
         }

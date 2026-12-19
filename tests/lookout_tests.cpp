@@ -39,6 +39,7 @@
 #include "find.h"
 #include "groups.h"
 #include "jobs.h"
+#include "kanban.h"
 #include "heads.h"
 #include "headprovider.h"
 #include "mediaprovider.h"
@@ -4421,6 +4422,329 @@ private slots:
         QVERIFY(pane->isVisible());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
+    }
+
+    void kanbanSaysItsWordsAsHQDoes() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language"); // English, with its plural forms
+        QCoreApplication::installTranslator(&translator);
+        // HQ's KanbanModel and card words (spec 1x-pages §4.3 to §4.5).
+        const QTimeZone zone("America/Chicago");
+        const QDateTime now(QDate(2026, 12, 19), QTime(12, 0), zone);
+        const double t = now.toMSecsSinceEpoch() / 1000.0;
+        QCOMPARE(Kanban::chipOrder({"triage", "todo", "scheduled", "ready", "running", "blocked", "review", "done", "archived", "parked"}),
+                 QStringList({"blocked", "triage", "todo", "scheduled", "ready", "running", "review", "done", "parked"}));
+        QCOMPARE(Kanban::label("parked_for_later"), QString("Parked for later"));
+        QCOMPARE(Kanban::groupHeading(2, "running"), QString("2 Tasks · A bot is working on it"));
+        QCOMPARE(Kanban::groupHeading(1, "ready"), QString("1 Task · The assigned bot picks it up within a minute"));
+        QVERIFY(Kanban::locked("running") && Kanban::locked("review") && Kanban::locked("scheduled") && !Kanban::locked("ready"));
+        QCOMPARE(Kanban::lockedReason("running"), QString("A bot moves a task into Running when it starts work on it."));
+        QCOMPARE(Kanban::moveTargets(Kanban::chipOrder({"triage", "todo", "scheduled", "ready", "running", "blocked", "review", "done"}), "todo"),
+                 QStringList({"blocked", "triage", "ready", "done"}));
+        QCOMPARE(Kanban::quickMove("blocked")->label, QString("Unblock"));
+        QCOMPARE(Kanban::quickMove("todo")->label, QString("Mark Ready"));
+        QCOMPARE(Kanban::quickMove("done")->label, QString("Reopen"));
+        QVERIFY(!Kanban::quickMove("running"));
+
+        QCOMPARE(Kanban::shortAge(t - 30, now), QString("now"));
+        QCOMPARE(Kanban::shortAge(t - 4 * 60, now), QString("4m"));
+        QCOMPARE(Kanban::shortAge(t - 3 * 3600, now), QString("3h"));
+        QCOMPARE(Kanban::shortAge(t - 2 * 86400, now), QString("2d"));
+        QCOMPARE(Kanban::shortAge(t - 35 * 86400, now), QString("5w"));
+        QCOMPARE(Kanban::shortAge(t - 125 * 86400, now), QString("4mo"));
+        QCOMPARE(Kanban::shortAge(t - 400 * 86400, now), QString("1y"));
+        QCOMPARE(Kanban::shortAge(0, now), QString());
+        QCOMPARE(Kanban::doneGroup(t - 3600, now, zone), QString("Today"));
+        QCOMPARE(Kanban::doneGroup(t - 86400, now, zone), QString("Yesterday"));
+        QCOMPARE(Kanban::doneGroup(t - 3 * 86400, now, zone), QString("This Week"));
+        QCOMPARE(Kanban::doneGroup(QDateTime(QDate(2026, 9, 3), QTime(9, 0), zone).toMSecsSinceEpoch() / 1000.0, now, zone), QString("September"));
+        QCOMPARE(Kanban::doneGroup(QDateTime(QDate(2025, 6, 3), QTime(9, 0), zone).toMSecsSinceEpoch() / 1000.0, now, zone), QString("June 2025"));
+        QCOMPARE(Kanban::boardTitle("default", ""), QString("Default Board"));
+        QCOMPARE(Kanban::boardTitle("seo-saas_launch", ""), QString("SEO SaaS Launch"));
+        QCOMPARE(Kanban::boardTitle("x", "Client Work"), QString("Client Work"));
+
+        // A card's meta bits.
+        const auto name = [](const QString &p) { return p == "deploys" ? QString("Deploys") : QString("Hermes"); };
+        const auto card = [](const QString &id, const QString &title, const QString &status, const QString &assignee) {
+            Kanban::Task task;
+            task.id = id;
+            task.title = title;
+            task.status = status;
+            task.assignee = assignee;
+            return task;
+        };
+        Kanban::Task blocked = card("t1", "Approve the notes", "blocked", "deploys");
+        blocked.createdAt = t - 3 * 3600;
+        blocked.blockKind = "needs_input";
+        blocked.commentCount = 2;
+        QStringList words;
+        for (const auto &bit : Kanban::bits(blocked, "", name, now))
+            words << bit.text + (bit.alert ? "!" : "");
+        QCOMPARE(words, QStringList({"Deploys", "Needs your input!", "3h", "2 comments"}));
+        Kanban::Task ready = card("t2", "Cut the branch", "ready", "");
+        words.clear();
+        for (const auto &bit : Kanban::bits(ready, "", name, now))
+            words << bit.text + (bit.alert ? "!" : "");
+        QCOMPARE(words, QStringList({"No One", "No one assigned, won’t run!"}));
+        QCOMPARE(Kanban::runner(ready, "default"), QString("default"));
+        QCOMPARE(Kanban::bits(ready, "default", name, now).first().text, QString("Hermes"));
+        QCOMPARE(Kanban::bits(ready, "default", name, now).size(), 1);
+        Kanban::Task running = card("t3", "Ship it", "running", "deploys");
+        running.currentRunStartedAt = t - 12 * 60;
+        running.createdAt = t - 86400 * 3;
+        QCOMPARE(Kanban::bits(running, "", name, now).at(1).text, QString("Running 12m"));
+        QCOMPARE(Kanban::bits(running, "", name, now).size(), 2);
+
+        // Optimistic edits, and a failed one put back only while it is still what that write left.
+        Kanban::Board board{{{"todo", {blocked, ready}}, {"ready", {running}}}};
+        const Kanban::Board moved = Kanban::moveCard(board, "t1", "ready", 1);
+        QCOMPARE(moved.columns.at(0).tasks.size(), 1);
+        QCOMPARE(moved.columns.at(1).tasks.first().id, QString("t1"));
+        QCOMPARE(moved.columns.at(1).tasks.first().status, QString("ready"));
+        const Kanban::Board back = Kanban::restoreTask(moved, board, moved, "t1");
+        QCOMPARE(back.columns.at(0).tasks.first().id, QString("t1"));
+        QCOMPARE(back.columns.at(1).tasks.size(), 1);
+        const Kanban::Board newer = Kanban::moveCard(moved, "t1", "todo", 2);
+        const Kanban::Board kept = Kanban::restoreTask(newer, board, moved, "t1");
+        QCOMPARE(kept.task("t1")->editToken, 2);
+        const Kanban::Board gone = Kanban::removeCard(board, "t2");
+        QCOMPARE(Kanban::restoreTask(gone, board, gone, "t2").columns.at(0).tasks.at(1).id, QString("t2"));
+        QCOMPARE(Kanban::defaultStatus({"blocked", "todo", "ready", "done"}, board), QString("todo"));
+        QCOMPARE(Kanban::filter(board, "BRANCH").count("todo"), 1);
+        QCOMPARE(Kanban::filter(board, "t3").count("ready"), 1);
+        QCOMPARE(Kanban::deleteMessage("Ship it"), QString("“Ship it” is deleted for every bot and device. This can’t be undone."));
+    }
+
+    void kanbanBoardIsReadMovedAndAdded() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language"); // English, with its plural forms
+        QCoreApplication::installTranslator(&translator);
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double now = QDateTime::currentSecsSinceEpoch();
+        const auto task = [now](const QString &id, const QString &title, const QString &status, const QJsonObject &more) {
+            QJsonObject o{{"id", id}, {"title", title}, {"status", status}, {"created_at", now - 3600}};
+            for (auto it = more.begin(); it != more.end(); ++it)
+                o.insert(it.key(), it.value());
+            return o;
+        };
+        gateway.post("/__fixture/kanban", {{"on", true}, {"boards", QJsonObject{
+            {"default", QJsonObject{{"name", "default"}, {"tasks", QJsonArray{
+                task("t1", "Approve the release notes", "blocked", {{"assignee", "deploys"}, {"block_kind", "needs_input"}, {"comment_count", 2}}),
+                task("t2", "Cut the 2.4 branch", "todo", {{"assignee", "deploys"}}),
+                task("t3", "Write the changelog", "todo", {}),
+                task("t4", "Ship 2.3", "done", {{"completed_at", now - 600}}),
+                task("t5", "Refused move", "todo", {})}}}},
+            {"client-work", QJsonObject{{"name", "Client Work"}, {"tasks", QJsonArray{task("c1", "Call One Truss", "ready", {})}}}}}},
+            {"refuse", QJsonObject{{"t5", QJsonArray{409, "Cannot move to 'ready': blocked by parent(s) not done"}}}}});
+        Backend backend;
+        auto *kanban = backend.kanban();
+        QSignalSpy notices(&backend, &Backend::notice);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        // The gateway has Kanban: its boards route answers.
+        QTRY_VERIFY_WITH_TIMEOUT(kanban->available(), 5000);
+        kanban->show();
+        QTRY_VERIFY_WITH_TIMEOUT(kanban->loaded(), 5000);
+        QCOMPARE(kanban->boardTitle(), QString("Default Board"));
+        QCOMPARE(kanban->boards().size(), 2);
+        // Blocked leads, and is picked first because it has work.
+        auto *chips = kanban->chips();
+        QCOMPARE(chips->rows().first().status, QString("blocked"));
+        QCOMPARE(kanban->status(), QString("blocked"));
+        QCOMPARE(kanban->tasks()->count(), 1);
+        QCOMPARE(kanban->tasks()->rows().first().spoken, QString("Approve the release notes. Deploys, Needs your input, 1h, 2 comments"));
+        QCOMPARE(kanban->heading(), QString("1 Task · Waiting on something, often you"));
+        kanban->pickStatus("todo");
+        QCOMPARE(kanban->tasks()->count(), 3);
+        QCOMPARE(kanban->heading(), QString("3 Tasks · Waits until the tasks it depends on are done"));
+        // Search covers every status; a search that empties the picked chip drops the pick.
+        kanban->setSearch("ship");
+        QCOMPARE(kanban->status(), QString("done"));
+        QCOMPARE(kanban->tasks()->rows().first().heading, QString("Today"));
+        kanban->setSearch("");
+
+        // Move To: the card leaves at once, to the top of Ready, and the dispatcher is nudged.
+        kanban->pickStatus("todo");
+        const QVariantMap menu = kanban->menuFor("t2");
+        QCOMPARE(menu.value("quick").toMap().value("label").toString(), QString("Mark Ready"));
+        QStringList targets;
+        for (const QVariant &v : menu.value("targets").toList())
+            targets << v.toMap().value("status").toString();
+        QCOMPARE(targets, QStringList({"blocked", "triage", "ready", "done"}));
+        kanban->move("t2", "ready");
+        QCOMPARE(kanban->tasks()->count(), 2);
+        const auto calls = [&](const QString &verb, const QString &path) {
+            int n = 0;
+            for (const QJsonValue &c : gateway.state().value("kanban_calls").toArray())
+                n += c.toObject().value("verb").toString() == verb && c.toObject().value("path").toString() == path;
+            return n;
+        };
+        QTRY_COMPARE_WITH_TIMEOUT(calls("PATCH", "tasks/t2"), 1, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(calls("POST", "dispatch"), 1, 5000);
+        // A locked target is refused here, with its reason.
+        kanban->move("t3", "running");
+        QCOMPARE(notices.last().at(0).toString(), QString("A bot moves a task into Running when it starts work on it."));
+        QCOMPARE(calls("PATCH", "tasks/t3"), 0);
+        // A refused move puts the card back, and says why.
+        kanban->move("t5", "ready");
+        QCOMPARE(kanban->tasks()->count(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(kanban->tasks()->count(), 2, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(notices.last().at(0).toString().startsWith("Couldn’t Move the Task: Cannot move to 'ready'"), 5000);
+
+        // Assign To.
+        kanban->assign("t3", "deploys");
+        QTRY_COMPARE_WITH_TIMEOUT(calls("POST", "tasks/t3/reassign"), 1, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(kanban->menuFor("t3").value("assignee").toString() == "deploys", 5000);
+
+        // Archive, then Undo puts it back where it was.
+        kanban->setUndoInterval(60000);
+        kanban->archive("t3");
+        QTRY_COMPARE_WITH_TIMEOUT(kanban->undo().value("id").toString(), QString("t3"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!kanban->menuFor("t3").contains("id") && !kanban->loading(), 5000);
+        kanban->undoArchive();
+        QVERIFY(kanban->undo().isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(kanban->menuFor("t3").value("status").toString(), QString("todo"), 5000);
+
+        // Delete.
+        kanban->remove("t3");
+        QTRY_COMPARE_WITH_TIMEOUT(calls("DELETE", "tasks/t3"), 1, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(kanban->menuFor("t3").isEmpty(), 5000);
+
+        // New Task: Ready when the board shows Ready; the gateway puts it in Todo, so it is moved to Ready.
+        kanban->pickStatus("ready");
+        QCOMPARE(kanban->newTaskStart(), QString("ready"));
+        QSignalSpy created(kanban, &KanbanPage::created);
+        kanban->create({{"title", "  Update the docs "}, {"body", ""}, {"assignee", "default"}, {"start", "ready"},
+                        {"priority", 2}, {"skills", "github, docs"}, {"goalMode", false}});
+        QTRY_COMPARE_WITH_TIMEOUT(created.count(), 1, 5000);
+        QJsonObject posted;
+        for (const QJsonValue &c : gateway.state().value("kanban_calls").toArray())
+            if (c.toObject().value("verb").toString() == "POST" && c.toObject().value("path").toString() == "tasks")
+                posted = c.toObject().value("body").toObject();
+        QCOMPARE(posted.value("title").toString(), QString("Update the docs"));
+        QVERIFY(!posted.contains("body"));
+        QCOMPARE(posted.value("triage").toBool(), false);
+        QCOMPARE(posted.value("skills").toArray().size(), 2);
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            for (const auto &row : kanban->tasks()->rows())
+                if (row.title == "Update the docs")
+                    return true;
+            return false;
+        }(), 5000);
+        kanban->create({{"title", "  "}});
+        QVERIFY(!kanban->creating());
+
+        // Another board: its tasks, and writes name it.
+        kanban->pickBoard("client-work");
+        QTRY_COMPARE_WITH_TIMEOUT(kanban->boardTitle(), QString("Client Work"), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(kanban->status(), QString("ready"), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(kanban->tasks()->count(), 1, 5000);
+        kanban->move("c1", "done");
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            for (const QJsonValue &c : gateway.state().value("kanban_calls").toArray())
+                if (c.toObject().value("path").toString() == "tasks/c1" && c.toObject().value("board").toString() == "client-work")
+                    return true;
+            return false;
+        }(), 5000);
+    }
+
+    void windowShowsTheKanbanBoard() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double now = QDateTime::currentSecsSinceEpoch();
+        gateway.post("/__fixture/kanban", {{"on", true}, {"boards", QJsonObject{
+            {"default", QJsonObject{{"name", "default"}, {"tasks", QJsonArray{
+                QJsonObject{{"id", "t1"}, {"title", "Approve the release notes"}, {"status", "blocked"}, {"assignee", "deploys"},
+                            {"block_kind", "needs_input"}, {"created_at", now - 7200}},
+                QJsonObject{{"id", "t2"}, {"title", "Cut the 2.4 branch"}, {"status", "todo"}, {"created_at", now - 60}},
+                QJsonObject{{"id", "t3"}, {"title", "Old task"}, {"status", "todo"}, {"created_at", now - 60}}}}}}}}});
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+
+        // Kanban shows in the chats list once the gateway says it has it, and takes the chat's place.
+        auto *place = item(window->contentItem(), "kanbanPlace");
+        QTRY_VERIFY_WITH_TIMEOUT(place && place->isVisible(), 5000);
+        auto *chat = item(window->contentItem(), "chat");
+        auto *view = item(window->contentItem(), "kanbanView");
+        QVERIFY(view && !view->isVisible());
+        QMetaObject::invokeMethod(place, "clicked");
+        QTRY_VERIFY(view->isVisible());
+        QVERIFY(!chat->isVisible());
+        QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Kanban"));
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "kanbanTask-0"), 5000);
+        QCOMPARE(item(window->contentItem(), "kanbanBoardButton")->property("text").toString(), QString("Default Board  ▾"));
+        QCOMPARE(item(window->contentItem(), "kanbanHeading")->property("text").toString(),
+                 QString("1 Task · Waiting on something, often you"));
+
+        // Todo's chip, then a task's menu: Mark Ready moves it.
+        QMetaObject::invokeMethod(item(window->contentItem(), "kanbanChip-todo"), "clicked");
+        QTRY_VERIFY(item(window->contentItem(), "kanbanTask-1"));
+        QMetaObject::invokeMethod(item(window->contentItem(), "kanbanActions-0"), "clicked");
+        auto *menu = window->findChild<QObject *>("kanbanMenu");
+        QTRY_VERIFY(menu->property("opened").toBool());
+        auto *quick = window->findChild<QObject *>("kanbanQuick");
+        QCOMPARE(quick->property("text").toString(), QString("Mark Ready"));
+        QMetaObject::invokeMethod(quick, "triggered");
+        QTRY_VERIFY(!item(window->contentItem(), "kanbanTask-1"));
+        const auto patched = [&](const QString &id) {
+            for (const QJsonValue &c : gateway.state().value("kanban_calls").toArray())
+                if (c.toObject().value("verb").toString() == "PATCH" && c.toObject().value("path").toString() == "tasks/" + id)
+                    return true;
+            return false;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(patched("t2"), 5000);
+
+        // Delete asks first.
+        QMetaObject::invokeMethod(item(window->contentItem(), "kanbanActions-0"), "clicked");
+        QTRY_VERIFY(menu->property("opened").toBool());
+        QMetaObject::invokeMethod(window->findChild<QObject *>("kanbanDelete"), "triggered");
+        auto *ask = window->findChild<QObject *>("kanbanDeleteDialog");
+        QTRY_VERIFY(ask->property("opened").toBool());
+        QMetaObject::invokeMethod(ask, "accept");
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "kanbanEmptyTitle")
+                                     && item(window->contentItem(), "kanbanEmptyTitle")->isVisible(), 5000);
+        QCOMPARE(item(window->contentItem(), "kanbanEmptyTitle")->property("text").toString(), QString("Nothing in Todo"));
+
+        // New Task, from the empty state: a title, then Add.
+        QMetaObject::invokeMethod(item(window->contentItem(), "kanbanEmptyNew"), "clicked");
+        auto *sheet = window->findChild<QObject *>("kanbanNewTask");
+        QTRY_VERIFY(sheet->property("opened").toBool());
+        QCOMPARE(sheet->property("start").toString(), QString("triage"));
+        auto *body = qvariant_cast<QQuickItem *>(sheet->property("contentItem"));
+        item(body, "kanbanNewTitle")->setProperty("text", QString("Write the changelog"));
+        QMetaObject::invokeMethod(item(body, "kanbanStart-ready"), "clicked");
+        QCOMPARE(item(body, "kanbanStartHelp")->property("text").toString(), QString("The assigned bot picks it up within a minute."));
+        auto *footer = qvariant_cast<QQuickItem *>(sheet->property("footer"));
+        QMetaObject::invokeMethod(item(footer, "kanbanNewAdd"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(!sheet->property("opened").toBool(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.kanban()->status(), QString("ready"), 5000);
+
+        // Opening a chat puts the chat back.
+        QMetaObject::invokeMethod(item(window->contentItem(), "jobsPlace"), "clicked");
+        QTRY_VERIFY(!view->isVisible());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
     void windowShowsJobsAndRunsOne() {

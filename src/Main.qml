@@ -480,6 +480,9 @@ ApplicationWindow {
     readonly property bool roomOpen: backend.groups.openKey.length > 0
     // So is the Jobs page.
     readonly property bool jobsOpen: backend.jobs.shown
+    // And the Kanban board.
+    readonly property bool kanbanOpen: backend.kanban.shown
+    readonly property bool pageOpen: jobsOpen || kanbanOpen
     readonly property bool sidebarOver: width < 760
     function toggleSidebar() { sidebarOpen = !sidebarOpen }
     Connections {
@@ -547,7 +550,7 @@ ApplicationWindow {
                 // A group chat's bots, side by side.
                 Row {
                     objectName: "roomFaces"
-                    visible: win.roomOpen && !win.jobsOpen
+                    visible: win.roomOpen && !win.pageOpen
                     spacing: -8
                     Repeater {
                         model: backend.groups.openFaces
@@ -562,7 +565,7 @@ ApplicationWindow {
                 }
                 Image {
                     objectName: "headerHead"
-                    visible: !win.roomOpen && !win.jobsOpen && backend.botName.length > 0
+                    visible: !win.roomOpen && !win.pageOpen && backend.botName.length > 0
                     Layout.preferredWidth: 28
                     Layout.preferredHeight: 28
                     sourceSize: Qt.size(56, 56)
@@ -570,13 +573,13 @@ ApplicationWindow {
                 }
                 Label {
                     objectName: "botName"
-                    text: win.jobsOpen ? qsTr("Jobs") : win.roomOpen ? backend.groups.openName : backend.botName.length > 0 ? backend.botName : "Lookout"
+                    text: win.kanbanOpen ? qsTr("Kanban") : win.jobsOpen ? qsTr("Jobs") : win.roomOpen ? backend.groups.openName : backend.botName.length > 0 ? backend.botName : "Lookout"
                     font.pixelSize: 20
                     font.bold: true
                 }
                 Button {
                     objectName: "roomInfoButton"
-                    visible: win.roomOpen && !win.jobsOpen
+                    visible: win.roomOpen && !win.pageOpen
                     flat: true
                     focusPolicy: Qt.NoFocus
                     text: "ⓘ"
@@ -588,7 +591,7 @@ ApplicationWindow {
                 // A chat besides the bot's own goes by its name.
                 Label {
                     objectName: "chatTitle"
-                    visible: !win.roomOpen && !win.jobsOpen && backend.chatTitle.length > 0
+                    visible: !win.roomOpen && !win.pageOpen && backend.chatTitle.length > 0
                     Layout.maximumWidth: 260
                     text: "· " + backend.chatTitle
                     font.pixelSize: 20
@@ -613,7 +616,7 @@ ApplicationWindow {
                 Button {
                     id: modelButton
                     objectName: "modelButton"
-                    visible: !win.roomOpen && !win.jobsOpen && backend.model.length > 0
+                    visible: !win.roomOpen && !win.pageOpen && backend.model.length > 0
                     flat: true
                     focusPolicy: Qt.NoFocus
                     font.capitalization: Font.MixedCase
@@ -767,7 +770,7 @@ ApplicationWindow {
                 id: chatColumn
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                visible: !win.roomOpen && !win.jobsOpen
+                visible: !win.roomOpen && !win.pageOpen
                 spacing: 12
 
                 RowLayout {
@@ -1308,12 +1311,17 @@ ApplicationWindow {
                 id: roomView
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                visible: win.roomOpen && !win.jobsOpen
+                visible: win.roomOpen && !win.pageOpen
             }
             JobsView {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 visible: win.jobsOpen
+            }
+            KanbanView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                visible: win.kanbanOpen
             }
 
             Repeater {
@@ -1327,7 +1335,7 @@ ApplicationWindow {
                 id: composerColumn
                 Layout.fillWidth: true
                 Layout.fillHeight: false
-                visible: !win.roomOpen && !win.jobsOpen
+                visible: !win.roomOpen && !win.pageOpen
                 spacing: 12
 
                 QueueCard {

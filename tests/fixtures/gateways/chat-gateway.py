@@ -104,7 +104,7 @@ STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'his
          'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'model_options': [],
          'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [],
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
-         'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': []}
+         'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': []}
 QUEUE = {}       # request_id -> entry
 ASKS = {}        # srq id -> Ask, the questions and prompts still waiting
 DISPLAY = {'show_reasoning': True, 'tool_progress': 'all'}   # GET /api/config's display section
@@ -473,6 +473,88 @@ def groups_rpc(method, params):
         room_changed(room['room_id'])
         return {'ok': True}
     raise LookupError(method)
+
+
+# Kanban, as the plugin's REST routes keep it under /api/plugins/kanban/ (404 until POST /__fixture/kanban turns it
+# on). Boards hold tasks; the board answer groups them into the workflow's columns. POST /__fixture/kanban seeds
+# {"on", "boards": {slug: {"name", "tasks": [...]}}, "current", "default_assignee", "resolved_default_assignee",
+# "refuse": {"<task id>": [status, detail]}, "warning"}.
+KANBAN = {'on': False, 'boards': {}, 'current': 'default', 'default_assignee': '', 'resolved_default_assignee': 'default',
+          'refuse': {}, 'warning': None}
+KANBAN_COLUMNS = ['triage', 'todo', 'scheduled', 'ready', 'running', 'blocked', 'review', 'done']
+
+
+def kanban_board(query):
+    slug = query.get('board') or KANBAN['current']
+    return slug, KANBAN['boards'].setdefault(slug, {'name': slug, 'tasks': []})
+
+
+def kanban_rest(verb, path, query, body=None):
+    if not KANBAN['on']:
+        return 404, {'detail': 'Not Found'}
+    rest = path[len('/api/plugins/kanban/'):]
+    with LOCK:
+        STATE['kanban_calls'].append({'verb': verb, 'path': rest, 'board': query.get('board', ''), 'body': body})
+        if verb == 'GET' and rest == 'boards':
+            return 200, {'boards': [{'slug': slug, 'name': b.get('name', slug), 'is_current': slug == KANBAN['current'],
+                                     'total': len([t for t in b['tasks'] if t['status'] != 'archived'])}
+                                    for slug, b in KANBAN['boards'].items()], 'current': KANBAN['current']}
+        if verb == 'GET' and rest == 'profiles':
+            return 200, {'profiles': [{'name': 'default', 'is_default': True}, {'name': 'deploys', 'is_default': False}]}
+        if verb == 'GET' and rest == 'orchestration':
+            return 200, {'default_assignee': KANBAN['default_assignee'],
+                         'resolved_default_assignee': KANBAN['resolved_default_assignee']}
+        if rest == 'dispatch':
+            return 200, {'spawned': []}
+        slug, board = kanban_board(query)
+        if verb == 'GET' and rest == 'board':
+            columns = []
+            for name in KANBAN_COLUMNS:
+                tasks = [t for t in board['tasks'] if t['status'] == name]
+                if name == 'done':
+                    tasks.sort(key=lambda t: -(t.get('completed_at') or 0))
+                columns.append({'name': name, 'tasks': tasks})
+            return 200, {'columns': columns, 'tenants': [], 'assignees': ['default', 'deploys'], 'latest_event_id': 1,
+                         'now': int(time.time())}
+        if verb == 'POST' and rest == 'tasks':
+            body = body or {}
+            if not (body.get('title') or '').strip():
+                return 400, {'detail': 'title is required'}
+            ROOM_SEQ[0] += 1
+            task = {'id': 't_new%d' % ROOM_SEQ[0], 'title': body['title'], 'body': body.get('body'),
+                    'assignee': body.get('assignee'), 'priority': body.get('priority', 0),
+                    'status': 'triage' if body.get('triage') else 'todo', 'created_at': int(time.time()), 'comment_count': 0}
+            board['tasks'].append(task)
+            answer = {'task': task}
+            if KANBAN['warning']:
+                answer['warning'] = KANBAN['warning']
+            return 200, answer
+        if not rest.startswith('tasks/'):
+            return 404, {'detail': 'Not Found'}
+        parts = rest.split('/')
+        task = next((t for t in board['tasks'] if t['id'] == parts[1]), None)
+        if task is None:
+            return 404, {'detail': 'Task not found'}
+        if parts[1] in KANBAN['refuse']:
+            code, detail = KANBAN['refuse'][parts[1]]
+            return code, {'detail': detail}
+        if verb == 'PATCH' and len(parts) == 2:
+            body = body or {}
+            if body.get('status') == 'running':
+                return 400, {'detail': "Cannot set status to 'running' directly; use the dispatcher/claim path"}
+            for key in ('status', 'priority', 'body', 'title'):
+                if key in body:
+                    task[key] = body[key]
+            if body.get('status') == 'done':
+                task['completed_at'] = int(time.time())
+            return 200, {'task': task}
+        if verb == 'DELETE' and len(parts) == 2:
+            board['tasks'].remove(task)
+            return 200, {'deleted': True, 'task_id': task['id']}
+        if verb == 'POST' and parts[2:] == ['reassign']:
+            task['assignee'] = (body or {}).get('profile')
+            return 200, {'ok': True, 'task_id': task['id'], 'assignee': task['assignee']}
+    return 404, {'detail': 'Not Found'}
 
 
 # Jobs (cron), as Hermes's REST routes keep them: GET /api/cron/jobs (?profile=all or a bot), one job, its runs,
@@ -1249,6 +1331,8 @@ def handler(gateway):
 
         def do_PATCH(self):
             path = self.path.split('?')[0]
+            if path.startswith('/api/plugins/kanban/'):
+                return self.kanban('PATCH', path, self.body_json())
             if not path.startswith('/api/sessions/'):
                 return self.reply(404, {'detail': 'Not found'})
             if not self.session():
@@ -1281,6 +1365,9 @@ def handler(gateway):
             if path.startswith('/api/cron/jobs/'):
                 self.rfile.read(int(self.headers.get('Content-Length') or 0))
                 return self.cron('DELETE', path)
+            if path.startswith('/api/plugins/kanban/'):
+                self.rfile.read(int(self.headers.get('Content-Length') or 0))
+                return self.kanban('DELETE', path)
             if path.startswith('/api/sessions/'):
                 self.rfile.read(int(self.headers.get('Content-Length') or 0))   # whatever came with it, so the next request reads clean
                 if not self.session():
@@ -1316,6 +1403,13 @@ def handler(gateway):
             status, answer = cron_rest(verb, path, query, body)
             return self.reply(status, answer)
 
+        def kanban(self, verb, path, body=None):
+            if not self.session():
+                return self.reply(401, {'detail': 'unauthorized'})
+            query = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
+            status, answer = kanban_rest(verb, path, query, body)
+            return self.reply(status, answer)
+
         def do_PUT(self):
             path = self.path.split('?')[0]
             if path.startswith('/api/cron/jobs/'):
@@ -1334,6 +1428,12 @@ def handler(gateway):
             path = self.path.split('?')[0]
             if path.startswith('/api/cron/jobs'):
                 return self.cron('POST', path, self.body_json())
+            if path.startswith('/api/plugins/kanban/'):
+                return self.kanban('POST', path, self.body_json())
+            if path == '/__fixture/kanban':
+                with LOCK:
+                    KANBAN.update(self.body_json())
+                    return self.reply(200, {'boards': sorted(KANBAN['boards'])})
             if path == '/__fixture/jobs':
                 body = self.body_json()
                 with LOCK:
@@ -1487,6 +1587,8 @@ def handler(gateway):
             path = self.path.split('?')[0]
             if path.startswith('/api/cron/'):
                 return self.cron('GET', path)
+            if path.startswith('/api/plugins/kanban/'):
+                return self.kanban('GET', path)
             if path == '/api/model/options':
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})

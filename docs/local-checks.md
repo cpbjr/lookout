@@ -290,6 +290,29 @@ curl -s -X POST http://127.0.0.1:9400/__fixture/jobs -d '{"trigger_delay": 2, "j
 11. In New Job, choose Custom and type "nonsense o'clock". Create keeps the page open with "Could not save the job: Invalid schedule …".
 12. On your own gateway, your real jobs show, with their schedules in your time.
 
+## O18: Kanban (Phase 4)
+
+The fake gateway needs the Kanban plugin turned on for this. With it running:
+
+```bash
+curl -s -X POST http://127.0.0.1:9400/__fixture/kanban -d '{"on": true, "boards": {"default": {"name": "default", "tasks": [{"id": "t1", "title": "Approve the release notes", "status": "blocked", "assignee": "deploys", "block_kind": "needs_input", "comment_count": 2, "created_at": 1797000000}, {"id": "t2", "title": "Cut the 2.4 branch", "status": "todo", "created_at": 1797000000}, {"id": "t3", "title": "Ship 2.3", "status": "done", "created_at": 1797000000, "completed_at": 1797000000}]}, "client-work": {"name": "Client Work", "tasks": [{"id": "c1", "title": "Call One Truss", "status": "ready", "created_at": 1797000000}]}}, "refuse": {"t2": [409, "Cannot move to the target: blocked by a parent task"]}}'
+```
+
+Then restart Lookout, or sign in again, so it asks the gateway whether it has Kanban.
+
+1. Kanban shows under Jobs at the top of the chats list. Press it. It takes the chat's place, the header reads Kanban, and the board button reads "Default Board ▾".
+2. The chips run Blocked, Triage, Todo, Scheduled, Ready, Running, Review, Done, each with its count and coloured dot. Blocked is picked and its count is red. The row shows Deploys' head, "Approve the release notes", and "Deploys · Needs your input · …" with "Needs your input" in red.
+3. Press the ⓘ button. How Kanban Works lists each status with its dot and a line on what it means.
+4. Press the Todo chip. Right-click Cut the 2.4 branch and choose Mark Ready. The card leaves Todo at once, then comes back, and a notice says "Couldn’t Move the Task: Cannot move to the target …".
+5. Open the Blocked task's ⋯ menu. Move To lists Triage, Todo, Ready and Done, never Running, Review or Scheduled. Choose Ready: the task moves to Ready.
+6. Open its ⋯ menu again. Assign To has a tick beside Deploys. Choose Hermes: its head and name change.
+7. Press Done, open Ship 2.3's ⋯ menu and choose Archive. It goes, and "Archived" with Undo shows at the bottom. Press Undo: it comes back.
+8. Choose Delete Task… from its menu. It asks "Delete This Task?" first; Delete Task removes it, and the chip reads "Nothing in Done".
+9. Type "branch" in Search Tasks. The chip counts follow the search and Todo is picked. Clear it.
+10. Press +. New Task opens with Hermes picked under Who Does It. Type a title, pick Ready under Start In, and press Add. The sheet closes, the Ready chip is picked, and the task is in it.
+11. Press the board button and choose Client Work. Its one task, Call One Truss, shows under Ready.
+12. On your own gateway, if it has the Kanban plugin, your boards and tasks show. If it doesn't, Kanban isn't in the chats list.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.
