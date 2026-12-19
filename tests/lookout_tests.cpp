@@ -1764,6 +1764,54 @@ private slots:
         QVERIFY(!arguments.contains("--exec"));
     }
 
+    void anOlderOmarchyGetsTheBodyAfterTheHeadline() {
+        // Omarchy 4.6.1 doesn't know --body-text, so there the body follows the headline and the
+        // sender reads it as the description. A command that *is* one of the sender's own options
+        // keeps a space in front, so it stays text and never becomes a button's words.
+        const QStringList safe = Notifier::approvalArguments("/usr/bin/lookout", 3, "rm -rf build/", "Approve once", "Deny",
+                                                             "Home asks to run a command", false);
+        QVERIFY(!safe.contains("--body-text"));
+        const int headline = safe.indexOf("Home asks to run a command");
+        QVERIFY(headline >= 0);
+        QCOMPARE(safe.mid(headline, 2), QStringList({"Home asks to run a command", "rm -rf build/"}));
+        QCOMPARE(safe.mid(safe.indexOf("--action")),
+                 (QStringList{"--action", "Approve once", "/usr/bin/lookout", "approve", "3", "--action", "Deny",
+                              "/usr/bin/lookout", "deny", "3"}));
+
+        const QStringList risky = Notifier::approvalArguments("/usr/bin/lookout", 4, "--exec", "Approve once", "Deny",
+                                                              "Home asks to run a command", false);
+        QCOMPARE(risky.at(risky.indexOf("Home asks to run a command") + 1), QString(" --exec"));
+        QVERIFY(!risky.contains("--exec"));
+        // A reply's text is not a command, so it goes in as it is.
+        QCOMPARE(Notifier::messageArguments("/usr/bin/lookout", "Hermes", "--sticky", "Open", false, false).mid(4, 2),
+                 QStringList({"Hermes", "--sticky"}));
+    }
+
+    void aRefusedNotificationIsSentTheOldWay() {
+        QTemporaryDir dir;
+        QDir().mkpath(dir.path() + "/calls");
+        const QString fake = dir.path() + "/notify";
+        // Refuses --body-text the way Omarchy 4.6.1 does, and keeps every call's arguments.
+        write(fake, "#!/bin/bash\nn=$(ls '" + dir.path().toUtf8() + "/calls' | wc -l)\nprintf '%s\\n' \"$@\" > '"
+                        + dir.path().toUtf8() + "/calls/'$n\nfor a in \"$@\"; do\n  if [[ $a == --body-text ]]; then\n"
+                          "    echo 'Unknown option' >&2\n    exit 1\n  fi\ndone\necho $((n + 100))\n");
+        QFile::setPermissions(fake, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        const auto call = [&](int n) {
+            QFile file(dir.path() + "/calls/" + QString::number(n));
+            return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()).split('\n', Qt::SkipEmptyParts) : QStringList();
+        };
+        const auto calls = [&] { return int(QDir(dir.path() + "/calls").entryList(QDir::Files).size()); };
+
+        Notifier notifier("/usr/bin/lookout");
+        notifier.setProgram(fake);
+        notifier.approval(1, "Home", "rm -rf build/");
+
+        QTRY_COMPARE_WITH_TIMEOUT(calls(), 2, 5000);
+        QVERIFY(call(0).contains("--body-text"));
+        QCOMPARE(call(1), QStringList{"-p"} + Notifier::approvalArguments("/usr/bin/lookout", 1, "rm -rf build/", "Approve once",
+                                                                          "Deny", "Home asks to run a command", false));
+    }
+
     void gatewaysFileHoldsNoSecret() {
         QTemporaryDir dir;
         const QString path = dir.path() + "/lookout/gateways.json";

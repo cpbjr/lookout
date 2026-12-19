@@ -30,12 +30,15 @@ public:
 
     // The command the gateway wants to run is untrusted text, so it goes in
     // as --body-text (always plain text) and never among a button's words.
+    //
+    // Omarchy only grew --body-text after 4.6.1; with bodyText false the body follows the headline
+    // instead, which every version hands back as the description, plain text too.
     static QStringList approvalArguments(const QString &self, int number, const QString &command, const QString &approveLabel,
-                                         const QString &denyLabel, const QString &headline);
+                                         const QString &denyLabel, const QString &headline, bool bodyText = true);
     static QStringList promptArguments(const QString &self, const QString &headline, const QString &openLabel);
     // A reply or a failure: who, what they said (plain text), and a button that opens the window.
     static QStringList messageArguments(const QString &self, const QString &headline, const QString &body,
-                                        const QString &openLabel, bool urgent);
+                                        const QString &openLabel, bool urgent, bool bodyText = true);
     // What a reply's notification says of it: its first words, on one line.
     static QString preview(const QString &text);
 
@@ -52,7 +55,10 @@ public:
     void clearAll(const QString &prefix);
 
 private:
-    void send(const QString &key, const QStringList &arguments);
+    // The shapes to try for one notification, best first: a sender that refuses the first
+    // answers with an error, and the next shape is sent in its place.
+    void send(const QString &key, const QList<QStringList> &attempts);
+    void sendAttempt(const QString &key, const QList<QStringList> &attempts, int next);
 
     QString m_self;
     QString m_program = QStringLiteral("omarchy-notification-send");
