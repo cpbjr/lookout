@@ -20,6 +20,7 @@
 #include <QStandardPaths>
 
 #include "find.h"
+#include "modelnames.h"
 #include "notifier.h"
 #include "secretstore.h"
 #include "steps.h"
@@ -447,6 +448,9 @@ void Backend::onReady() {
         if (chosen.isEmpty())
             return;
         m_profile = chosen.value("name").toString(QStringLiteral("default"));
+        // Until the chat's own info comes, the bot's model is the best guess.
+        if (m_model.isEmpty() && !chosen.value("model").toString().isEmpty())
+            setModelState(chosen.value("model").toString(), m_modelProvider);
         const QString display = chosen.value("ui_meta").toObject().value("hermes-bots").toObject().value("display_name").toString();
         m_botName = display.isEmpty() ? m_profile : display;
         emit botChanged();
@@ -467,6 +471,7 @@ void Backend::onReady() {
                     if (m_storedId.isEmpty())
                         m_storedId = result.value(QLatin1String(key)).toString();
                 applyOpenRequests(m_config.name, m_sessionId, result);
+                applyInfo(result.value("info").toObject());
             }
             readHistory();
             readDisplayConfig();
@@ -869,6 +874,7 @@ void Backend::onEvent(const QString &type, const QString &sessionId, const QJson
         if (m_notifier && !m_attentive && !text.isEmpty())
             m_notifier->reply(m_config.name, m_botName, text);
     } else if (type == QLatin1String("session.info")) {
+        applyInfo(payload);
         if (!payload.value("running").toBool(true)) {
             if (m_interrupted) {
                 // The stopped turn ended without a message.complete of its own: settle where it stands.
@@ -1624,6 +1630,16 @@ void Backend::leaveGateway() {
     m_redirectUnsupported = false;
     m_steerUnsupported = false;
     m_reactionsMissing = false;
+    m_model.clear();
+    m_modelProvider.clear();
+    m_reasoning.clear();
+    m_fast = false;
+    m_switching = false;
+    m_catalog.clear();
+    m_modelsError.clear();
+    m_catalogRead.invalidate();
+    emit modelChanged();
+    emit modelsChanged();
     // Its approvals stay: the gateway is watched from now on, and they can still be answered.
     forgetServerRequests(m_config.name);
     emit botChanged();
@@ -2001,6 +2017,14 @@ void Backend::readSettings() {
     m_autoNoted.clear();
     for (const QJsonValue &chat : settings.value("auto_noted").toArray())
         m_autoNoted.append(chat.toString());
+    QStringList favorites;
+    for (const QJsonValue &key : settings.value("favorite_models").toArray())
+        if (!key.toString().isEmpty() && !favorites.contains(key.toString()))
+            favorites.append(key.toString());
+    if (favorites != m_favorites) {
+        m_favorites = favorites;
+        emit favoriteModelsChanged();
+    }
     if (mode != m_sendMode) {
         m_sendMode = mode;
         emit sendModeChanged();
@@ -2017,6 +2041,10 @@ void Backend::writeSettings() {
     current.close();
     settings.insert("send_while_replying", m_sendMode);
     settings.insert("auto_noted", QJsonArray::fromStringList(m_autoNoted));
+    if (m_favorites.isEmpty())
+        settings.remove("favorite_models");
+    else
+        settings.insert("favorite_models", QJsonArray::fromStringList(m_favorites));
     QDir().mkpath(QFileInfo(m_settingsPath).absolutePath());
     QSaveFile file(m_settingsPath);
     if (!file.open(QIODevice::WriteOnly))
@@ -2289,4 +2317,207 @@ bool Backend::readAloud(int key) {
         });
     });
     return true;
+}
+
+// ---- The model (HQ's spec 1x-menus, §2 to §6)
+
+QString Backend::modelName() const {
+    return m_model.isEmpty() ? QString() : ModelNames::displayName(m_model);
+}
+
+void Backend::setModelState(const QString &model, const QString &provider) {
+    if (model == m_model && provider == m_modelProvider)
+        return;
+    m_model = model;
+    m_modelProvider = provider;
+    emit modelChanged();
+}
+
+// SessionLiveInfo: each field only when it's there. While a switch made here is on its way, the gateway's
+// word on the model is from before it, so it waits (spec 1x, §2.1, rule 3).
+void Backend::applyInfo(const QJsonObject &info) {
+    bool changed = false;
+    if (!m_switching) {
+        if (info.value("model").isString() && info.value("model").toString() != m_model) {
+            m_model = info.value("model").toString();
+            changed = true;
+        }
+        if (info.value("provider").isString() && info.value("provider").toString() != m_modelProvider) {
+            m_modelProvider = info.value("provider").toString();
+            changed = true;
+        }
+    }
+    if (info.value("reasoning_effort").isString() && info.value("reasoning_effort").toString() != m_reasoning) {
+        m_reasoning = info.value("reasoning_effort").toString();
+        changed = true;
+    }
+    if (info.value("fast").isBool() && info.value("fast").toBool() != m_fast) {
+        m_fast = info.value("fast").toBool();
+        changed = true;
+    }
+    if (changed)
+        emit modelChanged();
+}
+
+void Backend::loadModels(bool refresh) {
+    if (!ready()) {
+        if (m_catalog.isEmpty()) {
+            m_modelsError = tr("You're offline.");
+            emit modelsChanged();
+        }
+        return;
+    }
+    if (m_modelsLoading || (!refresh && m_catalogRead.isValid() && m_catalogRead.elapsed() < 30000 && !m_catalog.isEmpty()))
+        return;
+    m_modelsLoading = true;
+    m_modelsError.clear();
+    emit modelsChanged();
+    QJsonObject params{{"explicit_only", true}, {"profile", m_profile}};
+    if (!m_sessionId.isEmpty())
+        params.insert("session_id", m_sessionId);
+    if (refresh)
+        params.insert("refresh", true);
+    m_client.call(QStringLiteral("model.options"), params, [this](const QJsonValue &result, const QJsonObject &error) {
+        m_modelsLoading = false;
+        if (!error.isEmpty()) {
+            const QString reason = error.value("message").toString();
+            m_modelsError = reason.isEmpty() ? tr("Hermes didn't send its list of models.") : reason;
+            emit modelsChanged();
+            return;
+        }
+        const QJsonObject answer = result.toObject();
+        QVariantList providers;
+        for (const QJsonValue &value : answer.value("providers").toArray()) {
+            const QJsonObject provider = value.toObject();
+            const QString slug = provider.value("slug").toString();
+            const QJsonObject capabilities = provider.value("capabilities").toObject();
+            QVariantList models;
+            QSet<QString> seen; // a second row with the same id or name is a twin
+            for (const QJsonValue &id : provider.value("models").toArray()) {
+                const QString model = id.toString();
+                const QString name = ModelNames::displayName(model);
+                if (model.isEmpty() || seen.contains(model) || seen.contains(name.toLower()))
+                    continue;
+                seen << model << name.toLower();
+                const QJsonObject can = capabilities.value(model).toObject();
+                models.append(QVariantMap{{"id", model}, {"name", name}, {"provider", slug},
+                                          {"fast", can.value("fast").toBool(false)},
+                                          {"reasoning", can.value("reasoning").toBool(true)},
+                                          {"canDisableReasoning", can.value("can_disable_reasoning").toBool(true)}});
+            }
+            QStringList aliases;
+            for (const QJsonValue &alias : provider.value("aliases").toArray())
+                aliases << alias.toString();
+            providers.append(QVariantMap{{"slug", slug}, {"name", ModelNames::plainProviderName(provider.value("name").toString(slug))},
+                                         {"aliases", aliases}, {"models", models}});
+        }
+        m_catalog = providers;
+        m_catalogRead.start();
+        if (m_model.isEmpty() && !answer.value("model").toString().isEmpty())
+            setModelState(answer.value("model").toString(), answer.value("provider").toString());
+        emit modelsChanged();
+    });
+}
+
+QVariantMap Backend::modelCapabilities(const QString &id, const QString &provider) const {
+    for (const QVariant &value : m_catalog) {
+        const QVariantMap row = value.toMap();
+        if (!provider.isEmpty() && row.value("slug").toString() != provider && row.value("name").toString() != provider
+            && !row.value("aliases").toStringList().contains(provider))
+            continue;
+        for (const QVariant &model : row.value("models").toList())
+            if (model.toMap().value("id").toString() == id)
+                return model.toMap();
+    }
+    return {{"fast", m_fast}, {"reasoning", true}, {"canDisableReasoning", true}};
+}
+
+void Backend::modelCall(const QString &key, const QString &value,
+                        std::function<void(const QJsonObject &, const QJsonObject &)> then, bool confirmed) {
+    QJsonObject params{{"key", key}, {"value", value}, {"session_id", m_sessionId}, {"profile", m_profile}};
+    if (confirmed)
+        params.insert("confirm_expensive_model", true);
+    m_client.call(QStringLiteral("config.set"), params, [then](const QJsonValue &result, const QJsonObject &error) {
+        then(result.toObject(), error);
+    });
+}
+
+bool Backend::switchModel(const QString &id, const QString &provider, bool confirmed) {
+    if (!ready() || m_sessionId.isEmpty() || m_switching || id.isEmpty())
+        return false;
+    const QString beforeModel = m_model;
+    const QString beforeProvider = m_modelProvider;
+    const QString label = ModelNames::pillLabel(id);
+    m_switching = true;
+    setModelState(id, provider); // shown at once, and put back if it doesn't happen
+    emit notice(tr("Switching to %1…").arg(label));
+    QString value = id + QStringLiteral(" --provider ") + provider;
+    if (provider.toLower() == QLatin1String("moa"))
+        value += QStringLiteral(" --session");
+    modelCall(QStringLiteral("model"), value, [this, id, provider, label, beforeModel, beforeProvider](const QJsonObject &answer, const QJsonObject &error) {
+        m_switching = false;
+        const QString reason = error.value("message").toString();
+        const bool busySwitch = error.value("code").toInt() == 4009 && reason.contains(QLatin1String("session busy"));
+        if (!error.isEmpty() && !busySwitch) {
+            setModelState(beforeModel, beforeProvider);
+            emit notice(tr("Couldn't change the model. %1").arg(reason));
+            return;
+        }
+        if (answer.value("confirm_required").toBool()) {
+            // Nothing changed: the gateway wants a yes first.
+            setModelState(beforeModel, beforeProvider);
+            emit modelNeedsConfirming(id, provider, answer.value("confirm_message").toString());
+            return;
+        }
+        setModelState(id, provider);
+        if (busySwitch || answer.value("deferred").toBool())
+            emit notice(tr("%1 will be used for your next message.").arg(label));
+        else
+            emit notice(tr("Model changed to %1.").arg(label));
+        m_catalogRead.invalidate();
+    }, confirmed);
+    return true;
+}
+
+bool Backend::setReasoning(const QString &level) {
+    if (!ready() || m_sessionId.isEmpty() || level.isEmpty())
+        return false;
+    const QString before = m_reasoning;
+    m_reasoning = level;
+    emit modelChanged();
+    modelCall(QStringLiteral("reasoning"), level, [this, before](const QJsonObject &, const QJsonObject &error) {
+        if (error.isEmpty())
+            return;
+        m_reasoning = before;
+        emit modelChanged();
+        emit notice(tr("Couldn't change the model. %1").arg(error.value("message").toString()));
+    });
+    return true;
+}
+
+bool Backend::setFast(bool on) {
+    if (!ready() || m_sessionId.isEmpty())
+        return false;
+    const bool before = m_fast;
+    m_fast = on;
+    emit modelChanged();
+    modelCall(QStringLiteral("fast"), on ? QStringLiteral("fast") : QStringLiteral("normal"),
+              [this, before](const QJsonObject &, const QJsonObject &error) {
+        if (error.isEmpty())
+            return;
+        m_fast = before;
+        emit modelChanged();
+        emit notice(tr("Couldn't change the model. %1").arg(error.value("message").toString()));
+    });
+    return true;
+}
+
+void Backend::toggleFavoriteModel(const QString &id, const QString &provider) {
+    const QString key = provider + QStringLiteral("::") + id;
+    if (m_favorites.contains(key))
+        m_favorites.removeAll(key);
+    else
+        m_favorites.append(key);
+    writeSettings();
+    emit favoriteModelsChanged();
 }

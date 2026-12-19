@@ -33,6 +33,7 @@
 #include "steps.h"
 #include "controlserver.h"
 #include "find.h"
+#include "modelnames.h"
 #include "notifier.h"
 #include "readaloud.h"
 #include "secretstore.h"
@@ -990,6 +991,118 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(notices.count(), 2, 5000);
         QCOMPARE(notices.at(1).at(0).toString(),
                  QString("Couldn't read aloud. Lookout plays your gateway's voice with /nonexistent/player, and it isn't installed."));
+    }
+
+    void modelNamesReadLikeHQs() {
+        // HQ's vectors (spec 1x-menus, §2.2), computed by running the web app's own code.
+        const QList<std::tuple<QString, QString, QString>> vectors{
+            {"claude-opus-4-5-20251101", "Opus 4.5", "Opus 4.5"},
+            {"claude-sonnet-5[1m]", "Sonnet 5 1M", "Sonnet 5"},
+            {"gpt-5.5-fast", "GPT-5.5 Fast", "GPT-5.5 · Fast"},
+            {"gemini-2.5-pro", "Gemini 2.5 Pro", "Gemini 2.5 Pro"},
+            {"glm-5.2", "GLM 5.2", "GLM 5.2"},
+            {"deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "DeepSeek V4.1 · Flash"},
+            {"anthropic/claude-opus-4.5", "Opus 4.5", "Opus 4.5"},
+            {"qwen2.5-coder:14b", "Qwen2.5 Coder:14B", "Qwen2.5 Coder:14B"},
+            {"Qwen3-30B-A3B-Instruct-2507-UD-Q4_K_XL", "Qwen3 30B A3B Q4", "Qwen3 30B A3B"},
+            {"moonshotai/kimi-k2-thinking", "Kimi K2 Thinking", "Kimi K2 · Thinking"},
+            {"hermes-4", "Hermes 4", "Hermes 4"},
+            {"", "No model", "No model"},
+            {"us.anthropic.claude-3-7-sonnet-20250219-v1:0", "3.7 Sonnet", "3.7 Sonnet"},
+            {"gpt-4o-2024-08-06", "GPT-4o", "GPT-4o"},
+            {"meta-llama/llama-3.3-70b-instruct:free", "Llama 3.3 70B Instruct Free", "Llama 3.3 70B Instruct"}};
+        for (const auto &[id, name, pill] : vectors) {
+            QCOMPARE(ModelNames::displayName(id), name);
+            QCOMPARE(ModelNames::pillLabel(id), pill);
+        }
+        QCOMPARE(ModelNames::pillLabel("claude-sonnet-5", true), QString("Sonnet 5 · Fast"));
+        QCOMPARE(ModelNames::plainProviderName("Claude Subscription DirectSDK (Experimental)"), QString("Claude Subscription"));
+        QCOMPARE(ModelNames::plainProviderName("Custom [local]"), QString("Custom"));
+        QCOMPARE(ModelNames::plainProviderName("(x)"), QString("(x)"));
+        QCOMPARE(ModelNames::plainProviderName("openai-codex"), QString("ChatGPT or Codex Subscription"));
+        QCOMPARE(ModelNames::effortLabel("xhigh"), QString("Extra High"));
+        QCOMPARE(ModelNames::effortLabel("none"), QString("Off"));
+        QCOMPARE(ModelNames::effortLabel("extra_deep"), QString("Extra Deep"));
+    }
+
+    void theModelCanBeSeenAndSwitched() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        QTemporaryDir dir;
+        Backend backend;
+        backend.setSettingsPath(dir.path() + "/settings.json");
+        QSignalSpy notices(&backend, &Backend::notice);
+        QSignalSpy confirms(&backend, &Backend::modelNeedsConfirming);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        // The resume's info says what the next reply uses.
+        QCOMPARE(backend.model(), QString("claude-sonnet-5"));
+        QCOMPARE(backend.modelProvider(), QString("anthropic"));
+        QCOMPARE(backend.modelName(), QString("Sonnet 5"));
+
+        backend.loadModels();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.modelsLoading() && backend.models().size() == 2, 5000);
+        const QJsonObject asked = gateway.state().value("model_options").toArray().at(0).toObject();
+        QVERIFY(asked.value("explicit_only").toBool());
+        QCOMPARE(asked.value("session_id").toString(), QString("c0ffee01"));
+        const QVariantMap codex = backend.models().at(1).toMap();
+        QCOMPARE(codex.value("name").toString(), QString("ChatGPT or Codex Subscription"));
+        QCOMPARE(codex.value("models").toList().size(), 3);
+        QCOMPARE(codex.value("models").toList().at(1).toMap().value("name").toString(), QString("GPT-5.5 Fast"));
+        QVERIFY(!backend.modelCapabilities("claude-haiku-4-5", "anthropic").value("reasoning").toBool());
+        QVERIFY(backend.modelCapabilities("claude-sonnet-5", "anthropic").value("fast").toBool());
+        QVERIFY(!backend.modelCapabilities("gpt-5.5", "codex").value("canDisableReasoning").toBool()); // an alias finds it
+        backend.loadModels();
+        QCOMPARE(gateway.state().value("model_options").toArray().size(), 1); // read again only after 30 seconds
+
+        // A switch shows at once, and says when it's done.
+        QVERIFY(backend.switchModel("gpt-5.5", "openai-codex"));
+        QCOMPARE(backend.model(), QString("gpt-5.5"));
+        QTRY_VERIFY_WITH_TIMEOUT(notices.count() == 2, 5000);
+        QCOMPARE(notices.at(0).at(0).toString(), QString("Switching to GPT-5.5…"));
+        QCOMPARE(notices.at(1).at(0).toString(), QString("Model changed to GPT-5.5."));
+        QCOMPARE(gateway.state().value("config_sets").toArray().at(0).toObject().value("value").toString(),
+                 QString("gpt-5.5 --provider openai-codex"));
+
+        // An expensive one asks first, and nothing changes until it's confirmed.
+        QVERIFY(backend.switchModel("claude-opus-4-5-20251101", "anthropic"));
+        QTRY_COMPARE_WITH_TIMEOUT(confirms.count(), 1, 5000);
+        QCOMPARE(confirms.at(0).at(2).toString(), QString("Opus costs more per message. Switch anyway?"));
+        QCOMPARE(backend.model(), QString("gpt-5.5"));
+        QVERIFY(backend.switchModel("claude-opus-4-5-20251101", "anthropic", true));
+        QTRY_COMPARE_WITH_TIMEOUT(notices.count(), 5, 5000);
+        QCOMPARE(notices.at(4).at(0).toString(), QString("Model changed to Opus 4.5."));
+        QVERIFY(gateway.state().value("config_sets").toArray().at(2).toObject().value("confirm_expensive_model").toBool());
+
+        // A refusal puts the model back and says why; one made while a reply runs waits for the next message.
+        QVERIFY(backend.switchModel("no-such-model", "anthropic"));
+        QTRY_COMPARE_WITH_TIMEOUT(notices.count(), 7, 5000);
+        QVERIFY(notices.at(6).at(0).toString().startsWith("Couldn't change the model. Model switch to no-such-model failed"));
+        QCOMPARE(backend.model(), QString("claude-opus-4-5-20251101"));
+        QVERIFY(backend.send("slow reply"));
+        QTRY_VERIFY(backend.busy());
+        QVERIFY(backend.switchModel("claude-haiku-4-5", "anthropic"));
+        QTRY_COMPARE_WITH_TIMEOUT(notices.count(), 9, 5000);
+        QCOMPARE(notices.at(8).at(0).toString(), QString("Haiku 4.5 will be used for your next message."));
+        QVERIFY(backend.stop());
+
+        // Reasoning and Fast go the same way, and a refusal puts them back.
+        QVERIFY(backend.setReasoning("high"));
+        QCOMPARE(backend.reasoningEffort(), QString("high"));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("config_sets").toArray().size(), 6, 5000);
+        QVERIFY(backend.setFast(true));
+        QVERIFY(backend.fast());
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.fast(), 5000); // Haiku can't
+        QTRY_COMPARE(notices.last().at(0).toString(), QString("Couldn't change the model. fast mode is not available for this model"));
+
+        // Stars are kept on this computer.
+        backend.toggleFavoriteModel("gpt-5.5", "openai-codex");
+        QCOMPARE(backend.favoriteModels(), QStringList{"openai-codex::gpt-5.5"});
+        Backend again;
+        again.setSettingsPath(dir.path() + "/settings.json");
+        QCOMPARE(again.favoriteModels(), QStringList{"openai-codex::gpt-5.5"});
+        backend.toggleFavoriteModel("gpt-5.5", "openai-codex");
+        QVERIFY(backend.favoriteModels().isEmpty());
     }
 
     void historyFoldsLikeHQ() {
@@ -2732,6 +2845,32 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(resume, "clicked"));
         QTRY_VERIFY_WITH_TIMEOUT(gateway.state().value("prompts").toArray().size() == 3 && !backend.busy(), 15000);
         QTRY_VERIFY(!card->isVisible());
+
+        // The model button names the model and its reasoning, and opens the models; a pick switches.
+        auto *modelButton = item(window->contentItem(), "modelButton");
+        QVERIFY(modelButton);
+        QTRY_COMPARE(modelButton->property("text").toString(), QString("Sonnet 5 · Medium  ▾"));
+        QVERIFY(QMetaObject::invokeMethod(modelButton, "clicked"));
+        auto *panel = window->findChild<QObject *>("modelPanel");
+        QTRY_VERIFY(panel->property("opened").toBool());
+        window->resize(900, 800);
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "model-openai-codex-gpt-5.5"), 5000);
+        auto *codex = item(window->contentItem(), "model-openai-codex-gpt-5.5");
+        QVERIFY(codex);
+        QVERIFY(QMetaObject::invokeMethod(codex, "clicked"));
+        QTRY_VERIFY(!panel->property("opened").toBool());
+        QTRY_COMPARE_WITH_TIMEOUT(modelButton->property("text").toString(), QString("GPT-5.5 · Medium  ▾"), 5000);
+        // An expensive one asks first.
+        QVERIFY(QMetaObject::invokeMethod(modelButton, "clicked"));
+        QTRY_VERIFY(panel->property("opened").toBool());
+        QTRY_VERIFY(item(window->contentItem(), "model-anthropic-claude-opus-4-5-20251101"));
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "model-anthropic-claude-opus-4-5-20251101"), "clicked"));
+        auto *confirm = window->findChild<QObject *>("confirm");
+        QTRY_VERIFY_WITH_TIMEOUT(confirm->property("opened").toBool(), 5000);
+        QCOMPARE(confirm->property("title").toString(), QString("Change model?"));
+        QVERIFY(QMetaObject::invokeMethod(confirm, "accept"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.model(), QString("claude-opus-4-5-20251101"), 5000);
+
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }

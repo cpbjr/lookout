@@ -189,6 +189,17 @@ With the fake gateway, send `hello` and then `second`, and wait for both replies
 7. Right-click a reply, choose React and pick 👍. A 👍 chip shows under the reply with the accent round it (yours). Press the chip to take it off again. Restart Lookout and the chip is back from the gateway's history.
 8. Right-click a reply and choose Read aloud. "Preparing audio…" shows above the message box, then "Reading aloud", with a bar beside the reply, and you hear it in your gateway's voice through mpv. Stop, or Stop reading in the menu, ends it, and so does sending a message. The fake gateway's "voice" isn't real audio, so for this step use your own gateway, with text to speech set up there; without it, Lookout says why it couldn't read aloud.
 
+## O11: the model (Phase 3)
+
+With the fake gateway, the header shows "Sonnet 5 · Medium ▾" beside the status.
+
+1. Press it. A Models window lists Anthropic's models and then ChatGPT or Codex Subscription's, with a check on Sonnet 5. Type `gpt` in the search field: only the GPT ones stay.
+2. Pick GPT-5.5. The window closes, "Switching to GPT-5.5…" and then "Model changed to GPT-5.5." show above the message box, and the header reads "GPT-5.5 · Medium".
+3. Open it again and pick Opus 4.5. Lookout asks "Change model?" with the gateway's words first; Change model switches.
+4. Star a model. It shows under Favorites at the top, and stays there after `systemctl --user restart lookout`.
+5. With Sonnet 5 picked, Reasoning and Fast are at the bottom. Set Reasoning to High: the header reads "· High". Turn Fast on: "· Fast" is added.
+6. While a reply streams (`slow reply`), pick another model: the notice says it "will be used for your next message."
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

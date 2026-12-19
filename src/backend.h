@@ -158,6 +158,20 @@ class Backend : public QObject {
     Q_PROPERTY(bool canSteer READ canSteer NOTIFY canSteerChanged)
     // Read Aloud: which reply is being read, and whether it's heard yet.
     Q_PROPERTY(QObject *reader READ reader CONSTANT)
+    // The model the next reply uses, its provider, reasoning and Fast, as the gateway last said, with a
+    // switch made here shown at once (spec 1x-menus, §2).
+    Q_PROPERTY(QString model READ model NOTIFY modelChanged)
+    Q_PROPERTY(QString modelProvider READ modelProvider NOTIFY modelChanged)
+    Q_PROPERTY(QString modelName READ modelName NOTIFY modelChanged)
+    Q_PROPERTY(QString reasoningEffort READ reasoningEffort NOTIFY modelChanged)
+    Q_PROPERTY(bool fast READ fast NOTIFY modelChanged)
+    // The gateway's models (model.options), by provider: [{slug, name, models: [{id, name, fast, reasoning,
+    // canDisableReasoning}]}], with whether a read is out and why the last one failed.
+    Q_PROPERTY(QVariantList models READ models NOTIFY modelsChanged)
+    Q_PROPERTY(bool modelsLoading READ modelsLoading NOTIFY modelsChanged)
+    Q_PROPERTY(QString modelsError READ modelsError NOTIFY modelsChanged)
+    // Starred models, "provider::model", kept on this computer: they only order the list.
+    Q_PROPERTY(QStringList favoriteModels READ favoriteModels NOTIFY favoriteModelsChanged)
 
 public:
     explicit Backend(SecretStore *secrets = nullptr, Notifier *notifier = nullptr, QObject *parent = nullptr);
@@ -185,6 +199,15 @@ public:
     bool asking() const;
     QueueModel *queue() { return &m_queue; }
     ReadAloud *reader() { return &m_reader; }
+    QString model() const { return m_model; }
+    QString modelProvider() const { return m_modelProvider; }
+    QString modelName() const;
+    QString reasoningEffort() const { return m_reasoning; }
+    bool fast() const { return m_fast; }
+    QVariantList models() const { return m_catalog; }
+    bool modelsLoading() const { return m_modelsLoading; }
+    QString modelsError() const { return m_modelsError; }
+    QStringList favoriteModels() const { return m_favorites; }
     QString sendMode() const { return m_sendMode; }
     void setSendMode(const QString &mode);
     bool canSteer() const;
@@ -236,6 +259,16 @@ public:
     // being read. Sending a message stops it too.
     Q_INVOKABLE bool readAloud(int key);
     Q_INVOKABLE void stopReading() { m_reader.stop(); }
+    // Reads the gateway's models; kept for 30 seconds unless `refresh`.
+    Q_INVOKABLE void loadModels(bool refresh = false);
+    // What the catalog says the model can do: {fast, reasoning, canDisableReasoning}, each true when unknown.
+    Q_INVOKABLE QVariantMap modelCapabilities(const QString &id, const QString &provider) const;
+    // The chat's model for its next reply (config.set key=model). `confirmed` resends one the gateway asked
+    // about (an expensive model): modelNeedsConfirming says so first.
+    Q_INVOKABLE bool switchModel(const QString &id, const QString &provider, bool confirmed = false);
+    Q_INVOKABLE bool setReasoning(const QString &level);
+    Q_INVOKABLE bool setFast(bool on);
+    Q_INVOKABLE void toggleFavoriteModel(const QString &id, const QString &provider);
     // Find in the chat: every match, oldest first, as {row, piece, start, length}. `piece` is the index of
     // the reply's part it's in, or -1 for a message drawn whole; `start` is a position in its drawn text.
     Q_INVOKABLE QVariantList find(const QString &query) const;
@@ -319,6 +352,11 @@ signals:
     void canSteerChanged();
     // A word for under the composer, gone after a moment: a correction that couldn't join the reply.
     void notice(const QString &text);
+    void modelChanged();
+    void modelsChanged();
+    void favoriteModelsChanged();
+    // The gateway wants a yes before switching to this model, with its words for why.
+    void modelNeedsConfirming(const QString &id, const QString &provider, const QString &message);
 
 private:
     bool answer(int number, const QString &choice);
@@ -471,4 +509,19 @@ private:
     bool m_resyncAfterTurn = false;
     // The gateway has no message.react (-32601): reactions aren't offered on it.
     bool m_reactionsMissing = false;
+    // The model, and a switch of it on its way (its session.info echoes are ignored meanwhile).
+    void applyInfo(const QJsonObject &info);
+    void setModelState(const QString &model, const QString &provider);
+    void modelCall(const QString &key, const QString &value, std::function<void(const QJsonObject &, const QJsonObject &)> then,
+                   bool confirmed = false);
+    QString m_model;
+    QString m_modelProvider;
+    QString m_reasoning;
+    bool m_fast = false;
+    bool m_switching = false;
+    QVariantList m_catalog;
+    bool m_modelsLoading = false;
+    QString m_modelsError;
+    QElapsedTimer m_catalogRead;
+    QStringList m_favorites;
 };

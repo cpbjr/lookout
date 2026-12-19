@@ -368,6 +368,14 @@ ApplicationWindow {
         textMenu.popup()
     }
 
+    ModelPanel { id: modelPanel }
+    Connections {
+        target: backend
+        function onModelNeedsConfirming(id, provider, message) {
+            confirm.ask(qsTr("Change model?"), message, qsTr("Change model"), () => backend.switchModel(id, provider, true))
+        }
+    }
+
     // A yes before something that removes part of the chat.
     Dialog {
         id: confirm
@@ -441,6 +449,21 @@ ApplicationWindow {
                     text: win.statusText()
                     color: theme.colors.muted
                     elide: Text.ElideRight
+                }
+                // The model the next reply uses, and its reasoning: a press opens the models.
+                Button {
+                    id: modelButton
+                    objectName: "modelButton"
+                    visible: backend.model.length > 0
+                    flat: true
+                    focusPolicy: Qt.NoFocus
+                    font.capitalization: Font.MixedCase
+                    // Read again when the models come in, which is when the catalog knows more.
+                    readonly property var can: { backend.models; return backend.modelCapabilities(backend.model, backend.modelProvider) }
+                    text: backend.modelName + (can.reasoning !== false
+                          ? " · " + modelPanel.effortName(backend.reasoningEffort.length > 0 ? backend.reasoningEffort : "medium")
+                          : "") + (backend.fast ? " · " + qsTr("Fast") : "") + "  ▾"
+                    onClicked: modelPanel.open()
                 }
                 // With more than one gateway saved, the one in use opens a menu of the others.
                 Button {

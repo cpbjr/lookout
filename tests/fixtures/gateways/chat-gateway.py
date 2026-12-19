@@ -35,6 +35,12 @@ talks to anything but the client on 127.0.0.1.
       Aloud; POST /__fixture/speak {"fail": "words"} makes it answer {ok: false, detail: words} instead
   prompt.submit's api_text (what only the model sees) is kept in the state with the prompt, and the answer's
       user_row_id is the stored row's id
+  session.resume's info and session.info carry the chat's model, provider, reasoning_effort and fast
+  model.options {profile, session_id, explicit_only, refresh}  two providers, as HQ's menus fixture has them
+  config.set {key, value, session_id, profile, confirm_expensive_model}
+      model "<id> --provider <slug>" switches (deferred while a turn runs), and an Opus asks for confirm_expensive_model
+      first; one the provider doesn't list fails with 5001; reasoning takes a level; fast "fast"|"normal" only on a
+      model that can; each emits session.info with the chat's new state
   message.react {emoji, author, row_id | newest_role} sets or (emoji null) takes off that author's reaction on the
       row, and answers {row_id, reactions}; a stored row's reactions come back with it in the history
   prompt.submit {truncate_before_row_id, confirm_truncate, confirm_empty_truncate, rebind_survivor_row_ids}
@@ -95,7 +101,7 @@ STORED = '20261217_120000_lookout01'
 LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
-         'steers': [], 'truncates': [], 'reactions': [], 'spoken': []}
+         'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'model_options': []}
 QUEUE = {}       # request_id -> entry
 ASKS = {}        # srq id -> Ask, the questions and prompts still waiting
 DISPLAY = {'show_reasoning': True, 'tool_progress': 'all'}   # GET /api/config's display section
@@ -108,7 +114,16 @@ ROW_SEQ = [0]    # the last row id handed out
 TURN = {'cancel': threading.Event(), 'partial': '', 'unwind': 0.3, 'redirect': None}   # the turn in flight, as far as it has streamed
 RUNNING = threading.Event()   # a turn is running
 REDIRECT = {'redirect': 'redirected', 'steer': 'queued'}   # how session.redirect and session.steer answer
-SPEAK = {'fail': None}   # set by /__fixture/speak: what POST /api/audio/speak answers instead of a clip
+SPEAK = {'fail': None}
+MODEL = {'model': 'claude-sonnet-5', 'provider': 'anthropic', 'reasoning_effort': '', 'fast': False}   # the chat's
+CATALOG = [   # model.options' providers, as HQ's menus fixture has them
+    {'slug': 'anthropic', 'name': 'Anthropic', 'models': ['claude-sonnet-5', 'claude-opus-4-5-20251101', 'claude-haiku-4-5'],
+     'is_current': True, 'authenticated': True,
+     'capabilities': {'claude-sonnet-5': {'fast': True, 'reasoning': True, 'can_disable_reasoning': True},
+                      'claude-haiku-4-5': {'fast': False, 'reasoning': False}}},
+    {'slug': 'openai-codex', 'name': 'ChatGPT or Codex Subscription (Experimental)', 'aliases': ['codex'],
+     'models': ['gpt-5.5', 'gpt-5.5-fast', 'gpt-5.5-mini'],
+     'capabilities': {'gpt-5.5': {'fast': False, 'reasoning': True, 'can_disable_reasoning': False}}}]   # set by /__fixture/speak: what POST /api/audio/speak answers instead of a clip
 
 
 class RpcError(Exception):
@@ -407,7 +422,9 @@ def rpc(sock, method, params):
                                                    'canonical_session': session, 'sessions': [session],
                                                    'ui_meta': {'hermes-bots': {'display_name': 'Hermes'}}}]}
     if method == 'session.resume':
-        result = {'session_id': SESSION, 'resumed': STORED, 'messages': [], 'status': 'idle', 'running': False}
+        with LOCK:
+            info = dict(MODEL, running=RUNNING.is_set())
+        result = {'session_id': SESSION, 'resumed': STORED, 'messages': [], 'status': 'idle', 'running': False, 'info': info}
         waiting = open_requests()
         if waiting:
             result['open_requests'] = waiting
@@ -482,6 +499,56 @@ def rpc(sock, method, params):
         with LOCK:
             TURN['redirect'] = params['text']
         return {'status': 'redirected' if method == 'session.redirect' else 'queued', 'text': params['text']}
+    if method == 'model.options':
+        if set(params) - {'profile', 'session_id', 'explicit_only', 'include_unconfigured', 'refresh'}:
+            raise ValueError('invalid params for model.options: Extra inputs are not permitted')
+        with LOCK:
+            STATE['model_options'].append(params)
+            return {'providers': CATALOG, 'model': MODEL['model'], 'provider': MODEL['provider']}
+    if method == 'config.set':
+        if set(params) - {'profile', 'key', 'value', 'session_id', 'scope', 'confirm_expensive_model'}:
+            raise ValueError('invalid params for config.set: Extra inputs are not permitted')
+        key, value = params.get('key'), params.get('value') or ''
+        with LOCK:
+            STATE['config_sets'].append(params)
+        if key == 'model':
+            parts = value.split()
+            if not parts:
+                raise RpcError(4002, 'model value required')
+            model, provider = parts[0], parts[parts.index('--provider') + 1] if '--provider' in parts else MODEL['provider']
+            known = any(model in p['models'] for p in CATALOG if p['slug'] == provider)
+            if not known:
+                raise RpcError(5001, f"Model switch to {model} failed (not in {provider}); staying on {MODEL['model']}.")
+            answer = {'key': 'model', 'value': model, 'warning': '', 'confirm_required': False, 'confirm_message': '', 'scope': 'session'}
+            if 'opus' in model and not params.get('confirm_expensive_model'):
+                answer.update(confirm_required=True, warning='Opus costs more.', confirm_message='Opus costs more per message. Switch anyway?')
+                return answer
+            with LOCK:
+                MODEL.update(model=model, provider=provider)
+                info = dict(MODEL)
+            if RUNNING.is_set():
+                answer['deferred'] = True
+            emit('session.info', info)
+            return answer
+        if key == 'reasoning':
+            if value not in ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'):
+                raise RpcError(4002, f'unknown reasoning value: {value}')
+            with LOCK:
+                MODEL['reasoning_effort'] = value
+                info = dict(MODEL)
+            emit('session.info', info)
+            return {'key': 'reasoning', 'value': value}
+        if key == 'fast':
+            with LOCK:
+                caps = next((p['capabilities'].get(MODEL['model'], {}) for p in CATALOG if p['slug'] == MODEL['provider']), {})
+            if not caps.get('fast'):
+                raise RpcError(4002, 'fast mode is not available for this model')
+            with LOCK:
+                MODEL['fast'] = value == 'fast'
+                info = dict(MODEL)
+            emit('session.info', info)
+            return {'key': 'fast', 'value': value}
+        raise RpcError(4002, f'unknown key: {key}')
     if method == 'message.react':
         if set(params) - {'session_id', 'profile', 'emoji', 'author', 'row_id', 'newest_role'}:
             raise ValueError('invalid params for message.react: Extra inputs are not permitted')
