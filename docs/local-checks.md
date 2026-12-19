@@ -246,6 +246,26 @@ The fake gateway has one bot, Hermes. On your own gateway, every bot shows.
 5. While a reply runs, send a message so it waits in the queue. Open the waiting row's menu: "Send in a thread" is first, and sends it to a thread under the running message instead.
 6. Quit Lookout and open it again. The card is still under your message.
 
+## O16: group chats (Phase 3)
+
+The fake gateway needs two more bots and a group chat for this. With it running, in a second terminal:
+
+```bash
+curl -s -X POST http://127.0.0.1:9400/__fixture/bots -d '{"research": {}, "otto": {}}'
+curl -s -X POST http://127.0.0.1:9400/__fixture/groups -d '{"delay": 1, "rooms": [{"room_id": "r-plans", "owner": "default", "name": "Plans", "members": ["default", "research"], "messages": [["research", "I have the **notes**."]]}]}'
+```
+
+Then quit Lookout and open it again, so it reads the bots.
+
+1. Under "Group chats" in the chats list, Plans shows two heads, Hermes's and Research's, and "Research: I have the notes."
+2. Press it. It takes the chat's place: the header shows both heads and "Plans", and Research's message sits under its head and name, with **notes** in bold.
+3. Send "hi all". "Hermes is replying…" shows over the composer, with Stop beside Send. Hermes answers, then Research, each under its own head and name.
+4. Send another message and press Stop at once. The round stops, and Stop goes away.
+5. Send one more, then open Hermes's own chat before the answers come. Plans gets a dot and its row shows the last answer. If another window was in front when the answers came, a notification says "Hermes in Plans".
+6. Press + beside "Group chats". Name it "Launch", tick Otto and Research, and press Create. It opens, empty, and asks you to say something to its two bots.
+7. Right-click Launch: Rename… changes its name; Delete group chat… asks first, then removes it and puts the bot's chat back.
+8. On your own gateway, group chats that Hermes runs there (the kind Hermes Desktop 0.23 makes) show here, and one you make here shows in Hermes Desktop and HQ. If its Hermes is older, + tells you so when you try to make one.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

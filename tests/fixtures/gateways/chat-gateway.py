@@ -104,7 +104,7 @@ STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'his
          'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'model_options': [],
          'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [],
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
-         'branches': [], 'configures': [], 'thread_prompts': []}
+         'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': []}
 QUEUE = {}       # request_id -> entry
 ASKS = {}        # srq id -> Ask, the questions and prompts still waiting
 DISPLAY = {'show_reasoning': True, 'tool_progress': 'all'}   # GET /api/config's display section
@@ -267,6 +267,150 @@ def thread_turn(stored, text):
         emit('message.delta', {'text': answer[at:at + 8]}, chat=stored)
     store('assistant', answer, chat=stored)
     emit('message.complete', {'text': answer}, chat=stored)
+
+
+# Group chats Hermes runs on its gateway (groups.*), as Hermes Desktop 0.23 makes every new one. Each room keeps an
+# append-only log of events with a seq; a send runs one round, each member answering in turn after GROUPS['delay'].
+# POST /__fixture/groups sets GROUPS (on: false answers -32601 to every groups.* call, like an older Hermes; driver:
+# false says no room driver runs) and seeds rooms: {"rooms": [{"room_id", "owner", "name", "members": [profile, …],
+# "messages": [[profile or "you", text], …]}]}.
+GROUPS = {'on': True, 'driver': True, 'delay': 0.05, 'answer': None, 'fail': None}
+ROOMS = {}       # room_id -> room
+ROOM_SEQ = [0]
+
+
+def room_member(profile):
+    return {'member_id': profile, 'profile': profile, 'handle': 'hermes' if profile == 'default' else profile,
+            'display_name': 'Hermes' if profile == 'default' else profile.title(),
+            'target': {'kind': 'local', 'profile': profile}}
+
+
+def room_json(room):
+    return {'room_id': room['room_id'], 'name': room['name'], 'members': room['members'],
+            'latest_seq': room['events'][-1]['seq'] if room['events'] else 0, 'revision': room['revision'],
+            'created_at': room['created_at']}
+
+
+def room_event(room, kind, payload=None, actor=None, event_id=None):
+    ROOM_SEQ[0] += 1
+    room['events'].append({'seq': ROOM_SEQ[0], 'kind': kind, 'event_id': event_id or 'ev-%d' % ROOM_SEQ[0],
+                           'created_at': time.time(), 'payload': payload or {}, 'actor': actor or {}})
+
+
+def room_changed(room_id):
+    broadcast({'jsonrpc': '2.0', 'method': 'event', 'params': {'type': 'groups.changed', 'session_id': '',
+                                                               'payload': {'room_ids': [room_id],
+                                                                           'broadcast_id': 'b-%f' % time.time()}}})
+
+
+def make_room(room_id, owner, name, members):
+    room = {'room_id': room_id, 'owner': owner, 'name': name, 'members': members, 'events': [], 'revision': 1,
+            'created_at': time.time(), 'working': None, 'cancel': threading.Event(), 'disbanded': False}
+    ROOMS[room_id] = room
+    return room
+
+
+def room_round(room, text, thread):
+    # One round: every member answers in turn, unless Stop came first.
+    room['cancel'].clear()
+    for member in list(room['members']):
+        with LOCK:
+            room['working'] = member['member_id']
+        time.sleep(GROUPS['delay'])
+        if room['cancel'].is_set():
+            break
+        with LOCK:
+            if GROUPS['fail'] == member['profile']:
+                room_event(room, 'turn.failed', {'member_id': member['member_id'], 'reason': 'member_offline',
+                                                 'thread_id': thread})
+            else:
+                answer = GROUPS['answer'] or f'{member["display_name"]} heard: {text}'
+                room_event(room, 'message.member', {'text': answer, 'thread_id': thread, 'member_id': member['member_id']},
+                           {'id': member['member_id'], 'profile': member['profile']})
+                room_event(room, 'turn.settled', {'member_id': member['member_id'], 'thread_id': thread})
+        room_changed(room['room_id'])
+    with LOCK:
+        room['working'] = None
+        room_event(room, 'room.activity', {'status': 'settled', 'thread_id': thread})
+    room_changed(room['room_id'])
+
+
+def groups_rpc(method, params):
+    if not GROUPS['on']:
+        raise LookupError(method)
+    with LOCK:
+        STATE['group_calls'].append({'method': method, 'params': params})
+    if method == 'groups.capabilities':
+        profiles = ['default'] + sorted(set(BOTS) - {'__fail_configure'})
+        return {'driver': GROUPS['driver'], 'methods': ['groups.create', 'groups.send', 'groups.log', 'groups.state',
+                                                        'groups.stop', 'groups.rename', 'groups.disband', 'groups.list'],
+                'seatable_profiles': profiles}
+    if method == 'groups.list':
+        with LOCK:
+            return {'rooms': [room_json(r) for r in ROOMS.values() if r['owner'] == params.get('profile') and not r['disbanded']]}
+    if method == 'groups.create':
+        members = params.get('members') or []
+        if not 2 <= len(members) <= 6 or not params.get('room_id') or not params.get('name'):
+            raise RpcError(4000, 'invalid_params')
+        with LOCK:
+            room = ROOMS.get(params['room_id']) or make_room(params['room_id'], params['profile'], params['name'],
+                                                            [room_member(m['profile']) for m in members])
+            answer = {'room': room_json(room)}
+        room_changed(room['room_id'])
+        return answer
+    with LOCK:
+        room = ROOMS.get(params.get('room_id'))
+        if room is None or room['disbanded'] or room['owner'] != params.get('profile'):
+            raise RpcError(4404, 'not_found')
+    if method == 'groups.log':
+        since = int(params.get('since_seq') or 0)
+        limit = int(params.get('limit') or 200)
+        with LOCK:
+            events = [e for e in room['events'] if e['seq'] > since]
+            page = events[:limit]
+            latest = room['events'][-1]['seq'] if room['events'] else 0
+        cursor = page[-1]['seq'] if page else since
+        return {'events': page, 'cursor': cursor, 'latest_seq': latest, 'has_more': len(events) > limit,
+                'authority': {'epoch': 1}}
+    if method == 'groups.state':
+        with LOCK:
+            working = room['working']
+            return {'room': room_json(room), 'change_events': True,
+                    'driver_status': {'working': working is not None, 'pending_actions': [],
+                                      'member_activity': [{'member_id': working, 'status': 'running'}] if working else []}}
+    if method == 'groups.send':
+        payload = params.get('payload') or {}
+        text = payload.get('text') or ''
+        thread = payload.get('thread_id') or params['event_id']
+        with LOCK:
+            room_event(room, 'message.user', {'text': text, 'thread_id': thread}, {'id': 'user'},
+                       'user:' + auth.hashlib.sha256(params['event_id'].strip().encode()).hexdigest())
+            room['working'] = room['members'][0]['member_id']
+        room_changed(room['room_id'])
+        threading.Thread(target=room_round, args=(room, text, thread), daemon=True).start()
+        return {'accepted': True}
+    if method == 'groups.stop':
+        room['cancel'].set()
+        with LOCK:
+            room['working'] = None
+            room_event(room, 'room.stop_requested', {})
+        room_changed(room['room_id'])
+        return {'stopped': True}
+    if method == 'groups.rename':
+        with LOCK:
+            room['name'] = params['name']
+            room['revision'] += 1
+            room_event(room, 'room.renamed', {'name': params['name']})
+            answer = {'room': room_json(room)}
+        room_changed(room['room_id'])
+        return answer
+    if method == 'groups.disband':
+        with LOCK:
+            room['disbanded'] = True
+            room_event(room, 'room.disbanded', {})
+        room_changed(room['room_id'])
+        return {'ok': True}
+    raise LookupError(method)
 
 
 def settle(entry, choice, how):
@@ -505,6 +649,8 @@ def run_turn(text):
 
 
 def rpc(sock, method, params):
+    if method.startswith('groups.'):
+        return groups_rpc(method, params)
     if method == 'client.capabilities':
         sock.advertised = bool(params.get('server_requests'))
         with LOCK:
@@ -1062,6 +1208,20 @@ def handler(gateway):
                 with LOCK:
                     BOTS.update(self.body_json())
                     return self.reply(200, {'bots': sorted(BOTS)})
+            if path == '/__fixture/groups':
+                body = self.body_json()
+                with LOCK:
+                    for seed in body.pop('rooms', []):
+                        room = make_room(seed['room_id'], seed.get('owner', 'default'), seed['name'],
+                                         [room_member(m) for m in seed['members']])
+                        for who, text in seed.get('messages', []):
+                            if who == 'you':
+                                room_event(room, 'message.user', {'text': text}, {'id': 'user'})
+                            else:
+                                room_event(room, 'message.member', {'text': text, 'member_id': who},
+                                           {'id': who, 'profile': who})
+                    GROUPS.update(body)
+                    return self.reply(200, dict(GROUPS, rooms=sorted(ROOMS)))
             if path == '/__fixture/fence':
                 with LOCK:
                     FENCE.update(self.body_json())

@@ -37,6 +37,7 @@
 #include "steps.h"
 #include "controlserver.h"
 #include "find.h"
+#include "groups.h"
 #include "heads.h"
 #include "headprovider.h"
 #include "mediaprovider.h"
@@ -1574,6 +1575,212 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(notices.count(), 1, 5000);
         QCOMPARE(notices.at(0).at(0).toString(), QString("Couldn't show Research. profile.yaml is read-only"));
         QVERIFY(bots->data(bots->index(1), BotModel::HiddenRole).toBool());
+    }
+
+    void groupChatsReadAsHQReadsThem() {
+        // A room of groups.list, its roster as the gateway gives it; a disbanded one is not a room.
+        const QJsonObject json{{"room_id", "r1"}, {"name", " Launch "}, {"latest_seq", 7}, {"revision", 2},
+                               {"members", QJsonArray{QJsonObject{{"member_id", "m-ivy"}, {"profile", "ivy"}, {"handle", "ivy"},
+                                                                  {"display_name", "Ivy"}},
+                                                      QJsonObject{{"member_id", "lent"}, {"profile", "otto"},
+                                                                  {"target", QJsonObject{{"kind", "peer"}}}},
+                                                      QJsonObject{{"member_id", "nobody"}}}}};
+        const auto room = Groups::roomFromJson(json, "default");
+        QVERIFY(room);
+        QCOMPARE(room->name, QString("Launch"));
+        QCOMPARE(room->key(), QString("gw:default/r1"));
+        QCOMPARE(room->latest, 7);
+        QCOMPARE(room->members.size(), 2);
+        QCOMPARE(room->members.at(0).id, QString("m-ivy"));
+        QVERIFY(room->members.at(1).peer);
+        QJsonObject gone = json;
+        gone.insert("disbanded_at", 1797508800.0);
+        QVERIFY(!Groups::roomFromJson(gone, "default"));
+        QCOMPARE(Groups::roomFromJson(QJsonObject{{"room_id", "r2"}}, "ivy")->name, QString("Group Chat"));
+
+        // What groups.create takes: 2 to 6 bots, the default bot as "hermes", handles distinct, two words reserved.
+        const auto roster = Groups::roster({"default", "research"});
+        QVERIFY(roster);
+        QCOMPARE(roster->at(0).toObject().value("handle").toString(), QString("hermes"));
+        QCOMPARE(roster->at(1).toObject().value("target").toObject().value("kind").toString(), QString("local"));
+        QVERIFY(!Groups::roster({"research"}));
+        QVERIFY(!Groups::roster({"a", "b", "c", "d", "e", "f", "g"}));
+        QVERIFY(!Groups::roster({"research", "Research"}));
+        QVERIFY(!Groups::roster({"research", "everyone"}));
+        QVERIFY(!Groups::roster({"research", "book club"}));
+        QVERIFY(Groups::isIdentifier("ops.bot:2-b"));
+        QVERIFY(!Groups::isIdentifier("-ops"));
+
+        // Whether the gateway runs a room with these bots.
+        QVERIFY(Groups::canHost(QJsonObject{{"driver", true}}, {"ivy", "otto"}));
+        QVERIFY(!Groups::canHost(QJsonObject{{"driver", false}}, {"ivy", "otto"}));
+        QVERIFY(!Groups::canHost(QJsonObject{{"driver", true}, {"methods", QJsonArray{"groups.send"}}}, {"ivy", "otto"}));
+        QVERIFY(!Groups::canHost(QJsonObject{{"driver", true}, {"seatable_profiles", QJsonArray{"ivy"}}}, {"ivy", "otto"}));
+
+        // Your send's id on the gateway, and the round's events as the room shows them.
+        QCOMPARE(Groups::userEventId(" abc "),
+                 QString("user:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+        QCOMPARE(Groups::newRoomId().left(1), QString("r"));
+        const QJsonArray events{
+            QJsonObject{{"kind", "message.user"}, {"event_id", Groups::userEventId("mine")}, {"created_at", 1797508800.5},
+                        {"payload", QJsonObject{{"text", " plan it "}, {"thread_id", "mine"}, {"attachments", QJsonArray{1, 2}}}}},
+            QJsonObject{{"kind", "message.member"}, {"event_id", "e2"}, {"actor", QJsonObject{{"id", "m-ivy"}}},
+                        {"payload", QJsonObject{{"text", "On it."}}}},
+            QJsonObject{{"kind", "message.member"}, {"event_id", "e3"}, {"payload", QJsonObject{{"text", "  "}}}},
+            QJsonObject{{"kind", "message.user"}, {"event_id", "e4"}, {"actor", QJsonObject{{"id", "cron:daily"}}},
+                        {"payload", QJsonObject{{"content", "Daily standup"}}}},
+            QJsonObject{{"kind", "turn.failed"}, {"payload", QJsonObject{{"member_id", "m-ivy"}, {"reason", "member_offline"}}}},
+            QJsonObject{{"kind", "room.renamed"}, {"payload", QJsonObject{{"name", "Launch Room"}}}},
+            QJsonObject{{"kind", "room.activity"}, {"payload", QJsonObject{{"status", "settled"}}}}};
+        const Groups::Applied applied = Groups::read(events, room->members);
+        QCOMPARE(applied.entries.size(), 3);
+        QCOMPARE(applied.entries.at(0).kind, QString("user"));
+        QCOMPARE(applied.entries.at(0).text, QString("plan it\n\n(2 attachments)"));
+        QCOMPARE(applied.entries.at(0).at, 1797508800500.0);
+        QCOMPARE(applied.entries.at(1).name, QString("ivy"));
+        QCOMPARE(applied.entries.at(2).kind, QString("scheduled"));
+        QCOMPARE(applied.failures, QStringList{"ivy: member offline"});
+        QCOMPARE(applied.renamed, QString("Launch Room"));
+        QVERIFY(applied.settled);
+        QVERIFY(Groups::read({QJsonObject{{"kind", "room.disbanded"}}}, {}).disbanded);
+
+        // Your bubble keeps its own id: the gateway's copy of it isn't added again.
+        Groups::Message mine;
+        mine.id = "mine";
+        mine.kind = "user";
+        mine.text = "plan it";
+        const QList<Groups::Message> merged = Groups::merge({mine}, applied.entries);
+        QCOMPARE(merged.size(), 3);
+        QCOMPARE(merged.at(0).id, QString("mine"));
+        QCOMPARE(Groups::merge(merged, applied.entries).size(), 3);
+
+        // The words a row and the room's header use.
+        QCOMPARE(Groups::replying({}), QString("Replying…"));
+        QCOMPARE(Groups::replying({"Ivy"}), QString("Ivy is replying…"));
+        QCOMPARE(Groups::replying({"Ivy", "Otto"}), QString("Ivy and Otto are replying…"));
+        QCOMPARE(Groups::replying({"Ivy", "Otto", "A", "B"}), QString("Ivy, Otto and 2 more are replying…"));
+        QCOMPARE(Groups::preview(applied.entries.at(1), "Ivy"), QString("Ivy: On it."));
+        QCOMPARE(Groups::preview(mine, "x"), QString("You: plan it"));
+        QCOMPARE(Groups::plainReason("no_slot"), QString("no slot"));
+    }
+
+    void groupChatsAreListedOpenedAndRun() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/bots", {{"research", QJsonObject{{"ui_meta", QJsonObject{}}}},
+                                         {"otto", QJsonObject{{"ui_meta", QJsonObject{}}}}});
+        gateway.post("/__fixture/groups", {{"delay", 0.15},
+                                           {"rooms", QJsonArray{QJsonObject{
+                                               {"room_id", "r-plans"}, {"owner", "default"}, {"name", "Plans"},
+                                               {"members", QJsonArray{"default", "research"}},
+                                               {"messages", QJsonArray{QJsonArray{"you", "Who has the notes?"},
+                                                                       QJsonArray{"research", "I do."}}}}}}});
+        Backend backend;
+        auto *groups = backend.groups();
+        groups->setPollInterval(200);
+        QSignalSpy replied(groups, &GroupRooms::replied);
+        QSignalSpy failed(groups, &GroupRooms::failed);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto *rooms = groups->rooms();
+        const auto row = [rooms](int at, int role) { return rooms->data(rooms->index(at), role); };
+        QTRY_COMPARE_WITH_TIMEOUT(rooms->count(), 1, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(row(0, RoomListModel::LineRole).toString(), QString("Research: I do."), 5000);
+        QCOMPARE(row(0, RoomListModel::NameRole).toString(), QString("Plans"));
+        QCOMPARE(row(0, RoomListModel::FacesRole).toStringList().size(), 2);
+        QVERIFY(!row(0, RoomListModel::UnreadRole).toBool());
+        // Every bot is asked for its rooms: a room belongs to the bot that made it.
+        QStringList listed;
+        for (const QJsonValue &call : gateway.state().value("group_calls").toArray())
+            if (call.toObject().value("method").toString() == "groups.list")
+                listed << call.toObject().value("params").toObject().value("profile").toString();
+        listed.sort();
+        QCOMPARE(listed, (QStringList{"default", "otto", "research"}));
+
+        // Open: its messages with who said them; a send runs a round, each member answering in turn.
+        const QString key = row(0, RoomListModel::KeyRole).toString();
+        groups->open(key);
+        QCOMPARE(groups->openName(), QString("Plans"));
+        QCOMPARE(groups->openMembers(), (QStringList{"Hermes", "Research"}));
+        QCOMPARE(groups->openLine(), QString("Hermes, Research"));
+        auto *messages = groups->messages();
+        const auto said = [messages](int at, int role) { return messages->data(messages->index(at), role); };
+        QTRY_COMPARE(messages->count(), 2);
+        QCOMPARE(said(0, RoomMessageModel::NameRole).toString(), QString("You"));
+        QCOMPARE(said(1, RoomMessageModel::NameRole).toString(), QString("Research"));
+        QVERIFY(said(1, RoomMessageModel::HeadRole).toString().startsWith("image://head/"));
+        QVERIFY(!groups->send("/model"));
+        QCOMPARE(failed.count(), 1);
+        QVERIFY(groups->send("plan the week"));
+        QCOMPARE(messages->count(), 3);
+        QVERIFY(groups->running());
+        QTRY_VERIFY_WITH_TIMEOUT(groups->openLine().endsWith("is replying…"), 3000);
+        QTRY_COMPARE_WITH_TIMEOUT(messages->count(), 5, 5000);
+        QCOMPARE(said(3, RoomMessageModel::TextRole).toString(), QString("Hermes heard: plan the week"));
+        QCOMPARE(said(4, RoomMessageModel::NameRole).toString(), QString("Research"));
+        QTRY_VERIFY_WITH_TIMEOUT(!groups->running(), 5000);
+        QCOMPARE(groups->openLine(), QString("Hermes, Research"));
+        QTest::qWait(500);
+        QCOMPARE(messages->count(), 5); // your send isn't drawn twice when the gateway's copy comes back
+        QCOMPARE(replied.count(), 0);   // nothing to tell you about in the room you have open
+
+        // Replies to a room that isn't open mark it and are told.
+        QVERIFY(groups->send("and next week?"));
+        groups->close();
+        QCOMPARE(messages->count(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(replied.count(), 2, 5000);
+        QCOMPARE(replied.at(0).at(0).toString(), QString("Plans"));
+        QCOMPARE(replied.at(0).at(1).toString(), QString("Hermes"));
+        QVERIFY(row(0, RoomListModel::UnreadRole).toBool());
+        groups->open(key);
+        QVERIFY(!row(0, RoomListModel::UnreadRole).toBool());
+
+        // Stop asks the gateway to cancel the round.
+        QVERIFY(groups->send("one more"));
+        groups->stop();
+        QVERIFY(!groups->running());
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            for (const QJsonValue &call : gateway.state().value("group_calls").toArray())
+                if (call.toObject().value("method").toString() == "groups.stop")
+                    return true;
+            return false;
+        }(), 3000);
+
+        // Rename, then New Group Chat on the gateway, owned by the default bot.
+        groups->rename(key, "Weekly plans");
+        QTRY_COMPARE(groups->openName(), QString("Weekly plans"));
+        QSignalSpy created(groups, &GroupRooms::created);
+        groups->create("Launch", {"research", "otto"});
+        QTRY_COMPARE_WITH_TIMEOUT(created.count(), 1, 5000);
+        QCOMPARE(rooms->count(), 2);
+        QCOMPARE(groups->openKey(), created.at(0).at(0).toString());
+        QCOMPARE(groups->openName(), QString("Launch"));
+        QCOMPARE(groups->openMembers(), (QStringList{"Research", "Otto"}));
+        QJsonObject made;
+        for (const QJsonValue &call : gateway.state().value("group_calls").toArray())
+            if (call.toObject().value("method").toString() == "groups.create")
+                made = call.toObject().value("params").toObject();
+        QCOMPARE(made.value("profile").toString(), QString("default"));
+        QCOMPARE(made.value("members").toArray().size(), 2);
+        QCOMPARE(made.value("members").toArray().at(1).toObject().value("handle").toString(), QString("otto"));
+
+        // Delete Group Chat disbands it for every device.
+        groups->remove(groups->openKey());
+        QTRY_COMPARE(rooms->count(), 1);
+        QVERIFY(groups->openKey().isEmpty());
+
+        // An older Hermes runs no group chats: a new one is refused in words.
+        gateway.post("/__fixture/groups", {{"on", false}});
+        const int before = int(failed.count());
+        groups->create("Later", {"research", "otto"});
+        QTRY_COMPARE(failed.count(), before + 1);
+        QVERIFY(failed.last().at(0).toString().contains("Update Hermes"));
+        QVERIFY(!groups->creating());
+
+        // Opening a bot's chat leaves the room.
+        groups->open(key);
+        QVERIFY(backend.openBot("research"));
+        QVERIFY(groups->openKey().isEmpty());
     }
 
     void threadsSeedAsHQDoes() {
@@ -3707,6 +3914,100 @@ private slots:
         QVERIFY(!pane->isVisible());
         QTest::keyClick(window, Qt::Key_B, Qt::ControlModifier);
         QVERIFY(pane->isVisible());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void windowShowsAndRunsAGroupChat() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/bots", {{"research", QJsonObject{{"ui_meta", QJsonObject{}}}},
+                                         {"otto", QJsonObject{{"ui_meta", QJsonObject{}}}}});
+        gateway.post("/__fixture/groups", {{"rooms", QJsonArray{QJsonObject{
+                                               {"room_id", "r-plans"}, {"owner", "default"}, {"name", "Plans"},
+                                               {"members", QJsonArray{"default", "research"}},
+                                               {"messages", QJsonArray{QJsonArray{"research", "I have the **notes**."}}}}}}});
+        Backend backend;
+        backend.groups()->setPollInterval(200);
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+
+        // The room is listed under Group chats with its bots' heads; a press puts it where the chat was.
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "groupRow-0"), 5000);
+        auto *chat = item(window->contentItem(), "chat");
+        auto *roomView = item(window->contentItem(), "roomView");
+        QVERIFY(chat && roomView);
+        QVERIFY(chat->isVisible() && !roomView->isVisible());
+        QMetaObject::invokeMethod(item(window->contentItem(), "groupRow-0"), "clicked");
+        QTRY_VERIFY(roomView->isVisible());
+        QVERIFY(!chat->isVisible());
+        QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Plans"));
+        QVERIFY(item(window->contentItem(), "roomFaces")->isVisible());
+        QVERIFY(!item(window->contentItem(), "modelButton")->isVisible());
+        QTRY_VERIFY(item(window->contentItem(), "roomName-0"));
+        QCOMPARE(item(window->contentItem(), "roomName-0")->property("text").toString(), QString("Research"));
+
+        // Typing and Return send to the room; each bot answers under its own name.
+        auto *composer = item(window->contentItem(), "roomComposer");
+        QTRY_VERIFY(composer->hasActiveFocus());
+        for (const char c : QByteArray("hi all"))
+            QTest::keyClick(window, c);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.groups()->messages()->count(), 4, 5000);
+        QVERIFY(composer->property("text").toString().isEmpty());
+        QTRY_VERIFY(item(window->contentItem(), "roomName-2"));
+        QCOMPARE(item(window->contentItem(), "roomName-2")->property("text").toString(), QString("Hermes"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.groups()->running(), 5000);
+
+        // New group chat: a name and two bots.
+        QMetaObject::invokeMethod(item(window->contentItem(), "newGroupButton"), "clicked");
+        auto *dialog = window->findChild<QObject *>("groupDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        dialog->findChild<QQuickItem *>("groupNameField")->setProperty("text", QString("Launch"));
+        for (const char *pick : {"groupPick-1", "groupPick-2"}) {
+            auto *box = item(qvariant_cast<QQuickItem *>(dialog->property("contentItem")), pick);
+            QVERIFY(box);
+            box->setProperty("checked", true);
+            QMetaObject::invokeMethod(box, "toggled");
+        }
+        QVERIFY(dialog->property("ready").toBool());
+        QMetaObject::invokeMethod(dialog, "accept");
+        QTRY_COMPARE_WITH_TIMEOUT(backend.groups()->openName(), QString("Launch"), 5000);
+        QCOMPARE(backend.groups()->rooms()->count(), 2);
+        QTRY_VERIFY(item(window->contentItem(), "roomEmpty") && item(window->contentItem(), "roomEmpty")->isVisible());
+
+        // Delete is asked about first; then the room goes, and the bot's chat comes back.
+        QVERIFY(QMetaObject::invokeMethod(window->findChild<QObject *>("sessionsPane"), "groupDeleteAsked",
+                                          Q_ARG(QString, backend.groups()->openKey()), Q_ARG(QString, QString("Launch"))));
+        auto *yes = item(window->contentItem(), "confirmYes");
+        QTRY_VERIFY(yes && yes->isVisible());
+        QMetaObject::invokeMethod(yes, "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(backend.groups()->rooms()->count(), 1, 5000);
+        QTRY_VERIFY(chat->isVisible());
+        QVERIFY(!roomView->isVisible());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }

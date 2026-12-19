@@ -268,6 +268,11 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     m_sessionsSoon.setSingleShot(true);
     m_sessionsSoon.setInterval(1200);
     connect(&m_sessionsSoon, &QTimer::timeout, this, &Backend::loadSessions);
+    connect(&m_groups, &GroupRooms::failed, this, &Backend::notice);
+    connect(&m_groups, &GroupRooms::replied, this, [this](const QString &room, const QString &speaker, const QString &text) {
+        if (m_notifier && !m_attentive)
+            m_notifier->reply(m_config.name, tr("%1 in %2").arg(speaker, room), text);
+    });
     connect(&m_settleTimer, &QTimer::timeout, this, &Backend::sendHeldQueued);
     connect(&m_client, &GatewayClient::statusChanged, this, [this](GatewayClient::Status status) {
         if (status != GatewayClient::Status::Connected) {
@@ -519,6 +524,7 @@ void Backend::onReady() {
                 chosen = profile;
         }
         m_botModel.set(bots);
+        m_groups.connectionReady();
         if (chosen.isEmpty())
             return;
         const QString bot = chosen.value("name").toString(QStringLiteral("default"));
@@ -933,6 +939,10 @@ int Backend::sealReply() {
 }
 
 void Backend::onEvent(const QString &type, const QString &sessionId, const QJsonObject &payload) {
+    if (type == QLatin1String("groups.changed")) {
+        m_groups.changed(payload); // a group chat moved
+        return;
+    }
     if (!sessionId.isEmpty() && sessionId != m_sessionId && threadEvent(type, sessionId, payload))
         return; // a thread's reply, running beside this chat
     if (!sessionId.isEmpty() && !m_sessionId.isEmpty() && sessionId != m_sessionId)
@@ -1750,6 +1760,7 @@ void Backend::forgetTurn() {
 
 void Backend::leaveGateway() {
     m_client.stop();
+    m_groups.reset();
     forgetTurn();
     m_sessionId.clear();
     m_storedId.clear();
@@ -3228,6 +3239,7 @@ void Backend::leaveChat() {
 bool Backend::openChat(const QString &profile, const QString &id) {
     if (m_client.status() != GatewayClient::Status::Connected || id.trimmed().isEmpty())
         return false;
+    m_groups.close();
     if (id == m_storedId)
         return true;
     const auto listed = std::find_if(m_sessionRows.begin(), m_sessionRows.end(),
@@ -3291,6 +3303,7 @@ bool Backend::openBotChat() {
 bool Backend::newChat() {
     if (m_client.status() != GatewayClient::Status::Connected)
         return false;
+    m_groups.close();
     const QString profile = m_profile;
     saveCache();
     leaveChat();
@@ -3637,6 +3650,7 @@ bool Backend::openBot(const QString &profile) {
     const BotModel::Bot *bot = m_botModel.find(profile);
     if (!bot || m_client.status() != GatewayClient::Status::Connected)
         return false;
+    m_groups.close();
     if (!bot->chatId.isEmpty())
         return openChat(profile, bot->chatId);
     // No chat of its own yet: HQ makes one, hidden from Sessions and named "Bot Chat" (spec 02 §8.2).

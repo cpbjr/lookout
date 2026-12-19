@@ -14,6 +14,8 @@ Rectangle {
     property bool showHiddenBots: false
     // A delete is asked about first, by the window.
     signal deleteAsked(string profile, string sessionId, string title)
+    // So is deleting a group chat, which goes for every device.
+    signal groupDeleteAsked(string roomKey, string name)
     color: theme.background
     function focusSearch() { search.forceActiveFocus(); search.selectAll() }
 
@@ -235,6 +237,148 @@ Rectangle {
                 }
             }
         }
+        // Group chats (HQ's spec 3x-groups, §7.1): rooms Hermes runs on the gateway, newest first, each with two or three
+        // of its bots' heads. + makes a new one with 2 to 6 bots.
+        RowLayout {
+            Layout.fillWidth: true
+            visible: backend.status === "connected" || backend.groups.rooms.count > 0
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Group chats")
+                color: theme.colors.muted
+                font.pixelSize: 12
+                font.bold: true
+            }
+            Button {
+                objectName: "newGroupButton"
+                flat: true
+                focusPolicy: Qt.NoFocus
+                text: "+"
+                enabled: backend.status === "connected" && backend.bots.count >= 2 && !backend.groups.creating
+                Accessible.name: qsTr("New group chat")
+                ToolTip.visible: hovered
+                ToolTip.text: backend.bots.count >= 2 ? qsTr("New group chat") : qsTr("A group chat needs at least 2 bots")
+                onClicked: groupDialog.ask()
+            }
+        }
+        Column {
+            id: groupColumn
+            objectName: "groupList"
+            Layout.fillWidth: true
+            spacing: 2
+            Repeater {
+                model: backend.groups.rooms
+                delegate: ItemDelegate {
+                    id: group
+                    required property int index
+                    required property string roomKey
+                    required property string name
+                    required property string line
+                    required property string time
+                    required property var faces
+                    required property bool unread
+                    required property bool working
+                    required property bool current
+                    objectName: "groupRow-" + index
+                    width: groupColumn.width
+                    highlighted: current
+                    topPadding: 6
+                    bottomPadding: 6
+                    onClicked: {
+                        const list = pane
+                        backend.groups.open(roomKey)
+                        list.opened()
+                    }
+                    TapHandler {
+                        acceptedButtons: Qt.RightButton
+                        onTapped: (point) => groupMenu.show(group, point.position.x, point.position.y)
+                    }
+                    contentItem: RowLayout {
+                        spacing: 10
+                        // Two or three heads, overlapping, as HQ's group avatar.
+                        Item {
+                            Layout.preferredWidth: 32
+                            Layout.preferredHeight: 32
+                            Repeater {
+                                model: group.faces.slice(0, 3)
+                                delegate: Image {
+                                    required property int index
+                                    required property string modelData
+                                    width: group.faces.length > 2 ? 18 : 22
+                                    height: width
+                                    x: group.faces.length > 2 ? [0, 14, 7][index] : [0, 10][index]
+                                    y: group.faces.length > 2 ? [2, 2, 14][index] : [0, 10][index]
+                                    sourceSize: Qt.size(44, 44)
+                                    source: modelData + (theme.light ? "" : "&dark=1")
+                                }
+                            }
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: group.name
+                                    font.bold: true
+                                    elide: Text.ElideRight
+                                }
+                                Label {
+                                    text: group.time
+                                    color: theme.colors.muted
+                                    font.pixelSize: 12
+                                }
+                                Rectangle {
+                                    objectName: "groupUnread-" + group.index
+                                    visible: group.unread
+                                    width: 8
+                                    height: 8
+                                    radius: 4
+                                    color: theme.accent
+                                }
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: group.line
+                                color: group.working ? theme.accent : theme.colors.muted
+                                font.pixelSize: 12
+                                elide: Text.ElideRight
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Menu {
+            id: groupMenu
+            objectName: "groupMenu"
+            property string roomKey: ""
+            property string name: ""
+            property bool unread: false
+            function show(from, x, y) {
+                roomKey = from.roomKey
+                name = from.name
+                unread = from.unread
+                popup(from, x, y)
+            }
+            MenuItem {
+                objectName: "groupRename"
+                text: qsTr("Rename…")
+                onTriggered: groupRenameDialog.ask(groupMenu.roomKey, groupMenu.name)
+            }
+            MenuItem {
+                objectName: "groupUnread"
+                text: groupMenu.unread ? qsTr("Mark as read") : qsTr("Mark as unread")
+                onTriggered: backend.groups.setUnread(groupMenu.roomKey, !groupMenu.unread)
+            }
+            MenuItem {
+                objectName: "groupDelete"
+                text: qsTr("Delete group chat…")
+                onTriggered: pane.groupDeleteAsked(groupMenu.roomKey, groupMenu.name)
+            }
+        }
+
         Menu {
             id: botMenu
             objectName: "botMenu"
@@ -458,5 +602,113 @@ Rectangle {
             onAccepted: renameDialog.accept()
         }
         onAccepted: backend.renameSession(profile, sessionId, nameField.text)
+    }
+    Dialog {
+        id: groupRenameDialog
+        objectName: "groupRenameDialog"
+        property string roomKey: ""
+        function ask(roomKey, name) {
+            groupRenameDialog.roomKey = roomKey
+            groupNameField.text = name
+            open()
+            groupNameField.forceActiveFocus()
+            groupNameField.selectAll()
+        }
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        title: qsTr("Rename group chat")
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        standardButtons: Dialog.Cancel | Dialog.Save
+        TextField {
+            id: groupNameField
+            objectName: "groupRenameField"
+            width: 320
+            maximumLength: 64
+            selectByMouse: true
+            onAccepted: groupRenameDialog.accept()
+        }
+        onAccepted: backend.groups.rename(roomKey, groupNameField.text)
+    }
+
+    // New group chat: a name and 2 to 6 bots. Hermes runs it on the gateway, so it shows on every device.
+    Dialog {
+        id: groupDialog
+        objectName: "groupDialog"
+        property var picked: []
+        function ask() {
+            picked = []
+            newGroupName.text = ""
+            open()
+            newGroupName.forceActiveFocus()
+        }
+        function toggle(profile, on) {
+            const next = picked.filter(p => p !== profile)
+            if (on)
+                next.push(profile)
+            picked = next
+        }
+        readonly property bool ready: newGroupName.text.trim().length > 0 && picked.length >= 2 && picked.length <= 6
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        title: qsTr("New group chat")
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        width: 400
+        footer: DialogButtonBox {
+            Button {
+                text: qsTr("Cancel")
+                flat: true
+                font.capitalization: Font.MixedCase
+                DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+            }
+            AccentButton {
+                objectName: "groupCreate"
+                text: qsTr("Create")
+                enabled: groupDialog.ready
+                DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+            }
+        }
+        ColumnLayout {
+            width: groupDialog.availableWidth
+            spacing: 4
+            TextField {
+                id: newGroupName
+                objectName: "groupNameField"
+                Layout.fillWidth: true
+                maximumLength: 64
+                placeholderText: qsTr("Name")
+                selectByMouse: true
+                onAccepted: if (groupDialog.ready) groupDialog.accept()
+            }
+            Label {
+                text: qsTr("Pick 2 to 6 bots")
+                color: theme.colors.muted
+                font.pixelSize: 12
+            }
+            Repeater {
+                model: backend.bots
+                delegate: CheckBox {
+                    required property int index
+                    required property string profile
+                    required property string name
+                    required property string head
+                    objectName: "groupPick-" + index
+                    text: name
+                    checked: groupDialog.picked.indexOf(profile) >= 0
+                    enabled: checked || groupDialog.picked.length < 6
+                    onToggled: groupDialog.toggle(profile, checked)
+                }
+            }
+        }
+        onAccepted: if (ready) backend.groups.create(newGroupName.text, picked)
     }
 }

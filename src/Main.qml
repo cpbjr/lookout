@@ -476,8 +476,14 @@ ApplicationWindow {
 
     // The chats list, beside the chat when there's room for both, over it when there isn't (Ctrl+B).
     property bool sidebarOpen: width >= 760
+    // A group chat is on screen in place of the bot's chat.
+    readonly property bool roomOpen: backend.groups.openKey.length > 0
     readonly property bool sidebarOver: width < 760
     function toggleSidebar() { sidebarOpen = !sidebarOpen }
+    Connections {
+        target: backend.groups
+        function onOpenChanged() { if (win.roomOpen) roomView.focusComposer() }
+    }
     Connections {
         target: backend
         // Another chat: what was being edited or found was this one's.
@@ -510,6 +516,9 @@ ApplicationWindow {
             onDeleteAsked: (profile, sessionId, title) => confirm.ask(qsTr("Delete “%1”?").arg(title),
                 qsTr("The chat and everything in it are deleted from your gateway. This can't be undone."),
                 qsTr("Delete"), () => backend.deleteSession(profile, sessionId))
+            onGroupDeleteAsked: (roomKey, name) => confirm.ask(qsTr("Delete “%1”?").arg(name),
+                qsTr("The group chat is deleted from your gateway for every device, with everything said in it. This can't be undone."),
+                qsTr("Delete"), () => backend.groups.remove(roomKey))
         }
 
         ColumnLayout {
@@ -533,9 +542,25 @@ ApplicationWindow {
                     ToolTip.text: qsTr("Show or hide your chats (Ctrl+B)")
                     onClicked: win.toggleSidebar()
                 }
+                // A group chat's bots, side by side.
+                Row {
+                    objectName: "roomFaces"
+                    visible: win.roomOpen
+                    spacing: -8
+                    Repeater {
+                        model: backend.groups.openFaces
+                        delegate: Image {
+                            required property string modelData
+                            width: 28
+                            height: 28
+                            sourceSize: Qt.size(56, 56)
+                            source: modelData + (theme.light ? "" : "&dark=1")
+                        }
+                    }
+                }
                 Image {
                     objectName: "headerHead"
-                    visible: backend.botName.length > 0
+                    visible: !win.roomOpen && backend.botName.length > 0
                     Layout.preferredWidth: 28
                     Layout.preferredHeight: 28
                     sourceSize: Qt.size(56, 56)
@@ -543,14 +568,14 @@ ApplicationWindow {
                 }
                 Label {
                     objectName: "botName"
-                    text: backend.botName.length > 0 ? backend.botName : "Lookout"
+                    text: win.roomOpen ? backend.groups.openName : backend.botName.length > 0 ? backend.botName : "Lookout"
                     font.pixelSize: 20
                     font.bold: true
                 }
                 // A chat besides the bot's own goes by its name.
                 Label {
                     objectName: "chatTitle"
-                    visible: backend.chatTitle.length > 0
+                    visible: !win.roomOpen && backend.chatTitle.length > 0
                     Layout.maximumWidth: 260
                     text: "· " + backend.chatTitle
                     font.pixelSize: 20
@@ -575,7 +600,7 @@ ApplicationWindow {
                 Button {
                     id: modelButton
                     objectName: "modelButton"
-                    visible: backend.model.length > 0
+                    visible: !win.roomOpen && backend.model.length > 0
                     flat: true
                     focusPolicy: Qt.NoFocus
                     font.capitalization: Font.MixedCase
@@ -724,803 +749,830 @@ ApplicationWindow {
                 }
             }
 
-            RowLayout {
-                objectName: "findBar"
-                Layout.fillWidth: true
-                visible: win.finding
-                spacing: 8
-                TextField {
-                    id: findField
-                    objectName: "findField"
-                    Layout.fillWidth: true
-                    placeholderText: qsTr("Find in chat")
-                    onTextChanged: {
-                        win.findQuery = text
-                        win.runFind(false)
-                    }
-                    Keys.onReturnPressed: (event) => win.stepFind(event.modifiers & Qt.ShiftModifier ? -1 : 1)
-                    Keys.onEnterPressed: (event) => win.stepFind(event.modifiers & Qt.ShiftModifier ? -1 : 1)
-                    Keys.onUpPressed: win.stepFind(-1)
-                    Keys.onDownPressed: win.stepFind(1)
-                }
-                Label {
-                    objectName: "findCount"
-                    color: theme.colors.muted
-                    text: win.findMatches.length > 0 ? qsTr("%1 of %2").arg(win.findIndex + 1).arg(win.findMatches.length)
-                        : win.findQuery.trim().length > 0 ? qsTr("No matches") : ""
-                }
-                Button {
-                    objectName: "findPrevious"
-                    flat: true
-                    focusPolicy: Qt.NoFocus
-                    text: "↑"
-                    Accessible.name: qsTr("Previous match")
-                    enabled: win.findMatches.length > 1
-                    onClicked: win.stepFind(-1)
-                }
-                Button {
-                    objectName: "findNext"
-                    flat: true
-                    focusPolicy: Qt.NoFocus
-                    text: "↓"
-                    Accessible.name: qsTr("Next match")
-                    enabled: win.findMatches.length > 1
-                    onClicked: win.stepFind(1)
-                }
-                Button {
-                    objectName: "findDone"
-                    flat: true
-                    focusPolicy: Qt.NoFocus
-                    font.capitalization: Font.MixedCase
-                    text: qsTr("Done")
-                    onClicked: win.closeFind()
-                }
-                // The chat moving on, a reply streaming in or older messages coming in above, keeps the find current.
-                Connections {
-                    target: backend.messages
-                    enabled: win.finding
-                    function onCountChanged() { Qt.callLater(win.runFind, true) }
-                }
-            }
-
-            ListView {
-                id: chat
-                objectName: "chat"
+            // The bot's chat; a group chat on screen takes its place.
+            ColumnLayout {
+                id: chatColumn
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                clip: true
-                spacing: 10
-                model: backend.messages
-                // Follows new messages while you're at the end; scrolled up, it stays where you are.
-                property bool following: true
-                onCountChanged: if (following) Qt.callLater(positionViewAtEnd)
-                onMovementEnded: following = atYEnd
-                // At the top, the page before it is read and put above (spec 03, §5).
-                function readOlder() {
-                    if (count > 0 && backend.hasOlder && !backend.loadingOlder && (atYBeginning || contentHeight <= height))
-                        backend.loadOlder()
-                }
-                onAtYBeginningChanged: readOlder()
-                onContentHeightChanged: Qt.callLater(readOlder)
-                Connections {
-                    target: backend
-                    function onOlderChanged() { Qt.callLater(chat.readOlder) }
-                }
-                header: Label {
-                    width: chat.width
-                    height: backend.loadingOlder ? implicitHeight + 12 : 0
-                    visible: backend.loadingOlder
-                    horizontalAlignment: Text.AlignHCenter
-                    color: theme.colors.muted
-                    text: qsTr("Loading earlier messages…")
-                }
+                visible: !win.roomOpen
+                spacing: 12
 
-                delegate: Item {
-                    id: row
-                    required property int index
-                    required property int key
-                    required property string kind
-                    required property string text
-                    required property string markdown
-                    required property bool streaming
-                    // A reply with tool steps or thoughts, in pieces: its words with the steps between them.
-                    required property var parts
-                    // Tapbacks, one chip per emoji: {emoji, count, mine}.
-                    required property var reactions
-                    // Photos and files it carried: {kind, name, path, local, url}.
-                    required property var attachments
-                    readonly property bool stepped: parts.length > 0
-                    readonly property bool hasMedia: attachments.length > 0
-                    // A message that was only photos or files has no words to draw.
-                    readonly property bool bare: hasMedia && kind === "user" && text.length === 0
-                    width: chat.width
-                    // Threads hanging under it (spec 3x-threads), read again whenever one changes.
-                    readonly property var threads: { backend.threadsVersion; return backend.threadsAt(key) }
-                    implicitHeight: (hasMedia ? media.height + 4 : 0) + (bare ? 0 : bubble.height)
-                                    + (reactions.length > 0 ? chips.height + 4 : 0)
-                                    + (threads.length > 0 ? threadBox.height + 6 : 0)
-
-                    Column {
-                        id: threadBox
-                        objectName: "threads-" + row.index
-                        visible: row.threads.length > 0
-                        anchors.top: row.reactions.length > 0 ? chips.bottom : row.bare ? media.bottom : bubble.bottom
-                        anchors.topMargin: 6
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        spacing: 4
-                        Repeater {
-                            model: row.threads
-                            delegate: Loader {
-                                id: threadItem
-                                required property var modelData
-                                required property int index
-                                objectName: "thread-" + row.index + "-" + index
-                                width: threadBox.width
-                                sourceComponent: modelData.folded ? foldedThread : openThread
-                                // A press on either opens the thread's own chat.
-                                TapHandler { onTapped: backend.openThread(threadItem.modelData.key) }
-                                HoverHandler { cursorShape: Qt.PointingHandCursor }
-                                Component {
-                                    id: foldedThread
-                                    Label {
-                                        horizontalAlignment: Text.AlignHCenter
-                                        color: theme.colors.muted
-                                        text: threadItem.modelData.name + " · " + qsTr("%n messages", "", threadItem.modelData.count) + " ›"
-                                        elide: Text.ElideRight
-                                    }
-                                }
-                                Component {
-                                    id: openThread
-                                    Item {
-                                        implicitHeight: threadCard.implicitHeight
-                                        // A line in the bot's colour beside its last exchange.
-                                        Rectangle {
-                                            width: 2
-                                            height: parent.height
-                                            radius: 1
-                                            color: theme.accent
-                                            x: 8
-                                        }
-                                        ColumnLayout {
-                                            id: threadCard
-                                            x: 20
-                                            width: Math.min(parent.width - 20, row.width * 0.8)
-                                            spacing: 4
-                                            Label {
-                                                text: "🧵 " + threadItem.modelData.name + (threadItem.modelData.count > 2
-                                                      ? " · " + qsTr("%n messages", "", threadItem.modelData.count) : "") + "  ›"
-                                                color: theme.colors.muted
-                                                font.pixelSize: 12
-                                                font.bold: true
-                                                elide: Text.ElideRight
-                                                Layout.fillWidth: true
-                                            }
-                                            Label {
-                                                Layout.alignment: Qt.AlignRight
-                                                Layout.maximumWidth: threadCard.width
-                                                padding: 6
-                                                text: threadItem.modelData.user
-                                                wrapMode: Text.Wrap
-                                                maximumLineCount: 3
-                                                elide: Text.ElideRight
-                                                background: Rectangle { color: theme.colors.selection; radius: theme.radius }
-                                            }
-                                            Label {
-                                                Layout.fillWidth: true
-                                                text: threadItem.modelData.reply.length > 0 ? threadItem.modelData.reply
-                                                      : qsTr("%1 is thinking…").arg(backend.botName)
-                                                color: threadItem.modelData.reply.length > 0 ? theme.foreground : theme.colors.muted
-                                                textFormat: Text.PlainText
-                                                wrapMode: Text.Wrap
-                                                maximumLineCount: 6
-                                                elide: Text.ElideRight
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    AttachmentList {
-                        id: media
-                        name: "attachments-" + row.index
-                        visible: row.hasMedia
-                        items: row.attachments
-                        mine: row.kind === "user"
-                        anchors.top: parent.top
-                        anchors.right: mine ? parent.right : undefined
-                        anchors.left: mine ? undefined : parent.left
-                        width: row.width * 0.8
-                    }
-
-                    Flow {
-                        id: chips
-                        objectName: "reactions-" + row.index
-                        visible: row.reactions.length > 0
-                        anchors.top: row.bare ? media.bottom : bubble.bottom
-                        anchors.topMargin: 4
-                        anchors.right: bubble.mine ? bubble.right : undefined
-                        anchors.left: bubble.mine ? undefined : bubble.left
-                        spacing: 4
-                        Repeater {
-                            model: row.reactions
-                            delegate: Rectangle {
-                                required property var modelData
-                                implicitWidth: chipLabel.implicitWidth + 12
-                                implicitHeight: chipLabel.implicitHeight + 4
-                                radius: height / 2
-                                color: theme.colors.selection
-                                // Yours has the accent round it; pressing a chip makes it yours, or takes yours off.
-                                border.color: modelData.mine ? theme.accent : "transparent"
-                                Label {
-                                    id: chipLabel
-                                    anchors.centerIn: parent
-                                    text: modelData.count > 1 ? modelData.emoji + " " + modelData.count : modelData.emoji
-                                }
-                                TapHandler { onTapped: backend.react(row.key, modelData.emoji) }
-                            }
-                        }
-                    }
-
-                    Rectangle {
-                        id: bubble
-                        readonly property bool mine: row.kind === "user"
-                        readonly property bool notice: row.kind === "notice"
-                        visible: !row.bare
-                        anchors.top: row.hasMedia ? media.bottom : parent.top
-                        anchors.topMargin: row.hasMedia ? 4 : 0
-                        anchors.right: mine ? parent.right : undefined
-                        anchors.left: mine || notice ? undefined : parent.left
-                        anchors.horizontalCenter: notice ? parent.horizontalCenter : undefined
-                        width: row.stepped ? row.width * 0.8 : Math.min(body.implicitWidth + 24, row.width * 0.8)
-                        height: (row.stepped ? pieces.implicitHeight : body.implicitHeight) + 16
-                        radius: theme.radius
-                        color: mine ? theme.colors.selection : "transparent"
-                        border.color: row.kind === "error" ? theme.colors.red : "transparent"
-
-                        // The reply being read aloud has a bar at its edge, which doesn't move anything.
-                        Rectangle {
-                            id: readingBar
-                            objectName: "readingBar-" + row.index
-                            visible: backend.reader.readingKey === row.key && row.key !== 0
-                            width: 3
-                            radius: 1.5
-                            anchors.top: parent.top
-                            anchors.bottom: parent.bottom
-                            anchors.left: parent.left
-                            color: theme.accent
-                            SequentialAnimation on opacity {
-                                running: readingBar.visible
-                                loops: Animation.Infinite
-                                NumberAnimation { from: 1; to: 0.55; duration: 700 }
-                                NumberAnimation { from: 0.55; to: 1; duration: 700 }
-                            }
-                        }
-
-                        ColumnLayout {
-                            id: pieces
-                            visible: row.stepped
-                            anchors.fill: parent
-                            anchors.margins: 8
-                            anchors.leftMargin: 12
-                            anchors.rightMargin: 12
-                            spacing: 4
-                            Repeater {
-                                model: row.stepped ? row.parts : []
-                                delegate: Loader {
-                                    id: piece
-                                    required property var modelData
-                                    required property int index
-                                    Layout.fillWidth: true
-                                    sourceComponent: modelData.kind === "text" ? replyPiece : stepPiece
-                                    Component {
-                                        id: stepPiece
-                                        StepRun {
-                                            part: piece.modelData
-                                            name: "steps-" + row.index + "-" + piece.index
-                                            onOpenStep: step => stepDetails.show(step)
-                                        }
-                                    }
-                                    Component {
-                                        id: replyPiece
-                                        TextEdit {
-                                            id: words
-                                            readonly property int findStart: win.findCurrent && win.findCurrent.row === row.index
-                                                                            && win.findCurrent.piece === piece.index ? win.findCurrent.start : -1
-                                            readonly property string findQuery: win.finding ? win.findQuery : ""
-                                            function paintFind() {
-                                                backend.highlightFind(textDocument, findQuery, findStart, win.findColor, win.findCurrentColor)
-                                            }
-                                            onFindStartChanged: paintFind()
-                                            onFindQueryChanged: paintFind()
-                                            text: piece.modelData.markdown
-                                            textFormat: TextEdit.MarkdownText
-                                            wrapMode: TextEdit.Wrap
-                                            readOnly: true
-                                            selectByMouse: true
-                                            selectByKeyboard: true
-                                            color: theme.foreground
-                                            selectionColor: theme.accent
-                                            selectedTextColor: theme.accentForeground
-                                            font: win.font
-                                            onTextChanged: Qt.callLater(() => theme.styleReply(words.textDocument))
-                                            Component.onCompleted: {
-                                                theme.styleReply(words.textDocument)
-                                                paintFind()
-                                            }
-                                            Connections {
-                                                target: theme
-                                                function onChanged() { theme.styleReply(words.textDocument) }
-                                            }
-                                            onLinkActivated: link => {
-                                                if (/^https?:\/\//i.test(link))
-                                                    Qt.openUrlExternally(link)
-                                            }
-                                            HoverHandler {
-                                                enabled: words.hoveredLink.length > 0
-                                                cursorShape: Qt.PointingHandCursor
-                                            }
-                                            TapHandler {
-                                                acceptedButtons: Qt.RightButton
-                                                onTapped: win.showTextMenu(words, { key: row.key, kind: row.kind, text: row.text })
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Selectable, so a reply can be copied out (O2).
-                        TextEdit {
-                            id: body
-                            visible: !row.stepped
-                            readonly property int findStart: win.findCurrent && win.findCurrent.row === row.index
-                                                            && win.findCurrent.piece === -1 ? win.findCurrent.start : -1
-                            readonly property string findQuery: win.finding && (row.kind === "user" || row.kind === "assistant") ? win.findQuery : ""
-                            function paintFind() {
-                                backend.highlightFind(textDocument, findQuery, findStart, win.findColor, win.findCurrentColor)
-                            }
-                            onFindStartChanged: paintFind()
-                            onFindQueryChanged: paintFind()
-                            anchors.fill: parent
-                            anchors.margins: 8
-                            anchors.leftMargin: 12
-                            anchors.rightMargin: 12
-                            // Replies are Markdown, drawn by Qt's GitHub-flavoured renderer; what you typed stays as typed.
-                            readonly property bool rich: row.kind === "assistant" && row.text.length > 0
-                            text: rich ? row.markdown : (row.text.length > 0 ? row.text : (row.streaming ? "…" : ""))
-                            textFormat: rich ? TextEdit.MarkdownText : TextEdit.PlainText
-                            wrapMode: TextEdit.Wrap
-                            readOnly: true
-                            selectByMouse: true
-                            selectByKeyboard: true
-                            color: row.kind === "error" ? theme.colors.red
-                                 : bubble.notice ? theme.colors.muted : theme.foreground
-                            horizontalAlignment: bubble.notice ? TextEdit.AlignHCenter : TextEdit.AlignLeft
-                            // Links in a reply open in your browser; nothing else is followed.
-                            onTextChanged: if (rich) Qt.callLater(() => theme.styleReply(body.textDocument))
-                            Component.onCompleted: {
-                                if (rich)
-                                    theme.styleReply(body.textDocument)
-                                paintFind()
-                            }
-                            Connections {
-                                target: theme
-                                function onChanged() { if (body.rich) theme.styleReply(body.textDocument) }
-                            }
-                            onLinkActivated: link => {
-                                if (/^https?:\/\//i.test(link))
-                                    Qt.openUrlExternally(link)
-                            }
-                            HoverHandler {
-                                enabled: body.hoveredLink.length > 0
-                                cursorShape: Qt.PointingHandCursor
-                            }
-                            TapHandler {
-                                acceptedButtons: Qt.RightButton
-                                onTapped: win.showTextMenu(body, { key: row.key, kind: row.kind, text: row.text })
-                            }
-                            selectionColor: theme.accent
-                            selectedTextColor: theme.accentForeground
-                            font: win.font
-                        }
-                    }
-                }
-
-                // Nothing saved to show and the gateway can't be reached: say why, and what happens next.
-                ColumnLayout {
-                    id: offline
-                    objectName: "offline"
-                    readonly property bool shown: chat.count === 0 && backend.offlineReason.length > 0
-                                                  && ["unreachable", "signing-in", "connecting"].indexOf(backend.status) >= 0
-                    property double now: Date.now()
-                    anchors.centerIn: parent
-                    width: Math.min(parent.width * 0.8, 460)
-                    visible: shown
-                    spacing: 14
-
-                    Timer {
-                        interval: 1000
-                        repeat: true
-                        running: offline.shown && backend.retryAt > 0
-                        triggeredOnStart: true
-                        onTriggered: offline.now = Date.now()
-                    }
-
-                    Label {
-                        objectName: "offlineTitle"
+                RowLayout {
+                    objectName: "findBar"
+                    Layout.fillWidth: true
+                    visible: win.finding
+                    spacing: 8
+                    TextField {
+                        id: findField
+                        objectName: "findField"
                         Layout.fillWidth: true
-                        horizontalAlignment: Text.AlignHCenter
-                        wrapMode: Text.Wrap
-                        font.pixelSize: 20
-                        font.bold: true
-                        text: win.offlineTitle(backend.offlineReason)
+                        placeholderText: qsTr("Find in chat")
+                        onTextChanged: {
+                            win.findQuery = text
+                            win.runFind(false)
+                        }
+                        Keys.onReturnPressed: (event) => win.stepFind(event.modifiers & Qt.ShiftModifier ? -1 : 1)
+                        Keys.onEnterPressed: (event) => win.stepFind(event.modifiers & Qt.ShiftModifier ? -1 : 1)
+                        Keys.onUpPressed: win.stepFind(-1)
+                        Keys.onDownPressed: win.stepFind(1)
                     }
                     Label {
-                        objectName: "offlineRecovery"
-                        Layout.fillWidth: true
-                        horizontalAlignment: Text.AlignHCenter
-                        wrapMode: Text.Wrap
+                        objectName: "findCount"
                         color: theme.colors.muted
-                        text: win.offlineRecovery(backend.offlineReason)
-                    }
-                    Rectangle {
-                        Layout.fillWidth: true
-                        implicitHeight: cardText.implicitHeight + 26
-                        radius: theme.radius
-                        color: theme.colors.selection
-                        ColumnLayout {
-                            id: cardText
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.verticalCenter: parent.verticalCenter
-                            anchors.margins: 14
-                            spacing: 2
-                            Label {
-                                Layout.fillWidth: true
-                                wrapMode: Text.Wrap
-                                font.bold: true
-                                text: backend.gatewayName
-                            }
-                            Label {
-                                objectName: "offlineAddress"
-                                Layout.fillWidth: true
-                                wrapMode: Text.Wrap
-                                color: theme.colors.muted
-                                text: backend.gatewayAddress
-                            }
-                        }
+                        text: win.findMatches.length > 0 ? qsTr("%1 of %2").arg(win.findIndex + 1).arg(win.findMatches.length)
+                            : win.findQuery.trim().length > 0 ? qsTr("No matches") : ""
                     }
                     Button {
-                        id: offlineTryAgain
-                        objectName: "offlineTryAgain"
-                        Layout.alignment: Qt.AlignHCenter
-                        text: qsTr("Try again")
+                        objectName: "findPrevious"
+                        flat: true
+                        focusPolicy: Qt.NoFocus
+                        text: "↑"
+                        Accessible.name: qsTr("Previous match")
+                        enabled: win.findMatches.length > 1
+                        onClicked: win.stepFind(-1)
+                    }
+                    Button {
+                        objectName: "findNext"
+                        flat: true
+                        focusPolicy: Qt.NoFocus
+                        text: "↓"
+                        Accessible.name: qsTr("Next match")
+                        enabled: win.findMatches.length > 1
+                        onClicked: win.stepFind(1)
+                    }
+                    Button {
+                        objectName: "findDone"
+                        flat: true
+                        focusPolicy: Qt.NoFocus
                         font.capitalization: Font.MixedCase
-                        enabled: backend.retryAt > 0
-                        onClicked: backend.retryNow()
-                        background: Rectangle {
-                            implicitWidth: 120
-                            implicitHeight: 36
-                            radius: theme.radius
-                            color: offlineTryAgain.down ? Qt.darker(theme.accent, 1.2)
-                                 : offlineTryAgain.hovered ? Qt.lighter(theme.accent, 1.1) : theme.accent
-                            opacity: offlineTryAgain.enabled ? 1 : 0.4
-                        }
-                        contentItem: Label {
-                            text: offlineTryAgain.text
-                            font: offlineTryAgain.font
-                            color: theme.accentForeground
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                        }
+                        text: qsTr("Done")
+                        onClicked: win.closeFind()
                     }
-                    Repeater {
-                        model: backend.gateways.slice(1)
-                        delegate: Button {
-                            required property string modelData
-                            objectName: "switchTo-" + modelData
-                            Layout.alignment: Qt.AlignHCenter
-                            flat: true
-                            font.capitalization: Font.MixedCase
-                            text: qsTr("Switch to %1").arg(modelData)
-                            onClicked: backend.use(modelData)
-                        }
+                    // The chat moving on, a reply streaming in or older messages coming in above, keeps the find current.
+                    Connections {
+                        target: backend.messages
+                        enabled: win.finding
+                        function onCountChanged() { Qt.callLater(win.runFind, true) }
                     }
-                    Label {
-                        objectName: "offlineCountdown"
-                        Layout.fillWidth: true
+                }
+
+                ListView {
+                    id: chat
+                    objectName: "chat"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    spacing: 10
+                    model: backend.messages
+                    // Follows new messages while you're at the end; scrolled up, it stays where you are.
+                    property bool following: true
+                    onCountChanged: if (following) Qt.callLater(positionViewAtEnd)
+                    onMovementEnded: following = atYEnd
+                    // At the top, the page before it is read and put above (spec 03, §5).
+                    function readOlder() {
+                        if (count > 0 && backend.hasOlder && !backend.loadingOlder && (atYBeginning || contentHeight <= height))
+                            backend.loadOlder()
+                    }
+                    onAtYBeginningChanged: readOlder()
+                    onContentHeightChanged: Qt.callLater(readOlder)
+                    Connections {
+                        target: backend
+                        function onOlderChanged() { Qt.callLater(chat.readOlder) }
+                    }
+                    header: Label {
+                        width: chat.width
+                        height: backend.loadingOlder ? implicitHeight + 12 : 0
+                        visible: backend.loadingOlder
                         horizontalAlignment: Text.AlignHCenter
                         color: theme.colors.muted
-                        // The seconds count from the real retry time, never a counter of its own.
-                        text: backend.retryAt > 0
-                              ? qsTr("Trying again in %1 s").arg(Math.max(1, Math.ceil((backend.retryAt - offline.now) / 1000)))
-                              : qsTr("Connecting…")
+                        text: qsTr("Loading earlier messages…")
+                    }
+
+                    delegate: Item {
+                        id: row
+                        required property int index
+                        required property int key
+                        required property string kind
+                        required property string text
+                        required property string markdown
+                        required property bool streaming
+                        // A reply with tool steps or thoughts, in pieces: its words with the steps between them.
+                        required property var parts
+                        // Tapbacks, one chip per emoji: {emoji, count, mine}.
+                        required property var reactions
+                        // Photos and files it carried: {kind, name, path, local, url}.
+                        required property var attachments
+                        readonly property bool stepped: parts.length > 0
+                        readonly property bool hasMedia: attachments.length > 0
+                        // A message that was only photos or files has no words to draw.
+                        readonly property bool bare: hasMedia && kind === "user" && text.length === 0
+                        width: chat.width
+                        // Threads hanging under it (spec 3x-threads), read again whenever one changes.
+                        readonly property var threads: { backend.threadsVersion; return backend.threadsAt(key) }
+                        implicitHeight: (hasMedia ? media.height + 4 : 0) + (bare ? 0 : bubble.height)
+                                        + (reactions.length > 0 ? chips.height + 4 : 0)
+                                        + (threads.length > 0 ? threadBox.height + 6 : 0)
+
+                        Column {
+                            id: threadBox
+                            objectName: "threads-" + row.index
+                            visible: row.threads.length > 0
+                            anchors.top: row.reactions.length > 0 ? chips.bottom : row.bare ? media.bottom : bubble.bottom
+                            anchors.topMargin: 6
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            spacing: 4
+                            Repeater {
+                                model: row.threads
+                                delegate: Loader {
+                                    id: threadItem
+                                    required property var modelData
+                                    required property int index
+                                    objectName: "thread-" + row.index + "-" + index
+                                    width: threadBox.width
+                                    sourceComponent: modelData.folded ? foldedThread : openThread
+                                    // A press on either opens the thread's own chat.
+                                    TapHandler { onTapped: backend.openThread(threadItem.modelData.key) }
+                                    HoverHandler { cursorShape: Qt.PointingHandCursor }
+                                    Component {
+                                        id: foldedThread
+                                        Label {
+                                            horizontalAlignment: Text.AlignHCenter
+                                            color: theme.colors.muted
+                                            text: threadItem.modelData.name + " · " + qsTr("%n messages", "", threadItem.modelData.count) + " ›"
+                                            elide: Text.ElideRight
+                                        }
+                                    }
+                                    Component {
+                                        id: openThread
+                                        Item {
+                                            implicitHeight: threadCard.implicitHeight
+                                            // A line in the bot's colour beside its last exchange.
+                                            Rectangle {
+                                                width: 2
+                                                height: parent.height
+                                                radius: 1
+                                                color: theme.accent
+                                                x: 8
+                                            }
+                                            ColumnLayout {
+                                                id: threadCard
+                                                x: 20
+                                                width: Math.min(parent.width - 20, row.width * 0.8)
+                                                spacing: 4
+                                                Label {
+                                                    text: "🧵 " + threadItem.modelData.name + (threadItem.modelData.count > 2
+                                                          ? " · " + qsTr("%n messages", "", threadItem.modelData.count) : "") + "  ›"
+                                                    color: theme.colors.muted
+                                                    font.pixelSize: 12
+                                                    font.bold: true
+                                                    elide: Text.ElideRight
+                                                    Layout.fillWidth: true
+                                                }
+                                                Label {
+                                                    Layout.alignment: Qt.AlignRight
+                                                    Layout.maximumWidth: threadCard.width
+                                                    padding: 6
+                                                    text: threadItem.modelData.user
+                                                    wrapMode: Text.Wrap
+                                                    maximumLineCount: 3
+                                                    elide: Text.ElideRight
+                                                    background: Rectangle { color: theme.colors.selection; radius: theme.radius }
+                                                }
+                                                Label {
+                                                    Layout.fillWidth: true
+                                                    text: threadItem.modelData.reply.length > 0 ? threadItem.modelData.reply
+                                                          : qsTr("%1 is thinking…").arg(backend.botName)
+                                                    color: threadItem.modelData.reply.length > 0 ? theme.foreground : theme.colors.muted
+                                                    textFormat: Text.PlainText
+                                                    wrapMode: Text.Wrap
+                                                    maximumLineCount: 6
+                                                    elide: Text.ElideRight
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        AttachmentList {
+                            id: media
+                            name: "attachments-" + row.index
+                            visible: row.hasMedia
+                            items: row.attachments
+                            mine: row.kind === "user"
+                            anchors.top: parent.top
+                            anchors.right: mine ? parent.right : undefined
+                            anchors.left: mine ? undefined : parent.left
+                            width: row.width * 0.8
+                        }
+
+                        Flow {
+                            id: chips
+                            objectName: "reactions-" + row.index
+                            visible: row.reactions.length > 0
+                            anchors.top: row.bare ? media.bottom : bubble.bottom
+                            anchors.topMargin: 4
+                            anchors.right: bubble.mine ? bubble.right : undefined
+                            anchors.left: bubble.mine ? undefined : bubble.left
+                            spacing: 4
+                            Repeater {
+                                model: row.reactions
+                                delegate: Rectangle {
+                                    required property var modelData
+                                    implicitWidth: chipLabel.implicitWidth + 12
+                                    implicitHeight: chipLabel.implicitHeight + 4
+                                    radius: height / 2
+                                    color: theme.colors.selection
+                                    // Yours has the accent round it; pressing a chip makes it yours, or takes yours off.
+                                    border.color: modelData.mine ? theme.accent : "transparent"
+                                    Label {
+                                        id: chipLabel
+                                        anchors.centerIn: parent
+                                        text: modelData.count > 1 ? modelData.emoji + " " + modelData.count : modelData.emoji
+                                    }
+                                    TapHandler { onTapped: backend.react(row.key, modelData.emoji) }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            id: bubble
+                            readonly property bool mine: row.kind === "user"
+                            readonly property bool notice: row.kind === "notice"
+                            visible: !row.bare
+                            anchors.top: row.hasMedia ? media.bottom : parent.top
+                            anchors.topMargin: row.hasMedia ? 4 : 0
+                            anchors.right: mine ? parent.right : undefined
+                            anchors.left: mine || notice ? undefined : parent.left
+                            anchors.horizontalCenter: notice ? parent.horizontalCenter : undefined
+                            width: row.stepped ? row.width * 0.8 : Math.min(body.implicitWidth + 24, row.width * 0.8)
+                            height: (row.stepped ? pieces.implicitHeight : body.implicitHeight) + 16
+                            radius: theme.radius
+                            color: mine ? theme.colors.selection : "transparent"
+                            border.color: row.kind === "error" ? theme.colors.red : "transparent"
+
+                            // The reply being read aloud has a bar at its edge, which doesn't move anything.
+                            Rectangle {
+                                id: readingBar
+                                objectName: "readingBar-" + row.index
+                                visible: backend.reader.readingKey === row.key && row.key !== 0
+                                width: 3
+                                radius: 1.5
+                                anchors.top: parent.top
+                                anchors.bottom: parent.bottom
+                                anchors.left: parent.left
+                                color: theme.accent
+                                SequentialAnimation on opacity {
+                                    running: readingBar.visible
+                                    loops: Animation.Infinite
+                                    NumberAnimation { from: 1; to: 0.55; duration: 700 }
+                                    NumberAnimation { from: 0.55; to: 1; duration: 700 }
+                                }
+                            }
+
+                            ColumnLayout {
+                                id: pieces
+                                visible: row.stepped
+                                anchors.fill: parent
+                                anchors.margins: 8
+                                anchors.leftMargin: 12
+                                anchors.rightMargin: 12
+                                spacing: 4
+                                Repeater {
+                                    model: row.stepped ? row.parts : []
+                                    delegate: Loader {
+                                        id: piece
+                                        required property var modelData
+                                        required property int index
+                                        Layout.fillWidth: true
+                                        sourceComponent: modelData.kind === "text" ? replyPiece : stepPiece
+                                        Component {
+                                            id: stepPiece
+                                            StepRun {
+                                                part: piece.modelData
+                                                name: "steps-" + row.index + "-" + piece.index
+                                                onOpenStep: step => stepDetails.show(step)
+                                            }
+                                        }
+                                        Component {
+                                            id: replyPiece
+                                            TextEdit {
+                                                id: words
+                                                readonly property int findStart: win.findCurrent && win.findCurrent.row === row.index
+                                                                                && win.findCurrent.piece === piece.index ? win.findCurrent.start : -1
+                                                readonly property string findQuery: win.finding ? win.findQuery : ""
+                                                function paintFind() {
+                                                    backend.highlightFind(textDocument, findQuery, findStart, win.findColor, win.findCurrentColor)
+                                                }
+                                                onFindStartChanged: paintFind()
+                                                onFindQueryChanged: paintFind()
+                                                text: piece.modelData.markdown
+                                                textFormat: TextEdit.MarkdownText
+                                                wrapMode: TextEdit.Wrap
+                                                readOnly: true
+                                                selectByMouse: true
+                                                selectByKeyboard: true
+                                                color: theme.foreground
+                                                selectionColor: theme.accent
+                                                selectedTextColor: theme.accentForeground
+                                                font: win.font
+                                                onTextChanged: Qt.callLater(() => theme.styleReply(words.textDocument))
+                                                Component.onCompleted: {
+                                                    theme.styleReply(words.textDocument)
+                                                    paintFind()
+                                                }
+                                                Connections {
+                                                    target: theme
+                                                    function onChanged() { theme.styleReply(words.textDocument) }
+                                                }
+                                                onLinkActivated: link => {
+                                                    if (/^https?:\/\//i.test(link))
+                                                        Qt.openUrlExternally(link)
+                                                }
+                                                HoverHandler {
+                                                    enabled: words.hoveredLink.length > 0
+                                                    cursorShape: Qt.PointingHandCursor
+                                                }
+                                                TapHandler {
+                                                    acceptedButtons: Qt.RightButton
+                                                    onTapped: win.showTextMenu(words, { key: row.key, kind: row.kind, text: row.text })
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Selectable, so a reply can be copied out (O2).
+                            TextEdit {
+                                id: body
+                                visible: !row.stepped
+                                readonly property int findStart: win.findCurrent && win.findCurrent.row === row.index
+                                                                && win.findCurrent.piece === -1 ? win.findCurrent.start : -1
+                                readonly property string findQuery: win.finding && (row.kind === "user" || row.kind === "assistant") ? win.findQuery : ""
+                                function paintFind() {
+                                    backend.highlightFind(textDocument, findQuery, findStart, win.findColor, win.findCurrentColor)
+                                }
+                                onFindStartChanged: paintFind()
+                                onFindQueryChanged: paintFind()
+                                anchors.fill: parent
+                                anchors.margins: 8
+                                anchors.leftMargin: 12
+                                anchors.rightMargin: 12
+                                // Replies are Markdown, drawn by Qt's GitHub-flavoured renderer; what you typed stays as typed.
+                                readonly property bool rich: row.kind === "assistant" && row.text.length > 0
+                                text: rich ? row.markdown : (row.text.length > 0 ? row.text : (row.streaming ? "…" : ""))
+                                textFormat: rich ? TextEdit.MarkdownText : TextEdit.PlainText
+                                wrapMode: TextEdit.Wrap
+                                readOnly: true
+                                selectByMouse: true
+                                selectByKeyboard: true
+                                color: row.kind === "error" ? theme.colors.red
+                                     : bubble.notice ? theme.colors.muted : theme.foreground
+                                horizontalAlignment: bubble.notice ? TextEdit.AlignHCenter : TextEdit.AlignLeft
+                                // Links in a reply open in your browser; nothing else is followed.
+                                onTextChanged: if (rich) Qt.callLater(() => theme.styleReply(body.textDocument))
+                                Component.onCompleted: {
+                                    if (rich)
+                                        theme.styleReply(body.textDocument)
+                                    paintFind()
+                                }
+                                Connections {
+                                    target: theme
+                                    function onChanged() { if (body.rich) theme.styleReply(body.textDocument) }
+                                }
+                                onLinkActivated: link => {
+                                    if (/^https?:\/\//i.test(link))
+                                        Qt.openUrlExternally(link)
+                                }
+                                HoverHandler {
+                                    enabled: body.hoveredLink.length > 0
+                                    cursorShape: Qt.PointingHandCursor
+                                }
+                                TapHandler {
+                                    acceptedButtons: Qt.RightButton
+                                    onTapped: win.showTextMenu(body, { key: row.key, kind: row.kind, text: row.text })
+                                }
+                                selectionColor: theme.accent
+                                selectedTextColor: theme.accentForeground
+                                font: win.font
+                            }
+                        }
+                    }
+
+                    // Nothing saved to show and the gateway can't be reached: say why, and what happens next.
+                    ColumnLayout {
+                        id: offline
+                        objectName: "offline"
+                        readonly property bool shown: chat.count === 0 && backend.offlineReason.length > 0
+                                                      && ["unreachable", "signing-in", "connecting"].indexOf(backend.status) >= 0
+                        property double now: Date.now()
+                        anchors.centerIn: parent
+                        width: Math.min(parent.width * 0.8, 460)
+                        visible: shown
+                        spacing: 14
+
+                        Timer {
+                            interval: 1000
+                            repeat: true
+                            running: offline.shown && backend.retryAt > 0
+                            triggeredOnStart: true
+                            onTriggered: offline.now = Date.now()
+                        }
+
+                        Label {
+                            objectName: "offlineTitle"
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignHCenter
+                            wrapMode: Text.Wrap
+                            font.pixelSize: 20
+                            font.bold: true
+                            text: win.offlineTitle(backend.offlineReason)
+                        }
+                        Label {
+                            objectName: "offlineRecovery"
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignHCenter
+                            wrapMode: Text.Wrap
+                            color: theme.colors.muted
+                            text: win.offlineRecovery(backend.offlineReason)
+                        }
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: cardText.implicitHeight + 26
+                            radius: theme.radius
+                            color: theme.colors.selection
+                            ColumnLayout {
+                                id: cardText
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.margins: 14
+                                spacing: 2
+                                Label {
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.Wrap
+                                    font.bold: true
+                                    text: backend.gatewayName
+                                }
+                                Label {
+                                    objectName: "offlineAddress"
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.Wrap
+                                    color: theme.colors.muted
+                                    text: backend.gatewayAddress
+                                }
+                            }
+                        }
+                        Button {
+                            id: offlineTryAgain
+                            objectName: "offlineTryAgain"
+                            Layout.alignment: Qt.AlignHCenter
+                            text: qsTr("Try again")
+                            font.capitalization: Font.MixedCase
+                            enabled: backend.retryAt > 0
+                            onClicked: backend.retryNow()
+                            background: Rectangle {
+                                implicitWidth: 120
+                                implicitHeight: 36
+                                radius: theme.radius
+                                color: offlineTryAgain.down ? Qt.darker(theme.accent, 1.2)
+                                     : offlineTryAgain.hovered ? Qt.lighter(theme.accent, 1.1) : theme.accent
+                                opacity: offlineTryAgain.enabled ? 1 : 0.4
+                            }
+                            contentItem: Label {
+                                text: offlineTryAgain.text
+                                font: offlineTryAgain.font
+                                color: theme.accentForeground
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                        }
+                        Repeater {
+                            model: backend.gateways.slice(1)
+                            delegate: Button {
+                                required property string modelData
+                                objectName: "switchTo-" + modelData
+                                Layout.alignment: Qt.AlignHCenter
+                                flat: true
+                                font.capitalization: Font.MixedCase
+                                text: qsTr("Switch to %1").arg(modelData)
+                                onClicked: backend.use(modelData)
+                            }
+                        }
+                        Label {
+                            objectName: "offlineCountdown"
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignHCenter
+                            color: theme.colors.muted
+                            // The seconds count from the real retry time, never a counter of its own.
+                            text: backend.retryAt > 0
+                                  ? qsTr("Trying again in %1 s").arg(Math.max(1, Math.ceil((backend.retryAt - offline.now) / 1000)))
+                                  : qsTr("Connecting…")
+                        }
+                    }
+
+                    Label {
+                        objectName: "empty"
+                        anchors.centerIn: parent
+                        width: parent.width * 0.7
+                        visible: chat.count === 0 && !offline.shown
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.Wrap
+                        color: theme.colors.muted
+                        text: win.connected ? qsTr("Say something to %1.").arg(backend.botName)
+                                            : win.statusText()
                     }
                 }
 
-                Label {
-                    objectName: "empty"
-                    anchors.centerIn: parent
-                    width: parent.width * 0.7
-                    visible: chat.count === 0 && !offline.shown
-                    horizontalAlignment: Text.AlignHCenter
-                    wrapMode: Text.Wrap
-                    color: theme.colors.muted
-                    text: win.connected ? qsTr("Say something to %1.").arg(backend.botName)
-                                        : win.statusText()
-                }
+                // The questions and the prompts for a password, a key, a login or a code sit where you type.
+                // The window's own questions take the composer's place, which keeps its draft meanwhile.
             }
 
-            // The questions and the prompts for a password, a key, a login or a code sit where you type.
-            // The window's own questions take the composer's place, which keeps its draft meanwhile.
+            RoomView {
+                id: roomView
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                visible: win.roomOpen
+            }
+
             Repeater {
                 objectName: "prompts"
                 model: backend.prompts
                 delegate: PromptCard {}
             }
 
-            QueueCard {
+            // The composer and what sits over it, for the bot's chat.
+            ColumnLayout {
+                id: composerColumn
                 Layout.fillWidth: true
-                visible: backend.queue.count > 0 && !backend.asking
-                onEditRequested: (queueId) => win.editQueued(queueId)
-            }
+                Layout.fillHeight: false
+                visible: !win.roomOpen
+                spacing: 12
 
-            // Words that couldn't go where they were sent, for a moment.
-            Label {
-                id: noticeLabel
-                objectName: "notice"
-                Layout.fillWidth: true
-                visible: noticeTimer.running
-                wrapMode: Text.Wrap
-                color: theme.colors.muted
-                Timer { id: noticeTimer; interval: 5000 }
-                Connections {
-                    target: backend
-                    function onNotice(text) {
-                        noticeLabel.text = text
-                        noticeTimer.restart()
-                    }
+                QueueCard {
+                    Layout.fillWidth: true
+                    visible: backend.queue.count > 0 && !backend.asking
+                    onEditRequested: (queueId) => win.editQueued(queueId)
                 }
-            }
 
-            // While a reply is read aloud: what it's doing, and Stop (spec 3x-talk, §7.5).
-            RowLayout {
-                objectName: "readStrip"
-                Layout.fillWidth: true
-                visible: backend.reader.state !== "idle"
+                // Words that couldn't go where they were sent, for a moment.
                 Label {
-                    objectName: "readStripText"
+                    id: noticeLabel
+                    objectName: "notice"
                     Layout.fillWidth: true
-                    text: backend.reader.state === "preparing" ? qsTr("Preparing audio…") : qsTr("Reading aloud")
+                    visible: noticeTimer.running
+                    wrapMode: Text.Wrap
                     color: theme.colors.muted
+                    Timer { id: noticeTimer; interval: 5000 }
+                    Connections {
+                        target: backend
+                        function onNotice(text) {
+                            noticeLabel.text = text
+                            noticeTimer.restart()
+                        }
+                    }
                 }
-                Button {
-                    objectName: "readStripStop"
-                    flat: true
-                    focusPolicy: Qt.NoFocus
-                    font.capitalization: Font.MixedCase
-                    text: qsTr("Stop")
-                    onClicked: backend.stopReading()
-                }
-            }
 
-            // Reply in thread: the next send starts a thread under this message.
-            RowLayout {
-                objectName: "threadBanner"
-                Layout.fillWidth: true
-                visible: backend.threadAnchor.length > 0 && !backend.asking
-                Label {
-                    objectName: "threadBannerText"
+                // While a reply is read aloud: what it's doing, and Stop (spec 3x-talk, §7.5).
+                RowLayout {
+                    objectName: "readStrip"
                     Layout.fillWidth: true
-                    text: qsTr("Reply in thread") + " · " + backend.threadAnchor
-                    color: theme.colors.muted
-                    elide: Text.ElideRight
+                    visible: backend.reader.state !== "idle"
+                    Label {
+                        objectName: "readStripText"
+                        Layout.fillWidth: true
+                        text: backend.reader.state === "preparing" ? qsTr("Preparing audio…") : qsTr("Reading aloud")
+                        color: theme.colors.muted
+                    }
+                    Button {
+                        objectName: "readStripStop"
+                        flat: true
+                        focusPolicy: Qt.NoFocus
+                        font.capitalization: Font.MixedCase
+                        text: qsTr("Stop")
+                        onClicked: backend.stopReading()
+                    }
                 }
-                Button {
-                    objectName: "threadBannerClose"
-                    flat: true
-                    focusPolicy: Qt.NoFocus
-                    text: "✕"
-                    Accessible.name: qsTr("Cancel")
-                    onClicked: backend.cancelThread()
-                }
-            }
 
-            RowLayout {
-                objectName: "queueEditStrip"
-                Layout.fillWidth: true
-                visible: win.editing && !backend.asking
-                Label {
-                    objectName: "editStripText"
+                // Reply in thread: the next send starts a thread under this message.
+                RowLayout {
+                    objectName: "threadBanner"
                     Layout.fillWidth: true
-                    text: win.queueEditing ? qsTr("Editing queued message")
-                        : backend.hasLaterMessages(win.editingKey) ? qsTr("Editing message · later messages will be removed")
-                        : qsTr("Editing message")
-                    color: theme.colors.muted
-                    elide: Text.ElideRight
-                }
-                Button {
-                    flat: true
-                    focusPolicy: Qt.NoFocus
-                    font.capitalization: Font.MixedCase
-                    text: qsTr("Cancel")
-                    onClicked: win.queueEditing ? win.cancelQueueEdit() : win.endMessageEdit()
-                }
-            }
-
-            AttachmentTray {
-                Layout.fillWidth: true
-                visible: backend.tray.count > 0 && !backend.asking
-            }
-
-            RowLayout {
-                objectName: "composerRow"
-                Layout.fillWidth: true
-                visible: !backend.asking
-                spacing: 8
-
-                // Photos and files for the next message (spec 1x-attachments): pick them, or paste a picture.
-                // Dropping them on the window does the same.
-                Button {
-                    id: attachButton
-                    objectName: "attachButton"
-                    flat: true
-                    focusPolicy: Qt.NoFocus
-                    text: "+"
-                    font.pixelSize: 18
-                    enabled: backend.ready && !win.editing
-                    Accessible.name: qsTr("Attach")
-                    ToolTip.visible: hovered
-                    ToolTip.text: qsTr("Attach photos or files")
-                    onClicked: attachMenu.popup(attachButton, 0, -attachMenu.implicitHeight)
-                    Menu {
-                        id: attachMenu
-                        objectName: "attachMenu"
-                        MenuItem {
-                            objectName: "attachFiles"
-                            text: qsTr("Photos and files…")
-                            onTriggered: filePicker.open()
-                        }
-                        MenuItem {
-                            id: pasteItem
-                            objectName: "attachPaste"
-                            text: qsTr("Paste image")
-                            onTriggered: backend.pasteImage()
-                        }
-                        onAboutToShow: pasteItem.enabled = backend.canPasteImage()
+                    visible: backend.threadAnchor.length > 0 && !backend.asking
+                    Label {
+                        objectName: "threadBannerText"
+                        Layout.fillWidth: true
+                        text: qsTr("Reply in thread") + " · " + backend.threadAnchor
+                        color: theme.colors.muted
+                        elide: Text.ElideRight
                     }
-                    FileDialog {
-                        id: filePicker
-                        objectName: "filePicker"
-                        title: qsTr("Attach photos or files")
-                        fileMode: FileDialog.OpenFiles
-                        onAccepted: backend.attach(selectedFiles)
+                    Button {
+                        objectName: "threadBannerClose"
+                        flat: true
+                        focusPolicy: Qt.NoFocus
+                        text: "✕"
+                        Accessible.name: qsTr("Cancel")
+                        onClicked: backend.cancelThread()
                     }
                 }
 
-                TextField {
-                    id: composer
-                    objectName: "composer"
+                RowLayout {
+                    objectName: "queueEditStrip"
                     Layout.fillWidth: true
-                    placeholderText: backend.busy ? qsTr("%1 is replying").arg(backend.botName) : qsTr("Message")
-                    enabled: backend.ready
-                    focus: true
-                    onAccepted: win.sendComposer()
-                    // Ctrl+Enter sends the other way: Queue, or Steer when Queue is what Enter does.
-                    Keys.onPressed: (event) => {
-                        // A picture on the clipboard, and no words with it, goes into the tray.
-                        if (event.matches(StandardKey.Paste) && !win.editing && backend.canPasteImage(true)) {
-                            event.accepted = true
-                            backend.pasteImage()
-                            return
-                        }
-                        if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
-                                && (event.modifiers & Qt.ControlModifier)) {
-                            event.accepted = true
-                            if (!win.editing && composer.text.trim().length > 0)
-                                win.sendComposer(backend.alternateMode())
-                        }
+                    visible: win.editing && !backend.asking
+                    Label {
+                        objectName: "editStripText"
+                        Layout.fillWidth: true
+                        text: win.queueEditing ? qsTr("Editing queued message")
+                            : backend.hasLaterMessages(win.editingKey) ? qsTr("Editing message · later messages will be removed")
+                            : qsTr("Editing message")
+                        color: theme.colors.muted
+                        elide: Text.ElideRight
+                    }
+                    Button {
+                        flat: true
+                        focusPolicy: Qt.NoFocus
+                        font.capitalization: Font.MixedCase
+                        text: qsTr("Cancel")
+                        onClicked: win.queueEditing ? win.cancelQueueEdit() : win.endMessageEdit()
                     }
                 }
-                Button {
-                    id: sendButton
-                    objectName: "sendButton"
-                    // One button: Save while a queued message is edited, Stop while a reply runs and nothing is
-                    // typed, Send otherwise. Right-click it to choose how this one message goes.
-                    readonly property bool typed: composer.text.trim().length > 0 || (backend.tray.count > 0 && !win.editing)
-                    readonly property bool stops: backend.busy && !typed && !win.editing
-                    text: win.queueEditing ? qsTr("Save") : win.editingKey !== 0 ? qsTr("Send edit") : stops ? qsTr("Stop") : qsTr("Send")
-                    highlighted: true
-                    // An edit of a sent message waits for the reply to end, like the rest of its menu.
-                    // Photos and files go once every one of them is up.
-                    enabled: backend.ready && (stops || (typed && backend.tray.ready)) && !(win.editingKey !== 0 && backend.busy)
-                    focusPolicy: Qt.NoFocus
-                    onClicked: stops ? backend.stop() : win.sendComposer()
-                    TapHandler {
-                        acceptedButtons: Qt.RightButton
-                        enabled: composer.text.trim().length > 0 && backend.tray.count === 0 && !win.editing && backend.ready
-                        onTapped: sendMenu.popup(sendButton, 0, -sendMenu.implicitHeight)
+
+                AttachmentTray {
+                    Layout.fillWidth: true
+                    visible: backend.tray.count > 0 && !backend.asking
+                }
+
+                RowLayout {
+                    objectName: "composerRow"
+                    Layout.fillWidth: true
+                    visible: !backend.asking
+                    spacing: 8
+
+                    // Photos and files for the next message (spec 1x-attachments): pick them, or paste a picture.
+                    // Dropping them on the window does the same.
+                    Button {
+                        id: attachButton
+                        objectName: "attachButton"
+                        flat: true
+                        focusPolicy: Qt.NoFocus
+                        text: "+"
+                        font.pixelSize: 18
+                        enabled: backend.ready && !win.editing
+                        Accessible.name: qsTr("Attach")
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Attach photos or files")
+                        onClicked: attachMenu.popup(attachButton, 0, -attachMenu.implicitHeight)
+                        Menu {
+                            id: attachMenu
+                            objectName: "attachMenu"
+                            MenuItem {
+                                objectName: "attachFiles"
+                                text: qsTr("Photos and files…")
+                                onTriggered: filePicker.open()
+                            }
+                            MenuItem {
+                                id: pasteItem
+                                objectName: "attachPaste"
+                                text: qsTr("Paste image")
+                                onTriggered: backend.pasteImage()
+                            }
+                            onAboutToShow: pasteItem.enabled = backend.canPasteImage()
+                        }
+                        FileDialog {
+                            id: filePicker
+                            objectName: "filePicker"
+                            title: qsTr("Attach photos or files")
+                            fileMode: FileDialog.OpenFiles
+                            onAccepted: backend.attach(selectedFiles)
+                        }
                     }
-                    Menu {
-                        id: sendMenu
-                        objectName: "sendMenu"
-                        // Queue is a choice only while a reply runs: idle, every message goes at once.
-                        Instantiator {
-                            model: backend.busy ? ["auto", "steer", "queue"] : ["auto", "steer"]
-                            onObjectAdded: (index, item) => sendMenu.insertItem(index, item)
-                            onObjectRemoved: (index, item) => sendMenu.removeItem(item)
-                            delegate: MenuItem {
-                                id: choice
-                                required property string modelData
-                                objectName: "sendAs-" + modelData
-                                text: win.modeName(modelData)
-                                onTriggered: win.sendComposer(modelData)
-                                contentItem: ColumnLayout {
-                                    spacing: 2
-                                    RowLayout {
-                                        Label { Layout.fillWidth: true; text: choice.text; font.bold: true }
+
+                    TextField {
+                        id: composer
+                        objectName: "composer"
+                        Layout.fillWidth: true
+                        placeholderText: backend.busy ? qsTr("%1 is replying").arg(backend.botName) : qsTr("Message")
+                        enabled: backend.ready
+                        focus: true
+                        onAccepted: win.sendComposer()
+                        // Ctrl+Enter sends the other way: Queue, or Steer when Queue is what Enter does.
+                        Keys.onPressed: (event) => {
+                            // A picture on the clipboard, and no words with it, goes into the tray.
+                            if (event.matches(StandardKey.Paste) && !win.editing && backend.canPasteImage(true)) {
+                                event.accepted = true
+                                backend.pasteImage()
+                                return
+                            }
+                            if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                                    && (event.modifiers & Qt.ControlModifier)) {
+                                event.accepted = true
+                                if (!win.editing && composer.text.trim().length > 0)
+                                    win.sendComposer(backend.alternateMode())
+                            }
+                        }
+                    }
+                    Button {
+                        id: sendButton
+                        objectName: "sendButton"
+                        // One button: Save while a queued message is edited, Stop while a reply runs and nothing is
+                        // typed, Send otherwise. Right-click it to choose how this one message goes.
+                        readonly property bool typed: composer.text.trim().length > 0 || (backend.tray.count > 0 && !win.editing)
+                        readonly property bool stops: backend.busy && !typed && !win.editing
+                        text: win.queueEditing ? qsTr("Save") : win.editingKey !== 0 ? qsTr("Send edit") : stops ? qsTr("Stop") : qsTr("Send")
+                        highlighted: true
+                        // An edit of a sent message waits for the reply to end, like the rest of its menu.
+                        // Photos and files go once every one of them is up.
+                        enabled: backend.ready && (stops || (typed && backend.tray.ready)) && !(win.editingKey !== 0 && backend.busy)
+                        focusPolicy: Qt.NoFocus
+                        onClicked: stops ? backend.stop() : win.sendComposer()
+                        TapHandler {
+                            acceptedButtons: Qt.RightButton
+                            enabled: composer.text.trim().length > 0 && backend.tray.count === 0 && !win.editing && backend.ready
+                            onTapped: sendMenu.popup(sendButton, 0, -sendMenu.implicitHeight)
+                        }
+                        Menu {
+                            id: sendMenu
+                            objectName: "sendMenu"
+                            // Queue is a choice only while a reply runs: idle, every message goes at once.
+                            Instantiator {
+                                model: backend.busy ? ["auto", "steer", "queue"] : ["auto", "steer"]
+                                onObjectAdded: (index, item) => sendMenu.insertItem(index, item)
+                                onObjectRemoved: (index, item) => sendMenu.removeItem(item)
+                                delegate: MenuItem {
+                                    id: choice
+                                    required property string modelData
+                                    objectName: "sendAs-" + modelData
+                                    text: win.modeName(modelData)
+                                    onTriggered: win.sendComposer(modelData)
+                                    contentItem: ColumnLayout {
+                                        spacing: 2
+                                        RowLayout {
+                                            Label { Layout.fillWidth: true; text: choice.text; font.bold: true }
+                                            Label {
+                                                text: choice.modelData === backend.sendMode ? "Enter"
+                                                    : choice.modelData === backend.alternateMode() ? "Ctrl+Enter" : ""
+                                                color: theme.colors.muted
+                                            }
+                                        }
                                         Label {
-                                            text: choice.modelData === backend.sendMode ? "Enter"
-                                                : choice.modelData === backend.alternateMode() ? "Ctrl+Enter" : ""
+                                            Layout.preferredWidth: 300
+                                            text: win.modeExplanation(choice.modelData)
+                                            wrapMode: Text.Wrap
                                             color: theme.colors.muted
                                         }
                                     }
-                                    Label {
-                                        Layout.preferredWidth: 300
-                                        text: win.modeExplanation(choice.modelData)
-                                        wrapMode: Text.Wrap
-                                        color: theme.colors.muted
-                                    }
+                                }
+                            }
+                            MenuSeparator {}
+                            Menu {
+                                objectName: "sendWhileReplying"
+                                title: qsTr("Send while replying")
+                                MenuItem {
+                                    objectName: "sendWhileReplying-auto"
+                                    text: win.modeName("auto")
+                                    checkable: true
+                                    checked: backend.sendMode === "auto"
+                                    onTriggered: backend.sendMode = "auto"
+                                }
+                                MenuItem {
+                                    objectName: "sendWhileReplying-steer"
+                                    text: win.modeName("steer")
+                                    checkable: true
+                                    checked: backend.sendMode === "steer"
+                                    onTriggered: backend.sendMode = "steer"
+                                }
+                                MenuItem {
+                                    objectName: "sendWhileReplying-queue"
+                                    text: win.modeName("queue")
+                                    checkable: true
+                                    checked: backend.sendMode === "queue"
+                                    onTriggered: backend.sendMode = "queue"
                                 }
                             }
                         }
-                        MenuSeparator {}
-                        Menu {
-                            objectName: "sendWhileReplying"
-                            title: qsTr("Send while replying")
-                            MenuItem {
-                                objectName: "sendWhileReplying-auto"
-                                text: win.modeName("auto")
-                                checkable: true
-                                checked: backend.sendMode === "auto"
-                                onTriggered: backend.sendMode = "auto"
-                            }
-                            MenuItem {
-                                objectName: "sendWhileReplying-steer"
-                                text: win.modeName("steer")
-                                checkable: true
-                                checked: backend.sendMode === "steer"
-                                onTriggered: backend.sendMode = "steer"
-                            }
-                            MenuItem {
-                                objectName: "sendWhileReplying-queue"
-                                text: win.modeName("queue")
-                                checkable: true
-                                checked: backend.sendMode === "queue"
-                                onTriggered: backend.sendMode = "queue"
-                            }
+                        background: Rectangle {
+                            implicitWidth: 80
+                            implicitHeight: 36
+                            radius: theme.radius
+                            color: !sendButton.enabled ? theme.colors.selection
+                                 : sendButton.down ? Qt.darker(theme.accent, 1.2)
+                                 : sendButton.hovered ? Qt.lighter(theme.accent, 1.1) : theme.accent
                         }
-                    }
-                    background: Rectangle {
-                        implicitWidth: 80
-                        implicitHeight: 36
-                        radius: theme.radius
-                        color: !sendButton.enabled ? theme.colors.selection
-                             : sendButton.down ? Qt.darker(theme.accent, 1.2)
-                             : sendButton.hovered ? Qt.lighter(theme.accent, 1.1) : theme.accent
-                    }
-                    contentItem: Label {
-                        text: sendButton.text
-                        font: sendButton.font
-                        color: sendButton.enabled ? theme.accentForeground : theme.colors.muted
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
+                        contentItem: Label {
+                            text: sendButton.text
+                            font: sendButton.font
+                            color: sendButton.enabled ? theme.accentForeground : theme.colors.muted
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
                     }
                 }
             }
+
         }
     }
 
