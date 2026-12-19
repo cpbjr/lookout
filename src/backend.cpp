@@ -5,6 +5,10 @@
 #include <algorithm>
 
 #include <QClipboard>
+#include <QCryptographicHash>
+#include <QDesktopServices>
+#include <QHttpMultiPart>
+#include <QMimeData>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -55,6 +59,23 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const {
     case KeyRole: return message.key;
     case RowIdRole: return message.rowId;
     case ReactionsRole: return Transcript::reactionChips(message.reactions);
+    case AttachmentsRole: {
+        // Each with where to draw it from: this computer's copy, or the gateway's through the image provider.
+        QVariantList out;
+        for (const QJsonValue &value : message.attachments) {
+            QVariantMap item = value.toObject().toVariantMap();
+            const QString local = item.value("local").toString();
+            const QString path = item.value("path").toString();
+            QString url;
+            if (!local.isEmpty() && QFileInfo::exists(local))
+                url = QUrl::fromLocalFile(local).toString();
+            else if (item.value("kind").toString() == QLatin1String("image") && !path.isEmpty())
+                url = QStringLiteral("image://gateway/") + QString::fromLatin1(QUrl::toPercentEncoding(path));
+            item.insert("url", url);
+            out.append(item);
+        }
+        return out;
+    }
     case MarkdownRole: return message.kind == QLatin1String("assistant") ? Transcript::prepareMarkdown(message.text) : message.text;
     case PartsRole: {
         if (message.steps.isEmpty())
@@ -71,7 +92,8 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const {
 
 QHash<int, QByteArray> MessageModel::roleNames() const {
     return {{KindRole, "kind"}, {TextRole, "text"}, {StreamingRole, "streaming"}, {MarkdownRole, "markdown"},
-            {PartsRole, "parts"}, {KeyRole, "key"}, {RowIdRole, "rowId"}, {ReactionsRole, "reactions"}};
+            {PartsRole, "parts"}, {KeyRole, "key"}, {RowIdRole, "rowId"}, {ReactionsRole, "reactions"},
+            {AttachmentsRole, "attachments"}};
 }
 
 MessageModel::Message MessageModel::keyed(Message message) {
@@ -275,6 +297,11 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     connect(&m_client, &GatewayClient::event, this, &Backend::onEvent);
     connect(&m_prompts, &PromptModel::countChanged, this, &Backend::askingChanged);
     connect(this, &Backend::askingChanged, this, &Backend::canSteerChanged);
+    // Uploads wait for the connection, and go as soon as the chat is open again.
+    connect(this, &Backend::readyChanged, this, [this] {
+        if (ready())
+            uploadNext();
+    });
     connect(&m_reader, &ReadAloud::failed, this, [this](const QString &reason) {
         emit notice(tr("Couldn't read aloud. %1").arg(reason));
     });
@@ -506,7 +533,8 @@ void Backend::readHistory() {
             m_rows = page.value("messages").toArray();
             QList<MessageModel::Message> messages;
             for (const Transcript::Entry &entry : Transcript::fromRows(m_rows))
-                messages.append(MessageModel::Message{entry.kind, entry.text, false, entry.steps, entry.rowId, 0, entry.reactions});
+                messages.append(MessageModel::Message{entry.kind, entry.text, false, entry.steps, entry.rowId, 0, entry.reactions,
+                                                      entry.attachments});
             m_messages.reset(messages);
             m_historyEntries = int(messages.size());
             m_liveRows = 0;
@@ -580,7 +608,8 @@ void Backend::loadOlder() {
             }
             for (int i = added - 1; i >= 0; --i)
                 m_messages.insert(0, MessageModel::Message{entries.at(i).kind, entries.at(i).text, false, entries.at(i).steps,
-                                                           entries.at(i).rowId, 0, entries.at(i).reactions});
+                                                           entries.at(i).rowId, 0, entries.at(i).reactions,
+                                                           entries.at(i).attachments});
             m_historyEntries = int(entries.size());
             m_rows = all;
         }
@@ -641,8 +670,28 @@ bool unsupported(const QJsonObject &error) {
 
 bool Backend::send(const QString &text, const QString &mode) {
     const QString trimmed = text.trimmed();
-    if (trimmed.isEmpty() || !ready())
+    const bool withFiles = m_tray.count() > 0;
+    if ((trimmed.isEmpty() && !withFiles) || !ready())
         return false;
+    if (withFiles) {
+        // Only once every photo and file is on the gateway; then they go with the words, never into a
+        // running reply (spec 1x-attachments, §6.4).
+        if (!m_tray.ready())
+            return false;
+        const QList<Attachments::Draft> drafts = m_tray.take();
+        if (m_busy || m_interrupted || !m_queue.isEmpty() || m_steer.active) {
+            QJsonArray queued;
+            for (const Attachments::Draft &draft : drafts)
+                queued.append(draft.toJson());
+            m_queue.add(trimmed, false, queued);
+            m_queue.setPaused(false);
+            saveCache();
+            drainHead();
+            return true;
+        }
+        deliverWithAttachments(trimmed, drafts, false);
+        return true;
+    }
     const QString chosen = normalMode(mode.isEmpty() ? m_sendMode : mode);
     if (m_busy) {
         // Plain words go into the running reply, unless Queue is chosen or the reply can't take them now.
@@ -741,6 +790,7 @@ void Backend::settleStopped() {
         m_held.clear();
         submit(text, false, m_heldAuto, m_heldKey);
     }
+    drainSoon();
 }
 
 // The settle timer ran out with the stopped turn still ending: send the held message queued, so the
@@ -1627,6 +1677,8 @@ void Backend::leaveGateway() {
     // The queue is the chat's, kept with its transcript, and back when the chat is.
     m_queue.clear();
     m_reader.stop();
+    m_uploadRoot.clear();
+    m_media.clear();
     m_redirectUnsupported = false;
     m_steerUnsupported = false;
     m_reactionsMissing = false;
@@ -1670,9 +1722,10 @@ void Backend::paintCache() {
         const QString kind = entry.value("kind").toString();
         const QString text = entry.value("text").toString();
         const QJsonArray steps = entry.value("steps").toArray();
-        if (!kind.isEmpty() && (!text.isEmpty() || !steps.isEmpty()))
+        const QJsonArray attachments = entry.value("attachments").toArray();
+        if (!kind.isEmpty() && (!text.isEmpty() || !steps.isEmpty() || !attachments.isEmpty()))
             m_messages.append(MessageModel::Message{kind, text, false, steps, entry.value("row").toInteger(), 0,
-                                                    Transcript::reactions(entry)});
+                                                    Transcript::reactions(entry), attachments});
     }
     // Messages that were waiting come back paused: nothing goes out that nobody just asked for.
     if (m_queue.isEmpty())
@@ -1690,6 +1743,16 @@ void Backend::saveCache() {
             entry.insert("row", m_messages.at(row).rowId);
         if (!m_messages.at(row).reactions.isEmpty())
             entry.insert("reactions", m_messages.at(row).reactions);
+        // A photo or file is kept by its place on the gateway; this computer's copy may be gone by next time.
+        QJsonArray attachments;
+        for (const QJsonValue &value : m_messages.at(row).attachments) {
+            QJsonObject item = value.toObject();
+            item.remove("local");
+            if (!item.value("path").toString().isEmpty())
+                attachments.append(item);
+        }
+        if (!attachments.isEmpty())
+            entry.insert("attachments", attachments);
         // A turn's steps are kept without their outputs, which the gateway still has.
         QJsonArray steps;
         for (const QJsonValue &step : m_messages.at(row).steps)
@@ -1777,17 +1840,28 @@ void Backend::drainHead() {
     if (m_queue.isEmpty() || m_queue.paused() || m_busy || !ready() || m_steer.active
         || m_queue.first().id == m_queue.editingId())
         return;
-    const QString text = m_queue.takeFirst();
+    if (!m_queue.first().attachments.isEmpty()) {
+        if (m_interrupted)
+            return; // its photos are attached once the stopped turn has ended
+        const QueueModel::Item item = m_queue.takeFirst();
+        QList<Attachments::Draft> drafts;
+        for (const QJsonValue &draft : item.attachments)
+            drafts.append(Attachments::Draft::fromJson(draft.toObject()));
+        deliverWithAttachments(item.text, drafts, true);
+        return;
+    }
+    const QString text = m_queue.takeFirst().text;
     // queued: it waits for any turn still ending on the gateway rather than correcting it.
     deliver(text, false, true);
 }
 
 bool Backend::sendQueuedNow(const QString &id) {
-    const QString text = m_queue.textOf(id);
-    if (text.isEmpty() || !m_queue.editingId().isEmpty() || m_steer.active || !ready())
+    const QueueModel::Item *item = m_queue.item(id);
+    if (!item || !m_queue.editingId().isEmpty() || m_steer.active || !ready())
         return false;
+    const QString text = item->text;
     if (m_busy) {
-        if (!canSteer() || !QueueModel::steerable(text))
+        if (!canSteer() || !item->attachments.isEmpty() || !QueueModel::steerable(text))
             return false;
         steer(text, id);
         return true;
@@ -2520,4 +2594,342 @@ void Backend::toggleFavoriteModel(const QString &id, const QString &provider) {
         m_favorites.append(key);
     writeSettings();
     emit favoriteModelsChanged();
+}
+
+// ---- Attachments (HQ's spec 1x-attachments)
+
+QString Backend::attachDirectory() const {
+    return m_attachDir.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + QStringLiteral("/lookout/attachments")
+                                 : m_attachDir;
+}
+
+int Backend::attach(const QList<QUrl> &files) {
+    int added = 0;
+    QStringList problems;
+    for (const QUrl &url : files) {
+        if (m_tray.count() >= Attachments::MaxPerMessage) {
+            problems << tr("A message can take %1 attachments at most.").arg(Attachments::MaxPerMessage);
+            break;
+        }
+        Attachments::Draft draft;
+        QString error;
+        if (!Attachments::prepare(url.isLocalFile() ? url.toLocalFile() : url.toString(), attachDirectory(), &draft, &error)) {
+            problems << error;
+            continue;
+        }
+        m_tray.append(draft);
+        ++added;
+    }
+    if (!problems.isEmpty())
+        emit notice(tr("Couldn't attach. %1").arg(problems.join(QLatin1Char(' '))));
+    uploadNext();
+    return added;
+}
+
+bool Backend::canPasteImage(bool alone) const {
+    const QClipboard *clipboard = QGuiApplication::clipboard();
+    const QMimeData *data = clipboard ? clipboard->mimeData() : nullptr;
+    return data && data->hasImage() && !(alone && data->hasText() && !data->text().trimmed().isEmpty());
+}
+
+bool Backend::pasteImage() {
+    if (!canPasteImage() || m_tray.count() >= Attachments::MaxPerMessage)
+        return false;
+    Attachments::Draft draft;
+    QString error;
+    if (!Attachments::prepareImage(QGuiApplication::clipboard()->image(), attachDirectory(), &draft, &error)) {
+        emit notice(tr("Couldn't attach. %1").arg(error));
+        return false;
+    }
+    m_tray.append(draft);
+    uploadNext();
+    return true;
+}
+
+void Backend::removeAttachment(const QString &id) {
+    Attachments::Draft *draft = m_tray.find(id);
+    if (!draft)
+        return;
+    // Uploaded and never sent: its staging folder on the gateway goes too.
+    if (draft->state == QLatin1String("uploaded"))
+        deleteStaging(draft->folder);
+    QFile::remove(draft->localPath);
+    m_tray.remove(id);
+}
+
+void Backend::retryAttachment(const QString &id) {
+    Attachments::Draft *draft = m_tray.find(id);
+    if (!draft || draft->state != QLatin1String("failed"))
+        return;
+    draft->state = QStringLiteral("uploading");
+    draft->error.clear();
+    m_tray.update(*draft);
+    uploadNext();
+}
+
+void Backend::uploadNext() {
+    if (!m_uploadingId.isEmpty())
+        return;
+    for (const Attachments::Draft &draft : m_tray.items()) {
+        if (draft.state != QLatin1String("uploading") && draft.state != QLatin1String("waiting"))
+            continue;
+        if (!ready()) {
+            // No connection: it waits, and starts by itself once the chat is open again.
+            Attachments::Draft waiting = draft;
+            waiting.state = QStringLiteral("waiting");
+            m_tray.update(waiting);
+            continue;
+        }
+        m_uploadingId = draft.id;
+        if (!m_uploadRoot.isEmpty()) {
+            uploadOne(draft.id, m_uploadRoot, false);
+            return;
+        }
+        QUrlQuery query;
+        query.addQueryItem(QStringLiteral("profile"), m_profile);
+        m_client.get(QStringLiteral("/api/files"), query, [this, id = draft.id](int status, const QByteArray &body) {
+            const QString root = QJsonDocument::fromJson(body).object().value("path").toString();
+            if (status != 200 || root.isEmpty()) {
+                m_uploadingId.clear();
+                if (Attachments::Draft *failed = m_tray.find(id)) {
+                    failed->state = QStringLiteral("failed");
+                    failed->error = tr("Your gateway has no folder for uploads.");
+                    m_tray.update(*failed);
+                }
+                uploadNext();
+                return;
+            }
+            m_uploadRoot = root;
+            uploadOne(id, root, false);
+        });
+        return;
+    }
+}
+
+// One multipart upload to <root>/.dispatch-attachments/<folder>/<name>, as HQ sends it (spec §3.3).
+void Backend::uploadOne(const QString &id, const QString &root, bool retry) {
+    Attachments::Draft *draft = m_tray.find(id);
+    if (!draft) {
+        m_uploadingId.clear();
+        uploadNext();
+        return;
+    }
+    const QString name = draft->name;
+    const QString target = root + QStringLiteral("/.dispatch-attachments/") + draft->folder + QLatin1Char('/') + name;
+    auto *multi = new QHttpMultiPart(QHttpMultiPart::FormDataType);
+    const auto field = [multi](const QByteArray &key, const QByteArray &value) {
+        QHttpPart part;
+        part.setHeader(QNetworkRequest::ContentDispositionHeader, QByteArray("form-data; name=\"") + key + "\"");
+        part.setBody(value);
+        multi->append(part);
+    };
+    field("path", target.toUtf8());
+    field("overwrite", "false");
+    auto *file = new QFile(draft->localPath, multi);
+    if (!file->open(QIODevice::ReadOnly)) {
+        delete multi;
+        draft->state = QStringLiteral("failed");
+        draft->error = tr("Lookout can't read “%1”.").arg(name);
+        m_tray.update(*draft);
+        m_uploadingId.clear();
+        uploadNext();
+        return;
+    }
+    QHttpPart content;
+    content.setHeader(QNetworkRequest::ContentDispositionHeader,
+                      QByteArray("form-data; name=\"file\"; filename=\"") + name.toUtf8() + "\"");
+    content.setHeader(QNetworkRequest::ContentTypeHeader, QByteArray("application/octet-stream"));
+    content.setBodyDevice(file);
+    multi->append(content);
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), m_profile);
+    m_client.upload(QStringLiteral("/api/files/upload-stream"), query, multi,
+                    [this, id, root, retry, name](int status, const QByteArray &body) {
+        Attachments::Draft *draft = m_tray.find(id);
+        const QString stored = QJsonDocument::fromJson(body).object().value("path").toString();
+        if (!draft) {
+            // Taken out of the tray while it went up: it goes from the gateway too.
+            m_uploadingId.clear();
+            if (status == 200 && !stored.isEmpty())
+                deleteStaging(QFileInfo(stored).dir().dirName());
+            uploadNext();
+            return;
+        }
+        if (status == 403 && !retry) {
+            // The root may have moved: read it again, once.
+            m_uploadRoot.clear();
+            QUrlQuery again;
+            again.addQueryItem(QStringLiteral("profile"), m_profile);
+            m_client.get(QStringLiteral("/api/files"), again, [this, id](int, const QByteArray &answer) {
+                const QString fresh = QJsonDocument::fromJson(answer).object().value("path").toString();
+                if (!fresh.isEmpty())
+                    m_uploadRoot = fresh;
+                uploadOne(id, fresh.isEmpty() ? QStringLiteral("/") : fresh, true);
+            });
+            return;
+        }
+        if ((status == 0 || status >= 500) && !retry) {
+            QTimer::singleShot(2000, this, [this, id, root] { uploadOne(id, root, true); });
+            return;
+        }
+        m_uploadingId.clear();
+        if (status == 200 && !stored.isEmpty()) {
+            draft->state = QStringLiteral("uploaded");
+            draft->remotePath = stored;
+        } else {
+            draft->state = QStringLiteral("failed");
+            draft->error = status == 200 ? tr("Your gateway didn't store “%1”.").arg(name)
+                         : status == 400 ? tr("Your gateway refused this file's name.")
+                         : status == 403 ? tr("Your gateway has no folder for uploads.")
+                         : status == 413 ? tr("“%1” is too big for your gateway.").arg(name)
+                                         : tr("Couldn't upload “%1”. Try again.").arg(name);
+        }
+        m_tray.update(*draft);
+        uploadNext();
+    });
+}
+
+void Backend::deleteStaging(const QString &folder) {
+    if (folder.isEmpty() || m_uploadRoot.isEmpty())
+        return;
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), m_profile);
+    m_client.send("DELETE", QStringLiteral("/api/files"), query,
+                  QJsonObject{{"path", m_uploadRoot + QStringLiteral("/.dispatch-attachments/") + folder}, {"recursive", true}},
+                  {}); // best effort: a folder left behind is only clutter
+}
+
+void Backend::deliverWithAttachments(const QString &text, const QList<Attachments::Draft> &drafts, bool queued) {
+    m_reader.stop();
+    QJsonArray shown;
+    for (const Attachments::Draft &draft : drafts)
+        shown.append(QJsonObject{{"kind", draft.kind}, {"name", draft.name}, {"path", draft.remotePath}, {"local", draft.localPath}});
+    m_messages.append(MessageModel::Message{QStringLiteral("user"), text, false, {}, 0, 0, {}, shown});
+    auto send = std::make_shared<AttachedSend>();
+    send->drafts = drafts;
+    send->text = text;
+    send->key = m_messages.at(m_messages.count() - 1).key;
+    send->queued = queued;
+    setBusy(true);
+    saveCache();
+    attachStep(send);
+}
+
+// image.attach for a photo and file.attach for a file, in the tray's order, then the prompt (spec §3.4 to §3.7).
+void Backend::attachStep(std::shared_ptr<AttachedSend> send) {
+    if (send->index >= send->drafts.size()) {
+        submit(Attachments::promptText(send->text, send->refs, !send->images.isEmpty()), send->queued, false, send->key);
+        for (const QString &folder : std::as_const(send->cleanup))
+            deleteStaging(folder);
+        return;
+    }
+    const Attachments::Draft draft = send->drafts.at(send->index);
+    const bool photo = draft.kind == QLatin1String("image");
+    QJsonObject params{{"session_id", m_sessionId}, {"path", draft.remotePath}, {"profile", m_profile}};
+    if (!photo)
+        params.insert("name", draft.name);
+    m_client.call(photo ? QStringLiteral("image.attach") : QStringLiteral("file.attach"), params,
+                  [this, send, draft, photo](const QJsonValue &result, const QJsonObject &error) {
+        const QJsonObject answer = result.toObject();
+        if (!error.isEmpty()) {
+            attachFailed(send, error.value("message").toString());
+            return;
+        }
+        if (photo) {
+            if (!answer.value("attached").toBool()) {
+                const QString why = answer.value("message").toString();
+                attachFailed(send, why.isEmpty() ? tr("Your gateway didn't accept “%1”.").arg(draft.name) : why);
+                return;
+            }
+            send->images << draft.remotePath;
+        } else {
+            const QString ref = answer.value("ref_text").toString();
+            if (!answer.value("attached").toBool(true) || ref.isEmpty()) {
+                attachFailed(send, tr("Your gateway didn't accept “%1”.").arg(draft.name));
+                return;
+            }
+            send->refs << ref;
+            // The gateway kept its own copy elsewhere, so the staged one can go (a photo's never does: its row
+            // names that path).
+            const QString kept = answer.value("path").toString();
+            const QString staging = QStringLiteral("/.dispatch-attachments/") + draft.folder;
+            if (answer.value("uploaded").toBool() && !kept.contains(staging))
+                send->cleanup << draft.folder;
+        }
+        ++send->index;
+        attachStep(send);
+    });
+}
+
+// Not sent: the photos queued for it are taken back, its bubble goes, and the tray has them again.
+void Backend::attachFailed(std::shared_ptr<AttachedSend> send, const QString &reason) {
+    for (const QString &image : std::as_const(send->images))
+        m_client.call(QStringLiteral("image.detach"), QJsonObject{{"session_id", m_sessionId}, {"path", image}, {"profile", m_profile}});
+    m_messages.remove(m_messages.rowOfKey(send->key));
+    m_tray.restore(send->drafts);
+    m_queue.setPaused(true);
+    setBusy(false);
+    saveCache();
+    emit notice(tr("Couldn't send the attachments. %1").arg(reason));
+}
+
+void Backend::openAttachment(const QString &path, const QString &local, const QString &name) {
+    if (!local.isEmpty() && QFileInfo::exists(local)) {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(local));
+        return;
+    }
+    if (path.isEmpty())
+        return;
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("path"), path);
+    query.addQueryItem(QStringLiteral("profile"), m_profile);
+    if (!path.startsWith(QLatin1Char('/')) && !path.startsWith(QLatin1Char('~')))
+        query.addQueryItem(QStringLiteral("session_id"), m_storedId);
+    const QString shown = name.isEmpty() ? QFileInfo(path).fileName() : name;
+    m_client.download(QStringLiteral("/api/fs/download"), query, 512LL * 1024 * 1024,
+                      [this, path, shown](int status, const QByteArray &body) {
+        if (status != 200) {
+            const QString detail = QJsonDocument::fromJson(body).object().value("detail").toString();
+            emit notice(tr("Couldn't open “%1”. %2").arg(shown, status == 413 ? tr("It's over 512 MB.")
+                                                         : detail.isEmpty() ? tr("The gateway didn't send it.") : detail));
+            return;
+        }
+        // Under a folder of its own, named for where it came from, so two files of one name don't meet.
+        const QString folder = attachDirectory() + QStringLiteral("/opened/")
+                               + QString::fromLatin1(QCryptographicHash::hash(path.toUtf8(), QCryptographicHash::Sha1).toHex());
+        QDir().mkpath(folder);
+        const QString file = folder + QLatin1Char('/') + Attachments::safeName(shown);
+        QSaveFile out(file);
+        if (!out.open(QIODevice::WriteOnly) || out.write(body) != body.size() || !out.commit()) {
+            emit notice(tr("Couldn't open “%1”. %2").arg(shown, out.errorString()));
+            return;
+        }
+        QFile::setPermissions(file, QFile::ReadOwner | QFile::WriteOwner);
+        QDesktopServices::openUrl(QUrl::fromLocalFile(file));
+    });
+}
+
+void Backend::fetchMedia(const QString &path, std::function<void(const QByteArray &, const QString &)> done) {
+    if (const QByteArray *cached = m_media.object(path)) {
+        done(*cached, {});
+        return;
+    }
+    if (m_client.status() != GatewayClient::Status::Connected) {
+        done({}, tr("Offline"));
+        return;
+    }
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("path"), path);
+    query.addQueryItem(QStringLiteral("profile"), m_profile);
+    if (!path.startsWith(QLatin1Char('/')) && !path.startsWith(QLatin1Char('~')))
+        query.addQueryItem(QStringLiteral("session_id"), m_storedId);
+    m_client.download(QStringLiteral("/api/fs/download"), query, Attachments::MaxBytes,
+                      [this, path, done](int status, const QByteArray &body) {
+        if (status != 200) {
+            done({}, status == 413 ? tr("Photo too large to load") : tr("Photo not available"));
+            return;
+        }
+        m_media.insert(path, new QByteArray(body), int(qMin<qsizetype>(body.size(), 64 * 1024 * 1024)));
+        done(body, {});
+    });
 }

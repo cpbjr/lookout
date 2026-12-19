@@ -101,7 +101,8 @@ STORED = '20261217_120000_lookout01'
 LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
-         'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'model_options': []}
+         'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'model_options': [],
+         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': []}
 QUEUE = {}       # request_id -> entry
 ASKS = {}        # srq id -> Ask, the questions and prompts still waiting
 DISPLAY = {'show_reasoning': True, 'tool_progress': 'all'}   # GET /api/config's display section
@@ -115,6 +116,9 @@ TURN = {'cancel': threading.Event(), 'partial': '', 'unwind': 0.3, 'redirect': N
 RUNNING = threading.Event()   # a turn is running
 REDIRECT = {'redirect': 'redirected', 'steer': 'queued'}   # how session.redirect and session.steer answer
 SPEAK = {'fail': None}
+FILES = {}       # the gateway's files, by path: what uploads stored and downloads read
+UPLOAD = {'root': '/srv/hermes/workspace', 'status': None, 'copy': False, 'refuse_image': None}   # set by /__fixture/files
+PENDING_IMAGES = []   # photos image.attach queued for the next prompt
 MODEL = {'model': 'claude-sonnet-5', 'provider': 'anthropic', 'reasoning_effort': '', 'fast': False}   # the chat's
 CATALOG = [   # model.options' providers, as HQ's menus fixture has them
     {'slug': 'anthropic', 'name': 'Anthropic', 'models': ['claude-sonnet-5', 'claude-opus-4-5-20251101', 'claude-haiku-4-5'],
@@ -470,7 +474,11 @@ def rpc(sock, method, params):
             STATE['prompts'].append({'session_id': params['session_id'], 'text': params['text'], 'profile': params.get('profile'),
                                      'queued': bool(params.get('queued')), 'mid_turn': RUNNING.is_set(),
                                      'api_text': params.get('api_text')})
-        store('user', params['text'])
+        with LOCK:
+            images = PENDING_IMAGES[:]
+            PENDING_IMAGES.clear()
+        # The stored row names the photos that went with it, as Hermes keeps them (spec §7.1).
+        store('user', ''.join(f'@image:`{image}`\n' for image in images) + params['text'])
         with LOCK:
             row_id = HISTORY[-1]['id']
         threading.Thread(target=turn, args=(params['text'],), daemon=True).start()
@@ -549,6 +557,27 @@ def rpc(sock, method, params):
             emit('session.info', info)
             return {'key': 'fast', 'value': value}
         raise RpcError(4002, f'unknown key: {key}')
+    if method in ('image.attach', 'file.attach', 'image.detach'):
+        with LOCK:
+            path = params.get('path') or ''
+            if method == 'image.detach':
+                if path in PENDING_IMAGES:
+                    PENDING_IMAGES.remove(path)
+                STATE['detached'].append(path)
+                return {'detached': True}
+            STATE['attached'].append({'method': method, 'path': path, 'name': params.get('name')})
+            if path not in FILES:
+                raise RpcError(4041, f'{path} is not on this gateway')
+            if method == 'image.attach':
+                if UPLOAD['refuse_image']:
+                    return {'attached': False, 'message': UPLOAD['refuse_image']}
+                PENDING_IMAGES.append(path)
+                return {'attached': True, 'path': path, 'count': len(PENDING_IMAGES)}
+            if UPLOAD['copy']:
+                kept = UPLOAD['root'] + '/uploads/' + (params.get('name') or path.rsplit('/', 1)[-1])
+                FILES[kept] = FILES[path]
+                return {'attached': True, 'uploaded': True, 'path': kept, 'ref_text': f'@file:`{kept}`'}
+            return {'attached': True, 'path': path, 'ref_text': f'@file:`{path}`'}
     if method == 'message.react':
         if set(params) - {'session_id', 'profile', 'emoji', 'author', 'row_id', 'newest_role'}:
             raise ValueError('invalid params for message.react: Extra inputs are not permitted')
@@ -691,6 +720,43 @@ def handler(gateway):
             except ValueError:
                 return {}
 
+        def multipart(self):
+            # name -> (filename, bytes), enough of RFC 7578 for what Qt's QHttpMultiPart sends.
+            kind = self.headers.get('Content-Type') or ''
+            boundary = kind.split('boundary=', 1)[-1].strip('"').encode()
+            body = self.rfile.read(int(self.headers.get('Content-Length') or 0))
+            fields = {}
+            for chunk in body.split(b'--' + boundary)[1:]:
+                if chunk.startswith(b'--'):
+                    break
+                head, _, data = chunk.lstrip(b'\r\n').partition(b'\r\n\r\n')
+                disposition = next((line for line in head.decode().split('\r\n')
+                                    if line.lower().startswith('content-disposition')), '')
+                name = filename = ''
+                for part in disposition.split(';'):
+                    key, _, value = part.strip().partition('=')
+                    if key == 'name':
+                        name = value.strip('"')
+                    elif key == 'filename':
+                        filename = value.strip('"')
+                fields[name] = (filename, data[:-2] if data.endswith(b'\r\n') else data)
+            return fields
+
+        def do_DELETE(self):
+            path = self.path.split('?')[0]
+            if path != '/api/files':
+                return self.reply(404, {'detail': 'Not found'})
+            if not self.session():
+                return self.reply(401, {'detail': 'unauthorized'})
+            payload = self.body_json()
+            target = (payload.get('path') or '').rstrip('/')
+            with LOCK:
+                STATE['deleted'].append({'path': target, 'recursive': payload.get('recursive')})
+                gone = [name for name in FILES if name == target or (payload.get('recursive') and name.startswith(target + '/'))]
+                for name in gone:
+                    del FILES[name]
+            return self.reply(200, {'ok': True, 'deleted': len(gone)})
+
         def mint(self):
             access, refresh = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
             NOUS['access'][access] = time.time() + NOUS['ttl']
@@ -760,6 +826,27 @@ def handler(gateway):
                 clip = ('clip:' + (payload.get('text') or '') + '\n').encode()
                 return self.reply(200, {'ok': True, 'mime_type': 'audio/wav',
                                         'data_url': 'data:audio/wav;base64,' + base64.b64encode(clip).decode()})
+            if path == '/__fixture/files':
+                with LOCK:
+                    UPLOAD.update(self.body_json())
+                    return self.reply(200, dict(UPLOAD, files=sorted(FILES)))
+            if path == '/api/files/upload-stream':
+                if not self.session():
+                    return self.reply(401, {'detail': 'Unauthorized'})
+                fields = self.multipart()
+                with LOCK:
+                    status = UPLOAD['status']
+                    target = (fields.get('path') or (None, b''))[1].decode()
+                    STATE['uploads'].append({'path': target, 'overwrite': (fields.get('overwrite') or (None, b''))[1].decode(),
+                                             'filename': (fields.get('file') or ('', b''))[0]})
+                    if status:
+                        return self.reply(int(status), {'detail': f'refused with {status}'})
+                    if 'file' not in fields or not target.startswith(UPLOAD['root'] + '/'):
+                        return self.reply(400, {'detail': 'path must be under the upload root'})
+                    if target in FILES and fields['overwrite'][1] != b'true':
+                        return self.reply(409, {'detail': 'exists'})
+                    FILES[target] = fields['file'][1]
+                return self.reply(200, {'ok': True, 'path': target, 'size': len(fields['file'][1])})
             if path == '/__fixture/redirect':
                 body = self.rfile.read(int(self.headers.get('Content-Length') or 0))
                 with LOCK:
@@ -820,6 +907,26 @@ def handler(gateway):
                         state['nous'] = {k: NOUS[k] for k in ('exchanges', 'refreshes', 'revoked', 'bearer_reads')}
                 return self.reply(200, state)
             path = self.path.split('?')[0]
+            if path == '/api/files':
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                with LOCK:
+                    return self.reply(200, {'path': UPLOAD['root'], 'entries': []})
+            if path == '/api/fs/download':
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                wanted = parse_qs(urlsplit(self.path).query).get('path', [''])[0]
+                with LOCK:
+                    STATE['downloads'].append(wanted)
+                    data = FILES.get(wanted)
+                if data is None:
+                    return self.reply(404, {'detail': 'File not found'})
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/octet-stream')
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
             if path == '/api/config':
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})

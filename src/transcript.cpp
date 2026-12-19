@@ -2,6 +2,7 @@
 // Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
 #include "transcript.h"
 
+#include "attachments.h"
 #include "steps.h"
 
 #include <algorithm>
@@ -351,9 +352,10 @@ QList<Entry> fromRows(const QJsonArray &rows) {
         const qint64 rowId = row.value("id").toInteger();
         if (role == QLatin1String("user")) {
             const QString text = cleanUserText(rowText(row));
+            const Attachments::Parsed parsed = Attachments::parseUserText(text);
             // A background heartbeat the gateway once stored as a user row.
-            if (!text.isEmpty() && !text.startsWith(QLatin1String("[Background process")))
-                entries.append(Entry{QStringLiteral("user"), text, {}, rowId, reactions(row)});
+            if ((!parsed.text.isEmpty() || !parsed.attachments.isEmpty()) && !text.startsWith(QLatin1String("[Background process")))
+                entries.append(Entry{QStringLiteral("user"), parsed.text, {}, rowId, reactions(row), parsed.attachments});
             inTurn = false;
         } else if (role == QLatin1String("assistant")) {
             const QString text = rowText(row).trimmed();

@@ -3,6 +3,7 @@
 #include "gatewayclient.h"
 
 #include <QHostAddress>
+#include <QHttpMultiPart>
 #include <QJsonDocument>
 #include <QNetworkInterface>
 #include <QNetworkReply>
@@ -274,6 +275,66 @@ void GatewayClient::post(const QString &path, const QUrlQuery &query, const QJso
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         if (callback)
             callback(status, reply->readAll());
+    });
+}
+
+void GatewayClient::upload(const QString &path, const QUrlQuery &query, QHttpMultiPart *body, GetCallback callback) {
+    QUrl url = endpoint(path);
+    url.setQuery(query);
+    QNetworkRequest request(url);
+    authorize(request);
+    QNetworkReply *reply = m_network.post(request, body);
+    body->setParent(reply);
+    m_reads.append(reply);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, callback = std::move(callback)] {
+        m_reads.removeAll(reply);
+        reply->deleteLater();
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (callback)
+            callback(status, reply->readAll());
+    });
+}
+
+void GatewayClient::send(const QByteArray &verb, const QString &path, const QUrlQuery &query, const QJsonObject &body,
+                         GetCallback callback) {
+    QUrl url = endpoint(path);
+    url.setQuery(query);
+    QNetworkRequest request(url);
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    authorize(request);
+    QNetworkReply *reply = m_network.sendCustomRequest(request, verb, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    m_reads.append(reply);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, callback = std::move(callback)] {
+        m_reads.removeAll(reply);
+        reply->deleteLater();
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (callback)
+            callback(status, reply->readAll());
+    });
+}
+
+void GatewayClient::download(const QString &path, const QUrlQuery &query, qint64 limit, GetCallback callback) {
+    QUrl url = endpoint(path);
+    url.setQuery(query);
+    QNetworkRequest request(url);
+    authorize(request);
+    QNetworkReply *reply = m_network.get(request);
+    m_reads.append(reply);
+    auto *tooBig = new bool(false);
+    connect(reply, &QNetworkReply::downloadProgress, this, [reply, limit, tooBig](qint64 received, qint64 total) {
+        if (!*tooBig && (received > limit || total > limit)) {
+            *tooBig = true;
+            reply->abort();
+        }
+    });
+    connect(reply, &QNetworkReply::finished, this, [this, reply, tooBig, callback = std::move(callback)] {
+        m_reads.removeAll(reply);
+        reply->deleteLater();
+        const bool over = *tooBig;
+        delete tooBig;
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (callback)
+            callback(over ? 413 : status, over ? QByteArray() : reply->readAll());
     });
 }
 

@@ -3,6 +3,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import QtQml.Models
 
@@ -82,7 +83,7 @@ ApplicationWindow {
             win.saveMessageEdit()
             return
         }
-        if (composer.text.trim().length === 0) {
+        if (composer.text.trim().length === 0 && backend.tray.count === 0) {
             backend.sendFromEmptyField()
             return
         }
@@ -212,6 +213,36 @@ ApplicationWindow {
     // Typing in a field, ? is a question mark; anywhere else it shows the shortcuts.
     readonly property bool typing: activeFocusItem !== null && activeFocusItem.hasOwnProperty("cursorPosition")
     function toggleHelp() { help.opened ? help.close() : help.open() }
+    // Files dropped on the window go with the next message.
+    DropArea {
+        objectName: "dropArea"
+        anchors.fill: parent
+        z: 10
+        enabled: backend.ready && !win.editing && !backend.asking
+        onEntered: (drag) => { drag.accepted = drag.hasUrls }
+        onDropped: (drop) => {
+            if (!drop.hasUrls)
+                return
+            backend.attach(drop.urls)
+            drop.accept(Qt.CopyAction)
+        }
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: 12
+            visible: parent.containsDrag
+            radius: theme.radius
+            color: "transparent"
+            border.color: theme.accent
+            border.width: 2
+            Label {
+                anchors.centerIn: parent
+                text: qsTr("Drop to attach")
+                font.pixelSize: 18
+                color: theme.accent
+            }
+        }
+    }
+
     Shortcut { sequence: "Ctrl+/"; onActivated: win.toggleHelp() }
     Shortcut { sequence: "?"; enabled: !win.typing; onActivated: win.toggleHelp() }
     Shortcut {
@@ -706,15 +737,33 @@ ApplicationWindow {
                     required property var parts
                     // Tapbacks, one chip per emoji: {emoji, count, mine}.
                     required property var reactions
+                    // Photos and files it carried: {kind, name, path, local, url}.
+                    required property var attachments
                     readonly property bool stepped: parts.length > 0
+                    readonly property bool hasMedia: attachments.length > 0
+                    // A message that was only photos or files has no words to draw.
+                    readonly property bool bare: hasMedia && kind === "user" && text.length === 0
                     width: chat.width
-                    implicitHeight: bubble.height + (reactions.length > 0 ? chips.height + 4 : 0)
+                    implicitHeight: (hasMedia ? media.height + 4 : 0) + (bare ? 0 : bubble.height)
+                                    + (reactions.length > 0 ? chips.height + 4 : 0)
+
+                    AttachmentList {
+                        id: media
+                        name: "attachments-" + row.index
+                        visible: row.hasMedia
+                        items: row.attachments
+                        mine: row.kind === "user"
+                        anchors.top: parent.top
+                        anchors.right: mine ? parent.right : undefined
+                        anchors.left: mine ? undefined : parent.left
+                        width: row.width * 0.8
+                    }
 
                     Flow {
                         id: chips
                         objectName: "reactions-" + row.index
                         visible: row.reactions.length > 0
-                        anchors.top: bubble.bottom
+                        anchors.top: row.bare ? media.bottom : bubble.bottom
                         anchors.topMargin: 4
                         anchors.right: bubble.mine ? bubble.right : undefined
                         anchors.left: bubble.mine ? undefined : bubble.left
@@ -743,6 +792,9 @@ ApplicationWindow {
                         id: bubble
                         readonly property bool mine: row.kind === "user"
                         readonly property bool notice: row.kind === "notice"
+                        visible: !row.bare
+                        anchors.top: row.hasMedia ? media.bottom : parent.top
+                        anchors.topMargin: row.hasMedia ? 4 : 0
                         anchors.right: mine ? parent.right : undefined
                         anchors.left: mine || notice ? undefined : parent.left
                         anchors.horizontalCenter: notice ? parent.horizontalCenter : undefined
@@ -1101,11 +1153,55 @@ ApplicationWindow {
                 }
             }
 
+            AttachmentTray {
+                Layout.fillWidth: true
+                visible: backend.tray.count > 0 && !backend.asking
+            }
+
             RowLayout {
                 objectName: "composerRow"
                 Layout.fillWidth: true
                 visible: !backend.asking
                 spacing: 8
+
+                // Photos and files for the next message (spec 1x-attachments): pick them, or paste a picture.
+                // Dropping them on the window does the same.
+                Button {
+                    id: attachButton
+                    objectName: "attachButton"
+                    flat: true
+                    focusPolicy: Qt.NoFocus
+                    text: "+"
+                    font.pixelSize: 18
+                    enabled: backend.ready && !win.editing
+                    Accessible.name: qsTr("Attach")
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Attach photos or files")
+                    onClicked: attachMenu.popup(attachButton, 0, -attachMenu.implicitHeight)
+                    Menu {
+                        id: attachMenu
+                        objectName: "attachMenu"
+                        MenuItem {
+                            objectName: "attachFiles"
+                            text: qsTr("Photos and files…")
+                            onTriggered: filePicker.open()
+                        }
+                        MenuItem {
+                            id: pasteItem
+                            objectName: "attachPaste"
+                            text: qsTr("Paste image")
+                            onTriggered: backend.pasteImage()
+                        }
+                        onAboutToShow: pasteItem.enabled = backend.canPasteImage()
+                    }
+                    FileDialog {
+                        id: filePicker
+                        objectName: "filePicker"
+                        title: qsTr("Attach photos or files")
+                        fileMode: FileDialog.OpenFiles
+                        onAccepted: backend.attach(selectedFiles)
+                    }
+                }
 
                 TextField {
                     id: composer
@@ -1117,6 +1213,12 @@ ApplicationWindow {
                     onAccepted: win.sendComposer()
                     // Ctrl+Enter sends the other way: Queue, or Steer when Queue is what Enter does.
                     Keys.onPressed: (event) => {
+                        // A picture on the clipboard, and no words with it, goes into the tray.
+                        if (event.matches(StandardKey.Paste) && !win.editing && backend.canPasteImage(true)) {
+                            event.accepted = true
+                            backend.pasteImage()
+                            return
+                        }
                         if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
                                 && (event.modifiers & Qt.ControlModifier)) {
                             event.accepted = true
@@ -1130,17 +1232,18 @@ ApplicationWindow {
                     objectName: "sendButton"
                     // One button: Save while a queued message is edited, Stop while a reply runs and nothing is
                     // typed, Send otherwise. Right-click it to choose how this one message goes.
-                    readonly property bool typed: composer.text.trim().length > 0
+                    readonly property bool typed: composer.text.trim().length > 0 || (backend.tray.count > 0 && !win.editing)
                     readonly property bool stops: backend.busy && !typed && !win.editing
                     text: win.queueEditing ? qsTr("Save") : win.editingKey !== 0 ? qsTr("Send edit") : stops ? qsTr("Stop") : qsTr("Send")
                     highlighted: true
                     // An edit of a sent message waits for the reply to end, like the rest of its menu.
-                    enabled: backend.ready && (stops || typed) && !(win.editingKey !== 0 && backend.busy)
+                    // Photos and files go once every one of them is up.
+                    enabled: backend.ready && (stops || (typed && backend.tray.ready)) && !(win.editingKey !== 0 && backend.busy)
                     focusPolicy: Qt.NoFocus
                     onClicked: stops ? backend.stop() : win.sendComposer()
                     TapHandler {
                         acceptedButtons: Qt.RightButton
-                        enabled: sendButton.typed && !win.editing && backend.ready
+                        enabled: composer.text.trim().length > 0 && backend.tray.count === 0 && !win.editing && backend.ready
                         onTapped: sendMenu.popup(sendButton, 0, -sendMenu.implicitHeight)
                     }
                     Menu {

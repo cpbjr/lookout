@@ -12,6 +12,8 @@
 #include <QSet>
 #include <QTimer>
 #include <QUrl>
+
+class QHttpMultiPart;
 #include <QUrlQuery>
 #include <QWebSocket>
 #include <functional>
@@ -78,6 +80,12 @@ public:
     void get(const QString &path, const QUrlQuery &query, GetCallback callback);
     // A REST post of a JSON body on the signed-in session, answered the same way.
     void post(const QString &path, const QUrlQuery &query, const QJsonObject &body, GetCallback callback);
+    // An upload (multipart/form-data), which the client takes and deletes when it's done.
+    void upload(const QString &path, const QUrlQuery &query, QHttpMultiPart *body, GetCallback callback);
+    // A request of another verb, such as DELETE, with a JSON body.
+    void send(const QByteArray &verb, const QString &path, const QUrlQuery &query, const QJsonObject &body, GetCallback callback);
+    // A download of at most `limit` bytes; past that it stops, and answers 413 with nothing.
+    void download(const QString &path, const QUrlQuery &query, qint64 limit, GetCallback callback);
     void respondError(const QJsonValue &id, int code, const QString &message);
 
     static QUrl socketUrl(const QUrl &base, const QString &ticket);

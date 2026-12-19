@@ -16,10 +16,11 @@ class QueueModel : public QAbstractListModel {
     Q_PROPERTY(QString editingId READ editingId NOTIFY changed)
 
 public:
-    enum Role { IdRole = Qt::UserRole + 1, TextRole, SendingRole, EditingRole, SteerableRole };
+    enum Role { IdRole = Qt::UserRole + 1, TextRole, SendingRole, EditingRole, SteerableRole, AttachmentCountRole };
     struct Item {
         QString id;
         QString text;
+        QJsonArray attachments = {}; // photos and files that go with it, uploaded already (attachments.h)
     };
 
     using QAbstractListModel::QAbstractListModel;
@@ -38,9 +39,10 @@ public:
     QString textOf(const QString &id) const;
 
     // Adds a message at the end, or at the front, and gives its id.
-    QString add(const QString &text, bool atFront = false);
+    QString add(const QString &text, bool atFront = false, const QJsonArray &attachments = {});
     void remove(const QString &id);
-    QString takeFirst();
+    Item takeFirst();
+    const Item *item(const QString &id) const;
     void moveToFront(const QString &id);
     void setText(const QString &id, const QString &text);
     // Pausing an empty queue does nothing: there's nothing to hold back.

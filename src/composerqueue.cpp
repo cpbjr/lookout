@@ -14,14 +14,15 @@ QVariant QueueModel::data(const QModelIndex &index, int role) const {
     case TextRole: return item.text;
     case SendingRole: return item.id == m_sendingId;
     case EditingRole: return item.id == m_editingId;
-    case SteerableRole: return steerable(item.text);
+    case SteerableRole: return item.attachments.isEmpty() && steerable(item.text);
+    case AttachmentCountRole: return int(item.attachments.size());
     default: return {};
     }
 }
 
 QHash<int, QByteArray> QueueModel::roleNames() const {
     return {{IdRole, "queueId"}, {TextRole, "text"}, {SendingRole, "sending"}, {EditingRole, "editing"},
-            {SteerableRole, "steerable"}};
+            {SteerableRole, "steerable"}, {AttachmentCountRole, "attachmentCount"}};
 }
 
 int QueueModel::indexOf(const QString &id) const {
@@ -36,8 +37,13 @@ QString QueueModel::textOf(const QString &id) const {
     return row < 0 ? QString() : m_items.at(row).text;
 }
 
-QString QueueModel::add(const QString &text, bool atFront) {
-    const Item item{QStringLiteral("queued-%1").arg(m_next++), text};
+const QueueModel::Item *QueueModel::item(const QString &id) const {
+    const int row = indexOf(id);
+    return row < 0 ? nullptr : &m_items.at(row);
+}
+
+QString QueueModel::add(const QString &text, bool atFront, const QJsonArray &attachments) {
+    const Item item{QStringLiteral("queued-%1").arg(m_next++), text, attachments};
     const int row = atFront ? 0 : int(m_items.size());
     beginInsertRows({}, row, row);
     m_items.insert(row, item);
@@ -62,12 +68,12 @@ void QueueModel::remove(const QString &id) {
     emit changed();
 }
 
-QString QueueModel::takeFirst() {
+QueueModel::Item QueueModel::takeFirst() {
     if (m_items.isEmpty())
         return {};
-    const QString text = m_items.first().text;
-    remove(m_items.first().id);
-    return text;
+    const Item first = m_items.first();
+    remove(first.id);
+    return first;
 }
 
 void QueueModel::moveToFront(const QString &id) {
@@ -126,8 +132,12 @@ void QueueModel::clear() {
 
 QJsonArray QueueModel::toJson() const {
     QJsonArray rows;
-    for (const Item &item : m_items)
-        rows.append(QJsonObject{{"text", item.text}});
+    for (const Item &item : m_items) {
+        QJsonObject row{{"text", item.text}};
+        if (!item.attachments.isEmpty())
+            row.insert("attachments", item.attachments);
+        rows.append(row);
+    }
     return rows;
 }
 
@@ -138,8 +148,9 @@ void QueueModel::fromJson(const QJsonArray &rows) {
     m_sendingId.clear();
     for (const QJsonValue &row : rows) {
         const QString text = row.toObject().value("text").toString();
-        if (!text.trimmed().isEmpty())
-            m_items.append({QStringLiteral("queued-%1").arg(m_next++), text});
+        const QJsonArray attachments = row.toObject().value("attachments").toArray();
+        if (!text.trimmed().isEmpty() || !attachments.isEmpty())
+            m_items.append({QStringLiteral("queued-%1").arg(m_next++), text, attachments});
     }
     // Brought back from before a restart: nothing goes out until someone says so (spec 3x, §16.2).
     m_paused = !m_items.isEmpty();

@@ -6,6 +6,7 @@
 #include <QTextDocument>
 #include <QFile>
 #include <QFileInfo>
+#include <QImageReader>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -15,6 +16,8 @@
 #include <QQmlContext>
 #include <QQuickItem>
 #include <QQuickStyle>
+#include <QQuickImageResponse>
+#include <QQuickTextureFactory>
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QTemporaryDir>
@@ -29,10 +32,12 @@
 #include <sys/prctl.h>
 #include <sys/stat.h>
 
+#include "attachments.h"
 #include "backend.h"
 #include "steps.h"
 #include "controlserver.h"
 #include "find.h"
+#include "mediaprovider.h"
 #include "modelnames.h"
 #include "notifier.h"
 #include "readaloud.h"
@@ -935,6 +940,184 @@ private slots:
         QCOMPARE(messages->at(3).reactions.at(0).toObject().value("emoji").toString(), QString("❤️"));
     }
 
+    void attachmentsAreMadeReadyLikeHQs() {
+        QCOMPARE(Attachments::safeName("a/b\\c:\"d\".txt"), QString("bcd.txt")); // only / parts a path here
+        QCOMPARE(Attachments::safeName("../.."), QString("file"));
+        QCOMPARE(Attachments::safeName(QString(200, 'x') + ".pdf").toUtf8().size(), 180);
+        QVERIFY(Attachments::safeName(QString(200, 'x') + ".pdf").endsWith(".pdf"));
+        QCOMPARE(Attachments::promptText("  Look  ", {"@file:`/w/a.txt`", "@file:`/w/b.txt`"}, false),
+                 QString("@file:`/w/a.txt`\n@file:`/w/b.txt`\n\nLook"));
+        QCOMPARE(Attachments::promptText("", {}, true), QString("What do you see in this image?"));
+        QCOMPARE(Attachments::promptText("", {"@file:`/w/a.txt`"}, true), QString("@file:`/w/a.txt`"));
+
+        // A stored row's refs leave its words and come back as attachments.
+        const Attachments::Parsed parsed = Attachments::parseUserText(
+            "@image:`/w/.dispatch-attachments/A/cat.jpg`\n@file:`/w/a b.txt`\n\nWhat's this?\n@file:/not/a/ref");
+        QCOMPARE(parsed.text, QString("What's this?\n@file:/not/a/ref"));
+        QCOMPARE(parsed.attachments.size(), 2);
+        QCOMPARE(parsed.attachments.at(0).toObject().value("kind").toString(), QString("image"));
+        QCOMPARE(parsed.attachments.at(0).toObject().value("name").toString(), QString("cat.jpg"));
+        QCOMPARE(parsed.attachments.at(1).toObject().value("path").toString(), QString("/w/a b.txt"));
+        QCOMPARE(Attachments::parseUserText("[Image attached at: /tmp/x.png]").attachments.size(), 1);
+
+        QTemporaryDir dir;
+        // A big photo comes out at most 3072 px, as a JPEG with nothing but the picture.
+        QImage big(4000, 1000, QImage::Format_RGB32);
+        big.fill(Qt::darkGreen);
+        big.setText("Location", "47.6, -122.3");
+        QVERIFY(big.save(dir.path() + "/trip.png"));
+        Attachments::Draft draft;
+        QString error;
+        QVERIFY(Attachments::prepare(dir.path() + "/trip.png", dir.path() + "/ready", &draft, &error));
+        QCOMPARE(draft.kind, QString("image"));
+        QCOMPARE(draft.name, QString("trip.jpg"));
+        QCOMPARE(draft.state, QString("uploading"));
+        QImageReader prepared(draft.localPath);
+        QCOMPARE(prepared.format(), QByteArray("jpeg"));
+        QCOMPARE(prepared.size(), QSize(3072, 768));
+        QVERIFY(prepared.text("Location").isEmpty());
+        QCOMPARE(QFileInfo(draft.localPath).permissions() & (QFile::ReadGroup | QFile::ReadOther), QFile::Permissions());
+        // A see-through PNG stays one; any other file is copied as it is.
+        QImage clear(10, 10, QImage::Format_ARGB32);
+        clear.fill(Qt::transparent);
+        QVERIFY(clear.save(dir.path() + "/logo.png"));
+        QVERIFY(Attachments::prepare(dir.path() + "/logo.png", dir.path() + "/ready", &draft, &error));
+        QCOMPARE(draft.name, QString("logo.png"));
+        QFile notes(dir.path() + "/notes.txt");
+        QVERIFY(notes.open(QIODevice::WriteOnly));
+        notes.write("milk\n");
+        notes.close();
+        QVERIFY(Attachments::prepare(notes.fileName(), dir.path() + "/ready", &draft, &error));
+        QCOMPARE(draft.kind, QString("file"));
+        QCOMPARE(draft.size, 5);
+        QVERIFY(!Attachments::prepare(dir.path() + "/missing.txt", dir.path() + "/ready", &draft, &error));
+        QCOMPARE(error, QString("Lookout can't read “missing.txt”."));
+        QVERIFY(!Attachments::prepareImage(QImage(), dir.path(), &draft, &error));
+    }
+
+    void filesAndPhotosGoUpAndWithTheMessage() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        QTemporaryDir dir;
+        QImage photo(64, 48, QImage::Format_RGB32);
+        photo.fill(Qt::red);
+        QVERIFY(photo.save(dir.path() + "/cat.png"));
+        QFile notes(dir.path() + "/notes.txt");
+        QVERIFY(notes.open(QIODevice::WriteOnly));
+        notes.write("milk\neggs\n");
+        notes.close();
+
+        Backend backend;
+        backend.setAttachmentDirectory(dir.path() + "/ready");
+        QSignalSpy notices(&backend, &Backend::notice);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto *tray = qobject_cast<AttachmentTray *>(backend.tray());
+        auto *messages = backend.messages();
+
+        // Uploaded as soon as they're picked, each to a staging folder of its own; a missing file is said.
+        QCOMPARE(backend.attach({QUrl::fromLocalFile(notes.fileName()), QUrl::fromLocalFile(dir.path() + "/cat.png"),
+                                 QUrl::fromLocalFile(dir.path() + "/gone.pdf")}), 2);
+        QCOMPARE(notices.count(), 1);
+        QVERIFY(notices.at(0).at(0).toString().contains("gone.pdf"));
+        QCOMPARE(tray->count(), 2);
+        QTRY_VERIFY_WITH_TIMEOUT(tray->ready(), 5000);
+        const QJsonArray uploads = gateway.state().value("uploads").toArray();
+        QCOMPARE(uploads.size(), 2);
+        const QRegularExpression staged("^/srv/hermes/workspace/\\.dispatch-attachments/[0-9A-F-]{36}/notes\\.txt$");
+        QVERIFY2(staged.match(uploads.at(0).toObject().value("path").toString()).hasMatch(),
+                 qPrintable(uploads.at(0).toObject().value("path").toString()));
+        QCOMPARE(uploads.at(0).toObject().value("overwrite").toString(), QString("false"));
+        QCOMPARE(uploads.at(1).toObject().value("filename").toString(), QString("cat.jpg"));
+        const QString notesPath = uploads.at(0).toObject().value("path").toString();
+        const QString photoPath = uploads.at(1).toObject().value("path").toString();
+
+        // Sent: attached in the tray's order, then the words after the file's ref.
+        QVERIFY(backend.send("What's on the list?"));
+        QCOMPARE(tray->count(), 0);
+        QCOMPARE(messages->at(0).attachments.size(), 2); // the bubble shows them at once
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && messages->count() == 2, 5000);
+        const QJsonArray attached = gateway.state().value("attached").toArray();
+        QCOMPARE(attached.size(), 2);
+        QCOMPARE(attached.at(0).toObject().value("method").toString(), QString("file.attach"));
+        QCOMPARE(attached.at(0).toObject().value("name").toString(), QString("notes.txt"));
+        QCOMPARE(attached.at(1).toObject().value("method").toString(), QString("image.attach"));
+        QCOMPARE(attached.at(1).toObject().value("path").toString(), photoPath);
+        const QJsonArray prompts = gateway.state().value("prompts").toArray();
+        QCOMPARE(prompts.last().toObject().value("text").toString(), "@file:`" + notesPath + "`\n\nWhat's on the list?");
+        QVERIFY(gateway.state().value("deleted").toArray().isEmpty()); // the gateway reads them where they are
+
+        // From the history they come back on the bubble, out of its words.
+        Backend again;
+        again.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(again.ready() && again.messages()->count() == 2, 10000);
+        QCOMPARE(again.messages()->at(0).text, QString("What's on the list?"));
+        QCOMPARE(again.messages()->at(0).attachments.size(), 2);
+        QByteArray media;
+        again.fetchMedia(photoPath, [&media](const QByteArray &data, const QString &) { media = data; });
+        QTRY_VERIFY_WITH_TIMEOUT(!media.isEmpty(), 5000);
+        QCOMPARE(QImage::fromData(media).size(), QSize(64, 48));
+        // The window draws a gateway's photo through image://gateway, at the size it asks for.
+        MediaProvider provider(&again);
+        QQuickImageResponse *response = provider.requestImageResponse(QUrl::toPercentEncoding(photoPath), QSize(32, 32));
+        QSignalSpy drawn(response, &QQuickImageResponse::finished);
+        QTRY_COMPARE_WITH_TIMEOUT(drawn.count(), 1, 5000);
+        QQuickTextureFactory *texture = response->textureFactory();
+        QCOMPARE(texture->image().size(), QSize(32, 24));
+        delete texture;
+        delete response;
+        QString missing;
+        again.fetchMedia("/srv/hermes/workspace/nope.jpg", [&missing](const QByteArray &, const QString &error) { missing = error; });
+        QTRY_COMPARE_WITH_TIMEOUT(missing, QString("Photo not available"), 5000);
+
+        // Photos alone ask what's in them, and a gateway that copies a file lets its staged one go.
+        gateway.post("/__fixture/files", {{"copy", true}});
+        backend.attach({QUrl::fromLocalFile(notes.fileName()), QUrl::fromLocalFile(dir.path() + "/cat.png")});
+        QTRY_VERIFY_WITH_TIMEOUT(tray->ready(), 5000);
+        QVERIFY(backend.send(""));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && messages->count() == 4, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("deleted").toArray().size(), 1, 5000);
+        QVERIFY(gateway.state().value("deleted").toArray().at(0).toObject().value("recursive").toBool());
+        QCOMPARE(gateway.state().value("prompts").toArray().last().toObject().value("text").toString(),
+                 QString("@file:`/srv/hermes/workspace/uploads/notes.txt`"));
+        backend.attach({QUrl::fromLocalFile(dir.path() + "/cat.png")});
+        QTRY_VERIFY_WITH_TIMEOUT(tray->ready(), 5000);
+        QVERIFY(backend.send(""));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && messages->count() == 6, 5000);
+        QCOMPARE(gateway.state().value("prompts").toArray().last().toObject().value("text").toString(),
+                 QString("What do you see in this image?"));
+
+        // Turned away: the tray says why, and a retry sends it again.
+        gateway.post("/__fixture/files", {{"status", 413}});
+        backend.attach({QUrl::fromLocalFile(notes.fileName())});
+        QTRY_COMPARE_WITH_TIMEOUT(tray->items().at(0).state, QString("failed"), 5000);
+        QCOMPARE(tray->items().at(0).error, QString("“notes.txt” is too big for your gateway."));
+        QVERIFY(!tray->ready());
+        QVERIFY(!backend.send("now?")); // not until every item is up
+        gateway.post("/__fixture/files", {{"status", QJsonValue::Null}});
+        backend.retryAttachment(tray->items().at(0).id);
+        QTRY_COMPARE_WITH_TIMEOUT(tray->items().at(0).state, QString("uploaded"), 5000);
+        // Taken out again: its staging folder goes from the gateway too.
+        const int deletes = gateway.state().value("deleted").toArray().size();
+        backend.removeAttachment(tray->items().at(0).id);
+        QCOMPARE(tray->count(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("deleted").toArray().size(), deletes + 1, 5000);
+
+        // A photo the gateway won't take isn't sent: its bubble goes and the tray has it back.
+        gateway.post("/__fixture/files", {{"refuse_image", "Images are off for this model."}});
+        backend.attach({QUrl::fromLocalFile(dir.path() + "/cat.png")});
+        QTRY_VERIFY_WITH_TIMEOUT(tray->ready(), 5000);
+        const int sent = gateway.state().value("prompts").toArray().size();
+        notices.clear();
+        QVERIFY(backend.send("and this one?"));
+        QTRY_COMPARE_WITH_TIMEOUT(notices.count(), 1, 5000);
+        QCOMPARE(notices.at(0).at(0).toString(), QString("Couldn't send the attachments. Images are off for this model."));
+        QVERIFY(!backend.busy());
+        QCOMPARE(messages->count(), 6);
+        QCOMPARE(tray->count(), 1);
+        QCOMPARE(gateway.state().value("prompts").toArray().size(), sent);
+    }
+
     void readAloudSaysTheWordsAndNotTheRest() {
         const QString markdown = "- **Dana:** you told her 🎉\n## Next\nSee [the doc](https://x.test) and `npm i` at "
                                  "https://example.com/a\n```\nconst a = 1\n```\n| Name | Age |\n|---|---|\n| Bo | 3 |";
@@ -1362,6 +1545,7 @@ private slots:
         engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
@@ -2156,6 +2340,7 @@ private slots:
         engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
         engine.load(QUrl("qrc:/Main.qml"));
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
         QVERIFY(window);
@@ -2758,6 +2943,75 @@ private slots:
         QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
     }
 
+    void windowAttachesPastedPhotosAndFiles() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.setAttachmentDirectory(dir.path() + "/ready");
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto *composer = item(window->contentItem(), "composer");
+        auto *send = item(window->contentItem(), "sendButton");
+        auto *tray = item(window->contentItem(), "attachmentTray");
+        QVERIFY(composer && send && tray && item(window->contentItem(), "attachButton"));
+        QVERIFY(!tray->isVisible());
+
+        // A picture on the clipboard, with no words, goes into the tray with Ctrl+V; words paste as words.
+        QImage shot(40, 30, QImage::Format_RGB32);
+        shot.fill(Qt::blue);
+        QGuiApplication::clipboard()->setImage(shot);
+        composer->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_V, Qt::ControlModifier);
+        QTRY_VERIFY(tray->isVisible());
+        QCOMPARE(qobject_cast<AttachmentTray *>(backend.tray())->count(), 1);
+        QCOMPARE(composer->property("text").toString(), QString());
+        QTRY_VERIFY_WITH_TIMEOUT(send->isEnabled(), 5000); // once it's up
+        QCOMPARE(send->property("text").toString(), QString("Send"));
+        QGuiApplication::clipboard()->setText("words");
+        QTest::keyClick(window, Qt::Key_V, Qt::ControlModifier);
+        QCOMPARE(composer->property("text").toString(), QString("words"));
+        composer->setProperty("text", QString());
+
+        // Removed with its ×, and back again; then Enter sends the photo alone.
+        auto *remove = item(window->contentItem(), "trayRemove-0");
+        QVERIFY(remove);
+        QMetaObject::invokeMethod(remove, "clicked");
+        QTRY_VERIFY(!tray->isVisible());
+        QGuiApplication::clipboard()->setImage(shot);
+        QVERIFY(backend.pasteImage());
+        QTRY_VERIFY_WITH_TIMEOUT(send->isEnabled(), 5000);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && backend.messages()->count() == 2, 5000);
+        QVERIFY(!tray->isVisible());
+        QCOMPARE(gateway.state().value("prompts").toArray().last().toObject().value("text").toString(),
+                 QString("What do you see in this image?"));
+        // The bubble shows the photo, from this computer's copy.
+        QTRY_VERIFY(item(window->contentItem(), "attachments-0-0"));
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
     void windowQueuesEditsAndSteers() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
@@ -2777,6 +3031,7 @@ private slots:
         engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
@@ -2894,6 +3149,7 @@ private slots:
         engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());

@@ -200,6 +200,18 @@ With the fake gateway, the header shows "Sonnet 5 · Medium ▾" beside the stat
 5. With Sonnet 5 picked, Reasoning and Fast are at the bottom. Set Reasoning to High: the header reads "· High". Turn Fast on: "· Fast" is added.
 6. While a reply streams (`slow reply`), pick another model: the notice says it "will be used for your next message."
 
+## O12: photos and files (Phase 3)
+
+You need one photo and one other file, for example a screenshot and a PDF.
+
+1. Press + left of the message box and choose Photos and files…. Your system's file picker opens. Pick the photo and the PDF together. Both show as tiles above the message box. Each says "Uploading…" until it's up, and Send stays off until then.
+2. Type `what are these?` and press Enter. Both show in your bubble at once, the photo as a picture and the PDF as a named chip. The reply comes as usual.
+3. Press the photo in the bubble. It opens in your image viewer. Press the PDF chip: it opens in your PDF viewer.
+4. Take a screenshot to the clipboard (Omarchy's screenshot to clipboard), click the message box and press Ctrl+V. The screenshot goes into the tray. Copy some words instead and press Ctrl+V: the words paste as words.
+5. Press the × on a tile: it goes. Then press Enter with only the screenshot in the tray. It sends with no words, and the reply answers what's in the picture.
+6. Drag a file from the file manager onto the window. "Drop to attach" shows while you hold it there, and the file goes into the tray when you let go.
+7. Run `systemctl --user restart lookout` and open the window. The photos and the PDF chip are still in their bubbles.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

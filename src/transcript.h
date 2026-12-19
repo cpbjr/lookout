@@ -18,6 +18,8 @@ struct Entry {
     qint64 rowId = 0;
     // Tapbacks on it, as the gateway keeps them: [{emoji, author, at}], one per author.
     QJsonArray reactions = {};
+    // A user row's photos and files, from its @image: and @file: lines: [{kind, name, path}].
+    QJsonArray attachments = {};
 };
 
 // The stored rows of a chat (GET /api/sessions/{id}/messages) as the chat shows them, folded as HQ

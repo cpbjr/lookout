@@ -3,6 +3,8 @@
 #pragma once
 
 #include <QAbstractListModel>
+#include <memory>
+#include <QCache>
 #include <QColor>
 #include <QElapsedTimer>
 #include <QJsonArray>
@@ -12,6 +14,7 @@
 #include <QTimer>
 #include <QUrl>
 
+#include "attachments.h"
 #include "composerqueue.h"
 #include "gatewayclient.h"
 #include "gatewaywatch.h"
@@ -35,7 +38,8 @@ class MessageModel : public QAbstractListModel {
     Q_PROPERTY(int count READ count NOTIFY countChanged)
 
 public:
-    enum Role { KindRole = Qt::UserRole + 1, TextRole, StreamingRole, MarkdownRole, PartsRole, KeyRole, RowIdRole, ReactionsRole };
+    enum Role { KindRole = Qt::UserRole + 1, TextRole, StreamingRole, MarkdownRole, PartsRole, KeyRole, RowIdRole, ReactionsRole,
+                AttachmentsRole };
     struct Message {
         QString kind; // "user", "assistant", "notice" or "error"
         QString text;
@@ -44,6 +48,8 @@ public:
         qint64 rowId = 0; // its stored row, once the gateway has said which (0 until then)
         int key = 0; // the model's own name for it, which stays put when rows come and go above it
         QJsonArray reactions = {}; // tapbacks, [{emoji, author, at}] (transcript.h)
+        // Photos and files: [{kind, name, path (on the gateway), local (this computer's copy, if any)}].
+        QJsonArray attachments = {};
     };
 
     using QAbstractListModel::QAbstractListModel;
@@ -170,6 +176,8 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList models READ models NOTIFY modelsChanged)
     Q_PROPERTY(bool modelsLoading READ modelsLoading NOTIFY modelsChanged)
     Q_PROPERTY(QString modelsError READ modelsError NOTIFY modelsChanged)
+    // Photos and files for the next message (spec 1x-attachments).
+    Q_PROPERTY(QObject *tray READ tray CONSTANT)
     // Starred models, "provider::model", kept on this computer: they only order the list.
     Q_PROPERTY(QStringList favoriteModels READ favoriteModels NOTIFY favoriteModelsChanged)
 
@@ -199,6 +207,7 @@ public:
     bool asking() const;
     QueueModel *queue() { return &m_queue; }
     ReadAloud *reader() { return &m_reader; }
+    AttachmentTray *tray() { return &m_tray; }
     QString model() const { return m_model; }
     QString modelProvider() const { return m_modelProvider; }
     QString modelName() const;
@@ -269,6 +278,21 @@ public:
     Q_INVOKABLE bool setReasoning(const QString &level);
     Q_INVOKABLE bool setFast(bool on);
     Q_INVOKABLE void toggleFavoriteModel(const QString &id, const QString &provider);
+    // Photos and files for the next message, made ready and uploaded at once. Gives how many were added;
+    // what couldn't be is said in a notice.
+    Q_INVOKABLE int attach(const QList<QUrl> &files);
+    // A picture is on the clipboard; with `alone`, and no words with it (so Ctrl+V means the picture).
+    Q_INVOKABLE bool canPasteImage(bool alone = false) const;
+    Q_INVOKABLE bool pasteImage();
+    Q_INVOKABLE void removeAttachment(const QString &id);
+    Q_INVOKABLE void retryAttachment(const QString &id);
+    // Opens a photo or a file from a message: this computer's copy if it has one, else the gateway's,
+    // downloaded first, in the app that opens its kind.
+    Q_INVOKABLE void openAttachment(const QString &path, const QString &local, const QString &name);
+    // A picture from the gateway (GET /api/fs/download), at most 32 MB, for the chat's images.
+    void fetchMedia(const QString &path, std::function<void(const QByteArray &data, const QString &error)> done);
+    // Where prepared copies are kept until sent, and downloads before they open. For tests.
+    void setAttachmentDirectory(const QString &path) { m_attachDir = path; }
     // Find in the chat: every match, oldest first, as {row, piece, start, length}. `piece` is the index of
     // the reply's part it's in, or -1 for a message drawn whole; `start` is a position in its drawn text.
     Q_INVOKABLE QVariantList find(const QString &query) const;
@@ -524,4 +548,29 @@ private:
     QString m_modelsError;
     QElapsedTimer m_catalogRead;
     QStringList m_favorites;
+
+    AttachmentTray m_tray;
+    QString m_attachDir;
+    QString m_uploadRoot;
+    QString m_uploadingId;
+    bool m_rootRetried = false;
+    QCache<QString, QByteArray> m_media{64 * 1024 * 1024};
+    // A message with attachments on its way: each attached in turn, then the prompt.
+    struct AttachedSend {
+        QList<Attachments::Draft> drafts;
+        QString text;
+        int key = 0;
+        bool queued = false;
+        int index = 0;
+        QStringList refs;
+        QStringList images;
+        QStringList cleanup;
+    };
+    void uploadNext();
+    void uploadOne(const QString &id, const QString &root, bool retry);
+    void deliverWithAttachments(const QString &text, const QList<Attachments::Draft> &drafts, bool queued);
+    void attachStep(std::shared_ptr<AttachedSend> send);
+    void attachFailed(std::shared_ptr<AttachedSend> send, const QString &reason);
+    void deleteStaging(const QString &folder);
+    QString attachDirectory() const;
 };
