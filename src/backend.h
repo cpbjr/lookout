@@ -313,6 +313,9 @@ public:
     Q_INVOKABLE bool openBotChat();
     // A bot's own chat: the one it has, or a new one made for it (hidden from Sessions, as HQ makes it).
     Q_INVOKABLE bool openBot(const QString &profile);
+    // Pin a bot (a tile at the top, filed under Pinned) or hide it from the list; it keeps working either way.
+    Q_INVOKABLE void setBotPinned(const QString &profile, bool pinned);
+    Q_INVOKABLE void setBotHidden(const QString &profile, bool hidden);
     BotModel *bots() { return &m_botModel; }
     QString botHead() const;
     // A new chat with the bot, apart from its own: it's listed once its first message goes.
@@ -604,6 +607,8 @@ private:
     QHash<QString, QString> m_botNames;
     BotModel m_botModel;
     void showBots();
+    // profiles.configure with the bot's whole merged meta, as HQ writes it (no compare-and-swap for this key).
+    void writeBotMeta(const QString &profile, const QJsonObject &patch, const QString &failed);
     QString m_botChatId;
     QString m_chatTitle; // the open chat's, as the list or the opener named it
     QList<Sessions::Row> m_sessionRows;

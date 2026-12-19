@@ -254,20 +254,76 @@ QVariant BotModel::data(const QModelIndex &index, int role) const {
     case HeadRole: return Heads::source(bot.head, current && m_working ? QStringLiteral("thinking") : QStringLiteral("idle"));
     case CurrentRole: return current;
     case WorkingRole: return current && m_working;
+    case TileRole: return m_tiles.value(index.row());
+    case SectionRole: return m_sections.value(index.row());
+    case PinnedRole: return bot.pinned();
+    case HiddenRole: return bot.hidden();
+    case TimeRole: return Sessions::timeLabel(bot.lastActive, m_now);
+    // The first row under its heading, which draws the heading.
+    case FirstRole: return !m_tiles.value(index.row()) && (index.row() == 0 || m_tiles.value(index.row() - 1)
+                                                           || m_sections.value(index.row() - 1) != m_sections.value(index.row()));
     }
     return {};
 }
 
 QHash<int, QByteArray> BotModel::roleNames() const {
     return {{ProfileRole, "profile"}, {NameRole, "name"}, {LineRole, "line"}, {HeadRole, "head"}, {CurrentRole, "current"},
-            {WorkingRole, "working"}};
+            {WorkingRole, "working"}, {TileRole, "tile"}, {SectionRole, "section"}, {PinnedRole, "pinned"},
+            {HiddenRole, "hidden"}, {TimeRole, "time"}, {FirstRole, "first"}};
 }
 
-void BotModel::set(const QList<Bot> &bots) {
+void BotModel::set(const QList<Bot> &bots, const QDateTime &now) {
     beginResetModel();
-    m_bots = bots;
+    m_now = now;
+    // Pinned first, then newest; ties keep the gateway's order.
+    QList<Bot> sorted = bots;
+    std::stable_sort(sorted.begin(), sorted.end(), [](const Bot &a, const Bot &b) {
+        if (a.pinned() != b.pinned())
+            return a.pinned();
+        return a.lastActive > b.lastActive;
+    });
+    QList<Bot> tiles, pinnedRows, rest, hidden;
+    QStringList sectionOrder;
+    QHash<QString, QList<Bot>> sections;
+    QHash<QString, QString> sectionNames;
+    for (const Bot &bot : std::as_const(sorted)) {
+        if (bot.hidden()) {
+            hidden.append(bot);
+        } else if (bot.pinned()) {
+            // A pinned bot is in the Pinned section, even before its meta says so.
+            (tiles.size() < MaxTiles ? tiles : pinnedRows).append(bot);
+        } else if (!bot.sectionId().isEmpty() && bot.sectionId() != PinnedSection) {
+            if (!sections.contains(bot.sectionId()))
+                sectionOrder.append(bot.sectionId());
+            sections[bot.sectionId()].append(bot);
+            if (!bot.sectionName().trimmed().isEmpty())
+                sectionNames.insert(bot.sectionId(), bot.sectionName().trimmed());
+        } else {
+            rest.append(bot);
+        }
+    }
+    m_bots.clear();
+    m_sections.clear();
+    m_tiles.clear();
+    const auto add = [this](const QList<Bot> &list, const QString &heading, bool tile) {
+        for (const Bot &bot : list) {
+            m_bots.append(bot);
+            m_sections.append(heading);
+            m_tiles.append(tile);
+        }
+    };
+    add(tiles, {}, true);
+    add(pinnedRows, QObject::tr("Pinned"), false);
+    for (const QString &id : std::as_const(sectionOrder))
+        add(sections.value(id), sectionNames.value(id, QObject::tr("Section")), false);
+    add(rest, {}, false); // the rest last, with no heading (spec 02 §7.4)
+    add(hidden, QObject::tr("Hidden"), false);
     endResetModel();
     emit countChanged();
+}
+
+int BotModel::hiddenCount() const {
+    return int(std::count_if(m_bots.cbegin(), m_bots.cend(), [](const Bot &bot) { return bot.hidden(); }));
 }
 
 const BotModel::Bot *BotModel::find(const QString &profile) const {

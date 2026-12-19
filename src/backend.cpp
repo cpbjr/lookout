@@ -509,7 +509,12 @@ void Backend::onReady() {
                 line = meta.value("description").toString(profile.value("description").toString()).trimmed();
             if (line.isEmpty())
                 line = tr("No messages yet");
-            bots.append({name, shown, canonical.value("id").toString(), line, Heads::forProfile(name, uiMeta)});
+            BotModel::Bot entry{name, shown, canonical.value("id").toString(), line, Heads::forProfile(name, uiMeta), meta};
+            const bool said = canonical.value("message_count").isDouble() ? canonical.value("message_count").toInt() > 0 : !preview.isEmpty();
+            entry.lastActive = said ? canonical.value("last_active").toDouble() : 0;
+            if (entry.lastActive <= 0)
+                entry.lastActive = meta.value("created").toDouble() / 1000;
+            bots.append(entry);
             if (chosen.isEmpty() || name == active || profile.value("is_active").toBool())
                 chosen = profile;
         }
@@ -3627,4 +3632,62 @@ bool Backend::openBot(const QString &profile) {
     });
     emit chatChanged();
     return true;
+}
+
+void Backend::writeBotMeta(const QString &profile, const QJsonObject &patch, const QString &failed) {
+    const BotModel::Bot *bot = m_botModel.find(profile);
+    if (!bot || m_client.status() != GatewayClient::Status::Connected)
+        return;
+    const QJsonObject before = bot->meta;
+    QJsonObject merged = before;
+    for (auto it = patch.begin(); it != patch.end(); ++it)
+        merged.insert(it.key(), it.value());
+    merged.remove("image"); // a photo travels as an asset, never in the meta
+    merged.remove("chat");  // a dead pointer HQ drops
+    const auto apply = [this, profile](const QJsonObject &meta) {
+        QList<BotModel::Bot> bots = m_botModel.bots();
+        for (BotModel::Bot &each : bots)
+            if (each.profile == profile)
+                each.meta = meta;
+        m_botModel.set(bots);
+        showBots();
+    };
+    apply(merged);
+    m_client.call(QStringLiteral("profiles.configure"),
+                  QJsonObject{{"name", profile}, {"ui_meta", QJsonObject{{"hermes-bots", merged}}}},
+                  [this, apply, before, failed](const QJsonValue &, const QJsonObject &error) {
+        if (error.isEmpty())
+            return;
+        apply(before);
+        emit notice(QStringLiteral("%1 %2").arg(failed, error.value("message").toString()).trimmed());
+    });
+}
+
+void Backend::setBotPinned(const QString &profile, bool pinned) {
+    const BotModel::Bot *bot = m_botModel.find(profile);
+    if (!bot || bot->pinned() == pinned)
+        return;
+    const QString name = bot->name;
+    QJsonObject patch{{"pinned", pinned}};
+    if (pinned) {
+        // Filed under Pinned, remembering where it came from (HQ's pinPatch, spec 02 §7.4).
+        patch.insert("sectionId", BotModel::PinnedSection);
+        patch.insert("sectionName", QStringLiteral("Pinned"));
+        const bool filed = !bot->sectionId().isEmpty() && bot->sectionId() != BotModel::PinnedSection;
+        patch.insert("pinnedFrom", filed ? QJsonValue(QJsonObject{{"id", bot->sectionId()}, {"name", bot->sectionName()}}) : QJsonValue());
+    } else {
+        // Back home.
+        const QJsonObject home = bot->meta.value("pinnedFrom").toObject();
+        patch.insert("sectionId", home.isEmpty() ? QJsonValue() : home.value("id"));
+        patch.insert("sectionName", home.isEmpty() ? QJsonValue() : home.value("name"));
+        patch.insert("pinnedFrom", false);
+    }
+    writeBotMeta(profile, patch, (pinned ? tr("Couldn't pin %1.") : tr("Couldn't unpin %1.")).arg(name));
+}
+
+void Backend::setBotHidden(const QString &profile, bool hidden) {
+    const BotModel::Bot *bot = m_botModel.find(profile);
+    if (!bot || bot->hidden() == hidden)
+        return;
+    writeBotMeta(profile, {{"hidden", hidden}}, (hidden ? tr("Couldn't hide %1.") : tr("Couldn't show %1.")).arg(bot->name));
 }

@@ -1504,6 +1504,75 @@ private slots:
         QCOMPARE(gateway.state().value("created").toArray().size(), 1);
     }
 
+    void botsArePinnedFiledAndHiddenAsHQDrawsThem() {
+        const auto bot = [](const char *profile, QJsonObject meta, double last = 0) {
+            BotModel::Bot b;
+            b.profile = profile;
+            b.name = profile;
+            b.meta = meta;
+            b.lastActive = last;
+            return b;
+        };
+        BotModel model;
+        model.set({bot("a", {}, 10), bot("b", {{"pinned", true}}, 5), bot("c", {{"sectionId", "s1"}, {"sectionName", "Work"}}, 30),
+                   bot("d", {{"hidden", true}}, 40), bot("e", {}, 20), bot("f", {{"pinned", true}, {"sectionId", "hermes-hq-pinned"}}, 50)});
+        QStringList order, sections;
+        for (int row = 0; row < model.count(); ++row) {
+            order << model.data(model.index(row), BotModel::ProfileRole).toString();
+            sections << model.data(model.index(row), BotModel::SectionRole).toString();
+        }
+        // Pinned tiles (newest first), the user's sections, the rest by time, hidden last.
+        QCOMPARE(order, (QStringList{"f", "b", "c", "e", "a", "d"}));
+        QCOMPARE(sections, (QStringList{"", "", "Work", "", "", "Hidden"}));
+        QVERIFY(model.data(model.index(0), BotModel::TileRole).toBool());
+        QVERIFY(!model.data(model.index(2), BotModel::TileRole).toBool());
+        QCOMPARE(model.hiddenCount(), 1);
+        // Past six, pinned bots are rows under Pinned.
+        QList<BotModel::Bot> many;
+        for (int i = 0; i < 8; ++i)
+            many << bot(QByteArray::number(i).constData(), {{"pinned", true}}, 100 - i);
+        model.set(many);
+        QVERIFY(model.data(model.index(5), BotModel::TileRole).toBool());
+        QCOMPARE(model.data(model.index(6), BotModel::SectionRole).toString(), QString("Pinned"));
+
+        // Pinning writes the flag and the section in one call, with the whole meta; unpinning goes back home.
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/bots", {{"research", QJsonObject{{"ui_meta", QJsonObject{{"hermes-bots", QJsonObject{
+            {"display_name", "Research"}, {"sectionId", "s1"}, {"sectionName", "Work"}, {"description", "Looks things up"}}}}}}}});
+        Backend backend;
+        QSignalSpy notices(&backend, &Backend::notice);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready(), 10000);
+        auto *bots = backend.bots();
+        QCOMPARE(bots->count(), 2);
+        backend.setBotPinned("research", true);
+        QCOMPARE(bots->data(bots->index(0), BotModel::ProfileRole).toString(), QString("research"));
+        QVERIFY(bots->data(bots->index(0), BotModel::TileRole).toBool());
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("configures").toArray().size(), 1, 5000);
+        const QJsonObject pinned = gateway.state().value("configures").toArray().at(0).toObject()
+                                       .value("ui_meta").toObject().value("hermes-bots").toObject();
+        QVERIFY(pinned.value("pinned").toBool());
+        QCOMPARE(pinned.value("sectionId").toString(), QString("hermes-hq-pinned"));
+        QCOMPARE(pinned.value("pinnedFrom").toObject().value("name").toString(), QString("Work"));
+        QCOMPARE(pinned.value("description").toString(), QString("Looks things up")); // the whole meta goes
+        backend.setBotPinned("research", false);
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("configures").toArray().size(), 2, 5000);
+        const QJsonObject home = gateway.state().value("configures").toArray().at(1).toObject()
+                                     .value("ui_meta").toObject().value("hermes-bots").toObject();
+        QCOMPARE(home.value("sectionId").toString(), QString("s1"));
+        QCOMPARE(home.value("pinnedFrom").toBool(true), false);
+        // Hidden, and put back with why when the gateway says no.
+        backend.setBotHidden("research", true);
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("configures").toArray().size(), 3, 5000);
+        QVERIFY(bots->data(bots->index(1), BotModel::HiddenRole).toBool());
+        gateway.post("/__fixture/bots", {{"__fail_configure", true}});
+        backend.setBotHidden("research", false);
+        QTRY_COMPARE_WITH_TIMEOUT(notices.count(), 1, 5000);
+        QCOMPARE(notices.at(0).at(0).toString(), QString("Couldn't show Research. profile.yaml is read-only"));
+        QVERIFY(bots->data(bots->index(1), BotModel::HiddenRole).toBool());
+    }
+
     void readAloudSaysTheWordsAndNotTheRest() {
         const QString markdown = "- **Dana:** you told her 🎉\n## Next\nSee [the doc](https://x.test) and `npm i` at "
                                  "https://example.com/a\n```\nconst a = 1\n```\n| Name | Age |\n|---|---|\n| Bo | 3 |";
@@ -3510,6 +3579,19 @@ private slots:
                                   QString("DELETE"), 5000);
         QTRY_COMPARE_WITH_TIMEOUT(backend.sessions()->count(), 1, 2000); // the garden one is left
         QTRY_VERIFY(!yes->isVisible());
+        item(window->contentItem(), "composer")->forceActiveFocus();
+
+        // A bot's menu pins it: a tile at the top.
+        auto *botRow = item(window->contentItem(), "botRow-1");
+        QVERIFY(botRow);
+        auto *botMenu = window->findChild<QObject *>("botMenu");
+        QVERIFY(botMenu && QMetaObject::invokeMethod(botMenu, "show", Q_ARG(QVariant, QVariant::fromValue<QObject *>(botRow->parentItem())),
+                                                     Q_ARG(QVariant, 5), Q_ARG(QVariant, 5)));
+        QTRY_VERIFY(botMenu->property("opened").toBool());
+        QCOMPARE(botMenu->property("profile").toString(), QString("research"));
+        QVERIFY(QMetaObject::invokeMethod(botMenu->findChild<QQuickItem *>("botPin"), "triggered"));
+        QTRY_VERIFY(item(window->contentItem(), "botTile-0") && item(window->contentItem(), "botTile-0")->isVisible());
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("configures").toArray().size(), 1, 5000);
         item(window->contentItem(), "composer")->forceActiveFocus();
 
         // Ctrl+B hides the list, and the chat takes the room.

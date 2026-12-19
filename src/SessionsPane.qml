@@ -10,6 +10,8 @@ Rectangle {
     id: pane
     objectName: "sessionsPane"
     signal opened()
+    // Hidden bots are folded away until asked for, for this run.
+    property bool showHiddenBots: false
     // A delete is asked about first, by the window.
     signal deleteAsked(string profile, string sessionId, string title)
     color: theme.background
@@ -74,69 +76,186 @@ Rectangle {
             }
         }
 
-        // Each bot, with its head; a press opens its own chat (HQ's Bots list).
-        Column {
-            objectName: "botList"
+        // Each bot, with its head; a press opens its own chat (HQ's Bots list): pinned bots as tiles first, then the
+        // rows under their headings, hidden bots folded away at the bottom. Right-click one to pin or hide it.
+        Flow {
+            objectName: "botTiles"
             Layout.fillWidth: true
-            spacing: 2
+            spacing: 8
             Repeater {
                 model: backend.bots
                 delegate: ItemDelegate {
-                    id: bot
+                    id: tile
                     required property int index
                     required property string profile
                     required property string name
-                    required property string line
                     required property string head
                     required property bool current
                     required property bool working
-                    objectName: "botRow-" + index
-                    width: parent.width
+                    required property bool tile
+                    required property bool pinned
+                    required property bool hidden
+                    objectName: "botTile-" + index
+                    visible: tile.tile
+                    width: 64
                     highlighted: current
-                    topPadding: 6
-                    bottomPadding: 6
+                    padding: 4
                     onClicked: {
                         const list = pane
                         if (backend.openBot(profile))
                             list.opened()
                     }
-                    contentItem: RowLayout {
-                        spacing: 10
+                    TapHandler {
+                        acceptedButtons: Qt.RightButton
+                        onTapped: (point) => botMenu.show(tile, point.position.x, point.position.y)
+                    }
+                    contentItem: ColumnLayout {
+                        spacing: 2
                         Image {
-                            objectName: "botHead-" + bot.index
-                            Layout.preferredWidth: 32
-                            Layout.preferredHeight: 32
-                            sourceSize: Qt.size(64, 64)
-                            source: bot.head + (theme.light ? "" : "&dark=1")
-                            // While it replies, the head breathes, as HQ's does.
-                            transformOrigin: Item.Bottom
-                            SequentialAnimation on scale {
-                                running: bot.working
-                                loops: Animation.Infinite
-                                alwaysRunToEnd: true
-                                NumberAnimation { from: 1; to: 1.05; duration: 850; easing.type: Easing.InOutSine }
-                                NumberAnimation { from: 1.05; to: 1; duration: 850; easing.type: Easing.InOutSine }
-                            }
+                            Layout.alignment: Qt.AlignHCenter
+                            Layout.preferredWidth: 40
+                            Layout.preferredHeight: 40
+                            sourceSize: Qt.size(80, 80)
+                            source: tile.head + (theme.light ? "" : "&dark=1")
                         }
-                        ColumnLayout {
+                        Label {
                             Layout.fillWidth: true
-                            spacing: 0
-                            Label {
-                                Layout.fillWidth: true
-                                text: bot.name
-                                font.bold: true
-                                elide: Text.ElideRight
+                            horizontalAlignment: Text.AlignHCenter
+                            text: tile.name
+                            font.pixelSize: 11
+                            elide: Text.ElideRight
+                        }
+                    }
+                }
+            }
+        }
+        Column {
+            id: botColumn
+            objectName: "botList"
+            Layout.fillWidth: true
+            spacing: 2
+            Repeater {
+                model: backend.bots
+                delegate: Column {
+                    id: entry
+                    required property int index
+                    required property string profile
+                    required property string name
+                    required property string line
+                    required property string head
+                    required property string section
+                    required property string time
+                    required property bool current
+                    required property bool working
+                    required property bool tile
+                    required property bool pinned
+                    required property bool hidden
+                    required property bool first
+                    width: botColumn.width
+                    visible: !tile
+                    // A heading over its first row; Hidden folds its rows away.
+                    ItemDelegate {
+                        objectName: entry.hidden ? "hiddenBotsHeader" : "botSection-" + entry.index
+                        visible: entry.first && entry.section.length > 0
+                        width: parent.width
+                        topPadding: 8
+                        bottomPadding: 2
+                        enabled: entry.hidden
+                        contentItem: Label {
+                            text: entry.hidden ? qsTr("Hidden · %1").arg(backend.bots.hiddenCount) + (pane.showHiddenBots ? "  ▾" : "  ▸")
+                                               : entry.section
+                            color: theme.colors.muted
+                            font.pixelSize: 12
+                            font.bold: true
+                        }
+                        onClicked: pane.showHiddenBots = !pane.showHiddenBots
+                    }
+                    ItemDelegate {
+                        id: bot
+                        objectName: "botRow-" + entry.index
+                        visible: !entry.hidden || pane.showHiddenBots
+                        width: parent.width
+                        highlighted: entry.current
+                        topPadding: 6
+                        bottomPadding: 6
+                        onClicked: {
+                            const list = pane
+                            if (backend.openBot(entry.profile))
+                                list.opened()
+                        }
+                        TapHandler {
+                            acceptedButtons: Qt.RightButton
+                            onTapped: (point) => botMenu.show(entry, point.position.x, point.position.y)
+                        }
+                        contentItem: RowLayout {
+                            spacing: 10
+                            Image {
+                                objectName: "botHead-" + entry.index
+                                Layout.preferredWidth: 32
+                                Layout.preferredHeight: 32
+                                sourceSize: Qt.size(64, 64)
+                                source: entry.head + (theme.light ? "" : "&dark=1")
+                                // While it replies, the head breathes, as HQ's does.
+                                transformOrigin: Item.Bottom
+                                SequentialAnimation on scale {
+                                    running: entry.working
+                                    loops: Animation.Infinite
+                                    alwaysRunToEnd: true
+                                    NumberAnimation { from: 1; to: 1.05; duration: 850; easing.type: Easing.InOutSine }
+                                    NumberAnimation { from: 1.05; to: 1; duration: 850; easing.type: Easing.InOutSine }
+                                }
                             }
-                            Label {
+                            ColumnLayout {
                                 Layout.fillWidth: true
-                                text: bot.working ? qsTr("Working…") : bot.line
-                                color: theme.colors.muted
-                                font.pixelSize: 12
-                                elide: Text.ElideRight
+                                spacing: 0
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: entry.name
+                                        font.bold: true
+                                        elide: Text.ElideRight
+                                    }
+                                    Label {
+                                        text: entry.time
+                                        color: theme.colors.muted
+                                        font.pixelSize: 12
+                                    }
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: entry.working ? qsTr("Working…") : entry.line
+                                    color: theme.colors.muted
+                                    font.pixelSize: 12
+                                    elide: Text.ElideRight
+                                }
                             }
                         }
                     }
                 }
+            }
+        }
+        Menu {
+            id: botMenu
+            objectName: "botMenu"
+            property string profile: ""
+            property bool pinned: false
+            property bool hidden: false
+            function show(from, x, y) {
+                profile = from.profile
+                pinned = from.pinned
+                hidden = from.hidden
+                popup(from, x, y)
+            }
+            MenuItem {
+                objectName: "botPin"
+                text: botMenu.pinned ? qsTr("Unpin") : qsTr("Pin")
+                onTriggered: backend.setBotPinned(botMenu.profile, !botMenu.pinned)
+            }
+            MenuItem {
+                objectName: "botHide"
+                text: botMenu.hidden ? qsTr("Show in list") : qsTr("Hide from list")
+                onTriggered: backend.setBotHidden(botMenu.profile, !botMenu.hidden)
             }
         }
 

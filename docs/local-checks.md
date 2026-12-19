@@ -234,6 +234,8 @@ The fake gateway has one bot, Hermes. On your own gateway, every bot shows.
 2. Press another bot. Its own chat opens and the header shows its name and head. A bot that never had a chat gets one, and it doesn't show among your chats.
 3. Send a message. While the reply runs, that bot's head breathes and its row says "Working…".
 4. Switch Omarchy's theme between a light and a dark one. The heads are drawn again for the page, the way HQ draws them on each.
+5. Right-click a bot and choose Pin. It moves to a tile at the top. Unpin puts it back where it was, under its own heading if HQ filed it under one.
+6. Choose Hide from list. It folds away under "Hidden · 1" at the bottom; press that to see it, and Show in list to bring it back. HQ on your phone shows the same, since both live on the gateway.
 
 ## What to send back
 

@@ -93,6 +93,7 @@ private:
 class BotModel : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(int count READ count NOTIFY countChanged)
+    Q_PROPERTY(int hiddenCount READ hiddenCount NOTIFY countChanged)
 
 public:
     struct Bot {
@@ -101,15 +102,28 @@ public:
         QString chatId; // its own chat, when it has one
         QString line;   // what the row says under the name
         Heads::Head head;
+        QJsonObject meta;  // ui_meta['hermes-bots'], as the gateway keeps it
+        double lastActive = 0; // when its own chat last said something
+        // Drawn from the meta: pinned bots first, as tiles (six at most); then the Pinned section; the user's
+        // sections; the rest; and hidden bots last.
+        bool pinned() const { return meta.value("pinned").toBool(); }
+        bool hidden() const { return meta.value("hidden").toBool(); }
+        QString sectionId() const { return meta.value("sectionId").toString(); }
+        QString sectionName() const { return meta.value("sectionName").toString(); }
     };
-    enum Role { ProfileRole = Qt::UserRole + 1, NameRole, LineRole, HeadRole, CurrentRole, WorkingRole };
+    enum Role { ProfileRole = Qt::UserRole + 1, NameRole, LineRole, HeadRole, CurrentRole, WorkingRole, TileRole, SectionRole,
+                PinnedRole, HiddenRole, TimeRole, FirstRole };
+    static constexpr int MaxTiles = 6;
+    static inline const QString PinnedSection = QStringLiteral("hermes-hq-pinned");
     using QAbstractListModel::QAbstractListModel;
     int rowCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : int(m_bots.size()); }
     QVariant data(const QModelIndex &index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
     int count() const { return int(m_bots.size()); }
 
-    void set(const QList<Bot> &bots);
+    // In the gateway's order; drawn in HQ's (spec 02 §7.2 to §7.5).
+    void set(const QList<Bot> &bots, const QDateTime &now = QDateTime::currentDateTime());
+    int hiddenCount() const;
     const QList<Bot> &bots() const { return m_bots; }
     const Bot *find(const QString &profile) const;
     // Which bot's own chat is open (none: another chat), and whether it's replying.
@@ -120,6 +134,9 @@ signals:
 
 private:
     QList<Bot> m_bots;
+    QStringList m_sections; // each row's heading ("" for none)
+    QList<bool> m_tiles;
+    QDateTime m_now;
     QString m_current;
     bool m_working = false;
 };

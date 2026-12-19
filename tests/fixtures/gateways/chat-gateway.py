@@ -104,7 +104,7 @@ STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'his
          'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'model_options': [],
          'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [],
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
-         'branches': []}
+         'branches': [], 'configures': []}
 QUEUE = {}       # request_id -> entry
 ASKS = {}        # srq id -> Ask, the questions and prompts still waiting
 DISPLAY = {'show_reasoning': True, 'tool_progress': 'all'}   # GET /api/config's display section
@@ -119,6 +119,7 @@ BOT_CHAT = STORED   # the bot's own chat: hidden from Sessions, named by profile
 CHATS = {STORED: {'runtime': SESSION, 'profile': 'default', 'title': 'Bot Chat', 'hidden': True, 'archived': False,
                   'pinned': False, 'unread': False, 'started': 1797508800, 'last_active': None, 'history': HISTORY}}
 CHAT_SEQ = [0]
+DEFAULT_META = {'hermes-bots': {'display_name': 'Hermes'}}   # the default bot's ui_meta
 BOTS = {}        # more bots, by profile name: their ui_meta and description (POST /__fixture/bots)
 # Hermes 0.22.3's revision fence on session edits, off unless POST /__fixture/fence turns it on: every PATCH and
 # DELETE then needs the revision GET …/mutation-snapshot gave, and a fresh request id. "conflict" refuses the next
@@ -493,10 +494,23 @@ def rpc(sock, method, params):
                    'started_at': 1797508800, 'last_active': 1797508800}
         return {'active': 'default', 'profiles': [{'name': 'default', 'is_active': True, 'model': 'fixture-model',
                                                    'canonical_session': session, 'sessions': [session],
-                                                   'ui_meta': {'hermes-bots': {'display_name': 'Hermes'}}}]
+                                                   'ui_meta': DEFAULT_META}]
                 + [dict({'name': name, 'is_active': False, 'model': 'fixture-model',
                          'ui_meta': {'hermes-bots': {'display_name': name.title()}}}, **BOTS.get(name, {}))
-                   for name in sorted(({chat['profile'] for chat in CHATS.values()} | set(BOTS)) - {'default'})]}
+                   for name in sorted(({chat['profile'] for chat in CHATS.values()} | set(BOTS)) - {'default', '__fail_configure'})]}
+    if method == 'profiles.configure':
+        if set(params) - {'name', 'ui_meta', 'ui_meta_expected_revisions', 'description'} or not params.get('name'):
+            raise RpcError(4063, 'name required')
+        with LOCK:
+            STATE['configures'].append(params)
+            if BOTS.get('__fail_configure'):
+                raise RpcError(5064, 'profile.yaml is read-only')
+            name = params['name']
+            if name == 'default':
+                DEFAULT_META.update(params.get('ui_meta') or {})
+            else:
+                BOTS.setdefault(name, {}).setdefault('ui_meta', {}).update(params.get('ui_meta') or {})
+        return {'ok': True, 'applied': {'ui_meta': list((params.get('ui_meta') or {}).keys())}}
     if method == 'session.create':
         if set(params) - {'profile', 'title', 'hidden', 'follow_profile_config', 'source', 'cols'}:
             raise ValueError('invalid params for session.create: Extra inputs are not permitted')
