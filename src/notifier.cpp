@@ -40,7 +40,8 @@ Notifier::Notifier(const QString &self, QObject *parent) : QObject(parent), m_se
 }
 
 QStringList Notifier::approvalArguments(const QString &self, int number, const QString &command, const QString &approveLabel,
-                                        const QString &denyLabel, const QString &headline, bool bodyText) {
+                                        const QString &denyLabel, const QString &headline, bool bodyText,
+                                        const QString &openLabel) {
     const QString n = QString::number(number);
     QStringList arguments{QStringLiteral("--app-name"), QStringLiteral("Lookout"),
                           QStringLiteral("-u"), QStringLiteral("critical"),
@@ -49,6 +50,8 @@ QStringList Notifier::approvalArguments(const QString &self, int number, const Q
         arguments << QStringLiteral("--body-text") << command << headline;
     else
         arguments << headline << descriptionFor(command);
+    if (!openLabel.isEmpty())
+        arguments << QStringLiteral("--action") << openLabel << self << QStringLiteral("open");
     arguments << QStringLiteral("--action") << approveLabel << self << QStringLiteral("approve") << n
               << QStringLiteral("--action") << denyLabel << self << QStringLiteral("deny") << n;
     return arguments;
@@ -86,8 +89,8 @@ void Notifier::approval(int number, const QString &gateway, const QString &comma
     const QString approve = tr("Approve once");
     const QString deny = tr("Deny");
     send(QStringLiteral("approval:%1").arg(number),
-         {approvalArguments(m_self, number, command, approve, deny, headline),
-          approvalArguments(m_self, number, command, approve, deny, headline, false)});
+         {approvalArguments(m_self, number, command, approve, deny, headline, true, tr("Open")),
+          approvalArguments(m_self, number, command, approve, deny, headline, false, tr("Open"))});
 }
 
 void Notifier::prompt(int number, const QString &gateway, const QString &method) {

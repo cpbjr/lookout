@@ -30,11 +30,14 @@ public:
 
     // The command the gateway wants to run is untrusted text, so it goes in
     // as --body-text (always plain text) and never among a button's words.
+    // With openLabel, Open is the first button: a click on the card runs the
+    // first one, and a click by chance should open the window, never approve.
     //
     // Omarchy only grew --body-text after 4.6.1; with bodyText false the body follows the headline
     // instead, which every version hands back as the description, plain text too.
     static QStringList approvalArguments(const QString &self, int number, const QString &command, const QString &approveLabel,
-                                         const QString &denyLabel, const QString &headline, bool bodyText = true);
+                                         const QString &denyLabel, const QString &headline, bool bodyText = true,
+                                         const QString &openLabel = QString());
     static QStringList promptArguments(const QString &self, const QString &headline, const QString &openLabel);
     // A reply or a failure: who, what they said (plain text), and a button that opens the window.
     static QStringList messageArguments(const QString &self, const QString &headline, const QString &body,

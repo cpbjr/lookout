@@ -1120,7 +1120,9 @@ private slots:
         QVERIFY(notified.open(QIODevice::ReadOnly));
         const QStringList arguments = QString::fromUtf8(notified.readAll()).split('\n', Qt::SkipEmptyParts);
         QCOMPARE(arguments, QStringList{"-p"} + Notifier::approvalArguments("/usr/bin/lookout", 1, "rm -rf build/", "Approve once", "Deny",
-                                                                            "Test gateway asks to run a command"));
+                                                                            "Test gateway asks to run a command", true, "Open"));
+        // A click on the card runs its first button, so that one opens the window and never approves.
+        QCOMPARE(arguments.mid(arguments.indexOf("--action"), 4), QStringList({"--action", "Open", "/usr/bin/lookout", "open"}));
         QVERIFY(backend.approve(1));
         QCOMPARE(approvals->count(), 0);
         auto *messages = backend.messages();
@@ -1886,7 +1888,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(calls(), 2, 5000);
         QVERIFY(call(0).contains("--body-text"));
         QCOMPARE(call(1), QStringList{"-p"} + Notifier::approvalArguments("/usr/bin/lookout", 1, "rm -rf build/", "Approve once",
-                                                                          "Deny", "Home asks to run a command", false));
+                                                                          "Deny", "Home asks to run a command", false, "Open"));
     }
 
     void gatewaysFileHoldsNoSecret() {
