@@ -2,7 +2,7 @@
 
 Lookout aims at everything HQ does, rebuilt for Omarchy. This is the feature map from the build plan as a checklist. Each row is **Not started**, **In progress** or **Done**, and a row is Done only when it works on Omarchy and its tests pass.
 
-The HQ sources name folders in HQ's `docs/spec/` and its app code, read 2026-12-17. Phases are the roadmap's: Phase 0 is the spike, v1 is Phases 0 to 2 (chats and approvals), and Phases 3 to 7 reach full parity.
+The HQ sources name folders in HQ's `docs/spec/` and its app code, read 2026-12-17. [docs/upstream.md](docs/upstream.md) records the upstream revision this follows, what HQ 2 adds, and how to check for changes. Phases are the roadmap's: Phase 0 is the spike, v1 is Phases 0 to 2 (chats and approvals), and Phases 3 to 7 reach full parity.
 
 
 ### Chat
