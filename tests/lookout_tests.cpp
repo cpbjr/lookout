@@ -4592,7 +4592,7 @@ private slots:
                 task("t1", "Approve the release notes", "blocked", {{"assignee", "deploys"}, {"block_kind", "needs_input"}, {"comment_count", 2}}),
                 task("t2", "Cut the 2.4 branch", "todo", {{"assignee", "deploys"}}),
                 task("t3", "Write the changelog", "todo", {}),
-                task("t4", "Ship 2.3", "done", {{"completed_at", now - 600}}),
+                task("t4", "Ship 2.3", "done", {{"completed_at", now}}),
                 task("t5", "Refused move", "todo", {})}}}},
             {"client-work", QJsonObject{{"name", "Client Work"}, {"tasks", QJsonArray{task("c1", "Call One Truss", "ready", {})}}}}}},
             {"refuse", QJsonObject{{"t5", QJsonArray{409, "Cannot move to 'ready': blocked by parent(s) not done"}}}}});
@@ -4620,6 +4620,7 @@ private slots:
         // Search covers every status; a search that empties the picked chip drops the pick.
         kanban->setSearch("ship");
         QCOMPARE(kanban->status(), QString("done"));
+        // Finished just now, so Today in any zone (a time minutes back can be yesterday just after midnight).
         QCOMPARE(kanban->tasks()->rows().first().heading, QString("Today"));
         kanban->setSearch("");
 
