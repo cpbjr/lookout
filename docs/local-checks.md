@@ -332,7 +332,7 @@ Then restart Lookout, or sign in again, so it asks the gateway whether it has Ka
 Give the fake gateway a chat that names a few files and a link, and the files themselves:
 
 ```bash
-curl -s -X POST http://127.0.0.1:9400/__fixture/chats -d '{"s-report": {"title": "The 2.4 report", "messages": [{"role": "user", "content": "Write the report"}, {"role": "assistant", "content": "Done. The notes are at /home/u/out/notes.md, the plan at /home/u/out/plan.pdf and the old draft at /home/u/out/gone.txt. The release page is https://example.com/releases/2-4. Chart: MEDIA:/home/u/out/chart.png"}]}}'
+curl -s -X POST http://127.0.0.1:9400/__fixture/chats -d '{"s-report": {"title": "The 2.4 report", "last_active": '"$(date +%s)"', "messages": [{"role": "user", "content": "Write the report"}, {"role": "assistant", "content": "Done. The notes are at /home/u/out/notes.md, the plan at /home/u/out/plan.pdf and the old draft at /home/u/out/gone.txt. The release page is https://example.com/releases/2-4. Chart: MEDIA:/home/u/out/chart.png"}]}}'
 curl -s -X POST http://127.0.0.1:9400/__fixture/files -d '{"seed": {"/home/u/out/notes.md": "IyBOb3RlcwoKU2hpcCBpdC4K", "/home/u/out/plan.pdf": "JVBERi0xLjcgcGxhbgo=", "/home/u/out/chart.png": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="}}'
 ```
 
