@@ -1,0 +1,489 @@
+// Lookout: HQ for Hermes agents, as a native Omarchy app.
+// Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
+#include "capabilities.h"
+
+#include <QJsonDocument>
+#include <QRegularExpression>
+#include <QUrl>
+#include <QUrlQuery>
+#include <algorithm>
+
+#include "gatewayclient.h"
+#include "sessions.h"
+
+namespace Capabilities {
+
+QString compact(qint64 n) {
+    const auto one = [](double v, const char *unit) {
+        const QString text = v < 10 ? QString::number(v, 'f', 1) : QString::number(qRound(v));
+        return (text.endsWith(QLatin1String(".0")) ? text.chopped(2) : text) + QLatin1String(unit);
+    };
+    if (n >= 1'000'000)
+        return one(n / 1'000'000.0, "M");
+    if (n >= 1'000)
+        return one(n / 1'000.0, "K");
+    return QString::number(n);
+}
+
+QString stripLabel(const QString &label) {
+    static const QRegularExpression lead(QStringLiteral(R"(^[\x{1F000}-\x{1FFFF}\x{2600}-\x{27BF}\x{2B00}-\x{2BFF}\x{FE0F}\x{200D}\s]+)"));
+    QString out = label;
+    out.remove(lead);
+    return out.isEmpty() ? label : out;
+}
+
+QList<Item> skills(const QJsonArray &rows) {
+    struct Row {
+        Item item;
+        qint64 usage;
+    };
+    QList<Row> list;
+    for (const QJsonValue &value : rows) {
+        const QJsonObject r = value.toObject();
+        Row row;
+        row.item.key = r.value("name").toString();
+        if (row.item.key.isEmpty())
+            continue;
+        row.item.title = row.item.key;
+        row.item.description = r.value("description").toString();
+        row.item.on = r.value("enabled").toBool(true);
+        row.usage = r.value("usage").toInteger();
+        const QString category = r.value("category").toString();
+        QStringList meta;
+        if (!category.isEmpty())
+            meta << category;
+        if (row.usage > 0)
+            meta << QObject::tr("used %1×").arg(compact(row.usage));
+        row.item.meta = meta.join(QStringLiteral(" · "));
+        list << row;
+    }
+    std::sort(list.begin(), list.end(), [](const Row &a, const Row &b) {
+        if (a.usage != b.usage)
+            return a.usage > b.usage;
+        return a.item.title.compare(b.item.title, Qt::CaseInsensitive) < 0;
+    });
+    QList<Item> out;
+    for (const Row &row : std::as_const(list))
+        out << row.item;
+    return out;
+}
+
+QList<Item> toolsets(const QJsonArray &rows) {
+    static const QSet<QString> hidden{"discord", "discord_admin", "yuanbao", "context_engine", "moa"};
+    QList<Item> out;
+    for (const QJsonValue &value : rows) {
+        const QJsonObject r = value.toObject();
+        Item item;
+        item.key = r.value("name").toString();
+        if (item.key.isEmpty() || hidden.contains(item.key))
+            continue;
+        const QString label = r.value("label").toString();
+        item.title = stripLabel(label.isEmpty() ? item.key : label);
+        item.description = r.value("description").toString();
+        item.on = r.value("enabled").toBool();
+        const int tools = int(r.value("tools").toArray().size());
+        item.meta = QObject::tr("%n tools", nullptr, tools);
+        if (r.contains("configured") && !r.value("configured").toBool())
+            item.warn = QObject::tr("Needs keys");
+        out << item;
+    }
+    std::sort(out.begin(), out.end(), [](const Item &a, const Item &b) { return a.title.compare(b.title, Qt::CaseInsensitive) < 0; });
+    return out;
+}
+
+QString statusWords(const QString &status, int tools) {
+    if (status == u"ok" || status == u"connected")
+        return tools > 0 ? QObject::tr("Connected · %n tools", nullptr, tools) : QObject::tr("Connected");
+    if (status == u"probing" || status == u"connecting")
+        return QObject::tr("Connecting…");
+    if (status == u"off" || status == u"disabled")
+        return QObject::tr("Off");
+    if (status == u"needs-auth" || status == u"needs_auth")
+        return QObject::tr("Needs sign-in");
+    if (status == u"error" || status == u"failed")
+        return QObject::tr("Couldn’t connect");
+    return QObject::tr("Starts when needed");
+}
+
+QList<Item> servers(const QJsonArray &list, const QJsonArray &status) {
+    QHash<QString, QJsonObject> states;
+    for (const QJsonValue &value : status)
+        states.insert(value.toObject().value("name").toString(), value.toObject());
+    QList<Item> out;
+    for (const QJsonValue &value : list) {
+        const QJsonObject r = value.toObject();
+        Item item;
+        item.key = r.value("name").toString();
+        if (item.key.isEmpty())
+            continue;
+        item.title = item.key;
+        item.on = r.value("enabled").toBool(true);
+        const QJsonObject state = states.value(item.key);
+        QString word = !item.on ? QStringLiteral("off") : state.value("status").toString();
+        if (word.isEmpty() && state.value("connected").toBool())
+            word = QStringLiteral("ok");
+        const int tools = state.value("tools").toInt(r.value("tools").toInt());
+        const QString words = statusWords(word, tools);
+        if (word == u"error" || word == u"failed" || word == u"needs-auth" || word == u"needs_auth")
+            item.warn = words;
+        else
+            item.meta = words;
+        const QString url = r.value("url").toString();
+        item.description = !url.isEmpty() ? QUrl(url).host() : r.value("command").toString();
+        if (r.value("source").toString() == u"plugin") {
+            const QString plugin = r.value("plugin").toString();
+            item.description = QObject::tr("Provided by the %1 plugin.").arg(plugin);
+        }
+        out << item;
+    }
+    std::sort(out.begin(), out.end(), [](const Item &a, const Item &b) { return a.title.compare(b.title, Qt::CaseInsensitive) < 0; });
+    return out;
+}
+
+QList<Item> plugins(const QJsonArray &rows) {
+    const auto stateWords = [](const QString &state) {
+        if (state == u"app_not_running") return QObject::tr("App not running");
+        if (state == u"hermes_not_connected") return QObject::tr("Connection missing");
+        if (state == u"endpoint_unavailable") return QObject::tr("Not reachable");
+        if (state == u"no_interactive_session") return QObject::tr("No session");
+        if (state == u"version_too_old") return QObject::tr("Version too old");
+        if (state == u"missing_app") return QObject::tr("App missing");
+        return QObject::tr("Status unknown");
+    };
+    QList<Item> out;
+    for (const QJsonValue &value : rows) {
+        const QJsonObject r = value.toObject();
+        Item item;
+        item.title = r.value("name").toString();
+        if (item.title.isEmpty())
+            continue;
+        item.key = r.value("key").toString();
+        item.description = r.value("description").toString();
+        item.meta = r.value("version").toString();
+        item.on = r.value("status").toString() == u"enabled";
+        item.canToggle = !item.key.isEmpty();
+        if (!item.canToggle) {
+            item.key = QStringLiteral("name:") + item.title;
+            item.why = QObject::tr("Update Hermes on your computer to turn this plugin on or off here.");
+        }
+        QStringList warns;
+        for (const QJsonValue &server : r.value("servers").toArray()) {
+            const QJsonObject s = server.toObject();
+            const QString state = s.value("state").toString();
+            if (state == u"connected")
+                continue;
+            const QString sentence = s.value("sentence").toString();
+            warns << (sentence.isEmpty() ? stateWords(state) : sentence);
+        }
+        if (r.value("update_available").toBool())
+            warns << QObject::tr("Update available");
+        item.warn = warns.join(QStringLiteral(" · "));
+        out << item;
+    }
+    std::sort(out.begin(), out.end(), [](const Item &a, const Item &b) { return a.title.compare(b.title, Qt::CaseInsensitive) < 0; });
+    return out;
+}
+
+bool matches(const Item &item, const QString &query) {
+    const QString text = item.title + QLatin1Char(' ') + item.description + QLatin1Char(' ') + item.meta;
+    for (const QString &word : query.simplified().split(QLatin1Char(' '), Qt::SkipEmptyParts))
+        if (!text.contains(word, Qt::CaseInsensitive))
+            return false;
+    return true;
+}
+
+} // namespace Capabilities
+
+// ---- CapabilityModel
+
+QVariant CapabilityModel::data(const QModelIndex &index, int role) const {
+    if (!index.isValid() || index.row() >= m_rows.size())
+        return {};
+    const Capabilities::Item &row = m_rows.at(index.row());
+    switch (role) {
+    case KeyRole: return row.key;
+    case TitleRole: return row.title;
+    case DescriptionRole: return row.description;
+    case MetaRole: return row.meta;
+    case WarnRole: return row.warn;
+    case OnRole: return row.on;
+    case CanToggleRole: return row.canToggle;
+    case WhyRole: return row.why;
+    case BusyRole: return m_busy.contains(row.key);
+    }
+    return {};
+}
+
+QHash<int, QByteArray> CapabilityModel::roleNames() const {
+    return {{KeyRole, "key"}, {TitleRole, "title"}, {DescriptionRole, "description"}, {MetaRole, "meta"},
+            {WarnRole, "warn"}, {OnRole, "on"}, {CanToggleRole, "canToggle"}, {WhyRole, "why"}, {BusyRole, "busy"}};
+}
+
+void CapabilityModel::set(const QList<Capabilities::Item> &rows, const QSet<QString> &busy) {
+    m_busy = busy;
+    bool same = rows.size() == m_rows.size();
+    for (int i = 0; same && i < rows.size(); ++i)
+        same = rows.at(i).key == m_rows.at(i).key;
+    if (same) {
+        for (int i = 0; i < rows.size(); ++i) {
+            m_rows[i] = rows.at(i);
+            emit dataChanged(index(i), index(i));
+        }
+        return;
+    }
+    beginResetModel();
+    m_rows = rows;
+    endResetModel();
+    emit countChanged();
+}
+
+// ---- CapabilitiesPage
+
+CapabilitiesPage::CapabilitiesPage(GatewayClient *client, BotModel *bots, QObject *parent)
+    : QObject(parent), m_client(client), m_bots(bots) {}
+
+QString CapabilitiesPage::botName() const {
+    const BotModel::Bot *bot = m_bots->find(m_bot);
+    return bot && !bot->name.isEmpty() ? bot->name : m_bot;
+}
+
+QString CapabilitiesPage::emptyText() const {
+    if (!m_search.trimmed().isEmpty())
+        return tr("No Results for “%1”").arg(m_search.trimmed());
+    if (m_tab == u"skills")
+        return tr("%1 has no skills yet.").arg(botName());
+    if (m_tab == u"tools")
+        return tr("No tools on this gateway.");
+    if (m_tab == u"connectors")
+        return tr("%1 has no connectors yet.").arg(botName());
+    return tr("No plugins for %1.").arg(botName());
+}
+
+QString CapabilitiesPage::footer() const {
+    return m_tab == u"plugins" ? tr("Plugin changes take effect after your gateway restarts.") : tr("Changes apply to new chats.");
+}
+
+void CapabilitiesPage::reset() {
+    ++m_generation;
+    m_lists.clear();
+    m_loading.clear();
+    m_errors.clear();
+    m_queue.clear();
+    m_writing = false;
+    m_busy.clear();
+    show_();
+}
+
+void CapabilitiesPage::show(const QString &bot) {
+    if (m_bot.isEmpty() || (!bot.isEmpty() && !m_shown))
+        m_bot = bot.isEmpty() ? QStringLiteral("default") : bot;
+    if (!m_shown) {
+        m_shown = true;
+        emit shownChanged();
+    }
+    load(m_bot, m_tab);
+    show_();
+}
+
+void CapabilitiesPage::hide() {
+    if (!m_shown)
+        return;
+    m_shown = false;
+    emit shownChanged();
+}
+
+void CapabilitiesPage::pickBot(const QString &bot) {
+    if (bot.isEmpty() || bot == m_bot)
+        return;
+    m_bot = bot;
+    if (!m_lists.contains(slot()))
+        load(m_bot, m_tab);
+    show_();
+}
+
+void CapabilitiesPage::pickTab(const QString &tab) {
+    static const QStringList known{"skills", "tools", "connectors", "plugins"};
+    if (!known.contains(tab) || tab == m_tab)
+        return;
+    m_tab = tab;
+    if (!m_lists.contains(slot()))
+        load(m_bot, m_tab);
+    show_();
+}
+
+void CapabilitiesPage::setSearch(const QString &search) {
+    if (search == m_search)
+        return;
+    m_search = search;
+    show_();
+}
+
+void CapabilitiesPage::refresh() { load(m_bot, m_tab); }
+
+void CapabilitiesPage::show_() {
+    QList<Capabilities::Item> rows;
+    for (const Capabilities::Item &item : m_lists.value(slot()))
+        if (Capabilities::matches(item, m_search))
+            rows << item;
+    // Writes waiting or under way show as they will be.
+    for (const Write &w : std::as_const(m_queue))
+        if (w.bot == m_bot && w.tab == m_tab)
+            for (Capabilities::Item &item : rows)
+                if (item.key == w.key)
+                    item.on = w.on;
+    QSet<QString> busy;
+    const QString prefix = slot() + QLatin1Char('/');
+    for (const QString &key : std::as_const(m_busy))
+        if (key.startsWith(prefix))
+            busy.insert(key.mid(prefix.size()));
+    m_items.set(rows, busy);
+    emit changed();
+}
+
+void CapabilitiesPage::load(const QString &bot, const QString &tab) {
+    if (m_client->status() != GatewayClient::Status::Connected || bot.isEmpty())
+        return;
+    const QString key = bot + QLatin1Char('/') + tab;
+    m_loading.insert(key);
+    emit changed();
+    const int generation = m_generation;
+    const auto done = [this, key, generation](const QList<Capabilities::Item> &items, const QString &error) {
+        if (generation != m_generation)
+            return;
+        m_loading.remove(key);
+        if (error.isEmpty()) {
+            m_lists.insert(key, items);
+            m_errors.remove(key);
+        } else {
+            m_errors.insert(key, error);
+        }
+        show_();
+    };
+    const auto restFailed = [](int status, const QByteArray &body) {
+        const QString detail = QJsonDocument::fromJson(body).object().value("detail").toString();
+        if (status == 0)
+            return tr("Your gateway didn't answer.");
+        if (status == 404)
+            return tr("This gateway doesn’t have this yet. Update Hermes on the computer running Hermes.");
+        return detail.isEmpty() ? tr("The gateway answered %1.").arg(status) : detail;
+    };
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), bot);
+    if (tab == u"skills" || tab == u"tools") {
+        m_client->get(tab == u"skills" ? QStringLiteral("/api/skills") : QStringLiteral("/api/tools/toolsets"), query,
+                      [tab, done, restFailed](int status, const QByteArray &body) {
+            if (status != 200) {
+                done({}, restFailed(status, body));
+                return;
+            }
+            const QJsonDocument doc = QJsonDocument::fromJson(body);
+            const QJsonArray rows = doc.isArray() ? doc.array()
+                                    : doc.object().value(tab == u"skills" ? "skills" : "toolsets").toArray();
+            done(tab == u"skills" ? Capabilities::skills(rows) : Capabilities::toolsets(rows), {});
+        });
+        return;
+    }
+    const auto rpcFailed = [](const QJsonObject &error) {
+        return error.value("code").toInt() == -32601
+                   ? tr("This gateway doesn’t have this yet. Update Hermes on the computer running Hermes.")
+                   : error.value("message").toString();
+    };
+    if (tab == u"connectors") {
+        m_client->call(QStringLiteral("mcp.servers.list"), QJsonObject{{"profile", bot}},
+                       [this, bot, done, rpcFailed](const QJsonValue &list, const QJsonObject &error) {
+            if (!error.isEmpty()) {
+                done({}, rpcFailed(error));
+                return;
+            }
+            const QJsonArray servers = list.toObject().value("servers").toArray();
+            m_client->call(QStringLiteral("mcp.servers.status"), QJsonObject{{"profile", bot}},
+                           [servers, done](const QJsonValue &status, const QJsonObject &error) {
+                // Without a status the list still shows, each one as starting when needed.
+                done(Capabilities::servers(servers, error.isEmpty() ? status.toObject().value("servers").toArray() : QJsonArray{}), {});
+            });
+        });
+        return;
+    }
+    m_client->call(QStringLiteral("plugins.manage"), QJsonObject{{"action", "list"}, {"profile", bot}},
+                   [done, rpcFailed](const QJsonValue &result, const QJsonObject &error) {
+        if (!error.isEmpty()) {
+            done({}, rpcFailed(error));
+            return;
+        }
+        done(Capabilities::plugins(result.toObject().value("plugins").toArray()), {});
+    });
+}
+
+void CapabilitiesPage::toggle(const QString &key, bool on) {
+    const QList<Capabilities::Item> list = m_lists.value(slot());
+    const auto it = std::find_if(list.begin(), list.end(), [&](const Capabilities::Item &i) { return i.key == key; });
+    if (it == list.end() || !it->canToggle || m_client->status() != GatewayClient::Status::Connected)
+        return;
+    m_queue << Write{m_bot, m_tab, key, on};
+    show_();
+    next();
+}
+
+// One write at a time: the gateway keeps one list of what's off per bot, so two at once could undo each other.
+void CapabilitiesPage::next() {
+    if (m_writing || m_queue.isEmpty())
+        return;
+    m_writing = true;
+    const Write w = m_queue.first();
+    m_busy.insert(w.bot + QLatin1Char('/') + w.tab + QLatin1Char('/') + w.key);
+    show_();
+    const int generation = m_generation;
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), w.bot);
+    const auto rest = [this, w, generation](int status, const QByteArray &body) {
+        if (generation != m_generation)
+            return;
+        const QString detail = QJsonDocument::fromJson(body).object().value("detail").toString();
+        written(w, status == 200, status == 0 ? tr("Your gateway didn't answer.") : detail, false);
+    };
+    if (w.tab == u"skills") {
+        m_client->send("PUT", QStringLiteral("/api/skills/toggle"), query, QJsonObject{{"name", w.key}, {"enabled", w.on}}, rest);
+    } else if (w.tab == u"tools") {
+        m_client->send("PUT", QStringLiteral("/api/tools/toolsets/%1").arg(QString::fromLatin1(QUrl::toPercentEncoding(w.key))), query,
+                       QJsonObject{{"enabled", w.on}}, rest);
+    } else if (w.tab == u"connectors") {
+        m_client->send("PUT", QStringLiteral("/api/mcp/servers/%1/enabled").arg(QString::fromLatin1(QUrl::toPercentEncoding(w.key))),
+                       query, QJsonObject{{"enabled", w.on}}, [this, w, generation, rest](int status, const QByteArray &body) {
+            // The gateway reads its connectors again (no profile on this call); a failed reload is no error.
+            if (status == 200 && generation == m_generation)
+                m_client->call(QStringLiteral("reload.mcp"), QJsonObject{{"confirm", true}});
+            rest(status, body);
+        });
+    } else {
+        m_client->call(QStringLiteral("plugins.manage"),
+                       QJsonObject{{"action", "toggle"}, {"profile", w.bot}, {"key", w.key}, {"enable", w.on}},
+                       [this, w, generation](const QJsonValue &result, const QJsonObject &error) {
+            if (generation != m_generation)
+                return;
+            written(w, error.isEmpty(), error.value("message").toString(), result.toObject().value("restart_required").toBool());
+        });
+    }
+}
+
+void CapabilitiesPage::written(const Write &w, bool ok, const QString &reason, bool restart) {
+    m_writing = false;
+    if (!m_queue.isEmpty())
+        m_queue.removeFirst();
+    m_busy.remove(w.bot + QLatin1Char('/') + w.tab + QLatin1Char('/') + w.key);
+    const QString key = w.bot + QLatin1Char('/') + w.tab;
+    QList<Capabilities::Item> &list = m_lists[key];
+    QString title = w.key;
+    for (Capabilities::Item &item : list)
+        if (item.key == w.key) {
+            title = item.title;
+            if (ok)
+                item.on = w.on;
+        }
+    if (!ok)
+        emit notice(tr("Couldn’t Change %1: %2").arg(title, reason.isEmpty() ? tr("the gateway refused it.") : reason));
+    else if (restart)
+        emit notice(w.on ? tr("%1 is on. Restart your gateway to apply it.").arg(title)
+                         : tr("%1 is off. Restart your gateway to apply it.").arg(title));
+    show_();
+    next();
+}

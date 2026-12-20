@@ -484,7 +484,9 @@ ApplicationWindow {
     readonly property bool kanbanOpen: backend.kanban.shown
     // And Artifacts.
     readonly property bool artifactsOpen: backend.artifacts.shown
-    readonly property bool pageOpen: jobsOpen || kanbanOpen || artifactsOpen
+    // And Capabilities.
+    readonly property bool capabilitiesOpen: backend.capabilities.shown
+    readonly property bool pageOpen: jobsOpen || kanbanOpen || artifactsOpen || capabilitiesOpen
     readonly property bool sidebarOver: width < 760
     function toggleSidebar() { sidebarOpen = !sidebarOpen }
     Connections {
@@ -585,7 +587,7 @@ ApplicationWindow {
                 }
                 Label {
                     objectName: "botName"
-                    text: win.artifactsOpen ? qsTr("Artifacts") : win.kanbanOpen ? qsTr("Kanban") : win.jobsOpen ? qsTr("Jobs") : win.roomOpen ? backend.groups.openName : backend.botName.length > 0 ? backend.botName : "Lookout"
+                    text: win.capabilitiesOpen ? qsTr("Capabilities") : win.artifactsOpen ? qsTr("Artifacts") : win.kanbanOpen ? qsTr("Kanban") : win.jobsOpen ? qsTr("Jobs") : win.roomOpen ? backend.groups.openName : backend.botName.length > 0 ? backend.botName : "Lookout"
                     font.pixelSize: 20
                     font.bold: true
                 }
@@ -1339,6 +1341,11 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 visible: win.artifactsOpen
+            }
+            CapabilitiesView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                visible: win.capabilitiesOpen
             }
 
             Repeater {

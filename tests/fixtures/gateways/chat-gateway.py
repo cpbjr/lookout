@@ -108,7 +108,7 @@ LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
          'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'mutates': [], 'model_options': [],
-         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [],
+         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0,
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
          'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': []}
 QUEUE = {}       # request_id -> entry
@@ -141,6 +141,14 @@ FILES = {}       # the gateway's files, by path: what uploads stored and downloa
 # PROJECTS_OFF answers -32601 to projects.*, like a Hermes without projects.
 PROJECTS = {}
 PROJECTS_OFF = set()
+# Each bot's capabilities, by profile (POST /__fixture/capabilities): {"skills": [...], "toolsets": [...],
+# "servers": [...] (with "status"), "plugins": [...]}, and "refuse": {name: [status, detail]} to refuse a write.
+CAPS = {}
+CAPS_REFUSE = {}
+
+
+def caps_of(profile):
+    return CAPS.setdefault(profile or 'default', {'skills': [], 'toolsets': [], 'servers': [], 'plugins': []})
 UPLOAD = {'root': '/srv/hermes/workspace', 'status': None, 'copy': False, 'refuse_image': None}   # set by /__fixture/files
 PENDING_IMAGES = []   # photos image.attach queued for the next prompt
 MODEL = {'model': 'claude-sonnet-5', 'provider': 'anthropic', 'reasoning_effort': '', 'fast': False}   # the chat's
@@ -1016,6 +1024,35 @@ def rpc(sock, method, params):
             else:
                 BOTS.setdefault(name, {}).setdefault('ui_meta', {}).update(params.get('ui_meta') or {})
         return {'ok': True, 'applied': {'ui_meta': list((params.get('ui_meta') or {}).keys())}}
+    if method in ('mcp.servers.list', 'mcp.servers.status', 'reload.mcp', 'plugins.manage'):
+        allowed = {'mcp.servers.list': {'profile'}, 'mcp.servers.status': {'profile'}, 'reload.mcp': {'confirm'},
+                   'plugins.manage': {'action', 'profile', 'key', 'enable', 'name'}}[method]
+        if set(params) - allowed:
+            raise RpcError(4000, f'invalid params for {method}')
+        with LOCK:
+            if method == 'reload.mcp':
+                STATE['reloads'] += 1
+                return {'ok': True}
+            mine = caps_of(params.get('profile'))
+            if method == 'mcp.servers.list':
+                return {'servers': [{k: v for k, v in s.items() if k != 'status'} for s in mine['servers']]}
+            if method == 'mcp.servers.status':
+                return {'servers': [{'name': s['name'], 'transport': s.get('transport', 'http'), 'tools': s.get('tools', 0),
+                                     'connected': s.get('status') == 'ok', 'disabled': not s.get('enabled', True),
+                                     'status': s.get('status', 'unknown'), 'source': s.get('source', 'config'),
+                                     'plugin': s.get('plugin')} for s in mine['servers']], 'checked_at': int(time.time())}
+            if params.get('action') == 'list':
+                return {'plugins': mine['plugins']}
+            if params.get('action') == 'toggle':
+                STATE['cap_writes'].append({'kind': 'plugin', **params})
+                refused = CAPS_REFUSE.get(params.get('key'))
+                if refused:
+                    raise RpcError(refused[0], refused[1])
+                for plugin in mine['plugins']:
+                    if plugin.get('key') == params.get('key'):
+                        plugin['status'] = 'enabled' if params.get('enable') else 'disabled'
+                return {'ok': True, 'restart_required': True, 'gateway_reloaded': False, 'missing_env': [], 'warnings': []}
+            raise RpcError(4063, 'unknown action')
     if method.startswith('projects.') or method == 'session.workspace.move':
         allowed = {'projects.tree': {'preview_limit', 'session_limit', 'profile'},
                    'projects.create': {'name', 'folders', 'slug', 'primary_path', 'description', 'icon', 'color',
@@ -1582,6 +1619,30 @@ def handler(gateway):
             path = self.path.split('?')[0]
             if path.startswith('/api/cron/jobs/'):
                 return self.cron('PUT', path, self.body_json())
+            if path == '/api/skills/toggle' or path.startswith('/api/tools/toolsets/') or \
+                    (path.startswith('/api/mcp/servers/') and path.endswith('/enabled')):
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                profile = parse_qs(urlsplit(self.path).query).get('profile', ['default'])[0]
+                body = self.body_json()
+                if path == '/api/skills/toggle':
+                    kind, name, rows = 'skill', body.get('name'), 'skills'
+                elif path.startswith('/api/tools/toolsets/'):
+                    kind, name, rows = 'toolset', unquote(path[len('/api/tools/toolsets/'):]), 'toolsets'
+                else:
+                    kind, name, rows = 'server', unquote(path[len('/api/mcp/servers/'):-len('/enabled')]), 'servers'
+                with LOCK:
+                    STATE['cap_writes'].append({'kind': kind, 'name': name, 'profile': profile, 'enabled': body.get('enabled')})
+                    refused = CAPS_REFUSE.get(name)
+                    if refused:
+                        return self.reply(refused[0], {'detail': refused[1]})
+                    for row in caps_of(profile)[rows]:
+                        if row.get('name') == name:
+                            row['enabled'] = bool(body.get('enabled'))
+                            if kind == 'server':
+                                row['status'] = 'ok' if row['enabled'] else 'off'
+                            return self.reply(200, {'ok': True, 'name': name, 'enabled': row['enabled']})
+                    return self.reply(404, {'detail': f'{name} not found'})
             self.rfile.read(int(self.headers.get('Content-Length') or 0))
             return self.reply(404, {'detail': 'Not found'})
 
@@ -1698,6 +1759,16 @@ def handler(gateway):
                                            {'id': who, 'profile': who})
                     GROUPS.update(body)
                     return self.reply(200, dict(GROUPS, rooms=sorted(ROOMS)))
+            if path == '/__fixture/capabilities':
+                body = self.body_json()
+                with LOCK:
+                    CAPS_REFUSE.clear()
+                    CAPS_REFUSE.update(body.pop('refuse', {}))
+                    for profile, kinds in body.items():
+                        mine = caps_of(profile)
+                        for kind, rows in kinds.items():
+                            mine[kind] = list(rows)
+                    return self.reply(200, {'profiles': sorted(CAPS)})
             if path == '/__fixture/projects':
                 body = self.body_json()
                 with LOCK:
@@ -1877,6 +1948,13 @@ def handler(gateway):
                 kind = {'png': 'image/png', 'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'gif': 'image/gif',
                         'webp': 'image/webp'}.get(wanted.rsplit('.', 1)[-1].lower(), 'application/octet-stream')
                 return self.reply(200, {'dataUrl': f'data:{kind};base64,' + base64.b64encode(data).decode()})
+            if path in ('/api/skills', '/api/tools/toolsets'):
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                profile = parse_qs(urlsplit(self.path).query).get('profile', ['default'])[0]
+                with LOCK:
+                    mine = caps_of(profile)
+                    return self.reply(200, mine['skills'] if path == '/api/skills' else mine['toolsets'])
             if path == '/api/config':
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})

@@ -43,6 +43,7 @@
 #include "artifacts.h"
 #include "artifactspage.h"
 #include "projects.h"
+#include "capabilities.h"
 #include "heads.h"
 #include "headprovider.h"
 #include "mediaprovider.h"
@@ -4602,6 +4603,187 @@ private slots:
         r.label = "deck.pdf";
         QCOMPARE(Artifacts::opens(r), QString("file"));
         QCOMPARE(Artifacts::failureWords(404, {}, false), QString("This file is no longer on your gateway computer. It may have been moved or deleted."));
+    }
+
+    void capabilitiesAreSaidAsHQSaysThem() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        QCOMPARE(Capabilities::compact(999), QString("999"));
+        QCOMPARE(Capabilities::compact(1200), QString("1.2K"));
+        QCOMPARE(Capabilities::compact(12400), QString("12K"));
+        QCOMPARE(Capabilities::compact(1500000), QString("1.5M"));
+        QCOMPARE(Capabilities::stripLabel("🔎 Web Search"), QString("Web Search"));
+        QCOMPARE(Capabilities::stripLabel("🔎"), QString("🔎"));
+        const auto skills = Capabilities::skills(QJsonArray{
+            QJsonObject{{"name", "arxiv"}, {"description", "Read papers"}, {"category", "research"}, {"enabled", true}, {"usage", 12}},
+            QJsonObject{{"name", "blender"}, {"category", "creative"}, {"enabled", false}, {"usage", 0}},
+            QJsonObject{{"name", "apple-notes"}, {"category", "notes"}, {"enabled", true}, {"usage", 0}}});
+        QCOMPARE(skills.size(), 3);
+        QCOMPARE(skills.at(0).title, QString("arxiv"));
+        QCOMPARE(skills.at(0).meta, QString("research · used 12×"));
+        QCOMPARE(skills.at(1).title, QString("apple-notes"));
+        QVERIFY(!skills.at(2).on);
+        const auto tools = Capabilities::toolsets(QJsonArray{
+            QJsonObject{{"name", "web"}, {"label", "🌐 Web"}, {"enabled", true}, {"configured", true}, {"tools", QJsonArray{"web_search", "web_extract"}}},
+            QJsonObject{{"name", "image_gen"}, {"label", "🎨 Images"}, {"enabled", false}, {"configured", false}, {"tools", QJsonArray{"image_generate"}}},
+            QJsonObject{{"name", "moa"}, {"label", "Mixture"}, {"enabled", true}}});
+        QCOMPARE(tools.size(), 2);
+        QCOMPARE(tools.at(0).title, QString("Images"));
+        QCOMPARE(tools.at(0).meta, QString("1 tool"));
+        QCOMPARE(tools.at(0).warn, QString("Needs keys"));
+        QCOMPARE(tools.at(1).meta, QString("2 tools"));
+        const auto servers = Capabilities::servers(
+            QJsonArray{QJsonObject{{"name", "github"}, {"url", "https://api.github.example/mcp"}, {"enabled", true}},
+                       QJsonObject{{"name", "notes"}, {"command", "npx"}, {"enabled", false}},
+                       QJsonObject{{"name", "kanban"}, {"source", "plugin"}, {"plugin", "kanban"}, {"enabled", true}}},
+            QJsonArray{QJsonObject{{"name", "github"}, {"status", "failed"}, {"tools", 0}},
+                       QJsonObject{{"name", "kanban"}, {"status", "ok"}, {"connected", true}, {"tools", 4}}});
+        QCOMPARE(servers.at(0).title, QString("github"));
+        QCOMPARE(servers.at(0).warn, QString("Couldn’t connect"));
+        QCOMPARE(servers.at(0).description, QString("api.github.example"));
+        QCOMPARE(servers.at(1).meta, QString("Connected · 4 tools"));
+        QCOMPARE(servers.at(1).description, QString("Provided by the kanban plugin."));
+        QCOMPARE(servers.at(2).meta, QString("Off"));
+        const auto plugins = Capabilities::plugins(QJsonArray{
+            QJsonObject{{"name", "web-clipper"}, {"key", "catalog:web-clipper"}, {"version", "1.4.0"}, {"status", "enabled"},
+                        {"update_available", true}, {"servers", QJsonArray{QJsonObject{{"name", "clip"}, {"state", "app_not_running"}}}}},
+            QJsonObject{{"name", "old"}, {"status", "disabled"}}});
+        QCOMPARE(plugins.at(1).warn, QString("App not running · Update available"));
+        QVERIFY(plugins.at(1).on);
+        QVERIFY(!plugins.at(0).canToggle);
+        QCOMPARE(plugins.at(0).why, QString("Update Hermes on your computer to turn this plugin on or off here."));
+    }
+
+    void capabilitiesAreReadAndSwitched() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/bots", {{"research", QJsonObject{}}});
+        gateway.post("/__fixture/capabilities", {
+            {"default", QJsonObject{
+                {"skills", QJsonArray{QJsonObject{{"name", "arxiv"}, {"category", "research"}, {"enabled", true}, {"usage", 3}},
+                                      QJsonObject{{"name", "blender"}, {"category", "creative"}, {"enabled", true}}}},
+                {"toolsets", QJsonArray{QJsonObject{{"name", "web"}, {"label", "🌐 Web"}, {"enabled", true}, {"configured", true},
+                                                    {"tools", QJsonArray{"web_search"}}}}},
+                {"servers", QJsonArray{QJsonObject{{"name", "github"}, {"url", "https://gh.example/mcp"}, {"enabled", true}, {"status", "ok"}, {"tools", 3}}}},
+                {"plugins", QJsonArray{QJsonObject{{"name", "web-clipper"}, {"key", "catalog:web-clipper"}, {"version", "1.4.0"},
+                                                   {"status", "disabled"}}}}}},
+            {"research", QJsonObject{{"skills", QJsonArray{QJsonObject{{"name", "papers"}, {"enabled", true}}}}}},
+            {"refuse", QJsonObject{{"blender", QJsonArray{409, "blender is locked by the admin"}}}}});
+        Backend backend;
+        QSignalSpy notices(&backend, &Backend::notice);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        CapabilitiesPage *caps = backend.capabilities();
+        caps->show("default");
+        QVERIFY(caps->shown());
+        QTRY_COMPARE_WITH_TIMEOUT(caps->items()->count(), 2, 5000);
+        QCOMPARE(caps->items()->rows().first().title, QString("arxiv"));
+        QCOMPARE(caps->footer(), QString("Changes apply to new chats."));
+
+        // A switch shows at once, and the gateway hears it.
+        caps->toggle("arxiv", false);
+        QVERIFY(!caps->items()->rows().first().on);
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("cap_writes").toArray().size(), 1, 5000);
+        QCOMPARE(gateway.state().value("cap_writes").toArray().first().toObject(),
+                 (QJsonObject{{"kind", "skill"}, {"name", "arxiv"}, {"profile", "default"}, {"enabled", false}}));
+        // A refused one goes back, and says why.
+        caps->toggle("blender", false);
+        QTRY_VERIFY_WITH_TIMEOUT(!notices.isEmpty(), 5000);
+        QCOMPARE(notices.last().first().toString(), QString("Couldn’t Change blender: blender is locked by the admin"));
+        QVERIFY(caps->items()->rows().last().on);
+        caps->setSearch("arx");
+        QCOMPARE(caps->items()->count(), 1);
+        caps->setSearch("zzz");
+        QCOMPARE(caps->emptyText(), QString("No Results for “zzz”"));
+        caps->setSearch("");
+
+        // Tools.
+        caps->pickTab("tools");
+        QTRY_COMPARE_WITH_TIMEOUT(caps->items()->count(), 1, 5000);
+        QCOMPARE(caps->items()->rows().first().title, QString("Web"));
+        caps->toggle("web", false);
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("cap_writes").toArray().size(), 3, 5000);
+        QCOMPARE(gateway.state().value("cap_writes").toArray().last().toObject().value("kind").toString(), QString("toolset"));
+
+        // Connectors: switched off, then the gateway reads its connectors again.
+        caps->pickTab("connectors");
+        QTRY_COMPARE_WITH_TIMEOUT(caps->items()->count(), 1, 5000);
+        QCOMPARE(caps->items()->rows().first().meta, QString("Connected · 3 tools"));
+        caps->toggle("github", false);
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("reloads").toInt(), 1, 5000);
+        QCOMPARE(gateway.state().value("cap_writes").toArray().last().toObject().value("kind").toString(), QString("server"));
+
+        // Plugins.
+        caps->pickTab("plugins");
+        QTRY_COMPARE_WITH_TIMEOUT(caps->items()->count(), 1, 5000);
+        QCOMPARE(caps->footer(), QString("Plugin changes take effect after your gateway restarts."));
+        caps->toggle("catalog:web-clipper", true);
+        QTRY_COMPARE_WITH_TIMEOUT(notices.last().first().toString(), QString("web-clipper is on. Restart your gateway to apply it."), 5000);
+        const QJsonObject plugin = gateway.state().value("cap_writes").toArray().last().toObject();
+        QCOMPARE(plugin.value("action").toString(), QString("toggle"));
+        QCOMPARE(plugin.value("key").toString(), QString("catalog:web-clipper"));
+        QVERIFY(plugin.value("enable").toBool());
+
+        // Another bot's.
+        caps->pickTab("skills");
+        caps->pickBot("research");
+        QTRY_COMPARE_WITH_TIMEOUT(caps->items()->count(), 1, 5000);
+        QCOMPARE(caps->items()->rows().first().title, QString("papers"));
+        QCOMPARE(caps->botName(), QString("Research"));
+    }
+
+    void windowShowsCapabilities() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/capabilities", {{"default", QJsonObject{
+            {"skills", QJsonArray{QJsonObject{{"name", "arxiv"}, {"category", "research"}, {"enabled", true}, {"usage", 3}}}}}}});
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+
+        auto *view = item(window->contentItem(), "capabilitiesView");
+        QVERIFY(view && !view->isVisible());
+        QMetaObject::invokeMethod(item(window->contentItem(), "capabilitiesPlace"), "clicked");
+        QTRY_VERIFY(view->isVisible());
+        QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Capabilities"));
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "capabilityRow-0"), 5000);
+        auto *toggle = item(window->contentItem(), "capabilitySwitch-0");
+        QVERIFY(toggle->property("checked").toBool());
+        QMetaObject::invokeMethod(toggle, "toggle");
+        QMetaObject::invokeMethod(toggle, "toggled");
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("cap_writes").toArray().size(), 1, 5000);
+        QTRY_VERIFY(!toggle->property("checked").toBool());
+        QMetaObject::invokeMethod(item(window->contentItem(), "capabilitiesTab-plugins"), "clicked");
+        QTRY_COMPARE(backend.capabilities()->tab(), QString("plugins"));
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "capabilitiesEmpty")->isVisible(), 5000);
+        QCOMPARE(item(window->contentItem(), "capabilitiesEmpty")->property("text").toString(), QString("No plugins for Hermes."));
+        QMetaObject::invokeMethod(item(window->contentItem(), "jobsPlace"), "clicked");
+        QTRY_VERIFY(!view->isVisible());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
     void projectsAreFoundAsHQFindsThem() {

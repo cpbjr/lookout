@@ -375,6 +375,24 @@ Then restart Lookout, or sign in again.
 10. Right-click a chat, choose Move to project, then New project…. Make one: once it's made, Lookout asks whether to move the chat into it.
 11. On your own gateway, your bots' projects show, each with every bot's chats in it, and moving a chat moves it there in Hermes Desktop too.
 
+## O21: capabilities (Phase 4)
+
+Give the fake gateway a few skills, a tool, a connector and a plugin, and one skill the gateway refuses to change:
+
+```bash
+curl -s -X POST http://127.0.0.1:9400/__fixture/capabilities -d '{"default": {"skills": [{"name": "arxiv", "description": "Search and read arXiv papers", "category": "research", "enabled": true, "usage": 12}, {"name": "blender", "category": "creative", "enabled": true}], "toolsets": [{"name": "web", "label": "🌐 Web", "description": "Search and read the web", "enabled": true, "configured": true, "tools": ["web_search", "web_extract"]}, {"name": "image_gen", "label": "🎨 Images", "enabled": false, "configured": false, "tools": ["image_generate"]}], "servers": [{"name": "github", "url": "https://api.github.example/mcp", "enabled": true, "status": "ok", "tools": 3}], "plugins": [{"name": "web-clipper", "key": "catalog:web-clipper", "version": "1.4.0", "description": "Save pages to notes", "status": "disabled", "update_available": true}]}, "refuse": {"blender": [409, "blender is locked by the admin"]}}'
+```
+
+1. Capabilities shows under Artifacts at the top of the chats list. Press it. It takes the chat's place, the header reads Capabilities, and Bot shows the bot in use with Skills picked.
+2. arxiv is first, with "research · used 12×" under it, then blender. Both switches are on.
+3. Turn arxiv off. The switch flips at once and stays off. Turn blender off: it flips back, and a notice says "Couldn’t Change blender: blender is locked by the admin".
+4. Type "arx" in Search Skills: only arxiv shows. Clear it.
+5. Press Tools. Images shows "1 tool · Needs keys" with "Needs keys" in orange; Web shows "2 tools". The emoji are gone from the names.
+6. Press Connectors. github shows "Connected · 3 tools" and api.github.example. Turn it off: it shows Off.
+7. Press Plugins. web-clipper shows 1.4.0 and "Update available". Turn it on: a notice says it's on and to restart your gateway. The footer says plugin changes take effect after a restart.
+8. Pick another bot under Bot: its own lists show.
+9. On your own gateway, each bot's real skills, tools, connectors and plugins show, and turning one off there turns it off in Hermes Desktop too.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

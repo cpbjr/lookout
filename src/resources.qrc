@@ -12,6 +12,7 @@
         <file alias="JobsView.qml">JobsView.qml</file>
         <file alias="JobEditor.qml">JobEditor.qml</file>
         <file alias="ArtifactsView.qml">ArtifactsView.qml</file>
+        <file alias="CapabilitiesView.qml">CapabilitiesView.qml</file>
         <file alias="KanbanView.qml">KanbanView.qml</file>
         <file alias="KanbanNewTask.qml">KanbanNewTask.qml</file>
         <file alias="KanbanTask.qml">KanbanTask.qml</file>

@@ -275,6 +275,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_jobs.hide();
             m_kanban.hide();
             m_artifacts.hide();
+            m_capabilities.hide();
         }
     });
     connect(&m_jobs, &JobsPage::shownChanged, this, [this] {
@@ -282,6 +283,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_groups.close();
             m_kanban.hide();
             m_artifacts.hide();
+            m_capabilities.hide();
         }
     });
     connect(&m_kanban, &KanbanPage::shownChanged, this, [this] {
@@ -289,6 +291,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_groups.close();
             m_jobs.hide();
             m_artifacts.hide();
+            m_capabilities.hide();
         }
     });
     connect(&m_artifacts, &ArtifactsPage::shownChanged, this, [this] {
@@ -296,8 +299,18 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_groups.close();
             m_jobs.hide();
             m_kanban.hide();
+            m_capabilities.hide();
         }
     });
+    connect(&m_capabilities, &CapabilitiesPage::shownChanged, this, [this] {
+        if (m_capabilities.shown()) {
+            m_groups.close();
+            m_jobs.hide();
+            m_kanban.hide();
+            m_artifacts.hide();
+        }
+    });
+    connect(&m_capabilities, &CapabilitiesPage::notice, this, &Backend::notice);
     connect(&m_artifacts, &ArtifactsPage::notice, this, &Backend::notice);
     connect(&m_projects, &ProjectList::notice, this, &Backend::notice);
     connect(&m_projects, &ProjectList::selectedChanged, this, [this] {
@@ -1854,6 +1867,7 @@ void Backend::leaveGateway() {
     m_kanban.reset();
     m_artifacts.reset();
     m_projects.reset();
+    m_capabilities.reset();
     forgetTurn();
     m_sessionId.clear();
     m_storedId.clear();
@@ -3478,6 +3492,7 @@ bool Backend::openChat(const QString &profile, const QString &id) {
     m_jobs.hide();
     m_kanban.hide();
     m_artifacts.hide();
+    m_capabilities.hide();
     if (id == m_storedId)
         return true;
     const auto listed = std::find_if(m_sessionRows.begin(), m_sessionRows.end(),
@@ -3567,6 +3582,7 @@ bool Backend::startChat(const QString &bot, const QString &cwd) {
     m_jobs.hide();
     m_kanban.hide();
     m_artifacts.hide();
+    m_capabilities.hide();
     const QString profile = bot.isEmpty() ? m_profile : bot;
     saveCache();
     leaveChat();
@@ -3931,6 +3947,7 @@ bool Backend::openBot(const QString &profile) {
     m_jobs.hide();
     m_kanban.hide();
     m_artifacts.hide();
+    m_capabilities.hide();
     if (!bot->chatId.isEmpty())
         return openChat(profile, bot->chatId);
     // No chat of its own yet: HQ makes one, hidden from Sessions and named "Bot Chat" (spec 02 §8.2).

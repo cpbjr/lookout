@@ -116,7 +116,7 @@ Rectangle {
             Layout.fillWidth: true
             visible: pane.side === "chats"
             spacing: 8
-        // HQ's places above the bots: Jobs, Kanban and Artifacts, for now.
+        // HQ's places above the bots: Jobs, Kanban, Artifacts and Capabilities, for now.
         ItemDelegate {
             objectName: "jobsPlace"
             Layout.fillWidth: true
@@ -158,6 +158,21 @@ Rectangle {
             onClicked: {
                 const list = pane
                 backend.artifacts.show()
+                list.opened()
+            }
+        }
+        // What each bot can do: its skills, tools, connectors and plugins.
+        ItemDelegate {
+            objectName: "capabilitiesPlace"
+            Layout.fillWidth: true
+            highlighted: backend.capabilities.shown
+            enabled: backend.status === "connected"
+            topPadding: 6
+            bottomPadding: 6
+            text: "🧩  " + qsTr("Capabilities")
+            onClicked: {
+                const list = pane
+                backend.capabilities.show(backend.botProfile)
                 list.opened()
             }
         }

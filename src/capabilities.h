@@ -1,0 +1,150 @@
+// Lookout: HQ for Hermes agents, as a native Omarchy app.
+// Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
+#pragma once
+
+#include <QAbstractListModel>
+#include <QHash>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QList>
+#include <QObject>
+#include <QSet>
+#include <QString>
+#include <QStringList>
+#include <QVariantMap>
+
+class BotModel;
+class GatewayClient;
+
+// What a bot can do (HQ's spec 3x-capabilities and 1x-settings §9.1): its skills, its tools, the servers it connects
+// to (MCP connectors) and its plugins, each on or off per bot. The words and the order are HQ's. Pure.
+namespace Capabilities {
+
+struct Item {
+    QString key;         // what a write names: the skill, toolset or server name, or the plugin's key
+    QString title;       // what the row shows
+    QString description;
+    QString meta;        // the small line under it
+    QString warn;        // a line in the warning colour: "Needs keys", "Couldn’t connect", "Update available"
+    bool on = false;
+    bool canToggle = true;
+    QString why;         // when it can't be switched here, why
+};
+
+// Installed skills, most used first, then by name: "<category> · used 12×".
+QList<Item> skills(const QJsonArray &rows);
+// Toolsets as the desktop shows them: a few the desktop hides left out, leading emoji taken off the label.
+QList<Item> toolsets(const QJsonArray &rows);
+// Connectors from mcp.servers.list and mcp.servers.status, with the status in words.
+QList<Item> servers(const QJsonArray &list, const QJsonArray &status);
+// Plugins from plugins.manage list, with each server that isn't connected in words.
+QList<Item> plugins(const QJsonArray &rows);
+// "1.2K", "12K", "1.5M".
+QString compact(qint64 n);
+// A toolset's label without the emoji in front of it.
+QString stripLabel(const QString &label);
+// A connector's status in words: ok, probing, off, needs-auth, error, unknown.
+QString statusWords(const QString &status, int tools);
+// Whether the rows hold every word of `query` in their title, description or meta.
+bool matches(const Item &item, const QString &query);
+
+} // namespace Capabilities
+
+class CapabilityModel : public QAbstractListModel {
+    Q_OBJECT
+    Q_PROPERTY(int count READ count NOTIFY countChanged)
+
+public:
+    enum Role { KeyRole = Qt::UserRole + 1, TitleRole, DescriptionRole, MetaRole, WarnRole, OnRole, CanToggleRole, WhyRole,
+                BusyRole };
+    using QAbstractListModel::QAbstractListModel;
+    int rowCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : int(m_rows.size()); }
+    QVariant data(const QModelIndex &index, int role) const override;
+    QHash<int, QByteArray> roleNames() const override;
+    int count() const { return int(m_rows.size()); }
+    void set(const QList<Capabilities::Item> &rows, const QSet<QString> &busy);
+    const QList<Capabilities::Item> &rows() const { return m_rows; }
+
+signals:
+    void countChanged();
+
+private:
+    QList<Capabilities::Item> m_rows;
+    QSet<QString> m_busy;
+};
+
+// The Capabilities page: one bot at a time, and one kind at a time.
+class CapabilitiesPage : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(bool shown READ shown NOTIFY shownChanged)
+    // The bot whose capabilities show, by profile.
+    Q_PROPERTY(QString bot READ bot NOTIFY changed)
+    Q_PROPERTY(QString botName READ botName NOTIFY changed)
+    // "skills", "tools", "connectors" or "plugins".
+    Q_PROPERTY(QString tab READ tab NOTIFY changed)
+    Q_PROPERTY(QString search READ search WRITE setSearch NOTIFY changed)
+    Q_PROPERTY(bool loading READ loading NOTIFY changed)
+    Q_PROPERTY(QString error READ error NOTIFY changed)
+    Q_PROPERTY(QString emptyText READ emptyText NOTIFY changed)
+    Q_PROPERTY(QString footer READ footer NOTIFY changed)
+    Q_PROPERTY(CapabilityModel *items READ items CONSTANT)
+
+public:
+    CapabilitiesPage(GatewayClient *client, BotModel *bots, QObject *parent = nullptr);
+
+    bool shown() const { return m_shown; }
+    QString bot() const { return m_bot; }
+    QString botName() const;
+    QString tab() const { return m_tab; }
+    QString search() const { return m_search; }
+    void setSearch(const QString &search);
+    bool loading() const { return m_loading.contains(m_bot + QLatin1Char('/') + m_tab); }
+    QString error() const { return m_errors.value(m_bot + QLatin1Char('/') + m_tab); }
+    QString emptyText() const;
+    QString footer() const;
+    CapabilityModel *items() { return &m_items; }
+
+    // Shows the page for this bot (the one in use, when the page first opens).
+    Q_INVOKABLE void show(const QString &bot = {});
+    Q_INVOKABLE void hide();
+    Q_INVOKABLE void pickBot(const QString &bot);
+    Q_INVOKABLE void pickTab(const QString &tab);
+    Q_INVOKABLE void refresh();
+    // On or off for the bot shown: drawn at once, written one at a time per bot, put back if refused.
+    Q_INVOKABLE void toggle(const QString &key, bool on);
+
+    void reset();
+
+signals:
+    void shownChanged();
+    void changed();
+    void notice(const QString &text);
+
+private:
+    struct Write {
+        QString bot;
+        QString tab;
+        QString key;
+        bool on = false;
+    };
+    QString slot() const { return m_bot + QLatin1Char('/') + m_tab; }
+    void load(const QString &bot, const QString &tab);
+    void show_();
+    void next();
+    void written(const Write &write, bool ok, const QString &reason, bool restart);
+
+    GatewayClient *m_client;
+    BotModel *m_bots;
+    CapabilityModel m_items;
+    bool m_shown = false;
+    QString m_bot;
+    QString m_tab = QStringLiteral("skills");
+    QString m_search;
+    QHash<QString, QList<Capabilities::Item>> m_lists; // by "<bot>/<tab>"
+    QSet<QString> m_loading;
+    QHash<QString, QString> m_errors;
+    QList<Write> m_queue;
+    bool m_writing = false;
+    QSet<QString> m_busy; // "<bot>/<tab>/<key>" being written
+    int m_generation = 0;
+};
