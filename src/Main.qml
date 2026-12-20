@@ -1487,6 +1487,8 @@ ApplicationWindow {
                         text: "+"
                         font.pixelSize: 18
                         enabled: backend.ready && !win.editing
+                        // On the box's last line, as the box grows.
+                        Layout.alignment: Qt.AlignBottom
                         Accessible.name: qsTr("Attach")
                         ToolTip.visible: hovered
                         ToolTip.text: qsTr("Attach photos or files")
@@ -1516,27 +1518,39 @@ ApplicationWindow {
                         }
                     }
 
-                    TextField {
-                        id: composer
-                        objectName: "composer"
+                    // The box wraps and grows with what's typed, up to about eight lines, then it scrolls,
+                    // as the room's composer does (spec 3x-composer).
+                    ScrollView {
                         Layout.fillWidth: true
-                        placeholderText: backend.busy ? qsTr("%1 is replying").arg(backend.botName) : qsTr("Message")
-                        enabled: backend.ready
-                        focus: true
-                        onAccepted: win.sendComposer()
-                        // Ctrl+Enter sends the other way: Queue, or Steer when Queue is what Enter does.
-                        Keys.onPressed: (event) => {
-                            // A picture on the clipboard, and no words with it, goes into the tray.
-                            if (event.matches(StandardKey.Paste) && !win.editing && backend.canPasteImage(true)) {
+                        Layout.maximumHeight: 160
+                        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                        TextArea {
+                            id: composer
+                            objectName: "composer"
+                            placeholderText: backend.busy ? qsTr("%1 is replying").arg(backend.botName) : qsTr("Message")
+                            enabled: backend.ready
+                            focus: true
+                            wrapMode: TextArea.Wrap
+                            Keys.onPressed: (event) => {
+                                // A picture on the clipboard, and no words with it, goes into the tray.
+                                if (event.matches(StandardKey.Paste) && !win.editing && backend.canPasteImage(true)) {
+                                    event.accepted = true
+                                    backend.pasteImage()
+                                    return
+                                }
+                                if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter)
+                                    return
+                                // Shift+Enter is a line break: the box takes it and starts a new line.
+                                if (event.modifiers & Qt.ShiftModifier)
+                                    return
                                 event.accepted = true
-                                backend.pasteImage()
-                                return
-                            }
-                            if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
-                                    && (event.modifiers & Qt.ControlModifier)) {
-                                event.accepted = true
-                                if (!win.editing && composer.text.trim().length > 0)
-                                    win.sendComposer(backend.alternateMode())
+                                // Ctrl+Enter sends the other way: Queue, or Steer when Queue is what Enter does.
+                                if (event.modifiers & Qt.ControlModifier) {
+                                    if (!win.editing && composer.text.trim().length > 0)
+                                        win.sendComposer(backend.alternateMode())
+                                } else {
+                                    win.sendComposer()
+                                }
                             }
                         }
                     }
@@ -1553,6 +1567,7 @@ ApplicationWindow {
                         // Photos and files go once every one of them is up.
                         enabled: backend.ready && (stops || (typed && backend.tray.ready)) && !(win.editingKey !== 0 && backend.busy)
                         focusPolicy: Qt.NoFocus
+                        Layout.alignment: Qt.AlignBottom
                         onClicked: stops ? backend.stop() : win.sendComposer()
                         TapHandler {
                             acceptedButtons: Qt.RightButton
@@ -1747,6 +1762,7 @@ ApplicationWindow {
             Repeater {
                 model: [
                     { keys: "Enter", action: qsTr("Send the message") },
+                    { keys: "Shift+Enter", action: qsTr("Start a new line in the message") },
                     { keys: "Ctrl+Enter", action: qsTr("Queue the message, or steer it if Queue is chosen") },
                     { keys: "Esc", action: qsTr("Stop the reply") },
                     { keys: "Ctrl+L", action: qsTr("Go to the message box") },

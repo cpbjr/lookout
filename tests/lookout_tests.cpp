@@ -4392,6 +4392,76 @@ private slots:
         QCoreApplication::removeTranslator(&translator);
     }
 
+    void composerWrapsGrowsAndBreaksLines() {
+        // Issue #29: the box is many lines. It wraps what's typed, grows with it, stops at about
+        // eight lines and scrolls there, and Shift+Enter starts a new line while Enter still sends.
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+
+        auto *composer = item(window->contentItem(), "composer");
+        auto *row = item(window->contentItem(), "composerRow");
+        QVERIFY(composer && row);
+        QVERIFY(composer->property("wrapMode").toInt() != 0); // words wrapped, not one endless line (TextEdit.NoWrap is 0)
+        composer->forceActiveFocus();
+
+        // Empty, it is one line high.
+        const qreal oneLine = row->height();
+        QVERIFY(oneLine > 0);
+
+        // Enough words to wrap several times: the box, and the row, are taller.
+        composer->setProperty("text", QString("word ").repeated(120));
+        QTRY_VERIFY_WITH_TIMEOUT(row->height() > oneLine * 2, 5000);
+
+        // Past about eight lines it stops growing and scrolls instead.
+        composer->setProperty("text", QString("line\n").repeated(40));
+        QTRY_VERIFY_WITH_TIMEOUT(row->height() > oneLine * 2, 5000);
+        QVERIFY2(row->height() <= 165, qPrintable(QString::number(row->height())));
+
+        // Shift+Enter is a line break, and sends nothing.
+        composer->setProperty("text", QString("one"));
+        composer->setProperty("cursorPosition", 3);
+        QTest::keyClick(window, Qt::Key_Return, Qt::ShiftModifier);
+        QTRY_COMPARE(composer->property("text").toString(), QString("one\n"));
+        QVERIFY(!backend.busy());
+        QCOMPARE(backend.messages()->count(), 0);
+
+        // Enter still sends, line breaks and all.
+        composer->setProperty("text", QString("one\ntwo"));
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && backend.messages()->count() >= 2, 5000);
+        QCOMPARE(composer->property("text").toString(), QString());
+        QCOMPARE(gateway.state().value("prompts").toArray().last().toObject().value("text").toString(),
+                 QString("one\ntwo"));
+
+        // And it is back to one line high, as empty as it was.
+        QTRY_VERIFY_WITH_TIMEOUT(row->height() <= oneLine, 5000);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
     void windowListsSearchesAndOpensChats() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
