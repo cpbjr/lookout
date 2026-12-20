@@ -1221,6 +1221,11 @@ def rpc(sock, method, params):
                 kept = {row['id'] for row in HISTORY}
                 STATE['truncates'].append({'before': before, 'text': params['text']})
             survivors = {str(row): (row if row in kept else None) for row in params.get('rebind_survivor_row_ids') or []}
+        if params['text'].startswith('cancel me'):
+            # Hermes 0.23's receipt for an admission withdrawn before it ran: no row, no turn.
+            with LOCK:
+                STATE['prompts'].append({'session_id': params['session_id'], 'text': params['text'], 'cancelled': True})
+            return {'status': 'cancelled'}
         with LOCK:
             STATE['prompts'].append({'session_id': params['session_id'], 'text': params['text'], 'profile': params.get('profile'),
                                      'submission_id': params.get('submission_id'),

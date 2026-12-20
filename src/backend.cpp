@@ -1002,6 +1002,16 @@ void Backend::submit(const QString &text, bool queued, bool autoNote, int key, c
     m_armed.start();
     ++m_liveRows; // the gateway stores the message as a row
     m_client.call(QStringLiteral("prompt.submit"), params, [this, autoNote, noted, chat, key](const QJsonValue &result, const QJsonObject &error) {
+        if (error.isEmpty() && result.toObject().value("status").toString() == QLatin1String("cancelled")) {
+            // Hermes withdrew it before it ran (newer gateways say so), so no turn is coming for it.
+            --m_liveRows;
+            m_awaitingStart = false;
+            m_heldQueued = false;
+            m_queue.setPaused(true);
+            setBusy(false);
+            m_messages.append({QStringLiteral("error"), tr("Hermes cancelled this message before it ran."), false});
+            return;
+        }
         if (error.isEmpty()) {
             // The row the gateway stored the message as, so it can be edited or rewound to.
             const qint64 row = result.toObject().value("user_row_id").toInteger();

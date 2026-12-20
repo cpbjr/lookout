@@ -408,6 +408,7 @@
   "Group info": "Gruppeinfo",
   "Hermes": "Hermes",
   "Hermes can hand longer work to a helper while you keep chatting.": "Hermes kan give længere opgaver til en hjælper, mens I chatter videre.",
+  "Hermes cancelled this message before it ran.": "Hermes annullerede denne besked, før den kørte.",
   "Hermes can’t run this group chat on this gateway right now.": "Hermes kan ikke køre denne gruppechat på denne gateway lige nu.",
   "Hermes didn't accept the change.": "Hermes accepterede ikke ændringen.",
   "Hermes didn't send its list of models.": "Hermes sendte ikke sin liste over modeller.",

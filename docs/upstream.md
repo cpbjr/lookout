@@ -7,7 +7,7 @@ Lookout rebuilds the original native HQ app from [hermes-hq-app](https://github.
 | Source | Revision | Date | Notes |
 |---|---|---|---|
 | Native HQ (repository root: `docs/spec`, `HermesKit`, `App`, `windows`) | `83273eb88c52e84c0de11e681126796bf1a56a96` | Dec 14, 2026 | The specs and code every Lookout page is ported from. |
-| Upstream head, last checked | `35c2ff1829b4474e3cddd9a326ec4b55126c6b38` | Dec 20, 2026 | One more HQ 2 update under `v2/`; nothing outside `v2/` and no change to its Hermes gateway contract. |
+| Upstream head, last checked | `9e46b1fc89e05a81ac3422d0dd1e96579e69f69e` | Dec 20, 2026 | Eight more HQ 2 commits under `v2/`; nothing outside `v2/`. Its copy of Hermes' gateway contract grew: `prompt.submit` and `reload.mcp` can answer `cancelled` (Lookout now ends the wait on a cancelled message; it always confirms MCP reloads), plus free-tier notices, prompt history, media attach and projects' agents, which wait for the pages that use them. |
 | Hermes gateway contract (as vendored in `v2/vendor/hermes`) | Hermes Agent `0d1146454c1f98757ec420f14ab480c29dc8367e` | | Every JSON-RPC method Lookout calls is in it. |
 
 ## HQ 2

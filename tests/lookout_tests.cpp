@@ -373,6 +373,25 @@ private slots:
         QCOMPARE(state.value("prompts").toArray().at(0).toObject().value("text").toString(), QString("hello"));
     }
 
+    void aCancelledSubmitEndsTheWait() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto *messages = backend.messages();
+        const int before = messages->count();
+        QVERIFY(backend.send("cancel me please"));
+        // Newer gateways can withdraw a message before it runs: no turn comes, so nothing waits for one.
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(messages->count(), before + 2, 5000);
+        QCOMPARE(messages->at(before + 1).kind, QString("error"));
+        QCOMPARE(messages->at(before + 1).text, QString("Hermes cancelled this message before it ran."));
+        QVERIFY(backend.send("hello"));
+        QTRY_VERIFY_WITH_TIMEOUT(messages->count() == before + 4 && !backend.busy(), 10000);
+        QCOMPARE(messages->at(before + 3).kind, QString("assistant"));
+    }
+
     void stopEndsTheReply() {
         Gateway gateway;
         QVERIFY(gateway.running());
