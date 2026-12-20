@@ -617,19 +617,22 @@ private slots:
         QCOMPARE(redirects.at(0).toObject().value("text").toString(), QString("also mention the tests"));
         QCOMPARE(gateway.state().value("prompts").toArray().size(), 1); // one admission, never a second copy
 
-        // The next Auto message carries only the tag, and a /command none at all.
+        // The next Auto message carries only the tag; a /command isn't a message at all, and runs on the gateway.
         QVERIFY(backend.send("hello"));
         QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && messages->count() == 6, 5000);
-        QVERIFY(backend.send("/help"));
-        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("prompts").toArray().size(), 3, 5000);
+        QVERIFY(backend.send("/status"));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("slash_execs").toArray().size(), 1, 5000);
         const QJsonArray prompts = gateway.state().value("prompts").toArray();
+        QCOMPARE(prompts.size(), 2);
         QCOMPARE(prompts.at(1).toObject().value("api_text").toString(), QString("[Lookout Auto]\n\nhello"));
-        QVERIFY(prompts.at(2).toObject().value("api_text").isNull());
+        QVERIFY(backend.send("again"));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("prompts").toArray().size(), 3, 5000);
         // Every admission names itself, and two sends are two admissions.
-        QVERIFY(!prompts.at(1).toObject().value("submission_id").toString().isEmpty());
-        QVERIFY(!prompts.at(2).toObject().value("submission_id").toString().isEmpty());
-        QVERIFY(prompts.at(1).toObject().value("submission_id").toString()
-                != prompts.at(2).toObject().value("submission_id").toString());
+        const QJsonArray all = gateway.state().value("prompts").toArray();
+        QVERIFY(!all.at(1).toObject().value("submission_id").toString().isEmpty());
+        QVERIFY(!all.at(2).toObject().value("submission_id").toString().isEmpty());
+        QVERIFY(all.at(1).toObject().value("submission_id").toString() != all.at(2).toObject().value("submission_id").toString());
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
 
         // The choice and the chats that had the guidance are kept for next time.
         backend.setSendMode("queue");
@@ -5534,6 +5537,58 @@ private slots:
         QVERIFY(!menu->open());
     }
 
+    void typedCommandsRunOnTheGateway() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        QSignalSpy prefilled(&backend, &Backend::prefill);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto *messages = backend.messages();
+        const int before = messages->count();
+
+        // Its answer is a row of its own; nothing goes to the bot.
+        QVERIFY(backend.send("/compress the plan"));
+        QTRY_COMPARE_WITH_TIMEOUT(messages->at(before).text, QString("/compress\nCompressed 12 messages into 3 (focus: the plan)"), 5000);
+        QCOMPARE(messages->at(before).kind, QString("slash"));
+        const QJsonObject exec = gateway.state().value("slash_execs").toArray().last().toObject();
+        QCOMPARE(exec.value("command").toString(), QString("compress the plan"));
+        QVERIFY(exec.value("ask_owner").toString().startsWith("slash:"));
+        QCOMPARE(gateway.state().value("prompts").toArray().size(), 0);
+        QVERIFY(!backend.busy());
+
+        // A skill's message goes to the bot, and its bubble shows the command.
+        QVERIFY(backend.send("/release-notes v2"));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("prompts").toArray().size(), 1, 5000);
+        QCOMPARE(gateway.state().value("prompts").toArray().first().toObject().value("text").toString(),
+                 QString("[Skill: release-notes] Draft release notes. v2"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 10000);
+        bool bubble = false;
+        for (int i = before; i < messages->count(); ++i)
+            bubble = bubble || (messages->at(i).kind == "user" && messages->at(i).text == "/release-notes v2");
+        QVERIFY(bubble);
+
+        // An alias from command.dispatch runs its target; words to finish go into the field.
+        const int skills = gateway.state().value("prompts").toArray().size();
+        QVERIFY(backend.send("/rn"));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("prompts").toArray().size(), skills + 1, 5000);
+        QCOMPARE(gateway.state().value("dispatches").toArray().last().toObject().value("name").toString(), QString("rn"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 10000);
+        QVERIFY(backend.send("/idea"));
+        QTRY_COMPARE_WITH_TIMEOUT(prefilled.size(), 1, 5000);
+        QCOMPARE(prefilled.first().first().toString(), QString("Write an idea about "));
+
+        // A command the gateway doesn't know says so, with its words.
+        QVERIFY(backend.send("/nope"));
+        QTRY_VERIFY_WITH_TIMEOUT(messages->at(messages->count() - 1).text.contains("Couldn’t run /nope: unknown command: /nope"), 5000);
+        // Queue still holds a command as words.
+        QVERIFY(backend.send("/status", "queue"));
+        QTRY_VERIFY_WITH_TIMEOUT(gateway.state().value("prompts").toArray().last().toObject().value("text").toString() == "/status", 5000);
+    }
+
     void windowShowsTheSlashMenu() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
@@ -5589,8 +5644,8 @@ private slots:
         QTest::keyClick(window, Qt::Key_Down);
         QTRY_VERIFY(item(panel, "slashItem-0")->property("highlighted").toBool());
         QTest::keyClick(window, Qt::Key_Return);
-        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("prompts").toArray().last().toObject().value("text").toString(),
-                                  QString("/status"), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("slash_execs").toArray().size(), 1, 5000);
+        QCOMPARE(gateway.state().value("slash_execs").toArray().first().toObject().value("command").toString(), QString("status"));
         QTRY_COMPARE(composer->property("text").toString(), QString());
         QVERIFY(!panel->isVisible());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));

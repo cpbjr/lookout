@@ -77,6 +77,7 @@ ApplicationWindow {
 
     // Enter sends; while a reply runs, Send While Replying (or `mode`, for one message) decides whether it
     // goes into the reply or waits in the queue. With nothing typed, the next queued message goes.
+    readonly property font monoFont: Qt.font({family: "monospace", pointSize: win.font.pointSize})
     // The slash menu's chosen row, -1 for none: no row is chosen when it opens, so Enter sends what's typed.
     property int slashIndex: -1
     function showSlashRow() {
@@ -461,6 +462,12 @@ ApplicationWindow {
     ModelPanel { id: modelPanel }
     Connections {
         target: backend
+        // A command handed back words to finish and send.
+        function onPrefill(text) {
+            composer.text = text
+            composer.cursorPosition = text.length
+            composer.forceActiveFocus()
+        }
         function onModelNeedsConfirming(id, provider, message) {
             confirm.ask(qsTr("Change model?"), message, qsTr("Change model"), () => backend.switchModel(id, provider, true))
         }
@@ -1074,7 +1081,8 @@ ApplicationWindow {
                             height: (row.stepped ? pieces.implicitHeight : body.implicitHeight) + 16
                             radius: theme.radius
                             color: mine ? theme.colors.selection : "transparent"
-                            border.color: row.kind === "error" ? theme.colors.red : "transparent"
+                            // A command's answer sits in a box of its own, apart from what the bot said.
+                            border.color: row.kind === "error" ? theme.colors.red : row.kind === "slash" ? theme.colors.selection : "transparent"
 
                             // The reply being read aloud has a bar at its edge, which doesn't move anything.
                             Rectangle {
@@ -1220,7 +1228,8 @@ ApplicationWindow {
                                 }
                                 selectionColor: theme.accent
                                 selectedTextColor: theme.accentForeground
-                                font: win.font
+                                // A command's answer is set as the gateway wrote it, in columns.
+                                font: row.kind === "slash" ? win.monoFont : win.font
                             }
                         }
                     }

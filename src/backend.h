@@ -393,6 +393,9 @@ public:
     QString botHead() const;
     // A new chat with the bot, apart from its own: it's listed once its first message goes.
     Q_INVOKABLE bool newChat();
+    // A typed /command, run on the gateway (HQ's spec 1x-menus §8, 3x-composer §8): its answer is a row in the chat,
+    // and a command that hands back a message (a skill) sends it as any message goes.
+    void runSlash(const QString &command, bool shown = true);
     // A new chat in the project the list shows (its folder), with this bot, or the bot in use when none is named; in
     // Home, one in no project.
     Q_INVOKABLE bool newChatHere(const QString &profile = {});
@@ -488,6 +491,8 @@ public:
 signals:
     void statusChanged();
     void gatewayChanged();
+    // A command's words for the message field, to finish and send.
+    void prefill(const QString &text);
     void gatewaysChanged();
     void retryChanged();
     void olderChanged();
@@ -526,7 +531,9 @@ private:
     // again from there, truncating the stored chat before that message's row.
     bool rewindFrom(int row, const QString &text);
     // A message going out now: its bubble, then prompt.submit, or held while a stopped turn ends.
-    void deliver(const QString &text, bool autoNote, bool queued);
+    // `shown` is the bubble's words when they aren't the message itself, as for a skill run by its command.
+    void deliver(const QString &text, bool autoNote, bool queued, const QString &shown = {});
+    void sendFromCommand(const QString &message, const QString &display);
     // The queue's oldest message goes, if nothing holds the queue back.
     void drainHead();
     void drainSoon();

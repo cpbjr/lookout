@@ -456,7 +456,10 @@ The fake gateway lists a few commands (/new, /retry, /compress, /status, /reason
 5. Clear the field and type `/st`, press Down, then Enter: /status is sent at once, and the field is empty.
 6. Type `/zzz`: "No matches." Press Esc: the list closes and what you typed stays. Typing `hello /st` opens nothing.
 7. Click a row instead of using the keys: it does the same as Enter.
-8. On your own gateway, type `/`: your Hermes' own commands and skills are listed, and `/compress` shows there.
+8. Send `/compress the plan`. Nothing goes to the bot: a boxed row in the chat reads "/compress" and "Compressed 12 messages into 3 (focus: the plan)" in a fixed-width font. `/status` answers with the session and model the same way.
+9. Send `/release-notes v2`. Your bubble reads "/release-notes v2" and the bot answers it, as a skill does.
+10. Send `/nope`: a row says "Couldn’t run /nope: unknown command: /nope". Send `/new`: a new chat with the same bot opens.
+11. On your own gateway, type `/`: your Hermes' own commands and skills are listed. Send `/compress` in a long chat: the row says what Hermes compressed, and the chat carries on from there.
 
 ## What to send back
 

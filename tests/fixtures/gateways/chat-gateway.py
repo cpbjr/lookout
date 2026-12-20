@@ -108,7 +108,7 @@ LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
          'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'mutates': [], 'model_options': [],
-         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [],
+         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [],
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
          'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': []}
 QUEUE = {}       # request_id -> entry
@@ -1308,6 +1308,29 @@ def rpc(sock, method, params):
         if survivors is not None:
             answer['survivor_row_id_map'] = survivors
         return answer
+    if method == 'slash.exec':
+        if set(params) - {'session_id', 'command', 'profile', 'ask_owner', 'attachments'} or not params.get('command'):
+            raise RpcError(4000, 'invalid params for slash.exec')
+        with LOCK:
+            STATE['slash_execs'].append(dict(params))
+        name, _, arg = params['command'].partition(' ')
+        if name == 'status':
+            return {'output': 'Session: fixture\nModel: fixture-model'}
+        if name == 'compress':
+            return {'output': f'Compressed 12 messages into 3' + (f' (focus: {arg})' if arg else ''), 'warning': ''}
+        if name == 'release-notes':
+            return {'type': 'skill', 'message': '[Skill: release-notes] Draft release notes. ' + arg, 'display': '/release-notes ' + arg}
+        if name == 'idea':
+            return {'type': 'prefill', 'message': 'Write an idea about ', 'notice': ''}
+        raise RpcError(4044, f'unknown command: /{name}')
+    if method == 'command.dispatch':
+        if set(params) - {'name', 'arg', 'session_id', 'profile'}:
+            raise RpcError(4000, 'invalid params for command.dispatch')
+        with LOCK:
+            STATE['dispatches'].append(dict(params))
+        if params.get('name') == 'rn':
+            return {'type': 'alias', 'target': 'release-notes'}
+        raise RpcError(4044, 'not a command')
     if method == 'commands.catalog':
         if set(params) - {'session_id', 'profile'}:
             raise RpcError(4000, 'invalid params for commands.catalog: Extra inputs are not permitted')
