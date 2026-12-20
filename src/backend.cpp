@@ -330,9 +330,17 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             loadVersion();
         }
     });
+    m_status.setClient(&m_client);
+    m_usage.setClient(&m_client);
     connect(&m_settings, &SettingsPage::sectionChanged, this, [this] {
         if (m_settings.diagnosticsShown())
             m_diagnostics.refresh();
+        if (m_settings.section() == QLatin1String("status")) {
+            m_status.refresh();
+            m_status.loadLogs(m_status.logLevel());
+        }
+        if (m_settings.section() == QLatin1String("usage"))
+            m_usage.load(m_usage.days());
     });
     connect(this, &Backend::versionChanged, this, [this] {
         if (m_settings.diagnosticsShown())

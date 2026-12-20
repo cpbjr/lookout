@@ -21,6 +21,7 @@
 #include "artifactspage.h"
 #include "capabilities.h"
 #include "diagnostics.h"
+#include "statuspages.h"
 #include "settingspage.h"
 #include "kanbanpage.h"
 #include "projects.h"
@@ -205,6 +206,8 @@ class Backend : public QObject {
     // "0.22.3", from GET /api/status; empty until read.
     Q_PROPERTY(QString hermesVersion READ hermesVersion NOTIFY versionChanged)
     Q_PROPERTY(DiagnosticsPage *diagnostics READ diagnostics CONSTANT)
+    Q_PROPERTY(StatusPage *gatewayStatus READ gatewayStatus CONSTANT)
+    Q_PROPERTY(UsagePage *usage READ usage CONSTANT)
     // A bot's name or description being saved, or a new bot being made.
     Q_PROPERTY(bool botWriting READ botWriting NOTIFY botWritingChanged)
     // The open chat's bot's head, as an image:// address.
@@ -364,6 +367,8 @@ public:
     SettingsPage *settings() { return &m_settings; }
     QString hermesVersion() const { return m_hermesVersion; }
     DiagnosticsPage *diagnostics() { return &m_diagnostics; }
+    StatusPage *gatewayStatus() { return &m_status; }
+    UsagePage *usage() { return &m_usage; }
     // The Diagnostics page's sections as they stand (HQ's spec 3x-diagnostics §2).
     QList<Diagnostics::Section> diagnosticsSections() const;
     bool botWriting() const { return m_botWriting; }
@@ -707,6 +712,8 @@ private:
     SettingsPage m_settings;
     QString m_hermesVersion;
     DiagnosticsPage m_diagnostics;
+    StatusPage m_status;
+    UsagePage m_usage;
     Diagnostics::Connections m_connections;
     bool m_botWriting = false;
     QHash<QString, QString> m_botDescriptions;

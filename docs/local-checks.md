@@ -417,6 +417,18 @@ The fake gateway needs nothing extra for this one.
 6. Press Copy Diagnostics. It reads ✓ Copied for 2 seconds. Paste it in a text editor: it starts "Lookout diagnostics" with the time, then each section, and no password, cookie or web-address query is in it.
 7. Restart Lookout with `systemctl --user restart lookout` and open its window again. Diagnostics lists that same error under Before the last launch.
 
+## O24: status & maintenance and usage (Phase 4)
+
+The fake gateway needs nothing extra for this one.
+
+1. Settings shows Status & Maintenance › and Usage › under the gateway card. Press Status & Maintenance ›. The header says Status & Maintenance, and ‹ Settings goes back.
+2. System shows Version "Hermes 0.22.3+fixture", Messaging Gateway Running, Active Sessions 2 and Hermes Updates "3 Updates Available". The platforms are API Server and Telegram with a green dot, and Discord with a red dot, "Error" and "token rejected" under it.
+3. Recent Logs shows four lines. Press Errors: only the "token rejected" line is left. Press Warnings: the warning and the error. Press All: four again.
+4. Press Run Doctor. It says Running… for a moment, then "Finished with Problems" in red, with the doctor's lines under it ending "✗ provider openai: no API key".
+5. Go back and press Usage ›. 30 days is picked, with Tokens, Sessions and Est. Cost ($12.60), a bar for each day under Daily Tokens, "Most on …" under the bars, By Model with two models and Top Skills with arxiv and blender. Hover a bar: its day and tokens show.
+6. Press 7 days: seven bars, and Est. Cost reads $2.94. Press 90 days: ninety thin bars.
+7. On your own gateway, the platforms are the ones Hermes Desktop shows, and Run Doctor's lines match `hermes doctor` in a terminal there.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

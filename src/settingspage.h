@@ -9,7 +9,7 @@
 class SettingsPage : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool shown READ shown NOTIFY shownChanged)
-    // A page within Settings: "" for Settings itself, or "diagnostics".
+    // A page within Settings: "" for Settings itself, "diagnostics", "status" or "usage".
     Q_PROPERTY(QString section READ section NOTIFY sectionChanged)
 
 public:
@@ -20,6 +20,11 @@ public:
     Q_INVOKABLE void showDiagnostics() {
         show();
         setSection(QStringLiteral("diagnostics"));
+    }
+    // Diagnostics, Status & Maintenance ("status") or Usage.
+    Q_INVOKABLE void open(const QString &section) {
+        show();
+        setSection(section);
     }
     Q_INVOKABLE void back() { setSection({}); }
     Q_INVOKABLE void show() {

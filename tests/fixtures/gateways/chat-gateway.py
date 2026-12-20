@@ -108,7 +108,7 @@ LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
          'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'mutates': [], 'model_options': [],
-         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [],
+         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0,
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
          'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': []}
 QUEUE = {}       # request_id -> entry
@@ -146,6 +146,30 @@ PROJECTS_OFF = set()
 CAPS = {}
 CAPS_REFUSE = {}
 DEFAULT_PROFILE = {'description': ''}  # the default bot's description (profiles.configure)
+
+
+# Status & Maintenance and Usage (HQ's spec 3x-morepages §15): the agent's log, the doctor's run, and 90 days of use.
+LOG_LINES = ['2026-12-20 09:15:00,101 INFO gateway.run: started',
+             '2026-12-20 09:15:02,123 WARNING gateway.telegram: slow poll',
+             '2026-12-20 09:15:03,456 ERROR gateway.discord: token rejected',
+             '2026-12-20 09:16:00,000 INFO agent: turn finished']
+DOCTOR = {'started': 0.0, 'fail': True}
+
+
+def usage_of(days):
+    today = time.gmtime()
+    start = time.mktime((today.tm_year, today.tm_mon, today.tm_mday, 12, 0, 0, 0, 0, -1))
+    daily = []
+    for back in range(days - 1, -1, -1):
+        day = time.strftime('%Y-%m-%d', time.localtime(start - back * 86400))
+        daily.append({'day': day, 'input_tokens': 1000 * (back % 5), 'output_tokens': 200 * (back % 5), 'sessions': back % 3})
+    return {'period_days': days,
+            'totals': {'total_input': sum(d['input_tokens'] for d in daily), 'total_output': sum(d['output_tokens'] for d in daily),
+                       'total_sessions': sum(d['sessions'] for d in daily), 'total_estimated_cost': 0.42 * days},
+            'daily': daily,
+            'by_model': [{'model': 'claude-sonnet-5', 'input_tokens': 9000, 'output_tokens': 3000, 'sessions': 4, 'estimated_cost': 1.5},
+                         {'model': 'gpt-6-mini', 'input_tokens': 500, 'output_tokens': 120}],
+            'skills': {'summary': {}, 'top_skills': [{'skill': 'arxiv', 'total_count': 12}, {'skill': 'blender', 'view_count': 2, 'manage_count': 1}]}}
 
 
 def caps_of(profile):
@@ -1684,6 +1708,15 @@ def handler(gateway):
 
         def do_POST(self):
             path = self.path.split('?')[0]
+            if path == '/api/ops/doctor':
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                if self.body_json() != {}:
+                    return self.reply(422, {'detail': 'the doctor takes an empty body'})
+                with LOCK:
+                    STATE['doctors'] += 1
+                    DOCTOR['started'] = time.time()
+                return self.reply(200, {'ok': True, 'name': 'doctor', 'pid': 4242})
             if path.startswith('/api/cron/jobs'):
                 return self.cron('POST', path, self.body_json())
             if path.startswith('/api/plugins/kanban/'):
@@ -1885,7 +1918,39 @@ def handler(gateway):
                                         'auth_providers': ['basic', 'nous'], 'auth_flows': ['cookie', 'native_pkce']})
             if path == '/api/status':
                 return self.reply(200, {'version': 'v0.22.3+fixture', 'release_date': '2026.12.01', 'auth_required': True,
-                                        'auth_providers': ['basic'], 'auth_flows': ['cookie']})
+                                        'auth_providers': ['basic'], 'auth_flows': ['cookie'], 'gateway_running': True,
+                                        'gateway_state': 'running', 'active_sessions': 2,
+                                        'gateway_platforms': {'telegram': {'state': 'connected'},
+                                                              'discord': {'state': 'error', 'error_message': 'token rejected'},
+                                                              'api_server': 'running'}})
+            if path in ('/api/hermes/update/check', '/api/logs', '/api/analytics/usage') or path.startswith('/api/actions/'):
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                query = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
+                if path == '/api/hermes/update/check':
+                    return self.reply(200, {'behind': 3, 'update_available': True, 'can_apply': True})
+                if path == '/api/logs':
+                    with LOCK:
+                        STATE['log_reads'].append(query)
+                    level = query.get('level')
+                    keep = {'ERROR': ('ERROR',), 'WARNING': ('ERROR', 'WARNING')}.get(level)
+                    lines = [line + '\n' for line in LOG_LINES if not keep or line.split(' ')[2] in keep]
+                    return self.reply(200, {'file': query.get('file'), 'lines': lines})
+                if path == '/api/analytics/usage':
+                    days = int(query.get('days', '30'))
+                    with LOCK:
+                        STATE['usage_reads'].append(days)
+                    return self.reply(200, usage_of(days))
+                if path == '/api/actions/doctor/status':
+                    if not DOCTOR['started']:
+                        return self.reply(200, {'name': 'doctor', 'running': False, 'exit_code': None, 'lines': []})
+                    lines = ['=== hermes doctor ===', '✓ config readable', '✓ provider anthropic']
+                    if time.time() - DOCTOR['started'] < 0.6:
+                        return self.reply(200, {'name': 'doctor', 'running': True, 'exit_code': None, 'lines': lines})
+                    if DOCTOR['fail']:
+                        lines.append('✗ provider openai: no API key')
+                    return self.reply(200, {'name': 'doctor', 'running': False, 'exit_code': 1 if DOCTOR['fail'] else 0, 'lines': lines})
+                return self.reply(404, {'detail': 'not found'})
             if NOUS['on'] and path == '/auth/native/authorize':
                 query = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
                 target = urlsplit(query.get('redirect_uri', ''))

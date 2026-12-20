@@ -1,0 +1,402 @@
+// Lookout: HQ for Hermes agents, as a native Omarchy app.
+// Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
+#include "statuspages.h"
+
+#include <QDate>
+#include <QDateTime>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QLocale>
+#include <QRegularExpression>
+#include <QSet>
+#include <QUrlQuery>
+#include <algorithm>
+#include <cmath>
+
+#include "diagnostics.h"
+#include "gatewayclient.h"
+
+namespace StatusWords {
+
+QString platformName(const QString &id) {
+    static const QHash<QString, QString> known{{"whatsapp", "WhatsApp"}, {"imessage", "iMessage"}, {"sms", "SMS"},
+                                               {"api_server", "API Server"}, {"homeassistant", "Home Assistant"},
+                                               {"dingtalk", "DingTalk"}, {"wecom", "WeCom"}, {"bluebubbles", "BlueBubbles"},
+                                               {"qqbot", "QQ Bot"}};
+    if (known.contains(id.toLower()))
+        return known.value(id.toLower());
+    QStringList words;
+    for (const QString &word : id.split(QRegularExpression(QStringLiteral("[_-]")), Qt::SkipEmptyParts))
+        words << word.left(1).toUpper() + word.mid(1);
+    return words.join(u' ');
+}
+
+QString platformState(const QString &state) {
+    const QString s = state.toLower();
+    if (QStringList{"connected", "running", "ready", "ok"}.contains(s))
+        return QObject::tr("Connected");
+    if (QStringList{"connecting", "starting", "retrying", "reconnecting"}.contains(s))
+        return QObject::tr("Connecting…");
+    if (QStringList{"disconnected", "stopped", "disabled"}.contains(s))
+        return QObject::tr("Disconnected");
+    if (QStringList{"error", "fatal", "failed", "crashed"}.contains(s))
+        return QObject::tr("Error");
+    if (s.isEmpty() || s == QLatin1String("unknown"))
+        return QStringLiteral("—");
+    QString words = state;
+    words.replace(u'_', u' ');
+    return words.left(1).toUpper() + words.mid(1);
+}
+
+bool platformUp(const QString &state) { return QStringList{"connected", "running", "ready", "ok"}.contains(state.toLower()); }
+
+bool platformDown(const QString &state, const QString &error) {
+    return !error.isEmpty() || QStringList{"error", "fatal", "failed", "crashed"}.contains(state.toLower());
+}
+
+QString update(const QJsonObject &check) {
+    const bool known = check.value("behind").isDouble();
+    const int behind = check.value("behind").toInt();
+    const bool available = check.contains("update_available") ? check.value("update_available").toBool() : (known && behind != 0);
+    if (!known)
+        return available ? QObject::tr("Update Available") : QObject::tr("Couldn’t Check");
+    if (behind == 0 && !available)
+        return QObject::tr("Up to Date");
+    if (behind > 0)
+        return QObject::tr("%n Updates Available", "", behind);
+    return QObject::tr("Update Available");
+}
+
+QString compact(qint64 value) {
+    const double n = std::abs(double(value));
+    const QString sign = value < 0 ? QStringLiteral("-") : QString();
+    const auto scaled = [&](double divisor, const char *unit) {
+        const double v = n / divisor;
+        QString text = QString::number(v, 'f', v >= 99.95 ? 0 : 1);
+        if (text.endsWith(QLatin1String(".0")))
+            text.chop(2);
+        return sign + text + QLatin1String(unit);
+    };
+    if (n < 1000)
+        return sign + QString::number(qint64(n));
+    if (n < 999950)
+        return scaled(1000, "K");
+    if (n < 999950000)
+        return scaled(1000000, "M");
+    return scaled(1000000000, "B");
+}
+
+QString cost(double value, bool known) {
+    if (!known || !std::isfinite(value))
+        return QStringLiteral("—");
+    if (value > 0 && value < 0.01)
+        return QStringLiteral("<$0.01");
+    if (value >= 1000)
+        return QStringLiteral("$") + compact(qint64(std::llround(value)));
+    return QStringLiteral("$") + QString::number(value, 'f', 2);
+}
+
+QString logLevel(const QString &line) {
+    const QStringList words = line.left(60).split(u' ', Qt::SkipEmptyParts).mid(0, 4);
+    for (const QString &word : words) {
+        if (QStringList{"ERROR", "CRITICAL", "[ERROR]", "[CRITICAL]"}.contains(word))
+            return QStringLiteral("error");
+        if (QStringList{"WARNING", "WARN", "[WARNING]", "[WARN]"}.contains(word))
+            return QStringLiteral("warning");
+    }
+    return {};
+}
+
+} // namespace StatusWords
+
+namespace {
+// Why a read failed, in the gateway's words where it gave some.
+QString failure(int status, const QByteArray &body) {
+    if (status == 0)
+        return QObject::tr("Your gateway didn’t answer.");
+    const QJsonObject json = QJsonDocument::fromJson(body).object();
+    const QString detail = json.value("detail").isString() ? json.value("detail").toString()
+                                                            : json.value("message").toString(json.value("error").toString());
+    return detail.isEmpty() ? QObject::tr("Your gateway answered %1.").arg(status) : detail;
+}
+} // namespace
+
+// ---- Status & Maintenance
+
+StatusPage::StatusPage(QObject *parent) : QObject(parent) {
+    m_poll.setInterval(2000);
+    connect(&m_poll, &QTimer::timeout, this, &StatusPage::pollDoctor);
+}
+
+void StatusPage::refresh() {
+    if (!m_client)
+        return;
+    m_loading = true;
+    m_error.clear();
+    emit changed();
+    m_client->get(QStringLiteral("/api/status"), {}, [this](int status, const QByteArray &body) {
+        m_loading = false;
+        if (status != 200) {
+            m_error = failure(status, body);
+            emit changed();
+            return;
+        }
+        const QJsonObject json = QJsonDocument::fromJson(body).object();
+        QString version = json.value("version").toString();
+        if (version.startsWith(u'v'))
+            version.remove(0, 1);
+        m_version = version.isEmpty() ? QStringLiteral("—") : QStringLiteral("Hermes ") + version;
+        m_gatewayRunning = json.value("gateway_running").toBool();
+        m_gatewayWords = !json.value("gateway_running").isBool() ? QStringLiteral("—")
+                         : m_gatewayRunning                      ? tr("Running")
+                                                                 : tr("Stopped");
+        m_sessionsWords = json.value("active_sessions").isDouble() ? QString::number(json.value("active_sessions").toInt())
+                                                                   : QStringLiteral("—");
+        QList<QVariantMap> rows;
+        const QJsonObject platforms = json.value("gateway_platforms").toObject();
+        for (auto it = platforms.begin(); it != platforms.end(); ++it) {
+            if (it.key().isEmpty())
+                continue;
+            // An older gateway wrote the state as a bare string.
+            const QString state = it.value().isString() ? it.value().toString()
+                                                        : it.value().toObject().value("state").toString(QStringLiteral("unknown"));
+            const QString error = it.value().toObject().value("error_message").toString();
+            rows.append({{"name", StatusWords::platformName(it.key())}, {"words", StatusWords::platformState(state)},
+                         {"up", StatusWords::platformUp(state)}, {"down", StatusWords::platformDown(state, error)},
+                         {"error", Diagnostics::redact(error)}});
+        }
+        std::sort(rows.begin(), rows.end(), [](const QVariantMap &a, const QVariantMap &b) {
+            return a.value("name").toString().compare(b.value("name").toString(), Qt::CaseInsensitive) < 0;
+        });
+        m_platforms.clear();
+        for (const QVariantMap &row : std::as_const(rows))
+            m_platforms.append(row);
+        emit changed();
+    });
+    m_client->get(QStringLiteral("/api/hermes/update/check"), {}, [this](int status, const QByteArray &body) {
+        m_updateWords = status == 200 ? StatusWords::update(QJsonDocument::fromJson(body).object()) : tr("Couldn’t Check");
+        emit changed();
+    });
+}
+
+void StatusPage::loadLogs(const QString &level) {
+    if (!m_client)
+        return;
+    m_logLevel = QStringList{"all", "errors", "warnings"}.contains(level) ? level : QStringLiteral("all");
+    m_logsLoading = true;
+    m_logsError.clear();
+    const int generation = ++m_logsGeneration;
+    emit logsChanged();
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("file"), QStringLiteral("agent"));
+    query.addQueryItem(QStringLiteral("lines"), QStringLiteral("200"));
+    if (m_logLevel == QLatin1String("errors"))
+        query.addQueryItem(QStringLiteral("level"), QStringLiteral("ERROR"));
+    else if (m_logLevel == QLatin1String("warnings"))
+        query.addQueryItem(QStringLiteral("level"), QStringLiteral("WARNING"));
+    m_client->get(QStringLiteral("/api/logs"), query, [this, generation](int status, const QByteArray &body) {
+        if (generation != m_logsGeneration)
+            return;
+        m_logsLoading = false;
+        if (status != 200) {
+            m_logsError = failure(status, body);
+            emit logsChanged();
+            return;
+        }
+        m_logs.clear();
+        for (const QJsonValue &value : QJsonDocument::fromJson(body).object().value("lines").toArray()) {
+            if (!value.isString())
+                continue;
+            QString line = value.toString();
+            while (line.endsWith(u'\n') || line.endsWith(u'\r'))
+                line.chop(1);
+            m_logs.append(line);
+        }
+        emit logsChanged();
+    });
+}
+
+void StatusPage::runDoctor() {
+    if (!m_client || m_doctorBusy)
+        return;
+    m_doctorBusy = true;
+    m_doctorFailed = false;
+    m_doctorLines.clear();
+    m_doctorWords = tr("Running…");
+    m_doctorSeenRunning = false;
+    m_doctorStarted = QDateTime::currentMSecsSinceEpoch();
+    emit doctorChanged();
+    m_client->post(QStringLiteral("/api/ops/doctor"), {}, QJsonObject{}, [this](int status, const QByteArray &body) {
+        const QJsonObject answer = QJsonDocument::fromJson(body).object();
+        if (status != 200 || answer.value("ok") == QJsonValue(false)) {
+            const QString reason = status == 200 ? answer.value("message").toString(tr("The gateway couldn’t start that."))
+                                                 : failure(status, body);
+            doctorDone(false, Diagnostics::failed(tr("Couldn’t Run Doctor: %1").arg(reason)));
+            return;
+        }
+        m_doctorName = answer.value("name").toString(QStringLiteral("doctor"));
+        m_poll.start();
+    });
+}
+
+void StatusPage::pollDoctor() {
+    if (!m_client || m_doctorName.isEmpty())
+        return;
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("lines"), QStringLiteral("200"));
+    const QString name = QString::fromLatin1(QUrl::toPercentEncoding(m_doctorName));
+    m_client->get(QStringLiteral("/api/actions/%1/status").arg(name), query, [this](int status, const QByteArray &body) {
+        if (!m_doctorBusy)
+            return;
+        if (status == 404) {
+            // A Hermes that doesn't report an action's progress: it was started, and can't be followed.
+            m_poll.stop();
+            doctorDone(true, tr("Started. This Hermes doesn’t report its progress, so it can’t be followed here."));
+            return;
+        }
+        if (status == 200) {
+            const QJsonObject answer = QJsonDocument::fromJson(body).object();
+            QStringList lines;
+            for (const QJsonValue &value : answer.value("lines").toArray()) {
+                if (!value.isString())
+                    continue;
+                QString line = value.toString();
+                while (line.endsWith(u'\n') || line.endsWith(u'\r'))
+                    line.chop(1);
+                lines << line;
+            }
+            if (!lines.isEmpty() && lines != m_doctorLines) {
+                m_doctorLines = lines;
+                emit doctorChanged();
+            }
+            const bool exited = answer.value("exit_code").isDouble();
+            const bool running = answer.contains("running") ? answer.value("running").toBool() : !exited;
+            m_doctorSeenRunning = m_doctorSeenRunning || running;
+            // Not running and no exit code before it was ever seen running is an older run's status: keep reading.
+            if (!running && (exited || m_doctorSeenRunning)) {
+                m_poll.stop();
+                const bool ok = answer.value("exit_code").toInt() == 0;
+                doctorDone(ok, ok ? tr("Finished") : tr("Finished with Problems"));
+                return;
+            }
+        }
+        if (QDateTime::currentMSecsSinceEpoch() - m_doctorStarted > 90000 && m_doctorWords == tr("Running…")) {
+            m_doctorWords = tr("Still running. This page updates when your gateway answers.");
+            emit doctorChanged();
+        }
+    });
+}
+
+void StatusPage::doctorDone(bool ok, const QString &words) {
+    m_doctorBusy = false;
+    m_doctorFailed = !ok;
+    m_doctorWords = words;
+    emit doctorChanged();
+}
+
+// ---- Usage
+
+void UsagePage::load(int days) {
+    if (!m_client)
+        return;
+    m_days = days == 7 || days == 90 ? days : 30;
+    m_loading = true;
+    m_error.clear();
+    const int generation = ++m_generation;
+    emit changed();
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("days"), QString::number(m_days));
+    m_client->get(QStringLiteral("/api/analytics/usage"), query, [this, generation](int status, const QByteArray &body) {
+        if (generation != m_generation)
+            return;
+        m_loading = false;
+        const QJsonDocument json = QJsonDocument::fromJson(body);
+        if (status != 200 || !json.isObject()) {
+            m_error = status == 200 ? tr("Your gateway’s answer couldn’t be read.") : failure(status, body);
+            emit changed();
+            return;
+        }
+        read(json.object(), m_days);
+    });
+}
+
+void UsagePage::read(const QJsonObject &answer, int asked) {
+    m_days = answer.value("period_days").isDouble() ? answer.value("period_days").toInt() : asked;
+    const QJsonObject totals = answer.value("totals").toObject();
+    qint64 tokens = -1;
+    if (totals.value("total_tokens").isDouble())
+        tokens = totals.value("total_tokens").toInteger();
+    else if (totals.value("total_input").isDouble() || totals.value("total_output").isDouble())
+        tokens = totals.value("total_input").toInteger() + totals.value("total_output").toInteger();
+    const qint64 sessions = totals.value("total_sessions").isDouble() ? totals.value("total_sessions").toInteger() : -1;
+    m_tokens = tokens < 0 ? QStringLiteral("—") : StatusWords::compact(tokens);
+    m_sessions = sessions < 0 ? QStringLiteral("—") : QLocale().toString(sessions);
+    m_cost = StatusWords::cost(totals.value("total_estimated_cost").toDouble(), totals.value("total_estimated_cost").isDouble());
+
+    struct Day {
+        QDate date;
+        qint64 tokens;
+        qint64 sessions;
+    };
+    QList<Day> days;
+    QSet<QString> seen;
+    for (const QJsonValue &value : answer.value("daily").toArray()) {
+        const QJsonObject row = value.toObject();
+        const QString day = row.value("day").toString().left(10);
+        const QDate date = QDate::fromString(day, Qt::ISODate);
+        if (!date.isValid() || seen.contains(day))
+            continue;
+        seen.insert(day);
+        days.append({date, qMax<qint64>(0, row.value("input_tokens").toInteger()) + qMax<qint64>(0, row.value("output_tokens").toInteger()),
+                     qMax<qint64>(0, row.value("sessions").toInteger())});
+    }
+    std::sort(days.begin(), days.end(), [](const Day &a, const Day &b) { return a.date < b.date; });
+    qint64 most = 0;
+    const Day *peak = nullptr;
+    for (const Day &day : std::as_const(days)) {
+        if (day.tokens > most) {
+            most = day.tokens;
+            peak = &day;
+        }
+    }
+    m_daily.clear();
+    for (const Day &day : std::as_const(days))
+        m_daily.append(QVariantMap{{"day", QLocale().toString(day.date, QStringLiteral("MMM d"))}, {"tokens", StatusWords::compact(day.tokens)},
+                                   {"share", most > 0 ? double(day.tokens) / double(most) : 0.0}});
+    m_peak = peak ? tr("Most on %1: %2").arg(QLocale().toString(peak->date, QStringLiteral("MMMM d")), StatusWords::compact(peak->tokens))
+                  : QString();
+
+    m_models.clear();
+    QSet<QString> names;
+    for (const QJsonValue &value : answer.value("by_model").toArray()) {
+        const QJsonObject row = value.toObject();
+        const QString name = row.value("model").toString();
+        if (name.isEmpty() || names.contains(name))
+            continue;
+        names.insert(name);
+        const qint64 used = qMax<qint64>(0, row.value("input_tokens").toInteger() + row.value("output_tokens").toInteger());
+        QStringList parts{StatusWords::compact(used)};
+        if (row.value("sessions").isDouble())
+            parts << tr("%n sessions", "", row.value("sessions").toInt());
+        if (row.value("estimated_cost").isDouble())
+            parts << StatusWords::cost(row.value("estimated_cost").toDouble(), true);
+        m_models.append(QVariantMap{{"name", name}, {"detail", parts.join(QStringLiteral(" · "))}});
+    }
+    m_skills.clear();
+    QSet<QString> skillNames;
+    for (const QJsonValue &value : answer.value("skills").toObject().value("top_skills").toArray()) {
+        const QJsonObject row = value.toObject();
+        const QString name = row.value("skill").toString();
+        if (name.isEmpty() || skillNames.contains(name))
+            continue;
+        skillNames.insert(name);
+        const int count = row.value("total_count").isDouble() ? row.value("total_count").toInt()
+                                                              : row.value("view_count").toInt() + row.value("manage_count").toInt();
+        m_skills.append(QVariantMap{{"name", name}, {"detail", tr("Used %n times", "", qMax(0, count))}});
+    }
+    bool quiet = true;
+    for (const Day &day : std::as_const(days))
+        quiet = quiet && day.tokens == 0 && day.sessions == 0;
+    m_empty = quiet && m_models.isEmpty() && sessions <= 0 && tokens <= 0;
+    emit changed();
+}

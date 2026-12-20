@@ -223,6 +223,14 @@ Item {
         anchors.fill: parent
         visible: backend.settings.section === "diagnostics"
     }
+    StatusView {
+        anchors.fill: parent
+        visible: backend.settings.section === "status"
+    }
+    UsageView {
+        anchors.fill: parent
+        visible: backend.settings.section === "usage"
+    }
 
     ScrollView {
         anchors.fill: parent
@@ -272,6 +280,26 @@ Item {
                         color: theme.colors.muted
                         font.pixelSize: 12
                     }
+                }
+            }
+
+            RowLayout {
+                Layout.leftMargin: 8
+                Button {
+                    objectName: "settingsStatus"
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Status & Maintenance") + "  ›"
+                    enabled: backend.status === "connected"
+                    onClicked: backend.settings.open("status")
+                }
+                Button {
+                    objectName: "settingsUsage"
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Usage") + "  ›"
+                    enabled: backend.status === "connected"
+                    onClicked: backend.settings.open("usage")
                 }
             }
 
@@ -374,7 +402,7 @@ Item {
                 flat: true
                 font.capitalization: Font.MixedCase
                 text: qsTr("Diagnostics") + "  ›"
-                onClicked: backend.settings.showDiagnostics()
+                onClicked: backend.settings.open("diagnostics")
             }
             Item { Layout.preferredHeight: 16 }
         }

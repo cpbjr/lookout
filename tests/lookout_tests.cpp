@@ -47,6 +47,7 @@
 #include "capabilities.h"
 #include "botnames.h"
 #include "diagnostics.h"
+#include "statuspages.h"
 #include "heads.h"
 #include "headprovider.h"
 #include "mediaprovider.h"
@@ -5130,6 +5131,140 @@ private slots:
         QVERIFY(item(window->contentItem(), "gatewayCard")->isVisible());
         QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Settings"));
         Diagnostics::Log::instance().reset();
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void statusAndUsageAreSaidAsHQSaysThem() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        QCOMPARE(StatusWords::platformName("api_server"), QString("API Server"));
+        QCOMPARE(StatusWords::platformName("matrix-bridge"), QString("Matrix Bridge"));
+        QCOMPARE(StatusWords::platformState("ready"), QString("Connected"));
+        QCOMPARE(StatusWords::platformState("crashed"), QString("Error"));
+        QCOMPARE(StatusWords::platformState("needs_login"), QString("Needs login"));
+        QVERIFY(StatusWords::platformDown("connected", "bad token"));
+        QCOMPARE(StatusWords::update({{"behind", 0}, {"update_available", false}}), QString("Up to Date"));
+        QCOMPARE(StatusWords::update({{"behind", 3}}), QString("3 Updates Available"));
+        QCOMPARE(StatusWords::update({{"behind", 1}}), QString("1 Update Available"));
+        QCOMPARE(StatusWords::update({{"behind", -1}}), QString("Update Available"));
+        QCOMPARE(StatusWords::update({}), QString("Couldn’t Check"));
+        QCOMPARE(StatusWords::compact(950), QString("950"));
+        QCOMPARE(StatusWords::compact(12340), QString("12.3K"));
+        QCOMPARE(StatusWords::compact(1234567), QString("1.2M"));
+        QCOMPARE(StatusWords::compact(2500000000LL), QString("2.5B"));
+        QCOMPARE(StatusWords::compact(999999), QString("1M"));
+        QCOMPARE(StatusWords::cost(12.3456, true), QString("$12.35"));
+        QCOMPARE(StatusWords::cost(0.004, true), QString("<$0.01"));
+        QCOMPARE(StatusWords::cost(0, true), QString("$0.00"));
+        QCOMPARE(StatusWords::cost(0, false), QString("—"));
+        QCOMPARE(StatusWords::logLevel("2026-10-13 09:15:02,123 ERROR gateway.run: x"), QString("error"));
+        QCOMPARE(StatusWords::logLevel("[WARN] slow"), QString("warning"));
+        QCOMPARE(StatusWords::logLevel("a line that mentions an ERROR only past its first four words"), QString());
+
+        UsagePage usage;
+        usage.read(QJsonDocument::fromJson(R"({"period_days": 7, "totals": {"total_input": 12000, "total_output": 340,
+            "total_sessions": 5, "total_estimated_cost": 0.004},
+            "daily": [{"day": "2026-12-19", "input_tokens": 100, "output_tokens": 0}, {"day": "2026-12-18", "input_tokens": 400},
+                      {"day": "2026-12-19", "input_tokens": 9}, {"day": "bad"}],
+            "by_model": [{"model": "m1", "input_tokens": 10, "output_tokens": 5, "sessions": 2, "estimated_cost": 1.5}, {"model": ""}],
+            "skills": {"top_skills": [{"skill": "arxiv", "view_count": 2, "manage_count": 1}]}})").object(), 30);
+        QCOMPARE(usage.days(), 7);
+        QCOMPARE(usage.tokens(), QString("12.3K"));
+        QCOMPARE(usage.sessions(), QString("5"));
+        QCOMPARE(usage.cost(), QString("<$0.01"));
+        QCOMPARE(usage.daily().size(), 2);
+        QCOMPARE(usage.daily().first().toMap().value("share").toDouble(), 1.0); // Dec 18, the most
+        QCOMPARE(usage.daily().last().toMap().value("share").toDouble(), 0.25);
+        QVERIFY(usage.peak().endsWith(": 400"));
+        QCOMPARE(usage.models().size(), 1);
+        QCOMPARE(usage.models().first().toMap().value("detail").toString(), QString("15 · 2 sessions · $1.50"));
+        QCOMPARE(usage.skills().first().toMap().value("detail").toString(), QString("Used 3 times"));
+        QVERIFY(!usage.empty());
+        usage.read(QJsonObject{{"daily", QJsonArray{QJsonObject{{"day", "2026-12-19"}}}}}, 30);
+        QVERIFY(usage.empty());
+        QCOMPARE(usage.tokens(), QString("—"));
+    }
+
+    void windowShowsStatusAndUsage() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.gatewayStatus()->setPollInterval(100);
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+
+        QMetaObject::invokeMethod(item(window->contentItem(), "settingsPlace"), "clicked");
+        QTRY_VERIFY(item(window->contentItem(), "settingsStatus")->property("enabled").toBool());
+        QMetaObject::invokeMethod(item(window->contentItem(), "settingsStatus"), "clicked");
+        auto *status = item(window->contentItem(), "statusView");
+        QTRY_VERIFY(status->isVisible());
+        QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Status & Maintenance"));
+        QTRY_COMPARE_WITH_TIMEOUT(item(status, "statusVersion")->property("value").toString(), QString("Hermes 0.22.3+fixture"), 5000);
+        QCOMPARE(item(status, "statusGateway")->property("value").toString(), QString("Running"));
+        QCOMPARE(item(status, "statusSessions")->property("value").toString(), QString("2"));
+        QTRY_COMPARE_WITH_TIMEOUT(item(status, "statusUpdate")->property("value").toString(), QString("3 Updates Available"), 5000);
+        const QVariantList platforms = backend.gatewayStatus()->platforms();
+        QCOMPARE(platforms.size(), 3);
+        QCOMPARE(platforms.at(0).toMap().value("name").toString(), QString("API Server"));
+        QCOMPARE(platforms.at(1).toMap().value("words").toString(), QString("Error"));
+        QCOMPARE(platforms.at(1).toMap().value("error").toString(), QString("token rejected"));
+
+        // Recent logs, then only the errors.
+        QTRY_COMPARE_WITH_TIMEOUT(backend.gatewayStatus()->logs().size(), 4, 5000);
+        QVERIFY(!backend.gatewayStatus()->logs().first().endsWith('\n'));
+        QMetaObject::invokeMethod(item(status, "statusLogs-errors"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(backend.gatewayStatus()->logs().size(), 1, 5000);
+        const QJsonObject lastRead = gateway.state().value("log_reads").toArray().last().toObject();
+        QCOMPARE(lastRead.value("level").toString(), QString("ERROR"));
+        QCOMPARE(lastRead.value("file").toString(), QString("agent"));
+        QCOMPARE(lastRead.value("lines").toString(), QString("200"));
+
+        // Run Doctor: running, then its output and that it found a problem.
+        QMetaObject::invokeMethod(item(status, "statusDoctor"), "clicked");
+        QTRY_VERIFY(backend.gatewayStatus()->doctorBusy());
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.gatewayStatus()->doctorBusy(), 5000);
+        QCOMPARE(backend.gatewayStatus()->doctorWords(), QString("Finished with Problems"));
+        QVERIFY(backend.gatewayStatus()->doctorFailed());
+        QVERIFY(backend.gatewayStatus()->doctorLines().last().contains("no API key"));
+        QCOMPARE(gateway.state().value("doctors").toInt(), 1);
+
+        // Usage: 30 days drawn, then 7 read again.
+        QMetaObject::invokeMethod(item(status, "statusBack"), "clicked");
+        QTRY_VERIFY(!status->isVisible());
+        QMetaObject::invokeMethod(item(window->contentItem(), "settingsUsage"), "clicked");
+        auto *usage = item(window->contentItem(), "usageView");
+        QTRY_VERIFY(usage->isVisible());
+        QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Usage"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.usage()->daily().size(), 30, 5000);
+        QCOMPARE(gateway.state().value("usage_reads").toArray().last().toInt(), 30);
+        QCOMPARE(backend.usage()->cost(), QString("$12.60"));
+        QVERIFY(item(usage, "usageModel-1"));
+        QVERIFY(item(usage, "usageSkill-0"));
+        QMetaObject::invokeMethod(item(usage, "usageDays-7"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(backend.usage()->daily().size(), 7, 5000);
+        QCOMPARE(gateway.state().value("usage_reads").toArray().last().toInt(), 7);
+        QVERIFY(!item(usage, "usageEmpty")->isVisible());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
