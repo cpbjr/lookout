@@ -18,6 +18,7 @@
 #include "attachments.h"
 #include "grouprooms.h"
 #include "jobspage.h"
+#include "artifactspage.h"
 #include "kanbanpage.h"
 #include "sessions.h"
 #include "threads.h"
@@ -191,6 +192,7 @@ class Backend : public QObject {
     Q_PROPERTY(GroupRooms *groups READ groups CONSTANT)
     Q_PROPERTY(JobsPage *jobs READ jobs CONSTANT)
     Q_PROPERTY(KanbanPage *kanban READ kanban CONSTANT)
+    Q_PROPERTY(ArtifactsPage *artifacts READ artifacts CONSTANT)
     // The open chat's bot's head, as an image:// address.
     Q_PROPERTY(QString botHead READ botHead NOTIFY chatChanged)
     // Threads (spec 3x-threads): a count that moves whenever one changes, for bindings, and the message the next
@@ -332,6 +334,7 @@ public:
     GroupRooms *groups() { return &m_groups; }
     JobsPage *jobs() { return &m_jobs; }
     KanbanPage *kanban() { return &m_kanban; }
+    ArtifactsPage *artifacts() { return &m_artifacts; }
     // A thread under a message: its menu's Reply in thread marks the next send, which starts it; a queued
     // message can go to one at once. threadsAt lists the threads hanging under a message, for drawing:
     // [{key, name, user, reply, streaming, folded, count}].
@@ -656,6 +659,7 @@ private:
     GroupRooms m_groups{&m_client, &m_botModel};
     JobsPage m_jobs{&m_client};
     KanbanPage m_kanban{&m_client, &m_botModel};
+    ArtifactsPage m_artifacts{&m_client, &m_botModel};
     QList<Threads::Thread> m_threads;
     int m_threadsVersion = 0;
     int m_threadAnchorKey = 0;

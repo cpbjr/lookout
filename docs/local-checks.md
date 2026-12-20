@@ -327,6 +327,26 @@ Then restart Lookout, or sign in again, so it asks the gateway whether it has Ka
 19. Choose Client Work, then Delete Board…. It asks first and says its tasks go with it. Delete Board removes it from the list, and the page moves back to Releases.
 20. On your own gateway, if it has the Kanban plugin, your boards and tasks show. If it doesn't, Kanban isn't in the chats list.
 
+## O19: Artifacts (Phase 4)
+
+Give the fake gateway a chat that names a few files and a link, and the files themselves:
+
+```bash
+curl -s -X POST http://127.0.0.1:9400/__fixture/chats -d '{"s-report": {"title": "The 2.4 report", "messages": [{"role": "user", "content": "Write the report"}, {"role": "assistant", "content": "Done. The notes are at /home/u/out/notes.md, the plan at /home/u/out/plan.pdf and the old draft at /home/u/out/gone.txt. The release page is https://example.com/releases/2-4. Chart: MEDIA:/home/u/out/chart.png"}]}}'
+curl -s -X POST http://127.0.0.1:9400/__fixture/files -d '{"seed": {"/home/u/out/notes.md": "IyBOb3RlcwoKU2hpcCBpdC4K", "/home/u/out/plan.pdf": "JVBERi0xLjcgcGxhbgo=", "/home/u/out/chart.png": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="}}'
+```
+
+1. Artifacts shows under Jobs and Kanban at the top of the chats list. Press it. It takes the chat's place, the header reads Artifacts, and after a moment a count such as "5 Items" shows (more if earlier checks left chats that name files), with All picked.
+2. Under Images is one tile, the chart (a single pixel, so it looks like a plain square). Below it, under Today, are rows for notes.md, plan.pdf, gone.txt and the release page, each with "The 2.4 report · " and the time.
+3. Press Files: only the three files show. Press Links: only the release page. Press Images: only the tile. Press All.
+4. Press notes.md. A sheet opens titled notes.md showing "Notes" as a heading and "Ship it." Press Source: it shows the Markdown as written. Press Done.
+5. Press plan.pdf. It opens in your PDF viewer (it's not a real PDF, so the viewer may say it's damaged; that it opened is the check).
+6. Press gone.txt. A notice says "Couldn’t open gone.txt. This file is no longer on your gateway computer. …".
+7. Press the release page's row. It opens in your browser.
+8. Open the ⋯ on notes.md and choose Copy Path, then paste somewhere: "/home/u/out/notes.md". Open it again and choose Show in Chat: The 2.4 report opens in place of the page.
+9. Press the chart's tile. A viewer shows it, with Open, Show in Chat and Done. Press Done.
+10. On your own gateway, your bots' pictures, files and links from their recent chats show. Opening a few of them works.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

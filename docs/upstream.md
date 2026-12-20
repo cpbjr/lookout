@@ -7,7 +7,7 @@ Lookout rebuilds the original native HQ app from [hermes-hq-app](https://github.
 | Source | Revision | Date | Notes |
 |---|---|---|---|
 | Native HQ (repository root: `docs/spec`, `HermesKit`, `App`, `windows`) | `83273eb88c52e84c0de11e681126796bf1a56a96` | Dec 14, 2026 | The specs and code every Lookout page is ported from. |
-| Upstream head, last checked | `f0734cdaf449881859e2ca4d35b87137c73c25d4` | Dec 19, 2026 | Adds HQ 2 under `v2/`. Nothing outside `v2/` changed but one README line. |
+| Upstream head, last checked | `35c2ff1829b4474e3cddd9a326ec4b55126c6b38` | Dec 20, 2026 | One more HQ 2 update under `v2/`; nothing outside `v2/` and no change to its Hermes gateway contract. |
 | Hermes gateway contract (as vendored in `v2/vendor/hermes`) | Hermes Agent `0d1146454c1f98757ec420f14ab480c29dc8367e` | | Every JSON-RPC method Lookout calls is in it. |
 
 ## HQ 2

@@ -108,7 +108,7 @@ LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
          'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'mutates': [], 'model_options': [],
-         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [],
+         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [],
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
          'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': []}
 QUEUE = {}       # request_id -> entry
@@ -1655,7 +1655,10 @@ def handler(gateway):
                     return self.reply(200, dict(FENCE))
             if path == '/__fixture/files':
                 with LOCK:
-                    UPLOAD.update(self.body_json())
+                    body = self.body_json()
+                    for name, data in body.pop('seed', {}).items():
+                        FILES[name] = base64.b64decode(data)
+                    UPLOAD.update(body)
                     return self.reply(200, dict(UPLOAD, files=sorted(FILES)))
             if path == '/api/files/upload-stream':
                 if not self.session():
@@ -1795,6 +1798,21 @@ def handler(gateway):
                 self.end_headers()
                 self.wfile.write(data)
                 return
+            if path == '/api/fs/read-data-url':
+                # A picture as a data address, for the Artifacts page's tiles.
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                query = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
+                wanted = query.get('path', '')
+                with LOCK:
+                    STATE['data_urls'].append({'path': wanted, 'session_id': query.get('session_id'),
+                                               'profile': query.get('profile')})
+                    data = FILES.get(wanted)
+                if data is None:
+                    return self.reply(404, {'detail': 'File not found'})
+                kind = {'png': 'image/png', 'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'gif': 'image/gif',
+                        'webp': 'image/webp'}.get(wanted.rsplit('.', 1)[-1].lower(), 'application/octet-stream')
+                return self.reply(200, {'dataUrl': f'data:{kind};base64,' + base64.b64encode(data).decode()})
             if path == '/api/config':
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})
@@ -1829,6 +1847,8 @@ def handler(gateway):
                         rows = kept[offset:offset + limit]
                 with LOCK:
                     STATE['history_reads'] += 1
+                    if order == 'oldest':   # the Artifacts page reads transcripts this way
+                        STATE['oldest_reads'].append({'session': wanted, 'offset': offset, 'limit': limit})
                 return self.reply(200, {'session_id': wanted, 'profile': query.get('profile', ['default'])[0],
                                         'messages': rows,
                                         'pagination': {'limit': limit, 'offset': offset, 'order': order, 'returned': len(rows)}})

@@ -40,6 +40,8 @@
 #include "groups.h"
 #include "jobs.h"
 #include "kanban.h"
+#include "artifacts.h"
+#include "artifactspage.h"
 #include "heads.h"
 #include "headprovider.h"
 #include "mediaprovider.h"
@@ -4498,6 +4500,301 @@ private slots:
         QCoreApplication::removeTranslator(&translator);
     }
 
+    void artifactsAreCollectedAsHQCollectsThem() {
+        // HQ's collector cases (ArtifactCollectorTests).
+        Artifacts::Session session;
+        session.id = "session-1";
+        session.profile = "default";
+        session.title = "Session";
+        session.lastActive = 1000;
+        session.startedAt = 1000;
+        const auto assistant = [](const QString &text, double ts = 2000) {
+            return QJsonObject{{"role", "assistant"}, {"content", text}, {"timestamp", ts}};
+        };
+        const auto tool = [](const QString &name, const QJsonValue &content) {
+            return QJsonObject{{"role", "tool"}, {"tool_name", name}, {"content", content}, {"timestamp", 1781774001.0}};
+        };
+        const auto json = [](const QJsonObject &o) { return QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact)); };
+        const auto values = [&](const QJsonArray &messages) {
+            QStringList out;
+            for (const auto &a : Artifacts::collect(session, messages, 0))
+                out << a.value;
+            return out;
+        };
+        const auto found = Artifacts::collect(session, {assistant("Reference: https://example.com/docs/getting-started")}, 0);
+        QCOMPARE(found.size(), 1);
+        QCOMPARE(found.first().kind, Artifacts::Kind::Link);
+        QCOMPARE(found.first().label, QString("Getting Started"));
+        QCOMPARE(values({assistant("Deployed at `https://voice.example.com`, take a look.")}), QStringList({"https://voice.example.com"}));
+        QCOMPARE(values({assistant("[Get the image](sandbox:/mnt/data/plot%20A.png)"), assistant("![Same output](sandbox:/mnt/data/plot%20A.png)")}),
+                 QStringList({"/mnt/data/plot A.png"}));
+        // Passive links and paths in a tool's output aren't artifacts.
+        QVERIFY(values({tool("web_search", json({{"results", QJsonArray{QJsonObject{{"cache_path", "/home/example/.cache/node.v24.18.1/bin"},
+                                                                                    {"source_url", "https://example.com/changelog/latest"}}}}})),
+                        tool("browser_snapshot", "External documentation example: MEDIA:/tmp/passive-example.png")}).isEmpty());
+        // A shell's output names files on the machine, never its pictures or web pages.
+        const QStringList shell = values({tool("terminal", json({{"output", "wrote: /home/example/project/figure_variance.png and /home/example/project/report.pdf"}, {"exit_code", 0}}))});
+        QVERIFY(!shell.contains("/home/example/project/figure_variance.png"));
+        QVERIFY(shell.contains("/home/example/project/report.pdf"));
+        QCOMPARE(values({tool("terminal", json({{"output", "Saved /tmp/out/chart.pdf\nGet https://example.com/dl/tool-1.0.zip"}}))}),
+                 QStringList({"/tmp/out/chart.pdf"}));
+        // What producer tools name under their keys.
+        const QStringList made = values({tool("image_generate", json({{"image", "https://cdn.example.com/generated/cat.png"}, {"success", true}})),
+                                         tool("document_export", json({{"output_path", "/tmp/generated/report.pdf"}})),
+                                         tool("text_to_speech", json({{"media_tag", "MEDIA:/tmp/generated/voice.ogg"}}))});
+        QCOMPARE(QSet<QString>(made.begin(), made.end()),
+                 QSet<QString>({"https://cdn.example.com/generated/cat.png", "/tmp/generated/report.pdf", "/tmp/generated/voice.ogg"}));
+        // Junk, a bot's own screenshots, compaction summaries and failed tools make nothing.
+        QVERIFY(values({assistant("Their profile is https://www.instagram.com/somebrand/ and you can opt out at https://somebrand.com/unsubscribe?id=9.")}).isEmpty());
+        QCOMPARE(values({assistant("The fix is in https://github.com/example/tool/pull/42 — see https://developer.apple.com/documentation/swiftui/list.")}),
+                 QStringList({"https://github.com/example/tool/pull/42", "https://developer.apple.com/documentation/swiftui/list"}));
+        const QString shot = "/Users/me/.hermes/profiles/app/cache/images/computer_use_f8a336f4e74048bc.png";
+        QVERIFY(values({assistant("I looked at " + shot + ".")}).isEmpty());
+        QCOMPARE(values({assistant("Here's the screen:\nMEDIA:" + shot)}), QStringList({shot}));
+        QVERIFY(values({assistant("[CONTEXT COMPACTION — REFERENCE ONLY] Earlier.\nMEDIA:/Users/me/out/old.png")}).isEmpty());
+        QVERIFY(values({tool("image_generate", "{\"success\": false, \"image\": null, \"error\": \"x /Users/me/a/wing.png\"}")}).isEmpty());
+        QCOMPARE(values({assistant("Done: /tmp/out/chart.png //cdn.example.com/icons/sun.png")}), QStringList({"/tmp/out/chart.png"}));
+        QCOMPARE(values({assistant("Finished rendering. **MEDIA: /tmp/generated/demo.mp4**", 1),
+                         assistant("Second render. MEDIA: \"/tmp/generated/demo clip.mp4\"", 2)}),
+                 QStringList({"/tmp/generated/demo.mp4", "/tmp/generated/demo clip.mp4"}));
+        QVERIFY(values({assistant("State lives in /tmp/plumbing/state-dir and /tmp/notes.bin")}).isEmpty());
+        // The junk table.
+        for (const char *junk : {"https://instagram.com", "https://www.tiktok.com/@brand", "https://brand.us1.list-manage.com/track/click?u=1",
+                                 "https://ci4.googleusercontent.com/proxy/abc=s0", "https://example.com/manage-subscription?id=1",
+                                 "https://brand.com/img/1x1.gif"})
+            QVERIFY2(Artifacts::isJunk(junk), junk);
+        for (const char *real : {"https://www.youtube.com/watch?v=dQw4w9WgXcQ", "https://x.com/someone/status/1234567890",
+                                 "https://github.com/example/tool", "/tmp/unsubscribe.txt"})
+            QVERIFY2(!Artifacts::isJunk(real), real);
+        // A cut-off URL isn't one.
+        QVERIFY(Artifacts::urlCutOff("https://example.co…"));
+        QVERIFY(Artifacts::urlCutOff("https://example.zz/x"));
+        QVERIFY(!Artifacts::urlCutOff("https://github.com/a/b/compare/v1...v2"));
+        // A mention again is a repeat, and across chats one row stays, the newest.
+        const auto twice = Artifacts::collect(session, {assistant("See /tmp/out/a.pdf", 1), assistant("Again /tmp/out/a.pdf", 2)}, 0);
+        QCOMPARE(twice.size(), 1);
+        QCOMPARE(twice.first().repeats, 1);
+        Artifacts::Session other = session;
+        other.id = "session-2";
+        auto both = Artifacts::collect(session, {assistant("See /tmp/out/a.pdf", 1000)}, 0);
+        both += Artifacts::collect(other, {assistant("See /tmp/out/a.pdf", 5000)}, 0);
+        const auto one = Artifacts::unique(both);
+        QCOMPARE(one.size(), 1);
+        QCOMPARE(one.first().sessionId, QString("session-2"));
+        QCOMPARE(one.first().timestamp, 5000.0 * 1000);
+        // Words.
+        const QTimeZone zone("America/Chicago");
+        const QDateTime now(QDate(2026, 12, 19), QTime(12, 0), zone);
+        const auto at = [&](const QDate &d, int h) { return double(QDateTime(d, QTime(h, 0), zone).toMSecsSinceEpoch()); };
+        QCOMPARE(Artifacts::dayHeading(at(QDate(2026, 12, 19), 9), now, zone), QString("Today"));
+        QCOMPARE(Artifacts::dayHeading(at(QDate(2026, 12, 18), 9), now, zone), QString("Yesterday"));
+        QCOMPARE(Artifacts::dayHeading(at(QDate(2026, 12, 15), 9), now, zone), QString("Tuesday"));
+        QCOMPARE(Artifacts::dayHeading(at(QDate(2026, 9, 10), 9), now, zone), QString("September 10"));
+        QCOMPARE(Artifacts::dayHeading(at(QDate(2025, 9, 10), 9), now, zone), QString("September 10, 2025"));
+        Artifacts::Record r;
+        r.sessionTitle = "Daily digest · Sep 28 06:01";
+        r.timestamp = at(QDate(2026, 12, 19), 18);
+        r.label = "notes.md";
+        r.kind = Artifacts::Kind::File;
+        QCOMPARE(Artifacts::rowSubtitle(r, now, zone), QString("Daily digest · 6:00 PM"));
+        QCOMPARE(Artifacts::opens(r), QString("text"));
+        r.label = "deck.pdf";
+        QCOMPARE(Artifacts::opens(r), QString("file"));
+        QCOMPARE(Artifacts::failureWords(404, {}, false), QString("This file is no longer on your gateway computer. It may have been moved or deleted."));
+    }
+
+    void artifactsPageReadsTheBotsChats() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double now = QDateTime::currentSecsSinceEpoch();
+        const auto said = [](const QString &text) { return QJsonObject{{"role", "assistant"}, {"content", text}}; };
+        // A long chat: its picture is on the second page of its transcript.
+        QJsonArray long_;
+        for (int i = 0; i < 140; ++i)
+            long_.append(i % 2 ? said("Still working.") : QJsonObject{{"role", "user"}, {"content", "Go on"}});
+        long_.append(said("Here's the chart: MEDIA:/home/u/out/chart.png"));
+        gateway.post("/__fixture/chats", {
+            {"s-report", QJsonObject{{"title", "The 2.4 report"}, {"last_active", now - 60}, {"messages", QJsonArray{
+                QJsonObject{{"role", "user"}, {"content", "Write the report"}},
+                said("Done. The notes are at /home/u/out/notes.md and the plan at /home/u/out/plan.pdf. "
+                     "The release page is https://example.com/releases/2-4 and the old one is /home/u/out/gone.txt")}}}},
+            {"s-chart", QJsonObject{{"title", "Charts"}, {"last_active", now - 120}, {"messages", long_}}}});
+        gateway.post("/__fixture/files", {{"seed", QJsonObject{
+            {"/home/u/out/chart.png", QString::fromLatin1(QByteArray("PNGDATA").toBase64())},
+            {"/home/u/out/notes.md", QString::fromLatin1(QByteArray("# Notes\n\nShip it.").toBase64())},
+            {"/home/u/out/plan.pdf", QString::fromLatin1(QByteArray("%PDF-1.7 plan").toBase64())}}}});
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        ArtifactsPage *page = backend.artifacts();
+        QList<QUrl> opened;
+        page->setOpener([&](const QUrl &url) { opened << url; });
+        page->setDownloadDirectory(dir.path() + "/downloads");
+        QSignalSpy notices(&backend, &Backend::notice);
+
+        page->show();
+        QTRY_VERIFY_WITH_TIMEOUT(page->loaded() && !page->loading(), 10000);
+        QCOMPARE(page->total(), 5);
+        QCOMPARE(page->imageCount(), 1);
+        QCOMPARE(page->images()->rows().first().label, QString("chart.png"));
+        QStringList labels;
+        for (const auto &row : page->rows()->rows())
+            labels << row.label;
+        QCOMPARE(QSet<QString>(labels.begin(), labels.end()), (QSet<QString>{"notes.md", "plan.pdf", "gone.txt", "Releases"}));
+        QCOMPARE(page->rows()->rows().first().heading, QString("Today"));
+        QVERIFY(page->rows()->rows().first().first);
+        QVERIFY(page->rows()->rows().first().subtitle.startsWith("The 2.4 report · "));
+        // The transcripts were read a page at a time, the long one twice.
+        const auto reads = [&] {
+            QStringList out;
+            for (const QJsonValue &r : gateway.state().value("oldest_reads").toArray())
+                out << r.toObject().value("session").toString() + "@" + QString::number(r.toObject().value("offset").toInt());
+            std::sort(out.begin(), out.end());
+            return out;
+        };
+        QCOMPARE(reads(), (QStringList{"s-chart@0", "s-chart@100", "s-report@0"}));
+
+        page->pickFilter("files");
+        QCOMPARE(page->images()->count(), 0);
+        QCOMPARE(page->rows()->count(), 3);
+        page->pickFilter("links");
+        QCOMPARE(page->rows()->count(), 1);
+        QCOMPARE(page->copyWord(page->rows()->rows().first().key), QString("Copy Link"));
+        page->pickFilter("images");
+        QCOMPARE(page->rows()->count(), 0);
+        QCOMPARE(page->empty().first(), QString("No Images in Hermes’s Recent Chats"));
+
+        // A picture's tile asks for its preview, which comes as a data address from the chat's own place.
+        const QString chart = page->images()->rows().first().key;
+        page->preview(chart);
+        QTRY_VERIFY_WITH_TIMEOUT(page->images()->rows().first().source.startsWith("data:image/png;base64,"), 5000);
+        const QJsonObject read = gateway.state().value("data_urls").toArray().first().toObject();
+        QCOMPARE(read.value("path").toString(), QString("/home/u/out/chart.png"));
+        QCOMPARE(read.value("session_id").toString(), QString("s-chart"));
+        QCOMPARE(page->imageInfo(chart).value("label").toString(), QString("chart.png"));
+
+        page->pickFilter("all");
+        const auto keyOf = [&](const QString &label) {
+            for (const auto &row : page->rows()->rows())
+                if (row.label == label)
+                    return row.key;
+            return QString();
+        };
+        // A link opens in the browser.
+        page->open(keyOf("Releases"));
+        QCOMPARE(opened.last(), QUrl("https://example.com/releases/2-4"));
+        // A text file opens in the viewer.
+        QSignalSpy texts(page, &ArtifactsPage::textChanged);
+        page->open(keyOf("notes.md"));
+        QCOMPARE(page->opening(), keyOf("notes.md"));
+        QTRY_VERIFY_WITH_TIMEOUT(!page->text().isEmpty(), 5000);
+        QCOMPARE(page->opening(), QString());
+        QCOMPARE(page->text().value("name").toString(), QString("notes.md"));
+        QCOMPARE(page->text().value("body").toString(), QString("# Notes\n\nShip it."));
+        QVERIFY(page->text().value("markdown").toBool());
+        page->closeText();
+        QVERIFY(page->text().isEmpty());
+        // Another file is downloaded and handed to its app.
+        page->open(keyOf("plan.pdf"));
+        QTRY_COMPARE_WITH_TIMEOUT(opened.size(), 2, 5000);
+        QVERIFY(opened.last().isLocalFile());
+        QCOMPARE(QFileInfo(opened.last().toLocalFile()).fileName(), QString("plan.pdf"));
+        QFile pdf(opened.last().toLocalFile());
+        QVERIFY(pdf.open(QIODevice::ReadOnly));
+        QCOMPARE(pdf.readAll(), QByteArray("%PDF-1.7 plan"));
+        // One that's gone says so.
+        page->open(keyOf("gone.txt"));
+        QTRY_VERIFY_WITH_TIMEOUT(!notices.isEmpty(), 5000);
+        QCOMPARE(notices.last().first().toString(),
+                 QString("Couldn’t open gone.txt. This file is no longer on your gateway computer. It may have been moved or deleted."));
+
+        // Show in Chat opens the chat it came from, in place of the page.
+        page->showInChat(keyOf("plan.pdf"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.chatId(), QString("s-report"), 5000);
+        QVERIFY(!page->shown());
+
+        // A later show within the minute reads nothing again; Refresh reads only the chats that changed.
+        const QStringList before = reads();
+        page->show();
+        QVERIFY(!page->loading());
+        page->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(!page->loading(), 5000);
+        QCOMPARE(reads(), before);
+        QCOMPARE(page->total(), 5);
+        Q_UNUSED(texts);
+    }
+
+    void windowShowsTheArtifactsPage() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double now = QDateTime::currentSecsSinceEpoch();
+        gateway.post("/__fixture/chats", {
+            {"s-report", QJsonObject{{"title", "The 2.4 report"}, {"last_active", now - 60}, {"messages", QJsonArray{
+                QJsonObject{{"role", "assistant"}, {"content", "Notes: /home/u/out/notes.md, chart: MEDIA:/home/u/out/chart.png"}}}}}}});
+        gateway.post("/__fixture/files", {{"seed", QJsonObject{
+            {"/home/u/out/notes.md", QString::fromLatin1(QByteArray("Ship it.").toBase64())}}}});
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+
+        auto *place = item(window->contentItem(), "artifactsPlace");
+        QVERIFY(place && place->isVisible());
+        auto *view = item(window->contentItem(), "artifactsView");
+        QVERIFY(view && !view->isVisible());
+        QMetaObject::invokeMethod(place, "clicked");
+        QTRY_VERIFY(view->isVisible());
+        QVERIFY(!item(window->contentItem(), "chat")->isVisible());
+        QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Artifacts"));
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "artifactsRow-0"), 10000);
+        QCOMPARE(item(window->contentItem(), "artifactsCount")->property("text").toString(), QString("2 Items"));
+        // The picture's tile asked for it; it isn't there, so the tile says so.
+        const QString chart = backend.artifacts()->images()->rows().first().key;
+        QVERIFY(item(window->contentItem(), "artifactsTile-" + chart));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.artifacts()->images()->rows().first().failed.isEmpty(), 5000);
+
+        // A press on the text file opens the viewer.
+        QMetaObject::invokeMethod(item(window->contentItem(), "artifactsRow-0"), "clicked");
+        auto *sheet = window->findChild<QObject *>("artifactsText");
+        QTRY_VERIFY_WITH_TIMEOUT(sheet->property("opened").toBool(), 5000);
+        auto *header = qvariant_cast<QQuickItem *>(sheet->property("header"));
+        QCOMPARE(item(header, "artifactsTextName")->property("text").toString(), QString("notes.md"));
+        QMetaObject::invokeMethod(item(header, "artifactsTextDone"), "clicked");
+        QTRY_VERIFY(!sheet->property("opened").toBool());
+        QTRY_VERIFY(backend.artifacts()->text().isEmpty());
+
+        // The segments pick what shows; Images has no rows.
+        QMetaObject::invokeMethod(item(window->contentItem(), "artifactsSegment-images"), "clicked");
+        QTRY_COMPARE(backend.artifacts()->filter(), QString("images"));
+        QTRY_VERIFY(!item(window->contentItem(), "artifactsRow-0"));
+        // Kanban or a chat takes the page's place.
+        QMetaObject::invokeMethod(item(window->contentItem(), "jobsPlace"), "clicked");
+        QTRY_VERIFY(!view->isVisible());
+        QVERIFY(!backend.artifacts()->shown());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
     void kanbanSaysItsWordsAsHQDoes() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language"); // English, with its plural forms

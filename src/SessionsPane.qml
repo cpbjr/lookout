@@ -78,7 +78,7 @@ Rectangle {
             }
         }
 
-        // HQ's places above the bots: Jobs and Kanban, for now.
+        // HQ's places above the bots: Jobs, Kanban and Artifacts, for now.
         ItemDelegate {
             objectName: "jobsPlace"
             Layout.fillWidth: true
@@ -105,6 +105,21 @@ Rectangle {
             onClicked: {
                 const list = pane
                 backend.kanban.show()
+                list.opened()
+            }
+        }
+        // What the bots made or shared, found in their recent chats.
+        ItemDelegate {
+            objectName: "artifactsPlace"
+            Layout.fillWidth: true
+            highlighted: backend.artifacts.shown
+            enabled: backend.status === "connected" || backend.artifacts.total > 0
+            topPadding: 6
+            bottomPadding: 6
+            text: "🗂  " + qsTr("Artifacts")
+            onClicked: {
+                const list = pane
+                backend.artifacts.show()
                 list.opened()
             }
         }
