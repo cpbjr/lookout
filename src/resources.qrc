@@ -14,6 +14,7 @@
         <file alias="ArtifactsView.qml">ArtifactsView.qml</file>
         <file alias="CapabilitiesView.qml">CapabilitiesView.qml</file>
         <file alias="SettingsView.qml">SettingsView.qml</file>
+        <file alias="DiagnosticsView.qml">DiagnosticsView.qml</file>
         <file alias="KanbanView.qml">KanbanView.qml</file>
         <file alias="KanbanNewTask.qml">KanbanNewTask.qml</file>
         <file alias="KanbanTask.qml">KanbanTask.qml</file>

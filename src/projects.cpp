@@ -1,5 +1,6 @@
 // Lookout: HQ for Hermes agents, as a native Omarchy app.
 // Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
+#include "diagnostics.h"
 #include "projects.h"
 
 #include <QJsonArray>
@@ -340,7 +341,7 @@ void ProjectList::move(const QString &profile, const QString &chatId, const QStr
         if (generation != m_generation)
             return;
         if (!error.isEmpty()) {
-            emit notice(tr("Couldn’t Move Chat: %1").arg(error.value("message").toString()));
+            emit notice(Diagnostics::failed(tr("Couldn’t Move Chat: %1").arg(error.value("message").toString())));
             return;
         }
         const QString cwd = result.toObject().value("cwd").toString(root);

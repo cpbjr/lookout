@@ -1,5 +1,6 @@
 // Lookout: HQ for Hermes agents, as a native Omarchy app.
 // Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
+#include "diagnostics.h"
 #include "backend.h"
 
 #include "botnames.h"
@@ -15,6 +16,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QLocale>
 #include <QQuickTextDocument>
 #include <QTextDocument>
 #include <QNetworkInformation>
@@ -328,6 +330,18 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             loadVersion();
         }
     });
+    connect(&m_settings, &SettingsPage::sectionChanged, this, [this] {
+        if (m_settings.diagnosticsShown())
+            m_diagnostics.refresh();
+    });
+    connect(this, &Backend::versionChanged, this, [this] {
+        if (m_settings.diagnosticsShown())
+            m_diagnostics.refresh();
+    });
+    connect(this, &Backend::botWriteFailed, this, [](const QString &title, const QString &reason) {
+        Diagnostics::Log::instance().error(reason.isEmpty() ? title : title + QStringLiteral(": ") + reason);
+    });
+    m_diagnostics.setCollector([this] { return diagnosticsSections(); });
     // A new bot says hello once its own chat is open (HQ's spec 1x-settings §8.2, step 7).
     connect(this, &Backend::readyChanged, this, [this] {
         if (m_introFor.isEmpty() || m_profile != m_introFor || !ready())
@@ -359,11 +373,11 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     connect(&m_artifacts, &ArtifactsPage::openChat, this, [this](const QString &profile, const QString &id) { openChat(profile, id); });
     connect(&m_kanban, &KanbanPage::notice, this, &Backend::notice);
     connect(&m_kanban, &KanbanPage::failed, this, [this](const QString &title, const QString &reason) {
-        emit notice(title + QStringLiteral(": ") + reason);
+        emit notice(Diagnostics::failed(title + QStringLiteral(": ") + reason));
     });
     connect(&m_jobs, &JobsPage::notice, this, &Backend::notice);
     connect(&m_jobs, &JobsPage::failed, this, [this](const QString &title, const QString &reason) {
-        emit notice(title + QStringLiteral(": ") + reason);
+        emit notice(Diagnostics::failed(title + QStringLiteral(": ") + reason));
     });
     connect(&m_jobs, &JobsPage::openChat, this, [this](const QString &profile, const QString &id) { openChat(profile, id); });
     connect(&m_groups, &GroupRooms::replied, this, [this](const QString &room, const QString &speaker, const QString &text) {
@@ -372,6 +386,29 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     });
     connect(&m_settleTimer, &QTimer::timeout, this, &Backend::sendHeldQueued);
     connect(&m_client, &GatewayClient::statusChanged, this, [this](GatewayClient::Status status) {
+        // The connection's history for Diagnostics (HQ's spec 3x-diagnostics §2.2).
+        switch (status) {
+        case GatewayClient::Status::SigningIn:
+        case GatewayClient::Status::Connecting:
+            m_connections.trying();
+            break;
+        case GatewayClient::Status::Connected:
+            m_connections.connected();
+            break;
+        case GatewayClient::Status::SignInFailed:
+        case GatewayClient::Status::Unreachable: {
+            const QString why = m_client.reason().isEmpty() ? m_client.lastError() : m_client.reason();
+            m_connections.failed(why.isEmpty() ? QStringLiteral("unreachable") : why);
+            Diagnostics::Log::instance().error(QStringLiteral("%1: %2").arg(m_config.name,
+                m_client.lastError().isEmpty() ? why : m_client.lastError()));
+            break;
+        }
+        case GatewayClient::Status::Disconnected:
+            m_connections.stopped();
+            break;
+        }
+        if (m_settings.diagnosticsShown())
+            m_diagnostics.refresh();
         if (status != GatewayClient::Status::Connected) {
             // Whatever turn was running or ending went with the socket, and so did a held message.
             forgetTurn();
@@ -412,7 +449,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             uploadNext();
     });
     connect(&m_reader, &ReadAloud::failed, this, [this](const QString &reason) {
-        emit notice(tr("Couldn't read aloud. %1").arg(reason));
+        emit notice(Diagnostics::failed(tr("Couldn't read aloud. %1").arg(reason)));
     });
     // The bar is told a moment after things settle, not on every change.
     m_barTimer.setSingleShot(true);
@@ -674,7 +711,7 @@ void Backend::resumeChat(const QString &stored, int generation) {
         if (generation != m_openGeneration)
             return; // another chat was opened meanwhile
         if (!failed.isEmpty() && !stored.isEmpty() && stored != m_botChatId) {
-            emit notice(tr("Couldn't open that chat. %1").arg(failed.value("message").toString()));
+            emit notice(Diagnostics::failed(tr("Couldn't open that chat. %1").arg(failed.value("message").toString())));
             openBotChat();
             return;
         }
@@ -2315,7 +2352,7 @@ void Backend::steerFailed(int serial) {
         m_queue.add(m_steer.text);
     m_queue.setSendingId({});
     if (m_busy)
-        emit notice(tr("Couldn't add this to the running reply. It'll send after this reply."));
+        emit notice(Diagnostics::failed(tr("Couldn't add this to the running reply. It'll send after this reply.")));
     endSteer();
     saveCache();
     drainSoon();
@@ -2645,7 +2682,7 @@ bool Backend::react(int key, const QString &emoji) {
             if (error.value("code").toInt() == -32601)
                 m_reactionsMissing = true;
             m_messages.setReactions(at, before);
-            emit notice(tr("Couldn't add the reaction: %1").arg(error.value("message").toString()));
+            emit notice(Diagnostics::failed(tr("Couldn't add the reaction: %1").arg(error.value("message").toString())));
             return;
         }
         const QJsonObject answer = result.toObject();
@@ -2896,7 +2933,7 @@ void Backend::mutateModel(const QJsonObject &payload, const QString &id, const Q
             m_confirmToken.clear();
             setModelState(beforeModel, beforeProvider);
             emit modelChanged();
-            emit notice(tr("Couldn't change the model. %1").arg(modelRefusal(reason)));
+            emit notice(Diagnostics::failed(tr("Couldn't change the model. %1").arg(modelRefusal(reason))));
         };
         QJsonObject params{{"session_id", m_sessionId},
                            {"request_id", QUuid::createUuid().toString(QUuid::WithoutBraces)},
@@ -2961,7 +2998,7 @@ bool Backend::setReasoning(const QString &level) {
             return;
         m_reasoning = before;
         emit modelChanged();
-        emit notice(tr("Couldn't change the model. %1").arg(error.value("message").toString()));
+        emit notice(Diagnostics::failed(tr("Couldn't change the model. %1").arg(error.value("message").toString())));
     });
     return true;
 }
@@ -2978,7 +3015,7 @@ bool Backend::setFast(bool on) {
             return;
         m_fast = before;
         emit modelChanged();
-        emit notice(tr("Couldn't change the model. %1").arg(error.value("message").toString()));
+        emit notice(Diagnostics::failed(tr("Couldn't change the model. %1").arg(error.value("message").toString())));
     });
     return true;
 }
@@ -3018,7 +3055,7 @@ int Backend::attach(const QList<QUrl> &files) {
         ++added;
     }
     if (!problems.isEmpty())
-        emit notice(tr("Couldn't attach. %1").arg(problems.join(QLatin1Char(' '))));
+        emit notice(Diagnostics::failed(tr("Couldn't attach. %1").arg(problems.join(QLatin1Char(' ')))));
     uploadNext();
     return added;
 }
@@ -3035,7 +3072,7 @@ bool Backend::pasteImage() {
     Attachments::Draft draft;
     QString error;
     if (!Attachments::prepareImage(QGuiApplication::clipboard()->image(), attachDirectory(), &draft, &error)) {
-        emit notice(tr("Couldn't attach. %1").arg(error));
+        emit notice(Diagnostics::failed(tr("Couldn't attach. %1").arg(error)));
         return false;
     }
     m_tray.append(draft);
@@ -3267,7 +3304,7 @@ void Backend::attachFailed(std::shared_ptr<AttachedSend> send, const QString &re
     m_queue.setPaused(true);
     setBusy(false);
     saveCache();
-    emit notice(tr("Couldn't send the attachments. %1").arg(reason));
+    emit notice(Diagnostics::failed(tr("Couldn't send the attachments. %1").arg(reason)));
 }
 
 void Backend::openAttachment(const QString &path, const QString &local, const QString &name) {
@@ -3287,8 +3324,8 @@ void Backend::openAttachment(const QString &path, const QString &local, const QS
                       [this, path, shown](int status, const QByteArray &body) {
         if (status != 200) {
             const QString detail = QJsonDocument::fromJson(body).object().value("detail").toString();
-            emit notice(tr("Couldn't open “%1”. %2").arg(shown, status == 413 ? tr("It's over 512 MB.")
-                                                         : detail.isEmpty() ? tr("The gateway didn't send it.") : detail));
+            emit notice(Diagnostics::failed(tr("Couldn't open “%1”. %2").arg(shown, status == 413 ? tr("It's over 512 MB.")
+                                                         : detail.isEmpty() ? tr("The gateway didn't send it.") : detail)));
             return;
         }
         // Under a folder of its own, named for where it came from, so two files of one name don't meet.
@@ -3298,7 +3335,7 @@ void Backend::openAttachment(const QString &path, const QString &local, const QS
         const QString file = folder + QLatin1Char('/') + Attachments::safeName(shown);
         QSaveFile out(file);
         if (!out.open(QIODevice::WriteOnly) || out.write(body) != body.size() || !out.commit()) {
-            emit notice(tr("Couldn't open “%1”. %2").arg(shown, out.errorString()));
+            emit notice(Diagnostics::failed(tr("Couldn't open “%1”. %2").arg(shown, out.errorString())));
             return;
         }
         QFile::setPermissions(file, QFile::ReadOwner | QFile::WriteOwner);
@@ -3641,7 +3678,7 @@ bool Backend::startChat(const QString &bot, const QString &cwd) {
         const QJsonObject made = result.toObject();
         const QString runtime = made.value("session_id").toString();
         if (!error.isEmpty() || runtime.isEmpty()) {
-            emit notice(tr("Couldn't start a new chat. %1").arg(error.value("message").toString()));
+            emit notice(Diagnostics::failed(tr("Couldn't start a new chat. %1").arg(error.value("message").toString())));
             m_storedId = m_botChatId;
             resumeChat(m_botChatId, ++m_openGeneration);
             return;
@@ -3784,7 +3821,7 @@ void Backend::setSessionUnread(const QString &profile, const QString &id, bool u
             return;
         editRow(profile, id, [unread](Sessions::Row &row) { row.unread = !unread; });
         showSessions();
-        emit notice(tr("Couldn't mark the chat. %1").arg(error));
+        emit notice(Diagnostics::failed(tr("Couldn't mark the chat. %1").arg(error)));
     });
 }
 
@@ -3816,7 +3853,7 @@ void Backend::renameSession(const QString &profile, const QString &id, const QSt
         editRow(profile, id, [before](Sessions::Row &row) { row.title = before; });
         showSessions();
         named(before);
-        emit notice(tr("Couldn't rename the chat. %1").arg(error));
+        emit notice(Diagnostics::failed(tr("Couldn't rename the chat. %1").arg(error)));
     });
 }
 
@@ -3877,7 +3914,7 @@ void Backend::deleteSession(const QString &profile, const QString &id) {
         for (const Sessions::Row &row : removed)
             (row.archived ? m_archivedRows : m_sessionRows).append(row);
         showSessions();
-        emit notice(tr("Couldn't delete the chat. %1").arg(error));
+        emit notice(Diagnostics::failed(tr("Couldn't delete the chat. %1").arg(error)));
     });
 }
 
@@ -3906,8 +3943,8 @@ bool Backend::branchFrom(int key) {
             const QString stored = made.value("stored_session_id").toString(made.value("session_id").toString());
             if (!error.isEmpty() || stored.isEmpty()) {
                 const int code = error.value("code").toInt();
-                emit notice(tr("Couldn't branch the chat. %1").arg(code == -32601 ? tr("Your gateway can't branch chats.")
-                                                                                   : error.value("message").toString()));
+                emit notice(Diagnostics::failed(tr("Couldn't branch the chat. %1").arg(code == -32601 ? tr("Your gateway can't branch chats.")
+                                                                                   : error.value("message").toString())));
                 return;
             }
             openChat(profile, stored);
@@ -3930,7 +3967,7 @@ bool Backend::branchFrom(int key) {
     // Older messages aren't on screen, so they're counted from the whole stored chat, up to this one's row.
     const qint64 rowId = m_messages.at(row).rowId;
     if (rowId <= 0) {
-        emit notice(tr("Couldn't branch the chat. %1").arg(tr("This message isn't saved yet.")));
+        emit notice(Diagnostics::failed(tr("Couldn't branch the chat. %1").arg(tr("This message isn't saved yet."))));
         return false;
     }
     QUrlQuery query;
@@ -3952,7 +3989,7 @@ bool Backend::branchFrom(int key) {
                 }
             }
         if (!found) {
-            emit notice(tr("Couldn't branch the chat. %1").arg(tr("This message isn't saved yet.")));
+            emit notice(Diagnostics::failed(tr("Couldn't branch the chat. %1").arg(tr("This message isn't saved yet."))));
             return;
         }
         branch(count);
@@ -4000,7 +4037,7 @@ bool Backend::openBot(const QString &profile) {
             return;
         const QJsonObject made = result.toObject();
         if (!error.isEmpty() || made.value("session_id").toString().isEmpty()) {
-            emit notice(tr("Couldn't open %1's chat. %2").arg(m_botNames.value(profile, profile), error.value("message").toString()));
+            emit notice(Diagnostics::failed(tr("Couldn't open %1's chat. %2").arg(m_botNames.value(profile, profile), error.value("message").toString())));
             return;
         }
         m_sessionId = made.value("session_id").toString();
@@ -4057,6 +4094,66 @@ QVariantMap Backend::botDetails(const QString &profile) const {
         return {};
     return {{"profile", profile}, {"name", bot->name}, {"title", bot->meta.value("title").toString()},
             {"description", m_botDescriptions.value(profile)}};
+}
+
+void Backend::setCachePath(const QString &path) {
+    m_cachePath = path;
+    // The errors kept across launches sit beside the transcripts (HQ's spec 3x-diagnostics §3).
+    if (!path.isEmpty())
+        Diagnostics::Log::instance().setStore(QDir::cleanPath(path + QStringLiteral("/../diagnostics/errors.json")),
+                                              QCoreApplication::applicationVersion());
+}
+
+QList<Diagnostics::Section> Backend::diagnosticsSections() const {
+    using Diagnostics::Row;
+    QList<Diagnostics::Section> sections;
+    const QString unknown = tr("Unknown");
+    const QString desktop = qEnvironmentVariable("XDG_CURRENT_DESKTOP");
+    const QString version = QCoreApplication::applicationVersion();
+    sections.append({tr("App"),
+                     {Row{tr("Version"), version.isEmpty() ? unknown : version, {}},
+                      Row{QStringLiteral("Qt"), QString::fromLatin1(qVersion()), {}},
+                      Row{tr("Display"), QGuiApplication::platformName(), QStringLiteral("platform")},
+                      Row{tr("Desktop"), desktop.isEmpty() ? unknown : desktop, {}}},
+                     {}, {}, {}});
+
+    QString host = m_config.url.host();
+    if (m_config.url.port() > 0)
+        host += QLatin1Char(':') + QString::number(m_config.url.port());
+    QString state;
+    switch (m_client.status()) {
+    case GatewayClient::Status::Connected: state = tr("Connected"); break;
+    case GatewayClient::Status::Connecting: state = tr("Connecting…"); break;
+    case GatewayClient::Status::SigningIn: state = tr("Signing in…"); break;
+    case GatewayClient::Status::SignInFailed: state = tr("Sign-in failed"); break;
+    default: state = m_client.reason().isEmpty() ? tr("Offline") : tr("Offline (%1)").arg(m_client.reason()); break;
+    }
+    Diagnostics::Section gateway{tr("Gateway"),
+                                 {Row{tr("Name"), m_config.name.isEmpty() ? unknown : m_config.name, {}},
+                                  Row{tr("Address"), host.isEmpty() ? unknown : host, {}},
+                                  Row{QStringLiteral("Hermes"), m_hermesVersion.isEmpty() ? unknown : m_hermesVersion, QStringLiteral("version")},
+                                  Row{tr("State"), state, {}},
+                                  Row{tr("Connection attempts"), QString::number(m_connections.attempts()), QStringLiteral("attempts")},
+                                  Row{tr("Reconnects since launch"), QString::number(m_connections.reconnects()), QStringLiteral("reconnects")},
+                                  Row{tr("Saved gateways"), QString::number(m_saved.size()), QStringLiteral("gateways")}},
+                                 tr("Recent reconnects"), {}, tr("None since launch.")};
+    for (const auto &outcome : m_connections.recent())
+        gateway.list.append(Row{QLocale().toString(outcome.at.time(), QLocale::LongFormat), outcome.text,
+                                outcome.at.toUTC().toString(Qt::ISODateWithMs)});
+    sections.append(gateway);
+
+    Diagnostics::Section startup{tr("Startup"), {}, {}, {}, {}};
+    const auto ms = [](qint64 value) { return tr("%1 ms").arg(value); };
+    if (m_diagnostics.readyAt() >= 0)
+        startup.rows.append(Row{tr("Window ready"), ms(m_diagnostics.readyAt()), QStringLiteral("app.ready")});
+    if (m_connections.firstConnectedAt() >= 0)
+        startup.rows.append(Row{tr("First connection"), ms(m_connections.firstConnectedAt()), QStringLiteral("gateway.connected")});
+    if (m_connections.firstConnectMs() >= 0)
+        startup.rows.append(Row{tr("Sign-in and connection"), ms(m_connections.firstConnectMs()), QStringLiteral("gateway.connect")});
+    if (startup.rows.isEmpty())
+        startup.rows.append(Row{tr("Startup"), tr("Not recorded"), {}});
+    sections.append(startup);
+    return sections;
 }
 
 void Backend::loadVersion() {
@@ -4312,7 +4409,7 @@ bool Backend::startThread(const QString &text, int anchorKey, std::function<void
         m_threads.erase(std::remove_if(m_threads.begin(), m_threads.end(), [&](const Threads::Thread &t) { return t.key == key; }),
                         m_threads.end());
         touchThreads();
-        emit notice(tr("Couldn't start the thread. %1").arg(why));
+        emit notice(Diagnostics::failed(tr("Couldn't start the thread. %1").arg(why)));
         if (done)
             done(false);
     };

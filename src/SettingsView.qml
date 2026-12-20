@@ -219,9 +219,15 @@ Item {
         }
     }
 
+    DiagnosticsView {
+        anchors.fill: parent
+        visible: backend.settings.section === "diagnostics"
+    }
+
     ScrollView {
         anchors.fill: parent
         contentWidth: availableWidth
+        visible: backend.settings.section === ""
         ColumnLayout {
             width: parent.width
             spacing: 6
@@ -361,6 +367,14 @@ Item {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 text: qsTr("Lookout %1, HQ for Hermes agents on Omarchy. Free software under the GNU GPL v3 or later. Its look and language follow your Omarchy theme and system.").arg(Qt.application.version)
+            }
+            Button {
+                objectName: "settingsDiagnostics"
+                Layout.leftMargin: 8
+                flat: true
+                font.capitalization: Font.MixedCase
+                text: qsTr("Diagnostics") + "  ›"
+                onClicked: backend.settings.showDiagnostics()
             }
             Item { Layout.preferredHeight: 16 }
         }

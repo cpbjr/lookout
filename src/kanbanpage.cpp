@@ -1,5 +1,6 @@
 // Lookout: HQ for Hermes agents, as a native Omarchy app.
 // Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
+#include "diagnostics.h"
 #include "kanbanpage.h"
 
 #include <QJsonArray>
@@ -288,7 +289,7 @@ void KanbanPage::refresh() {
             // With a board on screen it stays; with none, the reason shows with Try Again.
             m_error = m_loaded ? QString() : reason(status, body);
             if (m_loaded && m_shown)
-                emit notice(tr("Couldn’t refresh. Showing what was saved."));
+                emit notice(Diagnostics::failed(tr("Couldn’t refresh. Showing what was saved.")));
             emit stateChanged();
             return;
         }

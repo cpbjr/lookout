@@ -9,6 +9,9 @@ import QtQml.Models
 
 ApplicationWindow {
     id: win
+    // For Diagnostics: when the window first showed (HQ's spec 3x-diagnostics §2.3).
+    onFrameSwapped: if (!readyMarked) { readyMarked = true; backend.diagnostics.markReady() }
+    property bool readyMarked: false
     width: 960
     height: 680
     minimumWidth: 520
@@ -594,7 +597,7 @@ ApplicationWindow {
                 }
                 Label {
                     objectName: "botName"
-                    text: win.settingsOpen ? qsTr("Settings") : win.capabilitiesOpen ? qsTr("Capabilities") : win.artifactsOpen ? qsTr("Artifacts") : win.kanbanOpen ? qsTr("Kanban") : win.jobsOpen ? qsTr("Jobs") : win.roomOpen ? backend.groups.openName : backend.botName.length > 0 ? backend.botName : "Lookout"
+                    text: win.settingsOpen ? (backend.settings.section === "diagnostics" ? qsTr("Diagnostics") : qsTr("Settings")) : win.capabilitiesOpen ? qsTr("Capabilities") : win.artifactsOpen ? qsTr("Artifacts") : win.kanbanOpen ? qsTr("Kanban") : win.jobsOpen ? qsTr("Jobs") : win.roomOpen ? backend.groups.openName : backend.botName.length > 0 ? backend.botName : "Lookout"
                     font.pixelSize: 20
                     font.bold: true
                 }

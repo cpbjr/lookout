@@ -9,10 +9,19 @@
 class SettingsPage : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool shown READ shown NOTIFY shownChanged)
+    // A page within Settings: "" for Settings itself, or "diagnostics".
+    Q_PROPERTY(QString section READ section NOTIFY sectionChanged)
 
 public:
     using QObject::QObject;
     bool shown() const { return m_shown; }
+    QString section() const { return m_section; }
+    bool diagnosticsShown() const { return m_shown && m_section == QLatin1String("diagnostics"); }
+    Q_INVOKABLE void showDiagnostics() {
+        show();
+        setSection(QStringLiteral("diagnostics"));
+    }
+    Q_INVOKABLE void back() { setSection({}); }
     Q_INVOKABLE void show() {
         if (m_shown)
             return;
@@ -23,12 +32,22 @@ public:
         if (!m_shown)
             return;
         m_shown = false;
+        setSection({});
         emit shownChanged();
     }
 
 signals:
     void shownChanged();
+    void sectionChanged();
 
 private:
+    void setSection(const QString &section) {
+        if (m_section == section)
+            return;
+        m_section = section;
+        emit sectionChanged();
+    }
+
     bool m_shown = false;
+    QString m_section;
 };

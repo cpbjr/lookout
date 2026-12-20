@@ -1,5 +1,6 @@
 // Lookout: HQ for Hermes agents, as a native Omarchy app.
 // Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
+#include "diagnostics.h"
 #include "artifactspage.h"
 
 #include <QCryptographicHash>
@@ -448,7 +449,7 @@ void ArtifactsPage::pass() {
 
 void ArtifactsPage::listed() {
     if (!m_failedLists.isEmpty())
-        emit notice(tr("Couldn’t list %1’s chats, so their artifacts are missing.").arg(m_failedLists.join(QStringLiteral(", "))));
+        emit notice(Diagnostics::failed(tr("Couldn’t list %1’s chats, so their artifacts are missing.").arg(m_failedLists.join(QStringLiteral(", ")))));
     if (m_failedLists.size() == profiles().size() && m_chats.isEmpty()) {
         m_loading = false;
         m_error = tr("Couldn't list the bots' chats.");
@@ -728,7 +729,7 @@ void ArtifactsPage::open(const QString &key) {
 
 void ArtifactsPage::openFile(const Artifacts::Record &item, bool text) {
     if (m_client->status() != GatewayClient::Status::Connected) {
-        emit notice(tr("Couldn’t open %1. You're offline.").arg(item.label));
+        emit notice(Diagnostics::failed(tr("Couldn’t open %1. You're offline.").arg(item.label)));
         return;
     }
     const int generation = ++m_openGeneration; // a newer open supersedes this one
@@ -750,7 +751,7 @@ void ArtifactsPage::openFile(const Artifacts::Record &item, bool text) {
             return;
         }
         if (status != 200) {
-            emit notice(tr("Couldn’t open %1. %2").arg(label, status == 413 ? tr("It's over 32 MB.") : Artifacts::failureWords(status, body, false)));
+            emit notice(Diagnostics::failed(tr("Couldn’t open %1. %2").arg(label, status == 413 ? tr("It's over 32 MB.") : Artifacts::failureWords(status, body, false))));
             if ((status == 404 || status == 400) && !m_unavailable.contains(key)) {
                 m_unavailable.insert(key);
                 rebuild();
@@ -774,7 +775,7 @@ void ArtifactsPage::openFile(const Artifacts::Record &item, bool text) {
         const QString file = folder + QLatin1Char('/') + Attachments::safeName(label);
         QSaveFile out(file);
         if (!out.open(QIODevice::WriteOnly) || out.write(body) != body.size() || !out.commit()) {
-            emit notice(tr("Couldn’t open %1. %2").arg(label, out.errorString()));
+            emit notice(Diagnostics::failed(tr("Couldn’t open %1. %2").arg(label, out.errorString())));
             return;
         }
         QFile::setPermissions(file, QFile::ReadOwner | QFile::WriteOwner);

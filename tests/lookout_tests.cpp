@@ -22,6 +22,7 @@
 #include <QRegularExpression>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <QTimeZone>
 
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -45,6 +46,7 @@
 #include "projects.h"
 #include "capabilities.h"
 #include "botnames.h"
+#include "diagnostics.h"
 #include "heads.h"
 #include "headprovider.h"
 #include "mediaprovider.h"
@@ -4932,6 +4934,183 @@ private slots:
         QCOMPARE(gateway.state().value("bot_creates").toArray().first().toObject().value("name").toString(), QString("scout"));
         QTRY_COMPARE_WITH_TIMEOUT(backend.botProfile(), QString("scout"), 5000);
         QVERIFY(!view->isVisible());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void diagnosticsTakeSecretsOut() {
+        using Diagnostics::redact;
+        const QString M = "[redacted]";
+        QCOMPARE(redact("plain words stay"), QString("plain words stay"));
+        QCOMPARE(redact("Authorization: Bearer abc.def"), QString("Authorization: " + M));
+        QCOMPARE(redact("sent Bearer abcdef123 to it"), QString("sent Bearer " + M + " to it"));
+        QCOMPARE(redact("GET https://user:hunter2@gw.example:9119/api/x?token=abc#frag failed"),
+                 QString("GET https://" + M + "@gw.example:9119/api/x?" + M + " failed"));
+        QCOMPARE(redact("read /api/sessions?limit=5 failed"), QString("read /api/sessions?" + M + " failed"));
+        QCOMPARE(redact("is it ok? yes"), QString("is it ok? yes"));
+        QCOMPARE(redact("password=hunter2 and more"), QString("password=" + M + " and more"));
+        QCOMPARE(redact("{\"api_key\": \"sk-abc\"}"), QString("{\"api_key\": \"" + M + "\"}"));
+        QCOMPARE(redact("{\"text\": \"hello there\", \"n\": 1}"), QString("{\"text\": " + M + ", \"n\": 1}"));
+        QCOMPARE(redact("{\"arguments\": {\"q\": [1, \"]\"]}, \"n\": 1}"), QString("{\"arguments\": " + M + ", \"n\": 1}"));
+        QCOMPARE(redact("key sk-proj-ABCDEFGH1234 used"), QString("key " + M + " used"));
+        QCOMPARE(redact("token ghp_abcdefgh12345678 used"), QString("token " + M + " used"));
+        QCOMPARE(redact("jwt eyJhbGci.eyJzdWIi.c2ln here"), QString("jwt " + M + " here"));
+        QCOMPARE(redact("chat 0f8fad5b-d9cb-469f-a165-70867728950e gone"), QString("chat " + M + " gone"));
+        QCOMPARE(redact("id abc123def456ghi789jkl012 gone"), QString("id " + M + " gone"));
+        QCOMPARE(redact("word supercalifragilisticexpialidocious stays"), QString("word supercalifragilisticexpialidocious stays"));
+        QCOMPARE(redact("Basic dXNlcjpwYXNzd29yZA== sent"), QString("Basic " + M + " sent"));
+        QCOMPARE(redact("Token abcdefghijklmnop stays"), QString("Token abcdefghijklmnop stays"));
+        QCOMPARE(redact("-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY----- after"), QString(M + " after"));
+        const QString longQuote = "said \"" + QString(90, 'x') + " b\" then";
+        QCOMPARE(redact(longQuote), QString("said \"" + M + "\" then"));
+        const QString open = "said \"" + QString(85, 'x') + " and on";
+        QCOMPARE(redact(open), QString("said \"" + M));
+        QCOMPARE(redact("Cookie: hermes_session=abc; other=1\nnext line"), QString("Cookie: " + M + "\nnext line"));
+        // The same again changes nothing, and a long line of quotes is quick.
+        for (const QString &text : {QString("password=hunter2"), QString("https://a:b@h/p?q=1"), longQuote, open,
+                                    QString("{\"text\": \"x\"}")})
+            QCOMPARE(redact(redact(text)), redact(text));
+        QElapsedTimer clock;
+        clock.start();
+        redact(QString(64 * 1024, '"'));
+        QVERIFY2(clock.elapsed() < 500, qPrintable(QString::number(clock.elapsed())));
+    }
+
+    void diagnosticsKeepErrorsAndConnections() {
+        QTemporaryDir dir;
+        Diagnostics::Log &log = Diagnostics::Log::instance();
+        log.reset();
+        const QString path = dir.path() + "/diagnostics/errors.json";
+        log.setStore(path, "1.0");
+        for (int i = 0; i < 5; ++i)
+            log.error("roster read: timed out");
+        log.error("Couldn't open Notes. password=hunter2");
+        QCOMPARE(log.recent().size(), 6);
+        const QList<Diagnostics::Folded> folded = Diagnostics::fold(log.recent());
+        QCOMPARE(folded.size(), 2);
+        QCOMPARE(folded.first().message, QString("Couldn't open Notes. password=[redacted]"));
+        QCOMPARE(folded.last().count, 5);
+        QVERIFY(Diagnostics::meta(folded.last()).startsWith("×5 · last "));
+        QCOMPARE(Diagnostics::meta(folded.first()).startsWith("×"), false);
+        QCOMPARE(Diagnostics::failed("Couldn't X"), QString("Couldn't X"));
+        QCOMPARE(log.recent().first().message, QString("Couldn't X"));
+
+        // A new launch shows them under Before the last launch, the last 20 only; another version drops them.
+        log.reset();
+        log.setStore(path, "1.0");
+        QCOMPARE(log.recent().size(), 0);
+        QCOMPARE(log.earlier().size(), 7);
+        QCOMPARE(log.earlier().first().message, QString("roster read: timed out"));
+        log.reset();
+        log.setStore(path, "1.1");
+        QCOMPARE(log.earlier().size(), 0);
+
+        // The copied text: titles, raw names, the reconnects, the errors, redacted line by line.
+        log.reset();
+        log.error("token=abc failed");
+        log.error("token=abc failed");
+        const QList<Diagnostics::Section> sections{
+            {"App", {{"Version", "1.0", {}}}, {}, {}, {}},
+            {"Gateway", {{"Address", "gw.example:9119", {}}, {"Reconnects since launch", "1", "reconnects"}},
+             "Recent reconnects", {{"9:02:11 AM", "Connected in 388 ms", "2026-12-20T16:02:11.000Z"}}, "None since launch."},
+            {"Startup", {{"Startup", "Not recorded", {}}}, "Nothing", {}, "None"}};
+        const QString text = Diagnostics::report(sections, Diagnostics::fold(log.recent()), {},
+                                                 QDateTime(QDate(2026, 12, 20), QTime(16, 5), Qt::UTC));
+        const QStringList lines = text.split('\n');
+        QCOMPARE(lines.at(0), QString("Lookout diagnostics"));
+        QCOMPARE(lines.at(1), QString("2026-12-20T16:05:00.000Z"));
+        QVERIFY(lines.contains("  Version: 1.0"));
+        QVERIFY(lines.contains("  Reconnects since launch [reconnects]: 1"));
+        QVERIFY(lines.contains("  Recent reconnects:"));
+        QVERIFY(lines.contains("    2026-12-20T16:02:11.000Z: Connected in 388 ms"));
+        QVERIFY(lines.contains("    None"));
+        QVERIFY(lines.contains("Recent errors (2)"));
+        QVERIFY(text.contains("  token=[redacted] failed (×2 · last "));
+        QVERIFY(!text.contains("abc"));
+
+        // The launch's own connection is no reconnect; later ones are, failures with their reason.
+        Diagnostics::Connections connections;
+        connections.trying();
+        connections.trying();
+        connections.connected();
+        QCOMPARE(connections.attempts(), 1);
+        QCOMPARE(connections.reconnects(), 0);
+        QVERIFY(connections.firstConnectedAt() >= 0);
+        QVERIFY(connections.recent().isEmpty());
+        connections.trying();
+        connections.failed("timeout");
+        connections.trying();
+        connections.connected();
+        QCOMPARE(connections.attempts(), 3);
+        QCOMPARE(connections.reconnects(), 1);
+        QCOMPARE(connections.recent().size(), 2);
+        QVERIFY(connections.recent().first().text.startsWith("Connected in "));
+        QVERIFY(connections.recent().last().text.startsWith("Failed: timeout after "));
+        log.reset();
+    }
+
+    void windowShowsDiagnostics() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Diagnostics::Log::instance().reset();
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        Diagnostics::failed("Couldn't open Notes. password=hunter2");
+
+        QMetaObject::invokeMethod(item(window->contentItem(), "settingsPlace"), "clicked");
+        auto *view = item(window->contentItem(), "diagnosticsView");
+        QVERIFY(view && !view->isVisible());
+        QMetaObject::invokeMethod(item(window->contentItem(), "settingsDiagnostics"), "clicked");
+        QTRY_VERIFY(view->isVisible());
+        QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Diagnostics"));
+        QVERIFY(!item(window->contentItem(), "gatewayCard")->isVisible());
+        QTRY_VERIFY(item(view, "diagnosticsSection-2"));
+        const QVariantList sections = backend.diagnostics()->sections();
+        QCOMPARE(sections.at(1).toMap().value("title").toString(), QString("Gateway"));
+        const QVariantList rows = sections.at(1).toMap().value("rows").toList();
+        QCOMPARE(rows.at(3).toMap().value("value").toString(), QString("Connected"));
+        QCOMPARE(rows.at(4).toMap().value("value").toString(), QString("1"));
+        QTRY_VERIFY(backend.diagnosticsSections().at(2).rows.size() >= 2); // the window and the first connection
+        QTRY_VERIFY(item(view, "diagnosticsError-0"));
+        QCOMPARE(item(view, "diagnosticsErrorText")->property("text").toString(), QString("Couldn't open Notes. password=[redacted]"));
+        QVERIFY(!item(view, "diagnosticsNoErrors")->isVisible());
+
+        // Copy Diagnostics: on the clipboard, "Copied" for 2 seconds.
+        auto *copy = item(view, "diagnosticsCopy");
+        QMetaObject::invokeMethod(copy, "clicked");
+        QTRY_VERIFY(copy->property("text").toString().endsWith("Copied"));
+        const QString copied = QGuiApplication::clipboard()->text();
+        QVERIFY(copied.startsWith("Lookout diagnostics\n"));
+        QVERIFY(copied.contains("\nGateway\n"));
+        QVERIFY(copied.contains("password=[redacted]"));
+        QVERIFY(!copied.contains("hunter2"));
+        QTRY_COMPARE_WITH_TIMEOUT(copy->property("text").toString(), QString("Copy Diagnostics"), 4000);
+
+        QMetaObject::invokeMethod(item(view, "diagnosticsBack"), "clicked");
+        QTRY_VERIFY(!view->isVisible());
+        QVERIFY(item(window->contentItem(), "gatewayCard")->isVisible());
+        QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Settings"));
+        Diagnostics::Log::instance().reset();
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 

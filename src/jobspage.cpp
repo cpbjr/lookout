@@ -1,5 +1,6 @@
 // Lookout: HQ for Hermes agents, as a native Omarchy app.
 // Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
+#include "diagnostics.h"
 #include "jobspage.h"
 
 #include <QJsonArray>
@@ -223,7 +224,7 @@ void JobsPage::refresh() {
             // With jobs on screen they stay; with none, the reason shows with Try Again.
             m_error = m_jobs.isEmpty() ? reason(status, body) : QString();
             if (!m_jobs.isEmpty())
-                emit notice(tr("Couldn’t refresh. Showing what was saved."));
+                emit notice(Diagnostics::failed(tr("Couldn’t refresh. Showing what was saved.")));
             emit stateChanged();
             return;
         }

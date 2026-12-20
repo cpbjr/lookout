@@ -20,6 +20,7 @@
 #include "jobspage.h"
 #include "artifactspage.h"
 #include "capabilities.h"
+#include "diagnostics.h"
 #include "settingspage.h"
 #include "kanbanpage.h"
 #include "projects.h"
@@ -203,6 +204,7 @@ class Backend : public QObject {
     Q_PROPERTY(SettingsPage *settings READ settings CONSTANT)
     // "0.22.3", from GET /api/status; empty until read.
     Q_PROPERTY(QString hermesVersion READ hermesVersion NOTIFY versionChanged)
+    Q_PROPERTY(DiagnosticsPage *diagnostics READ diagnostics CONSTANT)
     // A bot's name or description being saved, or a new bot being made.
     Q_PROPERTY(bool botWriting READ botWriting NOTIFY botWritingChanged)
     // The open chat's bot's head, as an image:// address.
@@ -361,6 +363,9 @@ public:
     CapabilitiesPage *capabilities() { return &m_capabilities; }
     SettingsPage *settings() { return &m_settings; }
     QString hermesVersion() const { return m_hermesVersion; }
+    DiagnosticsPage *diagnostics() { return &m_diagnostics; }
+    // The Diagnostics page's sections as they stand (HQ's spec 3x-diagnostics §2).
+    QList<Diagnostics::Section> diagnosticsSections() const;
     bool botWriting() const { return m_botWriting; }
     QString botProfile() const { return m_profile; }
     // A thread under a message: its menu's Reply in thread marks the next send, which starts it; a queued
@@ -464,7 +469,7 @@ public:
     // Where the last transcript of each chat is kept, so it paints before the gateway answers.
     static QString cachePath();
     // For tests, which bring their own file.
-    void setCachePath(const QString &path) { m_cachePath = path; }
+    void setCachePath(const QString &path);
     // Where Lookout's own settings are (settings.json beside gateways.json). Off until set; main.cpp sets it.
     static QString settingsPath();
     void setSettingsPath(const QString &path);
@@ -701,6 +706,8 @@ private:
     CapabilitiesPage m_capabilities{&m_client, &m_botModel};
     SettingsPage m_settings;
     QString m_hermesVersion;
+    DiagnosticsPage m_diagnostics;
+    Diagnostics::Connections m_connections;
     bool m_botWriting = false;
     QHash<QString, QString> m_botDescriptions;
     QString m_introFor; // a new bot to say hello to once its chat is open

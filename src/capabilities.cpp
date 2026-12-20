@@ -1,5 +1,6 @@
 // Lookout: HQ for Hermes agents, as a native Omarchy app.
 // Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
+#include "diagnostics.h"
 #include "capabilities.h"
 
 #include <QJsonDocument>
@@ -480,7 +481,7 @@ void CapabilitiesPage::written(const Write &w, bool ok, const QString &reason, b
                 item.on = w.on;
         }
     if (!ok)
-        emit notice(tr("Couldn’t Change %1: %2").arg(title, reason.isEmpty() ? tr("the gateway refused it.") : reason));
+        emit notice(Diagnostics::failed(tr("Couldn’t Change %1: %2").arg(title, reason.isEmpty() ? tr("the gateway refused it.") : reason)));
     else if (restart)
         emit notice(w.on ? tr("%1 is on. Restart your gateway to apply it.").arg(title)
                          : tr("%1 is off. Restart your gateway to apply it.").arg(title));
