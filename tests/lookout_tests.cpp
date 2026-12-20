@@ -4851,6 +4851,29 @@ private slots:
         QCOMPARE(kanban->openTask(), QString());
     }
 
+    void aSlowBoardsReadNeverUndoesARename() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/kanban", {{"on", true}, {"boards", QJsonObject{
+            {"default", QJsonObject{{"name", "default"}, {"tasks", QJsonArray{}}}}}}});
+        Backend backend;
+        auto *kanban = backend.kanban();
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        kanban->show();
+        QTRY_COMPARE_WITH_TIMEOUT(kanban->boards().size(), 1, 5000);
+        // The next boards read is held open, as a slow answer on a busy machine: the rename lands first,
+        // and that older page must not repaint the old name over it when it finally arrives.
+        gateway.post("/__fixture/kanban", {{"slow_boards", 0.5}});
+        kanban->show();
+        QTest::qWait(100);
+        kanban->renameBoard("Home");
+        QCOMPARE(kanban->boardTitle(), QString("Home"));
+        QTest::qWait(900);
+        QCOMPARE(kanban->boardTitle(), QString("Home"));
+        QCOMPARE(kanban->boards().at(0).toMap().value("title").toString(), QString("Home"));
+    }
+
     void kanbanBoardsAreRenamedAndDeleted() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");

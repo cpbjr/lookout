@@ -219,8 +219,10 @@ void KanbanPage::loadBoards() {
     if (m_client->status() != GatewayClient::Status::Connected)
         return;
     const int generation = m_generation;
-    m_client->get(path(QStringLiteral("boards")), {}, [this, generation](int status, const QByteArray &body) {
-        if (generation != m_generation)
+    const int read = ++m_boardsReads;
+    m_client->get(path(QStringLiteral("boards")), {}, [this, generation, read](int status, const QByteArray &body) {
+        // A slower read issued before this one (or before a rename or a delete) never repaints over it.
+        if (generation != m_generation || read != m_boardsReads)
             return;
         if (status == 404 || status == 403) {
             if (m_available) {
@@ -846,6 +848,7 @@ void KanbanPage::renameBoard(const QString &name) {
     const QString title = name.trimmed();
     if (slug.isEmpty() || title.isEmpty())
         return;
+    ++m_boardsReads; // a boards read already in the air is older than this name
     const Kanban::Boards before = m_boardList;
     for (Kanban::BoardMeta &meta : m_boardList.boards)
         if (meta.slug == slug)
@@ -871,6 +874,7 @@ void KanbanPage::deleteBoard() {
         emit notice(tr("The default board can’t be deleted. You can rename it."));
         return;
     }
+    ++m_boardsReads; // a boards read already in the air still names this one
     const Kanban::Boards before = m_boardList;
     m_boardList.boards.removeIf([&](const Kanban::BoardMeta &meta) { return meta.slug == slug; });
     if (m_boardList.current == slug)

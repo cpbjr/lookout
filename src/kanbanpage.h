@@ -261,6 +261,7 @@ private:
     bool m_creating = false;
     int m_generation = 0;  // a new gateway or board
     int m_reads = 0;       // a board read in flight is dropped when a write starts
+    int m_boardsReads = 0; // the boards read now on screen: an older one is dropped, as the board read is
     int m_tokens = 0;
     qint64 m_profilesAt = 0;
     QTimer m_poll;
