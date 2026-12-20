@@ -488,10 +488,12 @@ def groups_rpc(method, params):
 
 
 # Kanban, as the plugin's REST routes keep it under /api/plugins/kanban/ (404 until POST /__fixture/kanban turns it
-# on). Boards hold tasks; the board answer groups them into the workflow's columns. POST /__fixture/kanban seeds
+# on). Boards hold tasks; the board answer groups them into the workflow's columns, and "slow_boards" holds
+# the next boards read open once (a read that lands after an edit). POST /__fixture/kanban seeds
 # {"on", "boards": {slug: {"name", "tasks": [...]}}, "current", "default_assignee", "resolved_default_assignee",
 # "refuse": {"<task id>": [status, detail]}, "warning"}.
 KANBAN = {'on': False, 'boards': {}, 'current': 'default', 'default_assignee': '', 'resolved_default_assignee': 'default',
+          'slow_boards': 0,
           'refuse': {}, 'warning': None}
 KANBAN_COLUMNS = ['triage', 'todo', 'scheduled', 'ready', 'running', 'blocked', 'review', 'done']
 
@@ -509,12 +511,19 @@ def kanban_rest(verb, path, query, body=None):
     if not KANBAN['on']:
         return 404, {'detail': 'Not Found'}
     rest = path[len('/api/plugins/kanban/'):]
+    if verb == 'GET' and rest == 'boards':
+        # POST /__fixture/kanban {"slow_boards": SECONDS} holds the next boards read open once, off the
+        # lock, so a test can make one land after an edit it was issued before.
+        with LOCK:
+            STATE['kanban_calls'].append({'verb': verb, 'path': rest, 'board': query.get('board', ''), 'body': body})
+            answer = {'boards': [{'slug': slug, 'name': b.get('name', slug), 'is_current': slug == KANBAN['current'],
+                                  'total': len([t for t in b['tasks'] if t['status'] != 'archived'])}
+                                 for slug, b in KANBAN['boards'].items()], 'current': KANBAN['current']}
+            slow, KANBAN['slow_boards'] = KANBAN.get('slow_boards') or 0, 0
+        time.sleep(slow)
+        return 200, answer
     with LOCK:
         STATE['kanban_calls'].append({'verb': verb, 'path': rest, 'board': query.get('board', ''), 'body': body})
-        if verb == 'GET' and rest == 'boards':
-            return 200, {'boards': [{'slug': slug, 'name': b.get('name', slug), 'is_current': slug == KANBAN['current'],
-                                     'total': len([t for t in b['tasks'] if t['status'] != 'archived'])}
-                                    for slug, b in KANBAN['boards'].items()], 'current': KANBAN['current']}
         if verb == 'GET' and rest == 'profiles':
             return 200, {'profiles': [{'name': 'default', 'is_default': True}, {'name': 'deploys', 'is_default': False}]}
         if verb == 'GET' and rest == 'orchestration':
