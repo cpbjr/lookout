@@ -23,6 +23,7 @@
 #include "diagnostics.h"
 #include "statuspages.h"
 #include "spawntree.h"
+#include "slashmenu.h"
 #include "settingspage.h"
 #include "kanbanpage.h"
 #include "projects.h"
@@ -210,6 +211,7 @@ class Backend : public QObject {
     Q_PROPERTY(StatusPage *gatewayStatus READ gatewayStatus CONSTANT)
     Q_PROPERTY(UsagePage *usage READ usage CONSTANT)
     Q_PROPERTY(SpawnTreePage *spawnTree READ spawnTree CONSTANT)
+    Q_PROPERTY(SlashMenu *slash READ slash CONSTANT)
     // A bot's name or description being saved, or a new bot being made.
     Q_PROPERTY(bool botWriting READ botWriting NOTIFY botWritingChanged)
     // The open chat's bot's head, as an image:// address.
@@ -372,6 +374,7 @@ public:
     StatusPage *gatewayStatus() { return &m_status; }
     UsagePage *usage() { return &m_usage; }
     SpawnTreePage *spawnTree() { return &m_spawn; }
+    SlashMenu *slash() { return &m_slash; }
     // The Diagnostics page's sections as they stand (HQ's spec 3x-diagnostics §2).
     QList<Diagnostics::Section> diagnosticsSections() const;
     bool botWriting() const { return m_botWriting; }
@@ -718,6 +721,7 @@ private:
     StatusPage m_status;
     UsagePage m_usage;
     SpawnTreePage m_spawn;
+    SlashMenu m_slash;
     Diagnostics::Connections m_connections;
     bool m_botWriting = false;
     QHash<QString, QString> m_botDescriptions;

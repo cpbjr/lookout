@@ -49,6 +49,7 @@
 #include "diagnostics.h"
 #include "statuspages.h"
 #include "spawntree.h"
+#include "slashmenu.h"
 #include "heads.h"
 #include "headprovider.h"
 #include "mediaprovider.h"
@@ -5448,6 +5449,150 @@ private slots:
         const int reads = gateway.state().value("delegation_params").toArray().size();
         QTest::qWait(600);
         QCOMPARE(gateway.state().value("delegation_params").toArray().size(), reads);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void slashCommandsAreListedAsHQListsThem() {
+        const QJsonObject catalog = QJsonDocument::fromJson(R"json({
+            "pairs": [["/new", "Start a new session (usage: /new [name])"], ["/status", "Show session info"],
+                      ["/model", "Switch model"], ["/gif-search", "Find a GIF"], ["/old", "Gone"]],
+            "categories": [{"name": "Session", "pairs": [["/new", "Start a new session (usage: /new [name])"],
+                                                          ["/status", "Show session info"], ["/old", "Gone"]]},
+                           {"name": "Configuration", "pairs": [["/model", "Switch model"]]}],
+            "commands": {"/new": {"argument_mode": "text"}, "/status": {}, "/model": {"desktop": "hidden"}},
+            "skills": {"/gif-search": {"usage": 2}}, "retired": {"/old": "Use /status"}})json").object();
+        const QList<Slash::Command> commands = Slash::fromCatalog(catalog);
+        QStringList names;
+        for (const Slash::Command &command : commands)
+            names << command.name;
+        QCOMPARE(names, (QStringList{"/new", "/status", "/gif-search"})); // /model shows elsewhere; /old is retired
+        QCOMPARE(commands.at(0).description, QString("Start a new session"));
+        QCOMPARE(commands.at(0).usage, QString("[name]"));
+        QVERIFY(commands.at(0).takesArgument);
+        QVERIFY(!commands.at(1).takesArgument);
+        QVERIFY(commands.at(2).skill);
+        QCOMPARE(commands.at(2).category, QString("Skills"));
+        QCOMPARE(commands.at(2).description, QString("Find a GIF"));
+        // Starts with, then holds; case ignored.
+        QStringList found;
+        for (const Slash::Command &command : Slash::matching(commands, "S"))
+            found << command.name;
+        QCOMPARE(found, (QStringList{"/status", "/gif-search"}));
+        QCOMPARE(Slash::parse("/Compress  the plan "), (QPair<QString, QString>{"compress", "the plan"}));
+        QCOMPARE(Slash::parse("/"), (QPair<QString, QString>{"", ""}));
+    }
+
+    void slashMenuShowsAsYouType() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        SlashMenu *menu = backend.slash();
+        menu->setDebounce(10);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        const auto titles = [&] {
+            QStringList out;
+            for (const QVariant &row : menu->rows())
+                out << row.toMap().value("title").toString();
+            return out;
+        };
+
+        // Just "/": every command by category, then the skills; /model isn't listed.
+        menu->setText("/");
+        QTRY_COMPARE_WITH_TIMEOUT(menu->pickable(), 6, 5000);
+        QVERIFY(menu->open());
+        QCOMPARE(titles(), (QStringList{"Session", "/new", "/retry", "/compress", "/status", "Configuration", "/reasoning",
+                                        "Skills", "/release-notes"}));
+        QCOMPARE(gateway.state().value("catalog_params").toArray().first().toObject().keys(), QStringList{"session_id"});
+
+        // Narrowed as it's typed; a command with nothing after it sends, one that takes something goes in the field.
+        menu->setText("/st");
+        QTRY_COMPARE(titles(), (QStringList{"Commands", "/status"}));
+        QCOMPARE(menu->pick(0).value("action").toString(), QString("send"));
+        QCOMPARE(menu->pick(0).value("text").toString(), QString("/status"));
+        menu->setText("/comp");
+        QTRY_COMPARE(titles(), (QStringList{"Commands", "/compress"}));
+        QCOMPARE(menu->pick(0).value("action").toString(), QString("insert"));
+        QCOMPARE(menu->pick(0).value("text").toString(), QString("/compress "));
+        QTRY_VERIFY_WITH_TIMEOUT(gateway.state().value("completions").toArray().contains(QJsonValue("/comp")), 5000);
+
+        // Options once there's a space, replacing from where the gateway says.
+        menu->setText("/reasoning h");
+        QTRY_COMPARE_WITH_TIMEOUT(titles(), (QStringList{"Options", "high", "hide"}), 5000);
+        QCOMPARE(menu->pick(1).value("text").toString(), QString("/reasoning hide"));
+        QCOMPARE(menu->pick(1).value("action").toString(), QString("insert"));
+
+        // Nothing that matches, then not a command at all.
+        menu->setText("/zzz");
+        QTRY_COMPARE_WITH_TIMEOUT(titles(), QStringList{"No matches."}, 5000);
+        menu->setText("hello /st");
+        QVERIFY(!menu->open());
+        menu->setText("/st\nmore");
+        QVERIFY(!menu->open());
+    }
+
+    void windowShowsTheSlashMenu() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.slash()->setDebounce(10);
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+
+        auto *composer = item(window->contentItem(), "composer");
+        auto *panel = item(window->contentItem(), "slashMenu");
+        QTRY_VERIFY(composer->property("enabled").toBool());
+        composer->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Slash);
+        QTRY_VERIFY_WITH_TIMEOUT(panel->isVisible(), 5000);
+        for (const char c : QByteArray("comp"))
+            QTest::keyClick(window, c);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.slash()->pickable(), 1, 5000);
+        // Tab picks: a command that takes something goes into the field, with a space after it.
+        QTest::keyClick(window, Qt::Key_Tab);
+        QTRY_COMPARE(composer->property("text").toString(), QString("/compress "));
+        QVERIFY(composer->hasActiveFocus());
+        // Esc closes it; deleting back to nothing leaves nothing behind.
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!panel->isVisible());
+        composer->setProperty("text", "");
+        QVERIFY(!backend.slash()->open());
+
+        // Arrows choose, Enter picks: a command with nothing after it is sent.
+        for (const char c : QByteArray("/st"))
+            QTest::keyClick(window, c);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.slash()->pickable(), 1, 5000);
+        QTRY_VERIFY(panel->isVisible());
+        QTest::keyClick(window, Qt::Key_Down);
+        QTRY_VERIFY(item(panel, "slashItem-0")->property("highlighted").toBool());
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("prompts").toArray().last().toObject().value("text").toString(),
+                                  QString("/status"), 5000);
+        QTRY_COMPARE(composer->property("text").toString(), QString());
+        QVERIFY(!panel->isVisible());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 

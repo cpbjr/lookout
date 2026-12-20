@@ -445,6 +445,19 @@ now=$(date +%s); curl -s -X POST http://127.0.0.1:9400/__fixture/delegation -d '
 4. Clear them with `curl -s -X POST http://127.0.0.1:9400/__fixture/delegation -d '{}'`. Within a few seconds the page says "No Live Subagents".
 5. On your own gateway, ask a bot for something it splits among helpers: they show here while they run, and pressing one opens the chat that started it.
 
+## O26: slash menu (Phase 3)
+
+The fake gateway lists a few commands (/new, /retry, /compress, /status, /reasoning) and one skill (/release-notes).
+
+1. In the chat's message field, type `/`. A list opens above the field: Session with /new, /retry, /compress and /status, Configuration with /reasoning, and Skills with /release-notes, each with what it does. /model isn't listed, since the model menu in the header does that.
+2. Type `comp`: only /compress is left, with "Manually compress conversation context · [focus topic]".
+3. Press Tab: the field reads "/compress " with the cursor after the space, and the list closes. Typing keeps working; the field never loses focus.
+4. Clear the field and type `/reasoning h`: Options lists high and hide. Press Down twice and Enter: the field reads "/reasoning hide".
+5. Clear the field and type `/st`, press Down, then Enter: /status is sent at once, and the field is empty.
+6. Type `/zzz`: "No matches." Press Esc: the list closes and what you typed stays. Typing `hello /st` opens nothing.
+7. Click a row instead of using the keys: it does the same as Enter.
+8. On your own gateway, type `/`: your Hermes' own commands and skills are listed, and `/compress` shows there.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

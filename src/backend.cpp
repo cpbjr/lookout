@@ -333,6 +333,15 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     m_status.setClient(&m_client);
     m_usage.setClient(&m_client);
     m_spawn.setClient(&m_client);
+    // The slash menu reads commands for the chat's session, or its bot before the chat has one.
+    m_slash.setClient(&m_client);
+    m_slash.setScope([this] {
+        if (!m_sessionId.isEmpty())
+            return QJsonObject{{"session_id", m_sessionId}};
+        return QJsonObject{{"profile", m_profile}};
+    });
+    connect(this, &Backend::botChanged, &m_slash, &SlashMenu::reset);
+    connect(this, &Backend::gatewayChanged, &m_slash, &SlashMenu::reset);
     m_spawn.setSources(
         [this] {
             QStringList bots{QStringLiteral("default")};

@@ -77,6 +77,29 @@ ApplicationWindow {
 
     // Enter sends; while a reply runs, Send While Replying (or `mode`, for one message) decides whether it
     // goes into the reply or waits in the queue. With nothing typed, the next queued message goes.
+    // The slash menu's chosen row, -1 for none: no row is chosen when it opens, so Enter sends what's typed.
+    property int slashIndex: -1
+    function showSlashRow() {
+        const rows = backend.slash.rows
+        for (let i = 0; i < rows.length; ++i)
+            if (rows[i].index === win.slashIndex)
+                slashList.positionViewAtIndex(i, ListView.Contain)
+    }
+    function pickSlash(index) {
+        const chosen = backend.slash.pick(index)
+        if (!chosen.action)
+            return
+        if (chosen.action === "send") {
+            composer.text = chosen.text
+            backend.slash.close()
+            win.sendComposer()
+        } else {
+            composer.text = chosen.text
+            composer.cursorPosition = composer.text.length
+        }
+        composer.forceActiveFocus()
+    }
+
     function sendComposer(mode) {
         if (win.queueEditing) {
             win.saveQueueEdit()
@@ -1471,6 +1494,77 @@ ApplicationWindow {
                     visible: backend.tray.count > 0 && !backend.asking
                 }
 
+                // The slash menu (HQ's spec 3x-composer §9): commands and skills as "/" is typed, then a command's
+                // options. Arrow keys move, Tab or Enter picks, Esc closes; a click picks too. Focus stays in the field.
+                Rectangle {
+                    id: slashPanel
+                    objectName: "slashMenu"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.min(slashList.contentHeight + 12, 260)
+                    visible: backend.slash.open && !win.editing && !backend.asking
+                    radius: theme.radius
+                    color: theme.background
+                    border.color: theme.colors.selection
+                    Accessible.role: Accessible.List
+                    Accessible.name: qsTr("Commands")
+                    ListView {
+                        id: slashList
+                        objectName: "slashList"
+                        anchors.fill: parent
+                        anchors.margins: 6
+                        clip: true
+                        model: backend.slash.rows
+                        boundsBehavior: Flickable.StopAtBounds
+                        delegate: Loader {
+                            required property var modelData
+                            required property int index
+                            width: slashList.width
+                            sourceComponent: modelData.kind === "header" ? slashHeader
+                                           : modelData.kind === "command" || modelData.kind === "option" ? slashItem : slashNote
+                            property var row: modelData
+                        }
+                    }
+                    Component {
+                        id: slashHeader
+                        Label {
+                            text: row.title
+                            color: theme.colors.muted
+                            font.pixelSize: 12
+                            font.bold: true
+                            topPadding: 6
+                            leftPadding: 8
+                        }
+                    }
+                    Component {
+                        id: slashNote
+                        Label {
+                            text: row.title
+                            color: theme.colors.muted
+                            padding: 8
+                        }
+                    }
+                    Component {
+                        id: slashItem
+                        ItemDelegate {
+                            objectName: "slashItem-" + row.index
+                            focusPolicy: Qt.NoFocus
+                            highlighted: win.slashIndex === row.index
+                            onClicked: win.pickSlash(row.index)
+                            Accessible.name: row.title + ", " + row.detail
+                            contentItem: RowLayout {
+                                spacing: 12
+                                Label { text: row.title; font.bold: true }
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: row.detail
+                                    color: theme.colors.muted
+                                    elide: Text.ElideRight
+                                }
+                            }
+                        }
+                    }
+                }
+
                 RowLayout {
                     objectName: "composerRow"
                     Layout.fillWidth: true
@@ -1524,8 +1618,47 @@ ApplicationWindow {
                         enabled: backend.ready
                         focus: true
                         onAccepted: win.sendComposer()
+                        onTextChanged: {
+                            win.slashIndex = -1
+                            if (win.editing)
+                                backend.slash.close()
+                            else
+                                backend.slash.setText(text)
+                        }
                         // Ctrl+Enter sends the other way: Queue, or Steer when Queue is what Enter does.
                         Keys.onPressed: (event) => {
+                            // The slash menu's keys, while it shows.
+                            if (slashPanel.visible) {
+                                const count = backend.slash.pickable
+                                if (event.key === Qt.Key_Down && count > 0) {
+                                    win.slashIndex = (win.slashIndex + 1) % count
+                                    win.showSlashRow()
+                                    event.accepted = true
+                                    return
+                                }
+                                if (event.key === Qt.Key_Up && count > 0) {
+                                    win.slashIndex = win.slashIndex <= 0 ? count - 1 : win.slashIndex - 1
+                                    win.showSlashRow()
+                                    event.accepted = true
+                                    return
+                                }
+                                if (event.key === Qt.Key_Tab && count > 0) {
+                                    win.pickSlash(Math.max(0, win.slashIndex))
+                                    event.accepted = true
+                                    return
+                                }
+                                if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && win.slashIndex >= 0
+                                        && !(event.modifiers & Qt.ControlModifier)) {
+                                    win.pickSlash(win.slashIndex)
+                                    event.accepted = true
+                                    return
+                                }
+                                if (event.key === Qt.Key_Escape) {
+                                    backend.slash.close()
+                                    event.accepted = true
+                                    return
+                                }
+                            }
                             // A picture on the clipboard, and no words with it, goes into the tray.
                             if (event.matches(StandardKey.Paste) && !win.editing && backend.canPasteImage(true)) {
                                 event.accepted = true
