@@ -345,7 +345,11 @@ curl -s -X POST http://127.0.0.1:9400/__fixture/files -d '{"seed": {"/home/u/out
 7. Press the release page's row. It opens in your browser.
 8. Open the ⋯ on notes.md and choose Copy Path, then paste somewhere: "/home/u/out/notes.md". Open it again and choose Show in Chat: The 2.4 report opens in place of the page.
 9. Press Artifacts, then the chart's tile. A viewer shows it, with Open, Show in Chat and Done. Press Done.
-10. On your own gateway, your bots' pictures, files and links from their recent chats show. Opening a few of them works.
+10. Type "plan" in Search Artifacts: only plan.pdf shows. Type "zzz": it says No Results for “zzz”. Clear it.
+11. Press gone.txt again. After its notice it leaves the day's list, and "Unavailable (1) ›" shows at the end. Press it: gone.txt is listed under Unavailable (1). Press Hide Unavailable. Press ⟳: gone.txt is back in the day's list, to be tried again.
+12. Open the ⋯ on plan.pdf and choose Remove…. It asks "Remove “plan.pdf”?" and says the file itself isn't deleted. Press Remove Artifact: it goes, and the count drops by one.
+13. Quit Lookout and open it again. Press Artifacts: what was found shows at once, plan.pdf is still gone, and no chat is read again unless it changed.
+14. On your own gateway, your bots' pictures, files and links from their recent chats show. Opening a few of them works.
 
 ## O20: projects (Phase 3)
 

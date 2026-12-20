@@ -583,6 +583,10 @@ void Backend::onReady() {
         m_groups.connectionReady();
         m_jobs.connectionReady();
         m_kanban.connectionReady();
+        // What Artifacts found, kept per gateway beside the transcripts (none when nothing is cached, as in tests).
+        m_artifacts.setStore(m_cachePath.isEmpty() || m_config.name.isEmpty() ? QString()
+                             : QDir(m_cachePath + QStringLiteral("/../pages/")).absoluteFilePath(QString::fromLatin1(
+                                   QCryptographicHash::hash(m_config.name.toUtf8(), QCryptographicHash::Sha1).toHex().left(16))));
         m_artifacts.connectionReady();
         if (chosen.isEmpty())
             return;

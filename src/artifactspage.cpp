@@ -115,6 +115,14 @@ QStringList ArtifactsPage::profiles() const {
 }
 
 QStringList ArtifactsPage::empty() const {
+    const QString words = m_search.simplified();
+    if (!words.isEmpty()) {
+        const QString kind = m_filter == u"images" ? tr("No images match. Try All, or another word.")
+                           : m_filter == u"files" ? tr("No files match. Try All, or another word.")
+                           : m_filter == u"links" ? tr("No links match. Try All, or another word.")
+                           : tr("Check the spelling, or try another word.");
+        return {tr("No Results for “%1”").arg(words), kind};
+    }
     const QStringList all = profiles();
     QString bot;
     if (all.size() == 1)
@@ -141,8 +149,10 @@ void ArtifactsPage::hide() {
 }
 
 void ArtifactsPage::refresh() {
+    m_unavailable.clear();
     m_previewFailed.clear();
     m_previews.clear();
+    rebuild();
     pass();
 }
 
@@ -163,6 +173,9 @@ void ArtifactsPage::reset() {
     m_previews.clear();
     m_previewFailed.clear();
     m_previewing.clear();
+    m_unavailable.clear();
+    m_hidden.clear();
+    m_store.clear();
     m_lastPass.invalidate();
     m_loading = m_loaded = false;
     m_error.clear();
@@ -182,6 +195,170 @@ void ArtifactsPage::pickFilter(const QString &filter) {
         return;
     m_filter = filter;
     rebuild();
+}
+
+void ArtifactsPage::setSearch(const QString &search) {
+    if (search == m_search)
+        return;
+    m_search = search;
+    rebuild();
+}
+
+void ArtifactsPage::setUnavailableOpen(bool open) {
+    if (open == m_unavailableOpen)
+        return;
+    m_unavailableOpen = open;
+    rebuild();
+}
+
+QString ArtifactsPage::removeTitle(const QString &key) const {
+    const Artifacts::Record *r = record(key);
+    return !r || r->label.isEmpty() ? tr("Remove This Artifact?") : tr("Remove “%1”?").arg(r->label);
+}
+
+QString ArtifactsPage::removeMessage() const {
+    return tr("It’s removed from Artifacts in every chat that names it. The file or link itself isn’t deleted. "
+              "This can’t be undone.");
+}
+
+void ArtifactsPage::remove(const QString &key) {
+    const Artifacts::Record *r = record(key);
+    if (!r)
+        return;
+    m_hidden.insert(hideKey(*r));
+    saveHidden();
+    rebuild();
+    emit notice(tr("Removed"));
+}
+
+// ---- What was found, kept per gateway between launches (§5.3)
+
+namespace {
+constexpr auto IndexVersion = "lookout-1";
+constexpr qint64 IndexLimit = 4 * 1024 * 1024;
+
+QJsonObject recordJson(const Artifacts::Record &r) {
+    return {{"id", r.id}, {"kind", Artifacts::kindName(r.kind)}, {"value", r.value}, {"href", r.href}, {"label", r.label},
+            {"session", r.sessionId}, {"profile", r.profile}, {"title", r.sessionTitle}, {"at", r.timestamp},
+            {"repeats", r.repeats}};
+}
+
+Artifacts::Record recordFrom(const QJsonObject &j) {
+    Artifacts::Record r;
+    r.id = j.value("id").toString();
+    const QString kind = j.value("kind").toString();
+    r.kind = kind == u"image" ? Artifacts::Kind::Image : kind == u"file" ? Artifacts::Kind::File : Artifacts::Kind::Link;
+    r.value = j.value("value").toString();
+    r.href = j.value("href").toString();
+    r.label = j.value("label").toString();
+    r.sessionId = j.value("session").toString();
+    r.profile = j.value("profile").toString();
+    r.sessionTitle = j.value("title").toString();
+    r.timestamp = j.value("at").toDouble();
+    r.repeats = j.value("repeats").toInt();
+    return r;
+}
+
+QJsonObject sessionJson(const Artifacts::Session &s) {
+    return {{"id", s.id}, {"profile", s.profile}, {"title", s.title}, {"preview", s.preview}, {"last_active", s.lastActive},
+            {"started_at", s.startedAt}, {"message_count", s.messageCount}, {"has_cwd", s.hasCwd}, {"cwd", s.cwd}};
+}
+
+Artifacts::Session sessionFrom(const QJsonObject &j) {
+    Artifacts::Session s;
+    s.id = j.value("id").toString();
+    s.profile = j.value("profile").toString();
+    s.title = j.value("title").toString();
+    s.preview = j.value("preview").toString();
+    s.lastActive = j.value("last_active").toDouble();
+    s.startedAt = j.value("started_at").toDouble();
+    s.messageCount = j.value("message_count").toInt();
+    s.hasCwd = j.value("has_cwd").toBool();
+    s.cwd = j.value("cwd").toString();
+    return s;
+}
+} // namespace
+
+void ArtifactsPage::setStore(const QString &directory) {
+    if (directory == m_store)
+        return;
+    m_store = directory;
+    m_chats.clear();
+    m_hidden.clear();
+    m_lastPass.invalidate();
+    if (!m_store.isEmpty()) {
+        QFile index(m_store + QStringLiteral("/artifacts-index.json"));
+        if (index.size() <= IndexLimit && index.open(QIODevice::ReadOnly)) {
+            const QJsonObject saved = QJsonDocument::fromJson(index.readAll()).object();
+            if (saved.value("version").toString() == QLatin1String(IndexVersion))
+                for (const QJsonValue &value : saved.value("chats").toArray()) {
+                    const QJsonObject entry = value.toObject();
+                    Chat chat;
+                    chat.session = sessionFrom(entry.value("session").toObject());
+                    chat.stamp = entry.value("stamp").toString();
+                    chat.read = !chat.stamp.isEmpty();
+                    for (const QJsonValue &r : entry.value("found").toArray())
+                        chat.found << recordFrom(r.toObject());
+                    if (!chat.session.id.isEmpty())
+                        m_chats.insert(chat.session.profile + Sep + chat.session.id, chat);
+                }
+        }
+        QFile hidden(m_store + QStringLiteral("/artifacts-hidden.json"));
+        if (hidden.open(QIODevice::ReadOnly))
+            for (const QJsonValue &value : QJsonDocument::fromJson(hidden.readAll()).array())
+                m_hidden.insert(value.toString());
+        if (!m_chats.isEmpty())
+            m_loaded = true;
+    }
+    rebuild();
+    emit stateChanged();
+}
+
+void ArtifactsPage::saveIndex() const {
+    if (m_store.isEmpty())
+        return;
+    // Newest chats first; past the limit the oldest go.
+    QList<const Chat *> chats;
+    for (const Chat &chat : m_chats)
+        if (chat.read)
+            chats << &chat;
+    std::sort(chats.begin(), chats.end(), [](const Chat *a, const Chat *b) { return newest(a->session) > newest(b->session); });
+    QJsonArray list;
+    qint64 size = 0;
+    for (const Chat *chat : std::as_const(chats)) {
+        QJsonArray found;
+        for (const Artifacts::Record &r : chat->found)
+            found.append(recordJson(r));
+        const QJsonObject entry{{"session", sessionJson(chat->session)}, {"stamp", chat->stamp}, {"found", found}};
+        size += QJsonDocument(entry).toJson(QJsonDocument::Compact).size();
+        if (size > IndexLimit)
+            break;
+        list.append(entry);
+    }
+    QDir().mkpath(m_store);
+    QSaveFile out(m_store + QStringLiteral("/artifacts-index.json"));
+    if (out.open(QIODevice::WriteOnly)) {
+        out.write(QJsonDocument(QJsonObject{{"version", IndexVersion}, {"chats", list}}).toJson(QJsonDocument::Compact));
+        if (out.commit())
+            QFile::setPermissions(out.fileName(), QFile::ReadOwner | QFile::WriteOwner);
+    }
+}
+
+void ArtifactsPage::saveHidden() const {
+    if (m_store.isEmpty())
+        return;
+    QJsonArray keys;
+    QStringList sorted(m_hidden.begin(), m_hidden.end());
+    sorted.sort();
+    for (const QString &key : std::as_const(sorted))
+        keys.append(key);
+    QDir().mkpath(m_store);
+    QSaveFile out(m_store + QStringLiteral("/artifacts-hidden.json"));
+    if (out.open(QIODevice::WriteOnly)) {
+        out.write(QJsonDocument(keys).toJson(QJsonDocument::Compact));
+        if (out.commit())
+            QFile::setPermissions(out.fileName(), QFile::ReadOwner | QFile::WriteOwner);
+    }
 }
 
 // ---- Reading
@@ -357,6 +534,7 @@ void ArtifactsPage::finish() {
     m_loading = false;
     m_loaded = true;
     rebuild();
+    saveIndex();
     if (m_failedChats > 0 && was)
         emit notice(tr("Skipped %1 of %2 recent sessions while indexing artifacts.").arg(m_failedChats).arg(m_chatsThisPass));
     if (m_found.isEmpty() && m_failedChats > 0 && m_failedChats == m_chatsThisPass)
@@ -366,25 +544,45 @@ void ArtifactsPage::finish() {
 
 // ---- The lists
 
+// The key Remove hides by: the bot and the path or address, in every chat that names it (§5.5).
+QString ArtifactsPage::hideKey(const Artifacts::Record &r) {
+    return (r.profile.isEmpty() ? QStringLiteral("default") : r.profile) + Sep + r.value;
+}
+
+bool ArtifactsPage::matches(const Artifacts::Record &r) const {
+    const QStringList words = m_search.simplified().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+    const QString text = r.label + QLatin1Char(' ') + r.value + QLatin1Char(' ') + r.sessionTitle;
+    for (const QString &word : words)
+        if (!text.contains(word, Qt::CaseInsensitive))
+            return false;
+    return true;
+}
+
 void ArtifactsPage::rebuild() {
     QList<Artifacts::Record> all;
     for (const Chat &chat : std::as_const(m_chats))
         all += chat.found;
-    m_found = Artifacts::unique(all);
+    m_found.clear();
+    for (const Artifacts::Record &r : Artifacts::unique(all))
+        if (!m_hidden.contains(hideKey(r)))
+            m_found << r;
     m_byKey.clear();
     for (const Artifacts::Record &r : std::as_const(m_found))
         m_byKey.insert(r.id, r);
 
     const QDateTime now = m_now();
-    QList<ArtifactModel::Row> images, rows;
+    QList<ArtifactModel::Row> images, rows, gone;
     QString lastHeading;
     for (const Artifacts::Record &r : std::as_const(m_found)) {
+        if (!matches(r))
+            continue;
         ArtifactModel::Row row;
         row.key = r.id;
         row.kind = Artifacts::kindName(r.kind);
         row.label = r.label;
         row.value = r.value;
-        if (r.kind == Artifacts::Kind::Image) {
+        const bool unavailable = m_unavailable.contains(r.id);
+        if (r.kind == Artifacts::Kind::Image && !unavailable) {
             if (m_filter == u"files" || m_filter == u"links")
                 continue;
             row.subtitle = r.sessionTitle;
@@ -396,11 +594,19 @@ void ArtifactsPage::rebuild() {
             images << row;
             continue;
         }
-        if (m_filter == u"images" || (m_filter == u"files" && r.kind != Artifacts::Kind::File)
-            || (m_filter == u"links" && r.kind != Artifacts::Kind::Link))
+        const bool fits = m_filter == u"all" || (m_filter == u"images" && r.kind == Artifacts::Kind::Image)
+                          || (m_filter == u"files" && r.kind == Artifacts::Kind::File)
+                          || (m_filter == u"links" && r.kind == Artifacts::Kind::Link);
+        if (!fits)
             continue;
         row.subtitle = Artifacts::rowSubtitle(r, now, m_zone);
-        row.glyph = Artifacts::fileGlyph(r);
+        row.glyph = r.kind == Artifacts::Kind::Image ? QStringLiteral("🖼") : Artifacts::fileGlyph(r);
+        // Files and pictures the gateway can't find collect at the end, behind Unavailable (N).
+        if (unavailable) {
+            row.heading = tr("Unavailable (%1)").arg(0);
+            gone << row;
+            continue;
+        }
         row.heading = Artifacts::dayHeading(r.timestamp, now, m_zone);
         row.first = row.heading != lastHeading;
         lastHeading = row.heading;
@@ -409,6 +615,13 @@ void ArtifactsPage::rebuild() {
     m_imageCount = int(images.size());
     if (m_filter == u"all" && images.size() > ImagesOnAll)
         images = images.mid(0, ImagesOnAll);
+    m_unavailableCount = int(gone.size());
+    if (m_unavailableOpen)
+        for (int i = 0; i < gone.size(); ++i) {
+            gone[i].heading = tr("Unavailable (%1)").arg(gone.size());
+            gone[i].first = i == 0;
+            rows << gone.at(i);
+        }
     m_images.set(images);
     m_rows.set(rows);
     emit listChanged();
@@ -481,6 +694,11 @@ void ArtifactsPage::preview(const QString &key) {
             const QString why = status == 200 ? tr("The gateway didn't send a picture.") : Artifacts::failureWords(status, body, true);
             m_previewFailed.insert(key, why);
             m_images.setPreview(key, {}, why);
+            if (status == 404 || status == 400) {
+                m_unavailable.insert(key);
+                if (!m_landed.isActive())
+                    m_landed.start();
+            }
         }
     });
 }
@@ -533,8 +751,15 @@ void ArtifactsPage::openFile(const Artifacts::Record &item, bool text) {
         }
         if (status != 200) {
             emit notice(tr("Couldn’t open %1. %2").arg(label, status == 413 ? tr("It's over 32 MB.") : Artifacts::failureWords(status, body, false)));
+            if ((status == 404 || status == 400) && !m_unavailable.contains(key)) {
+                m_unavailable.insert(key);
+                rebuild();
+            }
             return;
         }
+        // A file that opens is available again.
+        if (m_unavailable.remove(key))
+            rebuild();
         if (text) {
             m_text = {{"key", key}, {"name", label}, {"path", value}, {"body", QString::fromUtf8(body)},
                       {"markdown", QStringList{"md", "markdown", "mdx"}.contains(label.section(QLatin1Char('.'), -1).toLower())}};

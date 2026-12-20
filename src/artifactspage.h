@@ -72,6 +72,11 @@ class ArtifactsPage : public QObject {
     Q_PROPERTY(int imageCount READ imageCount NOTIFY listChanged)
     Q_PROPERTY(bool imagesCut READ imagesCut NOTIFY listChanged)
     Q_PROPERTY(QStringList empty READ empty NOTIFY listChanged)
+    // Words that narrow the list, matched in the name, the path or address, and the chat's title.
+    Q_PROPERTY(QString search READ search WRITE setSearch NOTIFY listChanged)
+    // Files and pictures the gateway couldn't find, folded at the end until opened.
+    Q_PROPERTY(int unavailableCount READ unavailableCount NOTIFY listChanged)
+    Q_PROPERTY(bool unavailableOpen READ unavailableOpen WRITE setUnavailableOpen NOTIFY listChanged)
     Q_PROPERTY(ArtifactModel *images READ images CONSTANT)
     Q_PROPERTY(ArtifactModel *rows READ rows CONSTANT)
     // The file being opened, and the text viewer.
@@ -95,6 +100,11 @@ public:
     int imageCount() const { return m_imageCount; }
     bool imagesCut() const { return m_filter == u"all" && m_imageCount > ImagesOnAll; }
     QStringList empty() const;
+    QString search() const { return m_search; }
+    void setSearch(const QString &search);
+    int unavailableCount() const { return m_unavailableCount; }
+    bool unavailableOpen() const { return m_unavailableOpen; }
+    void setUnavailableOpen(bool open);
     ArtifactModel *images() { return &m_images; }
     ArtifactModel *rows() { return &m_rows; }
     QString opening() const { return m_opening; }
@@ -116,11 +126,17 @@ public:
     Q_INVOKABLE QVariantMap imageInfo(const QString &key) const;
     Q_INVOKABLE QString valueOf(const QString &key) const;
     Q_INVOKABLE QString copyWord(const QString &key) const;
+    // Remove: gone from Artifacts in every chat that names it, kept per gateway; nothing on the gateway changes.
+    Q_INVOKABLE QString removeTitle(const QString &key) const;
+    Q_INVOKABLE QString removeMessage() const;
+    Q_INVOKABLE void remove(const QString &key);
     // Show in Chat: says which chat, for the window to open.
     Q_INVOKABLE void showInChat(const QString &key);
 
     void connectionReady();
     void reset();
+    // Where what was found and what was removed are kept for this gateway; empty keeps nothing.
+    void setStore(const QString &directory);
     // For tests: the clock and zone the day headings are said in, and where downloads go.
     void setClock(std::function<QDateTime()> now, const QTimeZone &zone);
     void setDownloadDirectory(const QString &path) { m_downloads = path; }
@@ -150,6 +166,10 @@ private:
     void chatDone(const QString &chatKey, int generation, bool ok, const QList<Artifacts::Record> &found);
     void rebuild();
     void finish();
+    void saveIndex() const;
+    void saveHidden() const;
+    bool matches(const Artifacts::Record &r) const;
+    static QString hideKey(const Artifacts::Record &r);
     const Artifacts::Record *record(const QString &key) const;
     void openFile(const Artifacts::Record &item, bool text);
     QUrlQuery fileQuery(const Artifacts::Record &record) const;
@@ -164,6 +184,12 @@ private:
     bool m_loaded = false;
     QString m_error;
     QString m_filter = QStringLiteral("all");
+    QString m_search;
+    QSet<QString> m_unavailable;
+    int m_unavailableCount = 0;
+    bool m_unavailableOpen = false;
+    QSet<QString> m_hidden;
+    QString m_store;
     int m_generation = 0;
     QElapsedTimer m_lastPass;
     // Per "<profile>\x1f<chat id>", across passes.

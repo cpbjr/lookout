@@ -11,7 +11,7 @@ Item {
     id: page
     objectName: "artifactsView"
     readonly property var artifacts: backend.artifacts
-    readonly property bool nothing: artifacts.images.count === 0 && artifacts.rows.count === 0
+    readonly property bool nothing: artifacts.images.count === 0 && artifacts.rows.count === 0 && artifacts.unavailableCount === 0
 
     function openItem(key, kind, failed) {
         if (kind === "image") {
@@ -38,6 +38,59 @@ Item {
             objectName: "artifactsCopy"
             text: itemMenu.key.length > 0 ? artifacts.copyWord(itemMenu.key) : qsTr("Copy Path")
             onTriggered: backend.copyText(artifacts.valueOf(itemMenu.key))
+        }
+        MenuSeparator {}
+        MenuItem {
+            objectName: "artifactsRemove"
+            text: qsTr("Remove…")
+            onTriggered: removeDialog.ask(itemMenu.key)
+        }
+    }
+
+    // Remove asks first: what goes, what stays, and that it can't be undone.
+    Dialog {
+        id: removeDialog
+        objectName: "artifactsRemoveDialog"
+        property string key: ""
+        function ask(key) {
+            removeDialog.key = key
+            removeDialog.title = artifacts.removeTitle(key)
+            open()
+        }
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        contentItem: ColumnLayout {
+            spacing: 12
+            Label {
+                Layout.preferredWidth: 380
+                wrapMode: Text.Wrap
+                text: artifacts.removeMessage()
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                Button {
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Cancel")
+                    onClicked: removeDialog.close()
+                }
+                Button {
+                    objectName: "artifactsRemoveConfirm"
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Remove Artifact")
+                    palette.buttonText: theme.colors.red
+                    onClicked: {
+                        removeDialog.close()
+                        artifacts.remove(removeDialog.key)
+                    }
+                }
+            }
         }
     }
 
@@ -224,9 +277,25 @@ Item {
             Layout.rightMargin: 8
             Label {
                 objectName: "artifactsCount"
-                Layout.fillWidth: true
                 text: qsTr("%n Items", "", artifacts.total)
                 color: theme.colors.muted
+            }
+            TextField {
+                objectName: "artifactsSearch"
+                Layout.fillWidth: true
+                Layout.leftMargin: 8
+                placeholderText: qsTr("Search Artifacts")
+                selectByMouse: true
+                text: artifacts.search
+                onTextEdited: artifacts.search = text
+                Keys.onEscapePressed: (event) => {
+                    if (text.length > 0) {
+                        artifacts.search = ""
+                        event.accepted = true
+                    } else {
+                        event.accepted = false
+                    }
+                }
             }
             BusyIndicator {
                 Layout.preferredWidth: 22
@@ -424,6 +493,17 @@ Item {
                 }
                 Item { width: 1; height: 8 }
             }
+            // Files and pictures the gateway can't find, folded at the end.
+            footer: Button {
+                objectName: "artifactsUnavailable"
+                visible: artifacts.unavailableCount > 0
+                height: visible ? implicitHeight : 0
+                flat: true
+                font.capitalization: Font.MixedCase
+                text: artifacts.unavailableOpen ? qsTr("Hide Unavailable")
+                                                : qsTr("Unavailable (%1)").arg(artifacts.unavailableCount) + "  ›"
+                onClicked: artifacts.unavailableOpen = !artifacts.unavailableOpen
+            }
             delegate: Column {
                 id: entry
                 required property int index
@@ -451,7 +531,7 @@ Item {
                     width: list.width
                     height: 60
                     Accessible.name: entry.label + ", " + entry.subtitle
-                    onClicked: page.openItem(entry.key, entry.kind, "")
+                    onClicked: artifacts.open(entry.key)
                     TapHandler {
                         acceptedButtons: Qt.RightButton
                         onTapped: (point) => itemMenu.show(rowItem, entry.key, point.position.x, point.position.y)

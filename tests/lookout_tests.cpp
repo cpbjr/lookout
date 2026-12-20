@@ -4997,6 +4997,103 @@ private slots:
         Q_UNUSED(texts);
     }
 
+    void artifactsAreSearchedRemovedAndKept() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double now = QDateTime::currentSecsSinceEpoch();
+        gateway.post("/__fixture/chats", {
+            {"s-report", QJsonObject{{"title", "The 2.4 report"}, {"last_active", now - 60}, {"messages", QJsonArray{
+                QJsonObject{{"role", "assistant"}, {"content", "Notes at /home/u/out/notes.md, the plan at /home/u/out/plan.pdf, "
+                                                                "the draft at /home/u/out/gone.txt and https://example.com/releases/2-4"}}}}}},
+            {"s-chart", QJsonObject{{"title", "Charts"}, {"last_active", now - 120}, {"messages", QJsonArray{
+                QJsonObject{{"role", "assistant"}, {"content", "MEDIA:/home/u/out/lost.png"}}}}}}});
+        gateway.post("/__fixture/files", {{"seed", QJsonObject{
+            {"/home/u/out/notes.md", QString::fromLatin1(QByteArray("Ship it.").toBase64())},
+            {"/home/u/out/plan.pdf", QString::fromLatin1(QByteArray("%PDF").toBase64())}}}});
+        const QString store = dir.path() + "/pages/gw";
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        ArtifactsPage *page = backend.artifacts();
+        page->setStore(store);
+        page->setOpener([](const QUrl &) {});
+        page->setDownloadDirectory(dir.path() + "/downloads");
+        page->show();
+        QTRY_VERIFY_WITH_TIMEOUT(page->loaded() && !page->loading(), 10000);
+        QCOMPARE(page->total(), 5);
+        const auto labels = [&] {
+            QStringList out;
+            for (const auto &row : page->rows()->rows())
+                out << row.label;
+            out.sort();
+            return out;
+        };
+        const auto keyOf = [&](const QString &label) {
+            for (const auto &row : page->rows()->rows())
+                if (row.label == label)
+                    return row.key;
+            for (const auto &row : page->images()->rows())
+                if (row.label == label)
+                    return row.key;
+            return QString();
+        };
+
+        // Search matches the name, the path and the chat's title.
+        page->setSearch("plan");
+        QCOMPARE(labels(), QStringList{"plan.pdf"});
+        page->setSearch("2.4 report");
+        QCOMPARE(labels(), (QStringList{"Releases", "gone.txt", "notes.md", "plan.pdf"}));
+        QCOMPARE(page->images()->count(), 0);
+        page->setSearch("nothing-like-this");
+        QCOMPARE(page->empty(), (QStringList{"No Results for “nothing-like-this”", "Check the spelling, or try another word."}));
+        page->pickFilter("files");
+        QCOMPARE(page->empty().last(), QString("No files match. Try All, or another word."));
+        page->pickFilter("all");
+        page->setSearch("");
+
+        // A picture or file the gateway can't find goes behind Unavailable (N) at the end.
+        page->preview(keyOf("lost.png"));
+        QTRY_COMPARE_WITH_TIMEOUT(page->unavailableCount(), 1, 5000);
+        QCOMPARE(page->images()->count(), 0);
+        page->open(keyOf("gone.txt"));
+        QTRY_COMPARE_WITH_TIMEOUT(page->unavailableCount(), 2, 5000);
+        QCOMPARE(labels(), (QStringList{"Releases", "notes.md", "plan.pdf"}));
+        page->setUnavailableOpen(true);
+        QCOMPARE(page->rows()->rows().at(3).heading, QString("Unavailable (2)"));
+        QVERIFY(page->rows()->rows().at(3).first);
+        QCOMPARE(page->rows()->count(), 5);
+        page->setUnavailableOpen(false);
+        // Refresh tries them again.
+        page->refresh();
+        QCOMPARE(page->unavailableCount(), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(!page->loading(), 5000);
+
+        // Remove asks first, then hides it in every chat that names it, and is kept.
+        QCOMPARE(page->removeTitle(keyOf("plan.pdf")), QString("Remove “plan.pdf”?"));
+        page->remove(keyOf("plan.pdf"));
+        QCOMPARE(page->total(), 4);
+        QVERIFY(!labels().contains("plan.pdf"));
+        QVERIFY(QFile::exists(store + "/artifacts-index.json"));
+        QVERIFY(QFile::exists(store + "/artifacts-hidden.json"));
+
+        // Signed in again later: what was found shows at once, the removed one stays gone, and only changed chats
+        // are read.
+        page->reset();
+        QCOMPARE(page->total(), 0);
+        const int reads = gateway.state().value("oldest_reads").toArray().size();
+        page->setStore(store);
+        QVERIFY(page->loaded());
+        QCOMPARE(page->total(), 4);
+        QVERIFY(!labels().contains("plan.pdf"));
+        page->show();
+        QTRY_VERIFY_WITH_TIMEOUT(!page->loading(), 5000);
+        QCOMPARE(gateway.state().value("oldest_reads").toArray().size(), reads);
+        QCOMPARE(page->total(), 4);
+    }
+
     void windowShowsTheArtifactsPage() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
@@ -5054,6 +5151,18 @@ private slots:
         QMetaObject::invokeMethod(item(header, "artifactsTextDone"), "clicked");
         QTRY_VERIFY(!sheet->property("opened").toBool());
         QTRY_VERIFY(backend.artifacts()->text().isEmpty());
+
+        // A row's ⋯ has Remove, asked first.
+        QMetaObject::invokeMethod(item(window->contentItem(), "artifactsMore-0"), "clicked");
+        auto *artifactMenu = window->findChild<QObject *>("artifactsMenu");
+        QTRY_VERIFY(artifactMenu->property("opened").toBool());
+        QMetaObject::invokeMethod(window->findChild<QObject *>("artifactsRemove"), "triggered");
+        auto *removeDialog = window->findChild<QObject *>("artifactsRemoveDialog");
+        QTRY_VERIFY(removeDialog->property("opened").toBool());
+        QCOMPARE(removeDialog->property("title").toString(), QString("Remove “notes.md”?"));
+        QMetaObject::invokeMethod(item(qvariant_cast<QQuickItem *>(removeDialog->property("contentItem")), "artifactsRemoveConfirm"), "clicked");
+        QTRY_COMPARE(backend.artifacts()->total(), 1);
+        QVERIFY(item(window->contentItem(), "artifactsSearch")->isVisible());
 
         // The segments pick what shows; Images has no rows.
         QMetaObject::invokeMethod(item(window->contentItem(), "artifactsSegment-images"), "clicked");
