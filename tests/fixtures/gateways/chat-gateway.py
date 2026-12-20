@@ -37,6 +37,11 @@ talks to anything but the client on 127.0.0.1.
       user_row_id is the stored row's id
   session.resume's info and session.info carry the chat's model, provider, reasoning_effort and fast
   model.options {profile, session_id, explicit_only, refresh}  two providers, as HQ's menus fixture has them
+  session.mutate {session_id, request_id, expected_revision, expected_generation, operation, payload}
+      a canonical model pick, fenced at the chat's revision (revision_conflict otherwise) and carrying its own
+      request id: payload {model, provider, [confirm]}; deferred while a turn runs; an Opus answers
+      confirmation_required with a confirm token nothing but that token in payload.confirm applies; one the
+      provider doesn't list answers status refused, model_resolution_failed; emits session.info
   config.set {key, value, session_id, profile, confirm_expensive_model}
       model "<id> --provider <slug>" switches (deferred while a turn runs), and an Opus asks for confirm_expensive_model
       first; one the provider doesn't list fails with 5001; reasoning takes a level; fast "fast"|"normal" only on a
@@ -101,7 +106,7 @@ STORED = '20261217_120000_lookout01'
 LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
-         'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'model_options': [],
+         'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'mutates': [], 'model_options': [],
          'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [],
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
          'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': []}
@@ -145,9 +150,10 @@ CATALOG = [   # model.options' providers, as HQ's menus fixture has them
 
 
 class RpcError(Exception):
-    def __init__(self, code, message):
+    def __init__(self, code, message, data=None):
         super().__init__(message)
         self.code = code
+        self.data = data
 SERIAL = threading.Lock()     # one turn at a time
 
 
@@ -1047,7 +1053,9 @@ def rpc(sock, method, params):
             switch(wanted)
             STATE['resumes'].append(wanted)
             info = dict(MODEL, running=RUNNING.is_set())
-        result = {'session_id': SESSION, 'resumed': STORED, 'messages': [], 'status': 'idle', 'running': False, 'info': info}
+            fences = {'revision': CHATS[STORED].get('revision', 0), 'execution_generation': 1}
+        result = {'session_id': SESSION, 'resumed': STORED, 'messages': [], 'status': 'idle', 'running': False,
+                  'info': info, **fences}
         waiting = open_requests()
         if waiting:
             result['open_requests'] = waiting
@@ -1186,6 +1194,50 @@ def rpc(sock, method, params):
             emit('session.info', info)
             return {'key': 'fast', 'value': value}
         raise RpcError(4002, f'unknown key: {key}')
+    if method == 'session.mutate':
+        if set(params) - {'session_id', 'request_id', 'expected_revision', 'expected_generation', 'operation', 'payload'}:
+            raise ValueError('invalid params for session.mutate: Extra inputs are not permitted')
+        if (not isinstance(params.get('payload'), dict) or not isinstance(params.get('operation'), str)
+                or not params.get('session_id') or not params.get('request_id')
+                or not isinstance(params.get('expected_revision'), int)):
+            raise ValueError('invalid params for session.mutate')
+        with LOCK:
+            STATE['mutates'].append(params)
+            chat = next((kept for kept in CHATS.values() if kept['runtime'] == params['session_id']), None)
+        if chat is None:
+            raise RpcError(4041, f"session {params['session_id']} not found")
+        operation, payload = params['operation'], params['payload']
+        if operation != 'model':
+            raise ValueError(f"unknown mutation: {operation}")
+        if (set(payload) - {'model', 'provider', 'confirm', 'reasoning'} or not isinstance(payload.get('model'), str)
+                or not payload['model'].strip() or any(not isinstance(v, str) or not v.strip() for v in payload.values())):
+            raise ValueError('invalid params for session.mutate model payload')
+        if params.get('expected_generation') is None:
+            raise ValueError('a model pick needs expected_generation')
+        model = payload['model']
+        provider = payload.get('provider') or MODEL['provider']
+        if not any(model in entry['models'] for entry in CATALOG if entry['slug'] == provider):
+            return {'session_id': params['session_id'], 'operation': operation, 'status': 'refused',
+                    'reason': 'model_resolution_failed'}
+        with LOCK:
+            revision = chat.get('revision', 0)
+            if params['expected_revision'] != revision:
+                raise RpcError(4001, 'revision_conflict', {'reason': 'revision_conflict'})
+            if params['expected_generation'] != 1:
+                raise RpcError(4001, 'stale_generation', {'reason': 'stale_generation'})
+            if 'opus' in model and payload.get('confirm') != 'opus-token':
+                # Nothing is written: the token said in payload.confirm is the only yes taken.
+                return {'session_id': params['session_id'], 'operation': operation, 'status': 'confirmation_required',
+                        'confirm_required': True, 'confirm': 'opus-token', 'target_model': model,
+                        'target_provider': provider,
+                        'confirm_message': 'Opus costs more per message. Switch anyway?'}
+            chat['revision'] = revision + 1
+            MODEL.update(model=model, provider=provider)
+            info = dict(MODEL)
+        emit('session.info', info)
+        return {'session_id': params['session_id'], 'operation': operation,
+                'status': 'deferred' if RUNNING.is_set() else 'applied',
+                'model': model, 'provider': provider, 'revision': revision + 1, 'execution_generation': 1}
     if method in ('image.attach', 'file.attach', 'image.detach'):
         with LOCK:
             path = params.get('path') or ''
@@ -1315,6 +1367,8 @@ def websocket(connection, key):
                 answer['error'] = {'code': -32601, 'message': 'not in this fake gateway'}
             except RpcError as error:
                 answer['error'] = {'code': error.code, 'message': str(error)}
+                if error.data:
+                    answer['error']['data'] = error.data
             except ValueError as error:
                 answer['error'] = {'code': 4000, 'message': str(error)}
             sock.send(answer)
