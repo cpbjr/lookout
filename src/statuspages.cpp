@@ -125,7 +125,7 @@ QString failure(int status, const QByteArray &body) {
 
 StatusPage::StatusPage(QObject *parent) : QObject(parent) {
     m_poll.setInterval(2000);
-    connect(&m_poll, &QTimer::timeout, this, &StatusPage::pollDoctor);
+    connect(&m_poll, &QTimer::timeout, this, &StatusPage::poll);
 }
 
 void StatusPage::refresh() {
@@ -174,7 +174,12 @@ void StatusPage::refresh() {
         emit changed();
     });
     m_client->get(QStringLiteral("/api/hermes/update/check"), {}, [this](int status, const QByteArray &body) {
-        m_updateWords = status == 200 ? StatusWords::update(QJsonDocument::fromJson(body).object()) : tr("Couldn’t Check");
+        const QJsonObject check = QJsonDocument::fromJson(body).object();
+        m_updateWords = status == 200 ? StatusWords::update(check) : tr("Couldn’t Check");
+        // Only an install Hermes can update in place, and only when there is something to update to.
+        const bool available = check.contains("update_available") ? check.value("update_available").toBool()
+                                                                  : check.value("behind").toInt() != 0;
+        m_canUpdate = status == 200 && check.value("can_apply").toBool() && available;
         emit changed();
     });
 }
@@ -216,44 +221,87 @@ void StatusPage::loadLogs(const QString &level) {
     });
 }
 
-void StatusPage::runDoctor() {
-    if (!m_client || m_doctorBusy)
-        return;
-    m_doctorBusy = true;
-    m_doctorFailed = false;
-    m_doctorLines.clear();
-    m_doctorWords = tr("Running…");
-    m_doctorSeenRunning = false;
-    m_doctorStarted = QDateTime::currentMSecsSinceEpoch();
-    emit doctorChanged();
-    m_client->post(QStringLiteral("/api/ops/doctor"), {}, QJsonObject{}, [this](int status, const QByteArray &body) {
-        const QJsonObject answer = QJsonDocument::fromJson(body).object();
-        if (status != 200 || answer.value("ok") == QJsonValue(false)) {
-            const QString reason = status == 200 ? answer.value("message").toString(tr("The gateway couldn’t start that."))
-                                                 : failure(status, body);
-            doctorDone(false, Diagnostics::failed(tr("Couldn’t Run Doctor: %1").arg(reason)));
-            return;
-        }
-        m_doctorName = answer.value("name").toString(QStringLiteral("doctor"));
-        m_poll.start();
-    });
+namespace {
+struct Action {
+    const char *path;
+    const char *name; // its name when the answer names none
+    bool body;        // the doctor and the backup take {}; the others take no body
+};
+const QHash<QString, Action> &actions() {
+    static const QHash<QString, Action> list{{"restart", {"/api/gateway/restart", "gateway-restart", false}},
+                                             {"update", {"/api/hermes/update", "hermes-update", false}},
+                                             {"doctor", {"/api/ops/doctor", "doctor", true}},
+                                             {"audit", {"/api/ops/security-audit", "security-audit", false}},
+                                             {"backup", {"/api/ops/backup", "backup", true}}};
+    return list;
+}
+} // namespace
+
+QString StatusPage::words(const QString &state) const {
+    const bool restart = m_actionKind == QLatin1String("restart");
+    const bool update = m_actionKind == QLatin1String("update");
+    if (state == QLatin1String("running"))
+        return restart ? tr("Restarting…") : update ? tr("Updating…") : tr("Running…");
+    if (state == QLatin1String("stalled"))
+        return restart  ? tr("Still restarting. This page updates when your gateway is back.")
+               : update ? tr("Still updating. This page updates when your gateway is back.")
+                        : tr("Still running. This page updates when your gateway answers.");
+    if (state == QLatin1String("untracked"))
+        return update ? tr("Update started. This Hermes doesn’t report an update’s progress, so it can’t be followed here.")
+                      : tr("Started. This Hermes doesn’t report its progress, so it can’t be followed here.");
+    if (state == QLatin1String("ok"))
+        return restart ? tr("Gateway Restarted") : update ? tr("Hermes Updated") : tr("Finished");
+    return restart ? tr("The restart didn’t finish.") : update ? tr("The update didn’t finish.") : tr("Finished with Problems");
 }
 
-void StatusPage::pollDoctor() {
-    if (!m_client || m_doctorName.isEmpty())
+void StatusPage::run(const QString &kind) {
+    if (!m_client || m_actionBusy || !actions().contains(kind))
+        return;
+    const Action action = actions().value(kind);
+    m_actionKind = kind;
+    m_actionBusy = true;
+    m_actionFailed = false;
+    m_stalled = false;
+    m_actionLines.clear();
+    m_actionWords = words(QStringLiteral("running"));
+    m_seenRunning = false;
+    m_actionName.clear();
+    m_actionStarted = QDateTime::currentMSecsSinceEpoch();
+    emit actionChanged();
+    const auto started = [this, action](int status, const QByteArray &body) {
+        const QJsonObject answer = QJsonDocument::fromJson(body).object();
+        if (status != 200 || answer.value("ok") == QJsonValue(false)) {
+            const QString reason = status == 200
+                ? answer.value("message").toString(answer.value("error").toString(tr("The gateway couldn’t start that.")))
+                : failure(status, body);
+            finish(false, Diagnostics::failed(reason));
+            return;
+        }
+        m_actionName = answer.value("name").toString(QString::fromLatin1(action.name));
+        m_poll.start();
+    };
+    if (action.body)
+        m_client->post(QString::fromLatin1(action.path), {}, QJsonObject{}, started);
+    else
+        m_client->send("POST", QString::fromLatin1(action.path), {}, {}, started);
+}
+
+void StatusPage::poll() {
+    if (!m_client || m_actionName.isEmpty() || !m_actionBusy)
         return;
     QUrlQuery query;
     query.addQueryItem(QStringLiteral("lines"), QStringLiteral("200"));
-    const QString name = QString::fromLatin1(QUrl::toPercentEncoding(m_doctorName));
+    const QString name = QString::fromLatin1(QUrl::toPercentEncoding(m_actionName));
     m_client->get(QStringLiteral("/api/actions/%1/status").arg(name), query, [this](int status, const QByteArray &body) {
-        if (!m_doctorBusy)
+        if (!m_actionBusy)
             return;
         if (status == 404) {
             // A Hermes that doesn't report an action's progress: it was started, and can't be followed.
             m_poll.stop();
-            doctorDone(true, tr("Started. This Hermes doesn’t report its progress, so it can’t be followed here."));
+            finish(true, words(QStringLiteral("untracked")));
             return;
         }
+        // Anything else that isn't an answer is a gateway restarting for a moment: keep reading.
         if (status == 200) {
             const QJsonObject answer = QJsonDocument::fromJson(body).object();
             QStringList lines;
@@ -265,33 +313,37 @@ void StatusPage::pollDoctor() {
                     line.chop(1);
                 lines << line;
             }
-            if (!lines.isEmpty() && lines != m_doctorLines) {
-                m_doctorLines = lines;
-                emit doctorChanged();
+            if (!lines.isEmpty() && lines != m_actionLines) {
+                m_actionLines = lines;
+                emit actionChanged();
             }
             const bool exited = answer.value("exit_code").isDouble();
             const bool running = answer.contains("running") ? answer.value("running").toBool() : !exited;
-            m_doctorSeenRunning = m_doctorSeenRunning || running;
+            m_seenRunning = m_seenRunning || running;
             // Not running and no exit code before it was ever seen running is an older run's status: keep reading.
-            if (!running && (exited || m_doctorSeenRunning)) {
+            if (!running && (exited || m_seenRunning)) {
                 m_poll.stop();
                 const bool ok = answer.value("exit_code").toInt() == 0;
-                doctorDone(ok, ok ? tr("Finished") : tr("Finished with Problems"));
+                finish(ok, words(ok ? QStringLiteral("ok") : QStringLiteral("failed")));
                 return;
             }
         }
-        if (QDateTime::currentMSecsSinceEpoch() - m_doctorStarted > 90000 && m_doctorWords == tr("Running…")) {
-            m_doctorWords = tr("Still running. This page updates when your gateway answers.");
-            emit doctorChanged();
+        if (!m_stalled && QDateTime::currentMSecsSinceEpoch() - m_actionStarted > m_patience) {
+            m_stalled = true;
+            m_actionWords = words(QStringLiteral("stalled"));
+            emit actionChanged();
         }
     });
 }
 
-void StatusPage::doctorDone(bool ok, const QString &words) {
-    m_doctorBusy = false;
-    m_doctorFailed = !ok;
-    m_doctorWords = words;
-    emit doctorChanged();
+void StatusPage::finish(bool ok, const QString &words) {
+    m_actionBusy = false;
+    m_actionFailed = !ok;
+    m_actionWords = words;
+    emit actionChanged();
+    // A restart or an update changes what the gateway reports.
+    if (m_actionKind == QLatin1String("restart") || m_actionKind == QLatin1String("update"))
+        refresh();
 }
 
 // ---- Usage

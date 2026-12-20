@@ -28,6 +28,55 @@ Item {
         Label { text: value; Layout.fillWidth: true; wrapMode: Text.Wrap; color: theme.colors.muted }
     }
 
+    // Restart Gateway and Update Hermes ask first: bots stop for a moment.
+    Dialog {
+        id: confirm
+        objectName: "statusConfirm"
+        property string kind: ""
+        function ask(kind) {
+            confirm.kind = kind
+            open()
+        }
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: 420
+        modal: true
+        title: kind === "update" ? qsTr("Update Hermes?") : qsTr("Restart Gateway?")
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        contentItem: ColumnLayout {
+            spacing: 12
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: confirm.kind === "update"
+                      ? qsTr("Hermes restarts when the update finishes. Bots stop for a moment.")
+                      : qsTr("Your bots stop for a moment while the gateway restarts, and Lookout reconnects by itself.")
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                Button {
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Cancel")
+                    onClicked: confirm.close()
+                }
+                Button {
+                    objectName: "statusConfirmYes"
+                    font.capitalization: Font.MixedCase
+                    text: confirm.kind === "update" ? qsTr("Update") : qsTr("Restart")
+                    onClicked: {
+                        confirm.close()
+                        page.status.run(confirm.kind)
+                    }
+                }
+            }
+        }
+    }
+
     ScrollView {
         anchors.fill: parent
         contentWidth: availableWidth
@@ -101,41 +150,55 @@ Item {
             }
 
             Heading { text: qsTr("Maintenance") }
-            RowLayout {
-                Layout.leftMargin: 8
-                Layout.rightMargin: 16
-                Button {
-                    objectName: "statusDoctor"
-                    flat: true
-                    font.capitalization: Font.MixedCase
-                    text: qsTr("Run Doctor")
-                    enabled: !page.status.doctorBusy && backend.status === "connected"
-                    onClicked: page.status.runDoctor()
-                }
-                Label {
+            Repeater {
+                model: [
+                    {kind: "restart", title: qsTr("Restart Gateway"), detail: qsTr("Bots stop for a moment while it restarts.")},
+                    {kind: "update", title: qsTr("Update Hermes"), detail: qsTr("On your gateway computer. Hermes restarts when it finishes.")},
+                    {kind: "doctor", title: qsTr("Run Doctor"), detail: qsTr("Health-check the install, config, and providers")},
+                    {kind: "audit", title: qsTr("Security Audit"), detail: qsTr("Scan config and skills for risky settings")},
+                    {kind: "backup", title: qsTr("Create Backup"), detail: qsTr("Zip config, memories, skills, and sessions on your gateway computer")}
+                ]
+                delegate: RowLayout {
+                    required property var modelData
+                    Layout.leftMargin: 8
+                    Layout.rightMargin: 16
                     Layout.fillWidth: true
-                    wrapMode: Text.Wrap
-                    color: theme.colors.muted
-                    text: qsTr("Health-check the install, config, and providers")
+                    Button {
+                        objectName: "statusAction-" + modelData.kind
+                        flat: true
+                        font.capitalization: Font.MixedCase
+                        text: modelData.title
+                        Layout.preferredWidth: 180
+                        enabled: !page.status.actionBusy && backend.status === "connected"
+                                 && (modelData.kind !== "update" || page.status.canUpdate)
+                        onClicked: modelData.kind === "restart" || modelData.kind === "update"
+                                   ? confirm.ask(modelData.kind) : page.status.run(modelData.kind)
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        color: theme.colors.muted
+                        text: modelData.detail
+                    }
                 }
             }
             Label {
-                objectName: "statusDoctorWords"
+                objectName: "statusActionWords"
                 visible: text.length > 0
                 Layout.leftMargin: 16
                 Layout.rightMargin: 16
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
-                text: page.status.doctorWords
-                color: page.status.doctorFailed ? theme.colors.red : theme.colors.muted
+                text: page.status.actionWords
+                color: page.status.actionFailed ? theme.colors.red : theme.colors.muted
             }
             TextEdit {
-                objectName: "statusDoctorLines"
-                visible: page.status.doctorLines.length > 0
+                objectName: "statusActionLines"
+                visible: page.status.actionLines.length > 0
                 Layout.leftMargin: 16
                 Layout.rightMargin: 16
                 Layout.fillWidth: true
-                text: page.status.doctorLines.join("\n")
+                text: page.status.actionLines.join("\n")
                 readOnly: true
                 selectByMouse: true
                 wrapMode: TextEdit.WrapAnywhere

@@ -5186,6 +5186,59 @@ private slots:
         QCOMPARE(usage.tokens(), QString("—"));
     }
 
+    void gatewayRestartsAndUpdatesAreFollowed() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.client()->setRetryDelays(50, 200);
+        StatusPage *status = backend.gatewayStatus();
+        status->setPollInterval(100);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        status->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(status->canUpdate(), 5000);
+
+        // A restart drops the connection; the page waits it out and Lookout dials again by itself.
+        status->run("restart");
+        QVERIFY(status->actionBusy());
+        QCOMPARE(status->actionWords(), QString("Restarting…"));
+        status->run("doctor"); // one at a time
+        QCOMPARE(status->actionKind(), QString("restart"));
+        QTRY_VERIFY_WITH_TIMEOUT(backend.status() != "connected", 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!status->actionBusy(), 10000);
+        QCOMPARE(status->actionWords(), QString("Gateway Restarted"));
+        QCOMPARE(status->actionLines().last(), QString("✓ Gateway restarted"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.status(), QString("connected"), 10000);
+
+        // An update, then the check says it's up to date and Update Hermes is off.
+        status->run("update");
+        QCOMPARE(status->actionWords(), QString("Updating…"));
+        QTRY_VERIFY_WITH_TIMEOUT(!status->actionBusy(), 10000);
+        QCOMPARE(status->actionWords(), QString("Hermes Updated"));
+        QTRY_COMPARE_WITH_TIMEOUT(status->updateWords(), QString("Up to Date"), 5000);
+        QVERIFY(!status->canUpdate());
+
+        // The audit and the backup.
+        status->run("audit");
+        QTRY_VERIFY_WITH_TIMEOUT(!status->actionBusy(), 5000);
+        QCOMPARE(status->actionWords(), QString("Finished"));
+        QCOMPARE(status->actionLines(), QStringList{"No risky settings found."});
+        status->run("backup");
+        QTRY_VERIFY_WITH_TIMEOUT(!status->actionBusy(), 5000);
+        QVERIFY(status->actionLines().first().startsWith("Wrote "));
+        QCOMPARE(gateway.state().value("actions").toArray(),
+                 (QJsonArray{"gateway-restart", "hermes-update", "security-audit", "backup"}));
+
+        // No status to follow on an older Hermes: started, and said so.
+        status->setPatience(0);
+        status->run("restart");
+        QTRY_VERIFY_WITH_TIMEOUT(status->actionWords().startsWith("Still restarting"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!status->actionBusy(), 10000);
+    }
+
     void windowShowsStatusAndUsage() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
@@ -5241,13 +5294,23 @@ private slots:
         QCOMPARE(lastRead.value("lines").toString(), QString("200"));
 
         // Run Doctor: running, then its output and that it found a problem.
-        QMetaObject::invokeMethod(item(status, "statusDoctor"), "clicked");
-        QTRY_VERIFY(backend.gatewayStatus()->doctorBusy());
-        QTRY_VERIFY_WITH_TIMEOUT(!backend.gatewayStatus()->doctorBusy(), 5000);
-        QCOMPARE(backend.gatewayStatus()->doctorWords(), QString("Finished with Problems"));
-        QVERIFY(backend.gatewayStatus()->doctorFailed());
-        QVERIFY(backend.gatewayStatus()->doctorLines().last().contains("no API key"));
+        QMetaObject::invokeMethod(item(status, "statusAction-doctor"), "clicked");
+        QTRY_VERIFY(backend.gatewayStatus()->actionBusy());
+        QCOMPARE(backend.gatewayStatus()->actionWords(), QString("Running…"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.gatewayStatus()->actionBusy(), 5000);
+        QCOMPARE(backend.gatewayStatus()->actionWords(), QString("Finished with Problems"));
+        QVERIFY(backend.gatewayStatus()->actionFailed());
+        QVERIFY(backend.gatewayStatus()->actionLines().last().contains("no API key"));
         QCOMPARE(gateway.state().value("doctors").toInt(), 1);
+
+        // Restart Gateway asks first.
+        QMetaObject::invokeMethod(item(status, "statusAction-restart"), "clicked");
+        auto *confirm = window->findChild<QObject *>("statusConfirm");
+        QTRY_VERIFY(confirm->property("opened").toBool());
+        QCOMPARE(confirm->property("title").toString(), QString("Restart Gateway?"));
+        QMetaObject::invokeMethod(item(qvariant_cast<QQuickItem *>(confirm->property("contentItem")), "statusConfirmYes"), "clicked");
+        QTRY_VERIFY(!confirm->property("opened").toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(gateway.state().value("actions").toArray().contains(QJsonValue("gateway-restart")), 5000);
 
         // Usage: 30 days drawn, then 7 read again.
         QMetaObject::invokeMethod(item(status, "statusBack"), "clicked");

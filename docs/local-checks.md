@@ -424,10 +424,12 @@ The fake gateway needs nothing extra for this one.
 1. Settings shows Status & Maintenance › and Usage › under the gateway card. Press Status & Maintenance ›. The header says Status & Maintenance, and ‹ Settings goes back.
 2. System shows Version "Hermes 0.22.3+fixture", Messaging Gateway Running, Active Sessions 2 and Hermes Updates "3 Updates Available". The platforms are API Server and Telegram with a green dot, and Discord with a red dot, "Error" and "token rejected" under it.
 3. Recent Logs shows four lines. Press Errors: only the "token rejected" line is left. Press Warnings: the warning and the error. Press All: four again.
-4. Press Run Doctor. It says Running… for a moment, then "Finished with Problems" in red, with the doctor's lines under it ending "✗ provider openai: no API key".
-5. Go back and press Usage ›. 30 days is picked, with Tokens, Sessions and Est. Cost ($12.60), a bar for each day under Daily Tokens, "Most on …" under the bars, By Model with two models and Top Skills with arxiv and blender. Hover a bar: its day and tokens show.
-6. Press 7 days: seven bars, and Est. Cost reads $2.94. Press 90 days: ninety thin bars.
-7. On your own gateway, the platforms are the ones Hermes Desktop shows, and Run Doctor's lines match `hermes doctor` in a terminal there.
+4. Press Run Doctor. It says Running… for a moment, then "Finished with Problems" in red, with the doctor's lines under it ending "✗ provider openai: no API key". Security Audit says Finished with "No risky settings found.", and Create Backup with "Wrote ~/.hermes/backups/hermes-backup.zip".
+5. Press Restart Gateway. It asks "Restart Gateway?" first. Press Restart: it says Restarting…, the connection drops for a moment (the header shows it), then it says Gateway Restarted and the chat is connected again by itself.
+6. Press Update Hermes and then Update. It says Updating…, then Hermes Updated. Hermes Updates now reads Up to Date and Update Hermes is greyed out. Restart the fake gateway to see "3 Updates Available" again.
+7. Go back and press Usage ›. 30 days is picked, with Tokens, Sessions and Est. Cost ($12.60), a bar for each day under Daily Tokens, "Most on …" under the bars, By Model with two models and Top Skills with arxiv and blender. Hover a bar: its day and tokens show.
+8. Press 7 days: seven bars, and Est. Cost reads $2.94. Press 90 days: ninety thin bars.
+9. On your own gateway, the platforms are the ones Hermes Desktop shows, and Run Doctor's lines match `hermes doctor` in a terminal there. Try Restart Gateway there only when no bot is in the middle of a job.
 
 ## What to send back
 

@@ -108,7 +108,7 @@ LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
          'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'mutates': [], 'model_options': [],
-         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0,
+         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [],
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
          'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': []}
 QUEUE = {}       # request_id -> entry
@@ -153,7 +153,25 @@ LOG_LINES = ['2026-12-20 09:15:00,101 INFO gateway.run: started',
              '2026-12-20 09:15:02,123 WARNING gateway.telegram: slow poll',
              '2026-12-20 09:15:03,456 ERROR gateway.discord: token rejected',
              '2026-12-20 09:16:00,000 INFO agent: turn finished']
-DOCTOR = {'started': 0.0, 'fail': True}
+# Actions on the gateway's computer, by name: when each started, how long it runs, its lines and exit code.
+ACTIONS = {}
+UPDATED = [False]
+
+
+def begin_action(name, seconds, lines, exit_code=0, then=None):
+    ACTIONS[name] = {'started': time.time(), 'seconds': seconds, 'lines': lines, 'exit': exit_code, 'then': then}
+    STATE['actions'].append(name)
+
+
+def drop_sockets():
+    # As a restarting gateway does: every socket closes, and the client dials again.
+    with LOCK:
+        live = list(SOCKETS)
+    for sock in live:
+        try:
+            sock.connection.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
 
 
 def usage_of(days):
@@ -1708,15 +1726,36 @@ def handler(gateway):
 
         def do_POST(self):
             path = self.path.split('?')[0]
-            if path == '/api/ops/doctor':
+            if path in ('/api/ops/doctor', '/api/ops/security-audit', '/api/ops/backup', '/api/gateway/restart', '/api/hermes/update'):
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})
-                if self.body_json() != {}:
-                    return self.reply(422, {'detail': 'the doctor takes an empty body'})
+                raw = self.rfile.read(int(self.headers.get('Content-Length') or 0))
+                wants_body = path in ('/api/ops/doctor', '/api/ops/backup')
+                if wants_body and json.loads(raw or b'null') != {}:
+                    return self.reply(422, {'detail': 'this action takes an empty JSON body'})
                 with LOCK:
-                    STATE['doctors'] += 1
-                    DOCTOR['started'] = time.time()
-                return self.reply(200, {'ok': True, 'name': 'doctor', 'pid': 4242})
+                    if path == '/api/ops/doctor':
+                        STATE['doctors'] += 1
+                        lines = [(0, '=== hermes doctor ==='), (0, '✓ config readable'), (0.2, '✓ provider anthropic'),
+                                 (0.5, '✗ provider openai: no API key')]
+                        begin_action('doctor', 0.6, lines, exit_code=1)
+                        return self.reply(200, {'ok': True, 'name': 'doctor', 'pid': 4242})
+                    if path == '/api/ops/security-audit':
+                        begin_action('security-audit', 0.3, [(0, 'No risky settings found.')])
+                        return self.reply(200, {'ok': True, 'name': 'security-audit'})
+                    if path == '/api/ops/backup':
+                        begin_action('backup', 0.3, [(0, 'Wrote ~/.hermes/backups/hermes-backup.zip')])
+                        return self.reply(200, {'ok': True, 'name': 'backup'})
+                    if path == '/api/gateway/restart':
+                        begin_action('gateway-restart', 0.8, [(0, 'Stopping gateway…'), (0.4, 'Starting gateway…'),
+                                                              (0.8, '✓ Gateway restarted')])
+                        threading.Timer(0.3, drop_sockets).start()
+                        return self.reply(200, {'ok': True, 'name': 'gateway-restart'})
+                    def updated():
+                        UPDATED[0] = True
+                    begin_action('hermes-update', 0.8, [(0, '⚕ Updating Hermes Agent…'), (0.4, '→ Installing dependencies…'),
+                                                        (0.8, '✓ Hermes updated')], then=updated)
+                    return self.reply(200, {'ok': True, 'name': 'hermes-update'})
             if path.startswith('/api/cron/jobs'):
                 return self.cron('POST', path, self.body_json())
             if path.startswith('/api/plugins/kanban/'):
@@ -1928,7 +1967,8 @@ def handler(gateway):
                     return self.reply(401, {'detail': 'unauthorized'})
                 query = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
                 if path == '/api/hermes/update/check':
-                    return self.reply(200, {'behind': 3, 'update_available': True, 'can_apply': True})
+                    behind = 0 if UPDATED[0] else 3
+                    return self.reply(200, {'behind': behind, 'update_available': behind > 0, 'can_apply': True})
                 if path == '/api/logs':
                     with LOCK:
                         STATE['log_reads'].append(query)
@@ -1941,15 +1981,22 @@ def handler(gateway):
                     with LOCK:
                         STATE['usage_reads'].append(days)
                     return self.reply(200, usage_of(days))
-                if path == '/api/actions/doctor/status':
-                    if not DOCTOR['started']:
-                        return self.reply(200, {'name': 'doctor', 'running': False, 'exit_code': None, 'lines': []})
-                    lines = ['=== hermes doctor ===', '✓ config readable', '✓ provider anthropic']
-                    if time.time() - DOCTOR['started'] < 0.6:
-                        return self.reply(200, {'name': 'doctor', 'running': True, 'exit_code': None, 'lines': lines})
-                    if DOCTOR['fail']:
-                        lines.append('✗ provider openai: no API key')
-                    return self.reply(200, {'name': 'doctor', 'running': False, 'exit_code': 1 if DOCTOR['fail'] else 0, 'lines': lines})
+                if path.startswith('/api/actions/') and path.endswith('/status'):
+                    name = path[len('/api/actions/'):-len('/status')]
+                    if name not in ('gateway-restart', 'hermes-update', 'doctor', 'security-audit', 'backup'):
+                        return self.reply(404, {'detail': f'Unknown action: {name}'})
+                    with LOCK:
+                        action = ACTIONS.get(name)
+                        if not action:
+                            return self.reply(200, {'name': name, 'running': False, 'exit_code': None, 'lines': []})
+                        elapsed = time.time() - action['started']
+                        done = elapsed >= action['seconds']
+                        lines = [text for at, text in action['lines'] if at <= elapsed]
+                        then = action.pop('then', None) if done else None
+                    if then:
+                        then()
+                    return self.reply(200, {'name': name, 'running': not done, 'exit_code': action['exit'] if done else None,
+                                            'lines': [line + '\n' for line in lines]})
                 return self.reply(404, {'detail': 'not found'})
             if NOUS['on'] and path == '/auth/native/authorize':
                 query = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}

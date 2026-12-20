@@ -42,16 +42,20 @@ class StatusPage : public QObject {
     Q_PROPERTY(QString logLevel READ logLevel NOTIFY logsChanged)
     Q_PROPERTY(bool logsLoading READ logsLoading NOTIFY logsChanged)
     Q_PROPERTY(QString logsError READ logsError NOTIFY logsChanged)
-    Q_PROPERTY(QString doctorWords READ doctorWords NOTIFY doctorChanged)
-    Q_PROPERTY(bool doctorBusy READ doctorBusy NOTIFY doctorChanged)
-    Q_PROPERTY(bool doctorFailed READ doctorFailed NOTIFY doctorChanged)
-    Q_PROPERTY(QStringList doctorLines READ doctorLines NOTIFY doctorChanged)
+    Q_PROPERTY(bool canUpdate READ canUpdate NOTIFY changed)
+    // The action running or last run: "restart", "update", "doctor", "audit" or "backup", and how it went.
+    Q_PROPERTY(QString actionKind READ actionKind NOTIFY actionChanged)
+    Q_PROPERTY(QString actionWords READ actionWords NOTIFY actionChanged)
+    Q_PROPERTY(bool actionBusy READ actionBusy NOTIFY actionChanged)
+    Q_PROPERTY(bool actionFailed READ actionFailed NOTIFY actionChanged)
+    Q_PROPERTY(QStringList actionLines READ actionLines NOTIFY actionChanged)
 
 public:
     explicit StatusPage(QObject *parent = nullptr);
     void setClient(GatewayClient *client) { m_client = client; }
-    // Tests shorten the wait between reads of a running action.
+    // Tests shorten the wait between reads of a running action, and how long it may go unanswered.
     void setPollInterval(int ms) { m_poll.setInterval(ms); }
+    void setPatience(int ms) { m_patience = ms; }
 
     bool loading() const { return m_loading; }
     QString error() const { return m_error; }
@@ -65,27 +69,32 @@ public:
     QString logLevel() const { return m_logLevel; }
     bool logsLoading() const { return m_logsLoading; }
     QString logsError() const { return m_logsError; }
-    QString doctorWords() const { return m_doctorWords; }
-    bool doctorBusy() const { return m_doctorBusy; }
-    bool doctorFailed() const { return m_doctorFailed; }
-    QStringList doctorLines() const { return m_doctorLines; }
+    bool canUpdate() const { return m_canUpdate; }
+    QString actionKind() const { return m_actionKind; }
+    QString actionWords() const { return m_actionWords; }
+    bool actionBusy() const { return m_actionBusy; }
+    bool actionFailed() const { return m_actionFailed; }
+    QStringList actionLines() const { return m_actionLines; }
 
     // The status and the update check.
     Q_INVOKABLE void refresh();
     // The last 200 lines of the agent's log: "all", "errors" or "warnings" (warnings and errors).
     Q_INVOKABLE void loadLogs(const QString &level);
-    Q_INVOKABLE void runDoctor();
-    // Leaving the page stops following the doctor; what it found stays.
-    void stop() { m_poll.stop(); }
+    // Starts an action on the gateway's computer and follows it to its end; one at a time. A restart or an update
+    // drops the connection for a moment, and the page waits it out.
+    Q_INVOKABLE void run(const QString &kind);
+    Q_INVOKABLE void runDoctor() { run(QStringLiteral("doctor")); }
 
 signals:
     void changed();
     void logsChanged();
-    void doctorChanged();
+    void actionChanged();
 
 private:
-    void pollDoctor();
-    void doctorDone(bool ok, const QString &words);
+    void poll();
+    void finish(bool ok, const QString &words);
+    // What the page says for the action's state: "running", "stalled", "untracked", "ok" or "failed".
+    QString words(const QString &state) const;
 
     QPointer<GatewayClient> m_client;
     bool m_loading = false;
@@ -101,13 +110,17 @@ private:
     bool m_logsLoading = false;
     QString m_logsError;
     int m_logsGeneration = 0;
-    QString m_doctorWords;
-    bool m_doctorBusy = false;
-    bool m_doctorFailed = false;
-    QStringList m_doctorLines;
-    QString m_doctorName;
-    bool m_doctorSeenRunning = false;
-    qint64 m_doctorStarted = 0;
+    bool m_canUpdate = false;
+    QString m_actionKind;
+    QString m_actionWords;
+    bool m_actionBusy = false;
+    bool m_actionFailed = false;
+    bool m_stalled = false;
+    QStringList m_actionLines;
+    QString m_actionName;
+    bool m_seenRunning = false;
+    qint64 m_actionStarted = 0;
+    int m_patience = 90000;
     QTimer m_poll;
 };
 
