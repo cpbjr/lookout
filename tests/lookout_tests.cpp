@@ -596,6 +596,11 @@ private slots:
         const QJsonArray prompts = gateway.state().value("prompts").toArray();
         QCOMPARE(prompts.at(1).toObject().value("api_text").toString(), QString("[Lookout Auto]\n\nhello"));
         QVERIFY(prompts.at(2).toObject().value("api_text").isNull());
+        // Every admission names itself, and two sends are two admissions.
+        QVERIFY(!prompts.at(1).toObject().value("submission_id").toString().isEmpty());
+        QVERIFY(!prompts.at(2).toObject().value("submission_id").toString().isEmpty());
+        QVERIFY(prompts.at(1).toObject().value("submission_id").toString()
+                != prompts.at(2).toObject().value("submission_id").toString());
 
         // The choice and the chats that had the guidance are kept for next time.
         backend.setSendMode("queue");
