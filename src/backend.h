@@ -3,6 +3,7 @@
 #pragma once
 
 #include <QAbstractListModel>
+#include <functional>
 #include <memory>
 #include <QCache>
 #include <QColor>
@@ -617,6 +618,14 @@ private:
     // The model, and a switch of it on its way (its session.info echoes are ignored meanwhile).
     void applyInfo(const QJsonObject &info);
     void setModelState(const QString &model, const QString &provider);
+    // Reads the session's revision and execution generation out of a reply that carries them.
+    void adoptFences(const QJsonObject &from);
+    // The open chat's live fences from the gateway's snapshot route; false when it has none (an older
+    // Hermes), which leaves the ones session.resume gave.
+    void readFences(const std::function<void(bool)> &then);
+    // A model pick, as HQ takes it now: session.mutate, fenced and retry-idempotent (spec 03).
+    void mutateModel(const QJsonObject &payload, const QString &id, const QString &provider, const QString &label,
+                     const QString &beforeModel, const QString &beforeProvider, int attempt);
     void modelCall(const QString &key, const QString &value, std::function<void(const QJsonObject &, const QJsonObject &)> then,
                    bool confirmed = false);
     QString m_model;
@@ -624,6 +633,14 @@ private:
     QString m_reasoning;
     bool m_fast = false;
     bool m_switching = false;
+    // The session's fences, as the gateway last told us: a model pick is fenced at its revision, so a
+    // pick made against a stale one is refused rather than applied to the wrong state.
+    int m_revision = 0;
+    int m_generation = 0;
+    // The one-time token an expensive model's confirmation hands back, spent on the next pick of it.
+    QString m_confirmToken;
+    // The pick that token answers for, so a later pick of another model never spends it.
+    QString m_confirmTarget;
     QVariantList m_catalog;
     bool m_modelsLoading = false;
     QString m_modelsError;

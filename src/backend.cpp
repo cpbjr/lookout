@@ -604,6 +604,7 @@ void Backend::resumeChat(const QString &stored, int generation) {
         }
         if (failed.isEmpty()) {
             const QJsonObject result = resumed.toObject();
+            adoptFences(result);
             m_sessionId = result.value("session_id").toString();
             m_storedId = stored;
             for (const char *key : {"stored_session_id", "resumed"})
@@ -779,6 +780,15 @@ QString normalMode(const QString &mode) {
 bool unsupported(const QJsonObject &error) {
     const int code = error.value("code").toInt();
     return code == 4010 || code == -32601;
+}
+
+// A refusal's reason code, as a sentence: the code names stay out of the notice where plain words do.
+QString modelRefusal(const QString &reason) {
+    if (reason == QLatin1String("model_resolution_failed"))
+        return Backend::tr("That model isn't available from that provider.");
+    if (reason == QLatin1String("revision_conflict") || reason == QLatin1String("stale_generation"))
+        return Backend::tr("The chat changed at the same time. Try again.");
+    return reason;
 }
 } // namespace
 
@@ -2742,32 +2752,119 @@ bool Backend::switchModel(const QString &id, const QString &provider, bool confi
     m_switching = true;
     setModelState(id, provider); // shown at once, and put back if it doesn't happen
     emit notice(tr("Switching to %1…").arg(label));
-    QString value = id + QStringLiteral(" --provider ") + provider;
-    if (provider.toLower() == QLatin1String("moa"))
-        value += QStringLiteral(" --session");
-    modelCall(QStringLiteral("model"), value, [this, id, provider, label, beforeModel, beforeProvider](const QJsonObject &answer, const QJsonObject &error) {
-        m_switching = false;
-        const QString reason = error.value("message").toString();
-        const bool busySwitch = error.value("code").toInt() == 4009 && reason.contains(QLatin1String("session busy"));
-        if (!error.isEmpty() && !busySwitch) {
-            setModelState(beforeModel, beforeProvider);
-            emit notice(tr("Couldn't change the model. %1").arg(reason));
-            return;
-        }
-        if (answer.value("confirm_required").toBool()) {
-            // Nothing changed: the gateway wants a yes first.
-            setModelState(beforeModel, beforeProvider);
-            emit modelNeedsConfirming(id, provider, answer.value("confirm_message").toString());
-            return;
-        }
-        setModelState(id, provider);
-        if (busySwitch || answer.value("deferred").toBool())
-            emit notice(tr("%1 will be used for your next message.").arg(label));
-        else
-            emit notice(tr("Model changed to %1.").arg(label));
-        m_catalogRead.invalidate();
-    }, confirmed);
+    // HQ's model pick is a session mutation now, fenced at the session's revision: config.set with
+    // key=model is refused outright ("use_session_mutation_model"), which is what a pick meant.
+    QJsonObject payload{{"model", id}};
+    if (!provider.isEmpty())
+        payload.insert(QStringLiteral("provider"), provider);
+    if (confirmed && !m_confirmToken.isEmpty() && m_confirmTarget == id + QLatin1Char('\n') + provider)
+        payload.insert(QStringLiteral("confirm"), m_confirmToken);
+    else if (!confirmed)
+        m_confirmToken.clear(); // an unconfirmed pick is never answered by an older yes
+    mutateModel(payload, id, provider, label, beforeModel, beforeProvider, 0);
     return true;
+}
+
+void Backend::adoptFences(const QJsonObject &from) {
+    if (from.value("revision").isDouble())
+        m_revision = from.value("revision").toInt();
+    if (from.value("execution_generation").isDouble())
+        m_generation = from.value("execution_generation").toInt();
+}
+
+void Backend::readFences(const std::function<void(bool)> &then) {
+    if (m_storedId.isEmpty()) {
+        then(false);
+        return;
+    }
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), m_profile);
+    const QString path = QStringLiteral("/api/sessions/%1/mutation-snapshot")
+                             .arg(QString::fromUtf8(QUrl::toPercentEncoding(m_storedId)));
+    m_client.get(path, query, [this, then](int status, const QByteArray &body) {
+        const QJsonObject snapshot = QJsonDocument::fromJson(body).object();
+        if (status != 200 || !snapshot.value("runtime_revision").isDouble()) {
+            then(false); // an older Hermes, without the fence
+            return;
+        }
+        m_revision = snapshot.value("runtime_revision").toInt();
+        if (snapshot.value("runtime_generation").isDouble())
+            m_generation = snapshot.value("runtime_generation").toInt();
+        then(true);
+    });
+}
+
+// One pick, fenced and carrying its own request id, so an answer lost on the way never picks twice.
+// Fences are read fresh first (another sign-in moves this chat's too), a turn in flight defers it to the
+// next turn, and a fence that moved while the pick was in the air is retried once at the fresh one.
+void Backend::mutateModel(const QJsonObject &payload, const QString &id, const QString &provider, const QString &label,
+                          const QString &beforeModel, const QString &beforeProvider, int attempt) {
+    const QString chat = m_sessionId;
+    readFences([this, chat, payload, id, provider, label, beforeModel, beforeProvider, attempt](bool) {
+        if (chat != m_sessionId || m_sessionId.isEmpty()) {
+            m_switching = false;
+            m_confirmToken.clear();
+            setModelState(beforeModel, beforeProvider);
+            emit modelChanged();
+            return; // another chat was opened meanwhile
+        }
+        const auto failed = [this, beforeModel, beforeProvider](const QString &reason) {
+            m_switching = false;
+            m_confirmToken.clear();
+            setModelState(beforeModel, beforeProvider);
+            emit modelChanged();
+            emit notice(tr("Couldn't change the model. %1").arg(modelRefusal(reason)));
+        };
+        QJsonObject params{{"session_id", m_sessionId},
+                           {"request_id", QUuid::createUuid().toString(QUuid::WithoutBraces)},
+                           {"expected_revision", m_revision},
+                           {"operation", QStringLiteral("model")},
+                           {"payload", payload}};
+        if (m_generation > 0)
+            params.insert(QStringLiteral("expected_generation"), m_generation);
+        m_client.call(QStringLiteral("session.mutate"), params,
+                      [this, payload, id, provider, label, beforeModel, beforeProvider, attempt, failed](
+                          const QJsonValue &value, const QJsonObject &error) {
+            const QJsonObject answer = value.toObject();
+            if (!error.isEmpty()) {
+                const QJsonObject data = error.value("data").toObject();
+                const QString reason = data.value("reason").toString(error.value("message").toString());
+                // Something moved the fences under the pick: read them again and try once more.
+                if ((reason == QLatin1String("revision_conflict") || reason == QLatin1String("stale_generation"))
+                        && attempt < 1) {
+                    mutateModel(payload, id, provider, label, beforeModel, beforeProvider, attempt + 1);
+                    return;
+                }
+                failed(reason);
+                return;
+            }
+            adoptFences(answer);
+            const QString status = answer.value("status").toString();
+            if (status == QLatin1String("confirmation_required")) {
+                // Nothing changed: the gateway wants a yes first, and hands back the token that says it.
+                m_switching = false;
+                m_confirmToken = answer.value("confirm").toString();
+                m_confirmTarget = id + QLatin1Char('\n') + provider;
+                setModelState(beforeModel, beforeProvider);
+                emit modelChanged();
+                emit modelNeedsConfirming(id, provider, answer.value("confirm_message").toString());
+                return;
+            }
+            m_switching = false;
+            m_confirmToken.clear();
+            if (status == QLatin1String("refused")) {
+                failed(answer.value("reason").toString());
+                return;
+            }
+            setModelState(id, provider);
+            emit modelChanged();
+            if (status == QLatin1String("deferred"))
+                emit notice(tr("%1 will be used for your next message.").arg(label));
+            else
+                emit notice(tr("Model changed to %1.").arg(label));
+            m_catalogRead.invalidate();
+        });
+    });
 }
 
 bool Backend::setReasoning(const QString &level) {

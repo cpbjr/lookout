@@ -2551,6 +2551,7 @@ private slots:
         backend.setSettingsPath(dir.path() + "/settings.json");
         QSignalSpy notices(&backend, &Backend::notice);
         QSignalSpy confirms(&backend, &Backend::modelNeedsConfirming);
+        gateway.post("/__fixture/fence", {{"on", true}}); // a pick reads the chat's fences first
         backend.start(gateway.config(), gateway.password);
         QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
         // The resume's info says what the next reply uses.
@@ -2579,8 +2580,14 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(notices.count() == 2, 5000);
         QCOMPARE(notices.at(0).at(0).toString(), QString("Switching to GPT-5.5…"));
         QCOMPARE(notices.at(1).at(0).toString(), QString("Model changed to GPT-5.5."));
-        QCOMPARE(gateway.state().value("config_sets").toArray().at(0).toObject().value("value").toString(),
-                 QString("gpt-5.5 --provider openai-codex"));
+        const QJsonArray picks = gateway.state().value("mutates").toArray();
+        QCOMPARE(picks.size(), 1);
+        QCOMPARE(picks.at(0).toObject().value("operation").toString(), QString("model"));
+        QCOMPARE(picks.at(0).toObject().value("payload").toObject().value("model").toString(), QString("gpt-5.5"));
+        QCOMPARE(picks.at(0).toObject().value("payload").toObject().value("provider").toString(), QString("openai-codex"));
+        QVERIFY(!picks.at(0).toObject().value("request_id").toString().isEmpty());
+        QCOMPARE(picks.at(0).toObject().value("expected_revision").toInt(), 0);
+        QCOMPARE(picks.at(0).toObject().value("expected_generation").toInt(), 1);
 
         // An expensive one asks first, and nothing changes until it's confirmed.
         QVERIFY(backend.switchModel("claude-opus-4-5-20251101", "anthropic"));
@@ -2590,12 +2597,15 @@ private slots:
         QVERIFY(backend.switchModel("claude-opus-4-5-20251101", "anthropic", true));
         QTRY_COMPARE_WITH_TIMEOUT(notices.count(), 5, 5000);
         QCOMPARE(notices.at(4).at(0).toString(), QString("Model changed to Opus 4.5."));
-        QVERIFY(gateway.state().value("config_sets").toArray().at(2).toObject().value("confirm_expensive_model").toBool());
+        // The yes is the token the first ask handed back, and nothing else applies it.
+        QCOMPARE(gateway.state().value("mutates").toArray().at(2).toObject().value("payload").toObject().value("confirm").toString(),
+                 QString("opus-token"));
+        QVERIFY(!gateway.state().value("mutates").toArray().at(1).toObject().value("payload").toObject().contains("confirm"));
 
         // A refusal puts the model back and says why; one made while a reply runs waits for the next message.
         QVERIFY(backend.switchModel("no-such-model", "anthropic"));
         QTRY_COMPARE_WITH_TIMEOUT(notices.count(), 7, 5000);
-        QVERIFY(notices.at(6).at(0).toString().startsWith("Couldn't change the model. Model switch to no-such-model failed"));
+        QVERIFY(notices.at(6).at(0).toString().startsWith("Couldn't change the model. That model isn't available from that provider."));
         QCOMPARE(backend.model(), QString("claude-opus-4-5-20251101"));
         QVERIFY(backend.send("slow reply"));
         QTRY_VERIFY(backend.busy());
@@ -2607,7 +2617,7 @@ private slots:
         // Reasoning and Fast go the same way, and a refusal puts them back.
         QVERIFY(backend.setReasoning("high"));
         QCOMPARE(backend.reasoningEffort(), QString("high"));
-        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("config_sets").toArray().size(), 6, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("config_sets").toArray().size(), 1, 5000); // reasoning alone
         QVERIFY(backend.setFast(true));
         QVERIFY(backend.fast());
         QTRY_VERIFY_WITH_TIMEOUT(!backend.fast(), 5000); // Haiku can't
