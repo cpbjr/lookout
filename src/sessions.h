@@ -24,6 +24,7 @@ struct Row {
     QString preview;
     QString source;
     QString snippet; // a search hit's words, with the match between >>> and <<<
+    QString cwd;     // the folder it works in, which says the project it's in
     double lastActive = 0;
     double started = 0;
     int messageCount = 0;

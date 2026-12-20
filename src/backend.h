@@ -20,6 +20,7 @@
 #include "jobspage.h"
 #include "artifactspage.h"
 #include "kanbanpage.h"
+#include "projects.h"
 #include "sessions.h"
 #include "threads.h"
 #include "composerqueue.h"
@@ -154,6 +155,8 @@ class Backend : public QObject {
     Q_PROPERTY(bool hasOlder READ hasOlder NOTIFY olderChanged)
     Q_PROPERTY(bool loadingOlder READ loadingOlder NOTIFY olderChanged)
     Q_PROPERTY(QString botName READ botName NOTIFY botChanged)
+    // The bot in use, by profile.
+    Q_PROPERTY(QString botProfile READ botProfile NOTIFY botChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     // Signed in, with the chat open, so a message can go.
     Q_PROPERTY(bool ready READ ready NOTIFY readyChanged)
@@ -193,6 +196,7 @@ class Backend : public QObject {
     Q_PROPERTY(JobsPage *jobs READ jobs CONSTANT)
     Q_PROPERTY(KanbanPage *kanban READ kanban CONSTANT)
     Q_PROPERTY(ArtifactsPage *artifacts READ artifacts CONSTANT)
+    Q_PROPERTY(ProjectList *projects READ projects CONSTANT)
     // The open chat's bot's head, as an image:// address.
     Q_PROPERTY(QString botHead READ botHead NOTIFY chatChanged)
     // Threads (spec 3x-threads): a count that moves whenever one changes, for bindings, and the message the next
@@ -335,6 +339,8 @@ public:
     JobsPage *jobs() { return &m_jobs; }
     KanbanPage *kanban() { return &m_kanban; }
     ArtifactsPage *artifacts() { return &m_artifacts; }
+    ProjectList *projects() { return &m_projects; }
+    QString botProfile() const { return m_profile; }
     // A thread under a message: its menu's Reply in thread marks the next send, which starts it; a queued
     // message can go to one at once. threadsAt lists the threads hanging under a message, for drawing:
     // [{key, name, user, reply, streaming, folded, count}].
@@ -349,6 +355,10 @@ public:
     QString botHead() const;
     // A new chat with the bot, apart from its own: it's listed once its first message goes.
     Q_INVOKABLE bool newChat();
+    // A new chat with the bot in use, in the project the list shows (its folder); false when the bot has no project
+    // on that folder.
+    Q_INVOKABLE bool newChatHere();
+    Q_INVOKABLE bool canStartHere() const;
     // A chat's row: pinned first, named, marked unread, archived or deleted, here at once and on the gateway.
     Q_INVOKABLE void setSessionPinned(const QString &profile, const QString &id, bool pinned);
     Q_INVOKABLE void setSessionUnread(const QString &profile, const QString &id, bool unread);
@@ -660,6 +670,7 @@ private:
     JobsPage m_jobs{&m_client};
     KanbanPage m_kanban{&m_client, &m_botModel};
     ArtifactsPage m_artifacts{&m_client, &m_botModel};
+    ProjectList m_projects{&m_client, &m_botModel};
     QList<Threads::Thread> m_threads;
     int m_threadsVersion = 0;
     int m_threadAnchorKey = 0;
@@ -690,6 +701,8 @@ private:
     int m_searchGeneration = 0;
     int m_openGeneration = 0;
     QTimer m_sessionsSoon; // a read soon after a turn, which may have named or added a chat
+    QList<Sessions::Row> projectRows() const;
+    bool startChat(const QString &cwd);
     void showSessions();
     void leaveChat();
     void resumeChat(const QString &stored, int generation);

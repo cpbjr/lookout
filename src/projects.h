@@ -1,0 +1,146 @@
+// Lookout: HQ for Hermes agents, as a native Omarchy app.
+// Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
+#pragma once
+
+#include <QAbstractListModel>
+#include <QDateTime>
+#include <QHash>
+#include <QJsonObject>
+#include <QObject>
+#include <QSet>
+#include <QString>
+#include <QStringList>
+#include <QVariantList>
+
+#include "sessions.h"
+
+class BotModel;
+class GatewayClient;
+
+// A bot's projects (HQ's spec 3x-sessions §3.4 and §4.4). A project is a folder on the computer running Hermes; a chat
+// belongs to the project whose folder holds the chat's folder (the longest match), and to none (Home) otherwise.
+namespace Projects {
+
+inline const QString HomeKey = QStringLiteral("home");
+
+struct Project {
+    QString id;
+    QString label;
+    QString root;    // its folder; empty for a project without one
+    QString profile;
+    bool isAuto = false; // a git folder Hermes found, not one someone saved
+    // Its folder without a trailing slash; a project without a folder "id:<profile>/<id>". Two bots' projects on one
+    // folder are one project in the list.
+    QString key() const;
+};
+
+// projects.tree's answer: every project but Home.
+QList<Project> fromTree(const QJsonObject &answer, const QString &profile);
+// The id of the project that holds `cwd`: the longest folder match, or empty.
+QString ownerOf(const QString &cwd, const QList<Project> &projects);
+// "~/Projects/<slug>" for New Project with no folder typed, and "-2", "-3", … when that's taken.
+QString autoFolder(const QString &name, int attempt = 1);
+// Case-insensitive, numbers in order ("Site 2" before "Site 10").
+bool lessByLabel(const QString &a, const QString &b);
+
+} // namespace Projects
+
+// The Projects list in the sidebar: one row per project, by name, with how many listed chats it holds.
+class ProjectModel : public QAbstractListModel {
+    Q_OBJECT
+    Q_PROPERTY(int count READ count NOTIFY countChanged)
+
+public:
+    struct Row {
+        QString key;
+        QString label;
+        QString root;
+        int chats = 0;
+        bool selected = false;
+    };
+    enum Role { KeyRole = Qt::UserRole + 1, LabelRole, RootRole, ChatsRole, SelectedRole };
+    using QAbstractListModel::QAbstractListModel;
+    int rowCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : int(m_rows.size()); }
+    QVariant data(const QModelIndex &index, int role) const override;
+    QHash<int, QByteArray> roleNames() const override;
+    int count() const { return int(m_rows.size()); }
+    void set(const QList<Row> &rows);
+    const QList<Row> &rows() const { return m_rows; }
+
+signals:
+    void countChanged();
+
+private:
+    QList<Row> m_rows;
+};
+
+// Reads each bot's projects, makes new ones and moves chats into them.
+class ProjectList : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(ProjectModel *model READ model CONSTANT)
+    // The project whose chats the list shows, or empty for every chat.
+    Q_PROPERTY(QString selected READ selected NOTIFY selectedChanged)
+    Q_PROPERTY(QString selectedLabel READ selectedLabel NOTIFY selectedChanged)
+    Q_PROPERTY(QString selectedRoot READ selectedRoot NOTIFY selectedChanged)
+    Q_PROPERTY(bool creating READ creating NOTIFY creatingChanged)
+    Q_PROPERTY(QString createError READ createError NOTIFY creatingChanged)
+
+public:
+    ProjectList(GatewayClient *client, BotModel *bots, QObject *parent = nullptr);
+
+    ProjectModel *model() { return &m_model; }
+    QString selected() const { return m_selected; }
+    QString selectedLabel() const;
+    QString selectedRoot() const;
+    bool creating() const { return m_creating; }
+    QString createError() const { return m_createError; }
+
+    // projects.tree for each of these bots, at most once a minute each unless forced.
+    void load(const QStringList &profiles, bool force = false);
+    // The listed chats, to count each project's and to say where each one is.
+    void setRows(const QList<Sessions::Row> &rows);
+    // The key of the project a chat is in: Home when none holds its folder.
+    QString keyOf(const Sessions::Row &row) const;
+    QString keyOf(const QString &profile, const QString &cwd) const;
+    // A project of this bot, by key; null when the bot has none on that folder.
+    const Projects::Project *find(const QString &profile, const QString &key) const;
+    void reset();
+
+    Q_INVOKABLE void select(const QString &key);
+    Q_INVOKABLE void clearSelection() { select({}); }
+    // Move to Project's list for a chat: the bot's saved projects, as {key, label, current}.
+    Q_INVOKABLE QVariantList targets(const QString &profile, const QString &chatId) const;
+    // The question before a move: {title, message}.
+    Q_INVOKABLE QVariantMap moveQuestion(const QString &profile, const QString &chatId, const QString &key) const;
+    Q_INVOKABLE void move(const QString &profile, const QString &chatId, const QString &key);
+    // New Project: the name and folder as typed (Hermes expands ~). With no folder, ~/Projects/<name> is made first.
+    // `chatId`, when given, is the chat to move into it once it's made.
+    Q_INVOKABLE void create(const QString &profile, const QString &name, const QString &folder, const QString &chatId = {});
+    Q_INVOKABLE void clearCreateError();
+
+signals:
+    void changed();
+    void selectedChanged();
+    void creatingChanged();
+    void created(const QString &profile, const QString &key, const QString &chatId);
+    void moved(const QString &profile, const QString &chatId, const QString &cwd);
+    void notice(const QString &text);
+
+private:
+    void rebuild();
+    void createAt(const QString &profile, const QString &name, const QString &folder, const QString &chatId, int attempt);
+    void createFailed(const QString &reason);
+    const Sessions::Row *row(const QString &profile, const QString &chatId) const;
+
+    GatewayClient *m_client;
+    BotModel *m_bots;
+    ProjectModel m_model;
+    QHash<QString, QList<Projects::Project>> m_byProfile;
+    QHash<QString, QDateTime> m_readAt;
+    QSet<QString> m_unsupported;
+    QList<Sessions::Row> m_rows;
+    QString m_selected;
+    bool m_creating = false;
+    QString m_createError;
+    int m_generation = 0;
+};

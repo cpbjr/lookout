@@ -42,6 +42,7 @@
 #include "kanban.h"
 #include "artifacts.h"
 #include "artifactspage.h"
+#include "projects.h"
 #include "heads.h"
 #include "headprovider.h"
 #include "mediaprovider.h"
@@ -4601,6 +4602,229 @@ private slots:
         r.label = "deck.pdf";
         QCOMPARE(Artifacts::opens(r), QString("file"));
         QCOMPARE(Artifacts::failureWords(404, {}, false), QString("This file is no longer on your gateway computer. It may have been moved or deleted."));
+    }
+
+    void projectsAreFoundAsHQFindsThem() {
+        using Projects::Project;
+        const QList<Project> projects{Project{"p1", "Site", "/home/h/site", "default"},
+                                      Project{"p2", "App", "/home/h/site/app/", "default"},
+                                      Project{"p3", "Bare", "", "default"}};
+        QCOMPARE(Projects::ownerOf("/home/h/site", projects), QString("p1"));
+        QCOMPARE(Projects::ownerOf("/home/h/site/docs", projects), QString("p1"));
+        QCOMPARE(Projects::ownerOf("/home/h/site/app/src", projects), QString("p2"));
+        QCOMPARE(Projects::ownerOf("/home/h/sitemap", projects), QString());
+        QCOMPARE(Projects::ownerOf("", projects), QString());
+        QCOMPARE(projects.at(1).key(), QString("/home/h/site/app"));
+        QCOMPARE(projects.at(2).key(), QString("id:default/p3"));
+        QCOMPARE(Projects::autoFolder("My Site!"), QString("~/Projects/my-site"));
+        QCOMPARE(Projects::autoFolder("My Site!", 2), QString("~/Projects/my-site-2"));
+        QCOMPARE(Projects::autoFolder("!!!"), QString("~/Projects/project"));
+        QVERIFY(Projects::lessByLabel("Site 2", "Site 10"));
+        QVERIFY(Projects::lessByLabel("alpha", "Beta"));
+        QVERIFY(!Projects::lessByLabel("Site 10", "Site 2"));
+        const QJsonObject tree{{"projects", QJsonArray{
+            QJsonObject{{"id", "p_r"}, {"label", "Reading"}, {"path", "/home/h/reading"}},
+            QJsonObject{{"id", "p_g"}, {"label", "repo"}, {"path", "/home/h/repo"}, {"isAuto", true}},
+            QJsonObject{{"id", "home"}, {"label", "Home"}, {"path", QJsonValue::Null}, {"isNoProject", true}}}}};
+        const QList<Project> read = Projects::fromTree(tree, "research");
+        QCOMPARE(read.size(), 2);
+        QCOMPARE(read.first().label, QString("Reading"));
+        QCOMPARE(read.first().profile, QString("research"));
+        QVERIFY(read.last().isAuto);
+    }
+
+    void projectsListMoveAndCreate() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double now = QDateTime::currentSecsSinceEpoch();
+        gateway.post("/__fixture/projects", {{"default", QJsonArray{
+            QJsonObject{{"id", "p_site"}, {"label", "Site"}, {"path", "/home/hermes/site"}},
+            QJsonObject{{"id", "p_docs"}, {"label", "Docs"}, {"path", "/home/hermes/docs"}},
+            QJsonObject{{"id", "p_git"}, {"label", "scratch"}, {"path", "/home/hermes/scratch"}, {"isAuto", true}}}}});
+        const auto chat = [&](const QString &title, const QJsonValue &cwd, double ago) {
+            QJsonObject spec{{"title", title}, {"last_active", now - ago},
+                             {"messages", QJsonArray{QJsonObject{{"role", "user"}, {"content", "hello"}}}}};
+            if (!cwd.isNull())
+                spec.insert("cwd", cwd);
+            return spec;
+        };
+        gateway.post("/__fixture/chats", {{"c-site", chat("Fix the header", "/home/hermes/site/app", 60)},
+                                          {"c-other", chat("Plan the trip", "/home/hermes/other", 120)},
+                                          {"c-none", chat("Hello there", QJsonValue::Null, 180)}});
+        Backend backend;
+        QSignalSpy notices(&backend, &Backend::notice);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        ProjectList *projects = backend.projects();
+        QTRY_COMPARE_WITH_TIMEOUT(projects->model()->count(), 3, 5000);
+        // By name, numbers in order; each with how many listed chats it holds.
+        QStringList names;
+        for (const auto &row : projects->model()->rows())
+            names << row.label + ":" + QString::number(row.chats);
+        QCOMPARE(names, (QStringList{"Docs:0", "scratch:0", "Site:1"}));
+        // Only the projects tree's own keys go to the gateway.
+        QCOMPARE(gateway.state().value("project_reads").toArray().first().toString(), QString("default"));
+
+        // Opening a project lists its chats only.
+        const int all = backend.sessions()->count();
+        QVERIFY(all >= 3);
+        projects->select("/home/hermes/site");
+        QCOMPARE(projects->selectedLabel(), QString("Site"));
+        QCOMPARE(backend.sessions()->count(), 1);
+        QCOMPARE(backend.sessions()->rows().first().id, QString("c-site"));
+        QVERIFY(backend.canStartHere());
+
+        // Move to project lists the bot's saved projects (not the folders Hermes found), its own ticked.
+        const QVariantList targets = projects->targets("default", "c-site");
+        QCOMPARE(targets.size(), 2);
+        QCOMPARE(targets.at(0).toMap().value("label").toString(), QString("Docs"));
+        QVERIFY(targets.at(1).toMap().value("current").toBool());
+        const QVariantMap question = projects->moveQuestion("default", "c-other", "/home/hermes/site");
+        QCOMPARE(question.value("title").toString(), QString("Move to Site?"));
+        QCOMPARE(question.value("message").toString(),
+                 QString("From /home/hermes/other\nTo /home/hermes/site\n\nHermes will use the new folder for future work. "
+                         "The chat keeps its history and existing files stay where they are."));
+        QCOMPARE(projects->moveQuestion("default", "c-none", "/home/hermes/site").value("message").toString().section('\n', 0, 0),
+                 QString("From Home"));
+        projects->move("default", "c-other", "/home/hermes/site");
+        QTRY_COMPARE_WITH_TIMEOUT(backend.sessions()->count(), 2, 5000);
+        const QJsonObject move = gateway.state().value("moves").toArray().first().toObject();
+        QCOMPARE(move, (QJsonObject{{"cwd", "/home/hermes/site"}, {"session_key", "c-other"}, {"profile", "default"}}));
+        QCOMPARE(notices.last().first().toString(), QString("Moved to Site"));
+
+        // New project with no folder makes ~/Projects/<name> first, then moves the chat it was asked from.
+        QSignalSpy created(projects, &ProjectList::created);
+        projects->create("default", "Research Notes", "", "c-none");
+        QTRY_COMPARE_WITH_TIMEOUT(created.size(), 1, 5000);
+        QCOMPARE(gateway.state().value("mkdirs").toArray().first().toString(), QString("~/Projects/research-notes"));
+        const QJsonObject made = gateway.state().value("project_creates").toArray().first().toObject();
+        QCOMPARE(made, (QJsonObject{{"name", "Research Notes"}, {"folders", QJsonArray{"/home/hermes/Projects/research-notes"}},
+                                    {"use", false}, {"profile", "default"}}));
+        QCOMPARE(created.first().at(1).toString(), QString("/home/hermes/Projects/research-notes"));
+        QCOMPARE(created.first().at(2).toString(), QString("c-none"));
+        QCOMPARE(notices.last().first().toString(), QString("Created Research Notes"));
+        QCOMPARE(projects->model()->count(), 4);
+        // A folder already in a project says so, and the words stay for Try Again.
+        projects->create("default", "Again", "/home/hermes/docs");
+        QTRY_VERIFY_WITH_TIMEOUT(!projects->creating(), 5000);
+        QCOMPARE(projects->createError(), QString("/home/hermes/docs already belongs to project"));
+        projects->clearCreateError();
+
+        // New chat here starts one in the project's folder.
+        QVERIFY(backend.newChatHere());
+        QTRY_VERIFY_WITH_TIMEOUT(!gateway.state().value("created").toArray().isEmpty(), 5000);
+        const QJsonObject create = gateway.state().value("created").toArray().last().toObject();
+        QCOMPARE(create.value("cwd").toString(), QString("/home/hermes/site"));
+        QVERIFY(create.value("cwd_explicit").toBool());
+
+        // Showing every chat again.
+        projects->clearSelection();
+        QTRY_VERIFY(backend.sessions()->count() >= all);
+        QVERIFY(!backend.canStartHere());
+    }
+
+    void projectsSayWhenTheGatewayHasNone() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/projects", {{"off", QJsonArray{"default"}}});
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        ProjectList *projects = backend.projects();
+        QTRY_VERIFY_WITH_TIMEOUT(!gateway.state().value("project_reads").toArray().isEmpty()
+                                 || gateway.state().value("sidebar_reads").toInt() > 0, 5000);
+        QTest::qWait(300);
+        QCOMPARE(projects->model()->count(), 0);
+        projects->create("default", "Site", "~/site");
+        QTRY_VERIFY_WITH_TIMEOUT(!projects->creating(), 5000);
+        QCOMPARE(projects->createError(),
+                 QString("This gateway doesn’t have projects yet. Update Hermes on the computer running Hermes, then try again."));
+    }
+
+    void windowShowsProjects() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double now = QDateTime::currentSecsSinceEpoch();
+        gateway.post("/__fixture/projects", {{"default", QJsonArray{
+            QJsonObject{{"id", "p_site"}, {"label", "Site"}, {"path", "/home/hermes/site"}}}}});
+        gateway.post("/__fixture/chats", {
+            {"c-site", QJsonObject{{"title", "Fix the header"}, {"last_active", now - 60}, {"cwd", "/home/hermes/site"},
+                                   {"messages", QJsonArray{QJsonObject{{"role", "user"}, {"content", "hello"}}}}}},
+            {"c-other", QJsonObject{{"title", "Plan the trip"}, {"last_active", now - 120},
+                                    {"messages", QJsonArray{QJsonObject{{"role", "user"}, {"content", "hello"}}}}}}});
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "projectRow-0"), 5000);
+        auto *bar = item(window->contentItem(), "projectBar");
+        QVERIFY(!bar->isVisible());
+        QMetaObject::invokeMethod(item(window->contentItem(), "projectRow-0"), "clicked");
+        QTRY_VERIFY(bar->isVisible());
+        QCOMPARE(item(window->contentItem(), "projectBarName")->property("text").toString(), QString("Site"));
+        QTRY_COMPARE(backend.sessions()->count(), 1);
+        QVERIFY(item(window->contentItem(), "newChatHere")->property("enabled").toBool());
+        QMetaObject::invokeMethod(item(window->contentItem(), "projectBarClose"), "clicked");
+        QTRY_VERIFY(!bar->isVisible());
+
+        // A chat's menu moves it, after asking.
+        QTRY_VERIFY(item(window->contentItem(), "sessionRow-1"));
+        int other = -1;
+        for (int i = 0; i < backend.sessions()->count(); ++i)
+            if (backend.sessions()->rows().at(i).id == "c-other")
+                other = i;
+        QVERIFY(other >= 0);
+        QMetaObject::invokeMethod(item(window->contentItem(), "sessionRow-" + QString::number(other)), "showMenu",
+                                  Q_ARG(QVariant, 10), Q_ARG(QVariant, 10));
+        auto *menu = window->findChild<QObject *>("sessionMenu");
+        QTRY_VERIFY(menu->property("opened").toBool());
+        auto *moveTo = window->findChild<QObject *>("sessionMove-0");
+        QTRY_VERIFY(moveTo);
+        QCOMPARE(moveTo->property("text").toString(), QString("Site"));
+        QMetaObject::invokeMethod(moveTo, "triggered");
+        auto *moveDialog = window->findChild<QObject *>("moveDialog");
+        QTRY_VERIFY(moveDialog->property("opened").toBool());
+        QCOMPARE(moveDialog->property("title").toString(), QString("Move to Site?"));
+        QMetaObject::invokeMethod(item(qvariant_cast<QQuickItem *>(moveDialog->property("contentItem")), "moveConfirm"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("moves").toArray().size(), 1, 5000);
+        QTRY_COMPARE(backend.projects()->model()->rows().first().chats, 2);
+
+        // New project from the + button.
+        QMetaObject::invokeMethod(item(window->contentItem(), "newProjectButton"), "clicked");
+        auto *projectDialog = window->findChild<QObject *>("projectDialog");
+        QTRY_VERIFY(projectDialog->property("opened").toBool());
+        auto *form = qvariant_cast<QQuickItem *>(projectDialog->property("contentItem"));
+        QVERIFY(!item(form, "projectCreate")->property("enabled").toBool());
+        item(form, "projectName")->setProperty("text", QString("Docs"));
+        item(form, "projectFolder")->setProperty("text", QString("~/docs"));
+        QVERIFY(item(form, "projectCreate")->property("enabled").toBool());
+        QMetaObject::invokeMethod(item(form, "projectCreate"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(!projectDialog->property("opened").toBool(), 5000);
+        QTRY_COMPARE(backend.projects()->model()->count(), 2);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
     void artifactsPageReadsTheBotsChats() {

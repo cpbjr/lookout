@@ -299,6 +299,22 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         }
     });
     connect(&m_artifacts, &ArtifactsPage::notice, this, &Backend::notice);
+    connect(&m_projects, &ProjectList::notice, this, &Backend::notice);
+    connect(&m_projects, &ProjectList::selectedChanged, this, [this] {
+        showSessions();
+        emit sessionsChanged();
+    });
+    connect(&m_projects, &ProjectList::changed, this, [this] {
+        if (!m_projects.selected().isEmpty() && m_sessionQuery.isEmpty())
+            m_sessionModel.set(projectRows(), m_botNames, onBotChat() ? QString() : m_storedId);
+    });
+    connect(&m_projects, &ProjectList::moved, this, [this](const QString &profile, const QString &id, const QString &cwd) {
+        for (QList<Sessions::Row> *list : {&m_sessionRows, &m_archivedRows})
+            for (Sessions::Row &row : *list)
+                if (row.profile == profile && row.id == id)
+                    row.cwd = cwd;
+        showSessions();
+    });
     connect(&m_artifacts, &ArtifactsPage::openChat, this, [this](const QString &profile, const QString &id) { openChat(profile, id); });
     connect(&m_kanban, &KanbanPage::notice, this, &Backend::notice);
     connect(&m_kanban, &KanbanPage::failed, this, [this](const QString &title, const QString &reason) {
@@ -1833,6 +1849,7 @@ void Backend::leaveGateway() {
     m_jobs.reset();
     m_kanban.reset();
     m_artifacts.reset();
+    m_projects.reset();
     forgetTurn();
     m_sessionId.clear();
     m_storedId.clear();
@@ -3339,9 +3356,31 @@ void Backend::loadSessions() {
     });
 }
 
+// The listed chats, only the open project's when one is open.
+QList<Sessions::Row> Backend::projectRows() const {
+    const QList<Sessions::Row> listed = m_showArchived ? m_sessionRows + m_archivedRows : m_sessionRows;
+    const QString project = m_projects.selected();
+    if (project.isEmpty())
+        return listed;
+    QList<Sessions::Row> kept;
+    for (const Sessions::Row &row : listed)
+        if (m_projects.keyOf(row) == project)
+            kept << row;
+    return kept;
+}
+
 void Backend::showSessions() {
     const QString current = onBotChat() ? QString() : m_storedId;
-    const QList<Sessions::Row> listed = m_showArchived ? m_sessionRows + m_archivedRows : m_sessionRows;
+    // Each listed chat's bot is asked for its projects (at most once a minute), and each project counts its chats.
+    {
+        QStringList profiles = m_botNames.keys();
+        for (const Sessions::Row &row : std::as_const(m_sessionRows))
+            if (!profiles.contains(row.profile))
+                profiles << row.profile;
+        m_projects.setRows(m_sessionRows + m_archivedRows);
+        m_projects.load(profiles);
+    }
+    const QList<Sessions::Row> listed = projectRows();
     if (m_sessionQuery.isEmpty()) {
         m_sessionModel.set(listed, m_botNames, current);
         return;
@@ -3496,7 +3535,20 @@ bool Backend::openBotChat() {
     return openChat(bot, m_botChatId);
 }
 
-bool Backend::newChat() {
+bool Backend::canStartHere() const {
+    return !m_projects.selected().isEmpty() && m_projects.find(m_profile, m_projects.selected()) != nullptr;
+}
+
+bool Backend::newChatHere() {
+    const Projects::Project *project = m_projects.find(m_profile, m_projects.selected());
+    if (!project || project->root.isEmpty())
+        return false;
+    return startChat(project->root);
+}
+
+bool Backend::newChat() { return startChat({}); }
+
+bool Backend::startChat(const QString &cwd) {
     if (m_client.status() != GatewayClient::Status::Connected)
         return false;
     m_groups.close();
@@ -3509,8 +3561,12 @@ bool Backend::newChat() {
     m_profile = profile;
     m_sessionModel.setCurrent({});
     const int generation = ++m_openGeneration;
-    m_client.call(QStringLiteral("session.create"), QJsonObject{{"profile", profile}, {"source", "desktop"}},
-                  [this, generation](const QJsonValue &result, const QJsonObject &error) {
+    QJsonObject params{{"profile", profile}, {"source", "desktop"}};
+    if (!cwd.isEmpty()) {
+        params.insert("cwd", cwd);
+        params.insert("cwd_explicit", true);
+    }
+    m_client.call(QStringLiteral("session.create"), params, [this, generation](const QJsonValue &result, const QJsonObject &error) {
         if (generation != m_openGeneration)
             return;
         const QJsonObject made = result.toObject();

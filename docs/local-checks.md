@@ -347,6 +347,27 @@ curl -s -X POST http://127.0.0.1:9400/__fixture/files -d '{"seed": {"/home/u/out
 9. Press the chart's tile. A viewer shows it, with Open, Show in Chat and Done. Press Done.
 10. On your own gateway, your bots' pictures, files and links from their recent chats show. Opening a few of them works.
 
+## O20: projects (Phase 3)
+
+Give the fake gateway two projects and a chat in one of them:
+
+```bash
+curl -s -X POST http://127.0.0.1:9400/__fixture/projects -d '{"default": [{"id": "p_site", "label": "Site", "path": "/home/hermes/site"}, {"id": "p_docs", "label": "Docs", "path": "/home/hermes/docs"}]}'
+curl -s -X POST http://127.0.0.1:9400/__fixture/chats -d '{"c-site": {"title": "Fix the header", "cwd": "/home/hermes/site/app", "messages": [{"role": "user", "content": "The header wraps on small screens"}]}, "c-trip": {"title": "Plan the trip", "messages": [{"role": "user", "content": "Find a cabin for March"}]}}'
+```
+
+Then restart Lookout, or sign in again.
+
+1. Projects shows above Search chats, with Docs and Site in that order. Site shows 1 beside it; Docs shows no number. Hovering a row shows its folder.
+2. Press Site. A bar over the chats reads Site, and only Fix the header is listed. Press it again, or the bar's ✕, and every chat is back.
+3. Press Site, then New chat here. A new chat opens. Send a message; once the list reads again, it shows under Site.
+4. Press ✕. Right-click Plan the trip and open Move to project: it lists Docs and Site, neither ticked. Choose Site. It asks "Move to Site?" with "From Home", "To /home/hermes/site" and what moving means. Press Move: a notice says "Moved to Site", and Site's number goes up by one.
+5. Right-click Fix the header: Move to project has Site ticked.
+6. Press + beside Projects. New project's Create stays greyed until there's a name. Type "Research Notes", leave the folder empty and press Create. A notice says "Created Research Notes" and it joins the list (the fake gateway pretends to make ~/Projects/research-notes).
+7. Press + again, type "Again" and "/home/hermes/docs" and press Create. It stays open and says that folder already belongs to a project. Press Cancel.
+8. Right-click a chat, choose Move to project, then New project…. Make one: once it's made, Lookout asks whether to move the chat into it.
+9. On your own gateway, your bots' projects show, each with its chats, and moving a chat moves it there in Hermes Desktop too.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

@@ -33,6 +33,7 @@ Row fromJson(const QJsonObject &json, const QString &profile) {
     row.preview = json.value("preview").toString(json.value("first_message").toString());
     row.source = json.value("source").toString();
     row.snippet = json.value("snippet").toString();
+    row.cwd = json.value("cwd").toString().trimmed();
     row.lastActive = number(json.value("last_active"));
     row.started = number(json.value("started_at"));
     if (row.started == 0)

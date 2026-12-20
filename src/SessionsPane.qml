@@ -458,6 +458,120 @@ Rectangle {
             }
         }
 
+        // Each bot's projects: a folder on the computer running Hermes, holding the chats that work in it. A press
+        // shows only that project's chats.
+        RowLayout {
+            Layout.fillWidth: true
+            Label {
+                Layout.fillWidth: true
+                Layout.leftMargin: 8
+                text: qsTr("Projects")
+                color: theme.colors.muted
+                font.pixelSize: 12
+                font.bold: true
+            }
+            Button {
+                objectName: "newProjectButton"
+                flat: true
+                focusPolicy: Qt.NoFocus
+                text: "+"
+                enabled: backend.status === "connected"
+                Accessible.name: qsTr("New project…")
+                ToolTip.visible: hovered
+                ToolTip.text: qsTr("New project…")
+                onClicked: projectDialog.ask(backend.botProfile, "")
+            }
+        }
+        ListView {
+            objectName: "projectList"
+            Layout.fillWidth: true
+            // A few rows show; more scroll, so the chats keep their room.
+            Layout.preferredHeight: Math.min(contentHeight, 168)
+            visible: count > 0
+            clip: true
+            interactive: contentHeight > height
+            boundsBehavior: Flickable.StopAtBounds
+            model: backend.projects.model
+            delegate: ItemDelegate {
+                id: projectRow
+                required property int index
+                required property string key
+                required property string label
+                required property string root
+                required property int chats
+                required property bool selected
+                objectName: "projectRow-" + index
+                width: ListView.view.width
+                highlighted: selected
+                topPadding: 4
+                bottomPadding: 4
+                ToolTip.visible: hovered && root.length > 0
+                ToolTip.text: root
+                onClicked: backend.projects.select(selected ? "" : key)
+                contentItem: RowLayout {
+                    spacing: 8
+                    Label {
+                        Layout.fillWidth: true
+                        text: "📁  " + projectRow.label
+                        elide: Text.ElideRight
+                    }
+                    Label {
+                        visible: projectRow.chats > 0
+                        text: projectRow.chats
+                        color: theme.colors.muted
+                        font.pixelSize: 12
+                    }
+                }
+            }
+        }
+        Label {
+            objectName: "projectsEmpty"
+            Layout.fillWidth: true
+            Layout.leftMargin: 8
+            visible: backend.projects.model.count === 0
+            text: qsTr("No projects yet.")
+            color: theme.colors.muted
+            font.pixelSize: 12
+        }
+
+        // The open project, over its chats.
+        RowLayout {
+            objectName: "projectBar"
+            Layout.fillWidth: true
+            visible: backend.projects.selected.length > 0
+            Label {
+                objectName: "projectBarName"
+                Layout.fillWidth: true
+                Layout.leftMargin: 8
+                text: backend.projects.selectedLabel
+                font.bold: true
+                elide: Text.ElideRight
+            }
+            Button {
+                objectName: "newChatHere"
+                flat: true
+                focusPolicy: Qt.NoFocus
+                font.capitalization: Font.MixedCase
+                text: qsTr("New chat here")
+                enabled: backend.status === "connected" && backend.projects.selected.length > 0
+                         && backend.botProfile.length > 0 && backend.canStartHere()
+                ToolTip.visible: hovered
+                ToolTip.text: enabled ? qsTr("A new chat with %1 in %2").arg(backend.botName).arg(backend.projects.selectedRoot)
+                                      : qsTr("%1 has no project on this folder.").arg(backend.botName)
+                onClicked: if (backend.newChatHere()) pane.opened()
+            }
+            Button {
+                objectName: "projectBarClose"
+                flat: true
+                focusPolicy: Qt.NoFocus
+                text: "✕"
+                Accessible.name: qsTr("Show all chats")
+                ToolTip.visible: hovered
+                ToolTip.text: qsTr("Show all chats")
+                onClicked: backend.projects.clearSelection()
+            }
+        }
+
         TextField {
             id: search
             objectName: "sessionSearch"
@@ -522,6 +636,7 @@ Rectangle {
                 bottomPadding: 8
                 function showMenu(x, y) {
                     rowMenu.row = row
+                    moveMenu.targets = backend.projects.targets(profile, sessionId)
                     rowMenu.popup(row, x, y)
                 }
                 TapHandler {
@@ -601,6 +716,34 @@ Rectangle {
                     text: rowMenu.row && rowMenu.row.unread ? qsTr("Mark as read") : qsTr("Mark as unread")
                     onTriggered: backend.setSessionUnread(rowMenu.row.profile, rowMenu.row.sessionId, !rowMenu.row.unread)
                 }
+                Menu {
+                    id: moveMenu
+                    objectName: "sessionMoveTo"
+                    title: qsTr("Move to project")
+                    property var targets: []
+                    Instantiator {
+                        model: moveMenu.targets
+                        delegate: MenuItem {
+                            objectName: "sessionMove-" + index
+                            text: modelData.label
+                            checkable: true
+                            checked: modelData.current
+                            onTriggered: {
+                                checked = Qt.binding(() => modelData.current)
+                                if (!modelData.current)
+                                    moveDialog.ask(rowMenu.row.profile, rowMenu.row.sessionId, modelData.key)
+                            }
+                        }
+                        onObjectAdded: (index, object) => moveMenu.insertItem(index, object)
+                        onObjectRemoved: (index, object) => moveMenu.removeItem(object)
+                    }
+                    MenuSeparator {}
+                    MenuItem {
+                        objectName: "sessionNewProject"
+                        text: qsTr("New project…")
+                        onTriggered: projectDialog.ask(rowMenu.row.profile, rowMenu.row.sessionId)
+                    }
+                }
                 MenuItem {
                     objectName: "sessionArchive"
                     text: rowMenu.row && rowMenu.row.archived ? qsTr("Unarchive") : qsTr("Archive")
@@ -636,6 +779,145 @@ Rectangle {
             font.capitalization: Font.MixedCase
             text: qsTr("Try Again")
             onClicked: backend.loadSessions()
+        }
+    }
+
+    // New project: a name, and the folder on the computer running Hermes (made under ~/Projects when left empty).
+    Dialog {
+        id: projectDialog
+        objectName: "projectDialog"
+        property string profile: ""
+        property string chatId: ""
+        function ask(profile, chatId) {
+            projectDialog.profile = profile
+            projectDialog.chatId = chatId
+            projectName.text = ""
+            projectFolder.text = ""
+            backend.projects.clearCreateError()
+            open()
+        }
+        onOpened: projectName.forceActiveFocus()
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        title: qsTr("New project")
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        Connections {
+            target: backend.projects
+            function onCreated(profile, key, chatId) {
+                if (!projectDialog.visible)
+                    return
+                projectDialog.close()
+                if (chatId.length > 0)
+                    moveDialog.ask(profile, chatId, key)
+            }
+        }
+        contentItem: ColumnLayout {
+            spacing: 8
+            Label {
+                Layout.preferredWidth: 340
+                wrapMode: Text.Wrap
+                text: qsTr("A project holds the chats in its folder on the computer running Hermes.")
+                color: theme.colors.muted
+            }
+            TextField {
+                id: projectName
+                objectName: "projectName"
+                Layout.fillWidth: true
+                placeholderText: qsTr("Name")
+                selectByMouse: true
+                onAccepted: projectFolder.forceActiveFocus()
+            }
+            TextField {
+                id: projectFolder
+                objectName: "projectFolder"
+                Layout.fillWidth: true
+                placeholderText: qsTr("Folder, like ~/Projects/site (optional)")
+                selectByMouse: true
+                onAccepted: projectCreate.clicked()
+            }
+            Label {
+                objectName: "projectError"
+                Layout.preferredWidth: 340
+                visible: backend.projects.createError.length > 0
+                wrapMode: Text.Wrap
+                text: backend.projects.createError
+                color: theme.colors.red
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                Button {
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Cancel")
+                    onClicked: projectDialog.close()
+                }
+                Button {
+                    id: projectCreate
+                    objectName: "projectCreate"
+                    font.capitalization: Font.MixedCase
+                    text: backend.projects.creating ? qsTr("Creating…") : qsTr("Create")
+                    enabled: projectName.text.trim().length > 0 && !backend.projects.creating
+                    onClicked: backend.projects.create(projectDialog.profile, projectName.text, projectFolder.text, projectDialog.chatId)
+                }
+            }
+        }
+    }
+    // Before a chat moves: from where, to where, and what that means.
+    Dialog {
+        id: moveDialog
+        objectName: "moveDialog"
+        property string profile: ""
+        property string chatId: ""
+        property string key: ""
+        property var question: ({})
+        function ask(profile, chatId, key) {
+            moveDialog.profile = profile
+            moveDialog.chatId = chatId
+            moveDialog.key = key
+            moveDialog.question = backend.projects.moveQuestion(profile, chatId, key)
+            if (moveDialog.question.title !== undefined)
+                open()
+        }
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        title: moveDialog.question.title || ""
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        contentItem: ColumnLayout {
+            spacing: 12
+            Label {
+                objectName: "moveMessage"
+                Layout.preferredWidth: 380
+                wrapMode: Text.Wrap
+                text: moveDialog.question.message || ""
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                Button {
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Cancel")
+                    onClicked: moveDialog.close()
+                }
+                Button {
+                    objectName: "moveConfirm"
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Move")
+                    onClicked: {
+                        moveDialog.close()
+                        backend.projects.move(moveDialog.profile, moveDialog.chatId, moveDialog.key)
+                    }
+                }
+            }
         }
     }
 

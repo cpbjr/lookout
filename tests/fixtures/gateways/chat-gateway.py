@@ -108,7 +108,7 @@ LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
          'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'mutates': [], 'model_options': [],
-         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [],
+         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [],
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
          'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': []}
 QUEUE = {}       # request_id -> entry
@@ -137,6 +137,10 @@ RUNNING = threading.Event()   # a turn is running
 REDIRECT = {'redirect': 'redirected', 'steer': 'queued'}   # how session.redirect and session.steer answer
 SPEAK = {'fail': None}
 FILES = {}       # the gateway's files, by path: what uploads stored and downloads read
+# Each bot's projects, by profile: [{id, label, path, isAuto}] (POST /__fixture/projects). A profile listed in
+# PROJECTS_OFF answers -32601 to projects.*, like a Hermes without projects.
+PROJECTS = {}
+PROJECTS_OFF = set()
 UPLOAD = {'root': '/srv/hermes/workspace', 'status': None, 'copy': False, 'refuse_image': None}   # set by /__fixture/files
 PENDING_IMAGES = []   # photos image.attach queued for the next prompt
 MODEL = {'model': 'claude-sonnet-5', 'provider': 'anthropic', 'reasoning_effort': '', 'fast': False}   # the chat's
@@ -775,7 +779,7 @@ def chat_row(stored):
             'started_at': chat['started'], 'last_active': last, 'ended_at': None, 'message_count': len(rows),
             'tool_call_count': 0, 'model': MODEL['model'], 'profile': chat['profile'],
             'is_default_profile': chat['profile'] == 'default', 'archived': chat['archived'], 'pinned': chat['pinned'],
-            'unread': chat['unread'], 'hidden': chat['hidden']}
+            'unread': chat['unread'], 'hidden': chat['hidden'], 'cwd': chat.get('cwd')}
 
 
 def seed_chat(stored, spec):
@@ -783,7 +787,7 @@ def seed_chat(stored, spec):
     chat = CHATS.get(stored) or {'runtime': f'live{CHAT_SEQ[0]:04d}', 'profile': 'default', 'title': None,
                                  'hidden': False, 'archived': False, 'pinned': False, 'unread': False,
                                  'started': 1797508800, 'last_active': None, 'history': []}
-    for key in ('profile', 'title', 'hidden', 'archived', 'pinned', 'unread', 'started', 'last_active'):
+    for key in ('profile', 'title', 'hidden', 'archived', 'pinned', 'unread', 'started', 'last_active', 'cwd'):
         if key in spec:
             chat[key] = spec[key]
     if 'messages' in spec:
@@ -1012,9 +1016,44 @@ def rpc(sock, method, params):
             else:
                 BOTS.setdefault(name, {}).setdefault('ui_meta', {}).update(params.get('ui_meta') or {})
         return {'ok': True, 'applied': {'ui_meta': list((params.get('ui_meta') or {}).keys())}}
+    if method.startswith('projects.') or method == 'session.workspace.move':
+        allowed = {'projects.tree': {'preview_limit', 'session_limit', 'profile'},
+                   'projects.create': {'name', 'folders', 'slug', 'primary_path', 'description', 'icon', 'color',
+                                       'board_slug', 'use', 'profile'},
+                   'session.workspace.move': {'cwd', 'session_key', 'profile'}}.get(method)
+        if allowed is None:
+            raise RpcError(-32601, 'not in this fake gateway')
+        if set(params) - allowed:
+            raise RpcError(4000, f'invalid params for {method}')
+        profile = params.get('profile') or 'default'
+        with LOCK:
+            if profile in PROJECTS_OFF:
+                raise RpcError(-32601, f'Method not found: {method}')
+            projects = PROJECTS.setdefault(profile, [])
+            if method == 'projects.tree':
+                STATE['project_reads'].append(profile)
+                nodes = [{'id': p['id'], 'label': p['label'], 'path': p.get('path'), 'isAuto': bool(p.get('isAuto')),
+                          'repos': []} for p in projects]
+                return {'projects': nodes + [{'id': 'home', 'label': 'Home', 'path': None, 'isNoProject': True, 'repos': []}],
+                        'active_id': None, 'scoped_session_ids': []}
+            if method == 'projects.create':
+                STATE['project_creates'].append(params)
+                folder = (params.get('folders') or [''])[0].replace('~', '/home/hermes', 1)
+                if any(p.get('path') == folder for p in projects):
+                    raise RpcError(4002, f'{folder} already belongs to project')
+                made = {'id': 'p_' + uuid.uuid4().hex[:6], 'label': params['name'], 'path': folder}
+                projects.append(made)
+                return {'project': {'id': made['id'], 'name': made['label'], 'primary_path': folder,
+                                    'folders': [{'path': folder}]}}
+            STATE['moves'].append(params)
+            chat = CHATS.get(params['session_key'])
+            if chat is None:
+                raise RpcError(4007, 'session not found')
+            chat['cwd'] = params['cwd']
+            return {'cwd': params['cwd'], 'branch': None, 'git_repo_root': None}
     if method == 'session.create':
         if set(params) - {'profile', 'title', 'hidden', 'follow_profile_config', 'source', 'cols', 'messages', 'cwd',
-                          'idempotency_key', 'parent_session_id'}:
+                          'cwd_explicit', 'idempotency_key', 'parent_session_id'}:
             raise ValueError('invalid params for session.create: Extra inputs are not permitted')
         seed = params.get('messages')
         if seed is not None and not isinstance(seed, list):
@@ -1025,8 +1064,9 @@ def rpc(sock, method, params):
             # Seed rows as Hermes keeps them (_coerce_seed_history): user and assistant words, "hidden" kept.
             rows = [dict({'role': m['role'], 'content': m.get('content')}, **({'display_kind': 'hidden'} if m.get('display_kind') == 'hidden' else {}))
                     for m in seed or [] if isinstance(m, dict) and m.get('role') in ('user', 'assistant') and (m.get('content') or '').strip()]
-            seed_chat(stored, {'profile': params.get('profile') or 'default', 'title': params.get('title'),
-                               'hidden': bool(params.get('hidden')), 'started': time.time(), 'messages': rows})
+            seed_chat(stored, dict({'profile': params.get('profile') or 'default', 'title': params.get('title'),
+                                    'hidden': bool(params.get('hidden')), 'started': time.time(), 'messages': rows},
+                                   **({'cwd': params['cwd']} if params.get('cwd') else {})))
             # A chat made with seed rows is a thread beside the open one, which stays open; any other is opened.
             if seed is None:
                 switch(stored)
@@ -1658,6 +1698,21 @@ def handler(gateway):
                                            {'id': who, 'profile': who})
                     GROUPS.update(body)
                     return self.reply(200, dict(GROUPS, rooms=sorted(ROOMS)))
+            if path == '/__fixture/projects':
+                body = self.body_json()
+                with LOCK:
+                    PROJECTS_OFF.clear()
+                    PROJECTS_OFF.update(body.pop('off', []))
+                    for profile, projects in body.items():
+                        PROJECTS[profile] = list(projects)
+                    return self.reply(200, {'projects': PROJECTS, 'off': sorted(PROJECTS_OFF)})
+            if path == '/api/files/mkdir':
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                wanted = self.body_json().get('path', '')
+                with LOCK:
+                    STATE['mkdirs'].append(wanted)
+                return self.reply(200, {'ok': True, 'path': wanted.replace('~', '/home/hermes', 1)})
             if path == '/__fixture/fence':
                 with LOCK:
                     FENCE.update(self.body_json())

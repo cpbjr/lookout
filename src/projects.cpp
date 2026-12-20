@@ -1,0 +1,425 @@
+// Lookout: HQ for Hermes agents, as a native Omarchy app.
+// Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
+#include "projects.h"
+
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QUrlQuery>
+#include <algorithm>
+
+#include "gatewayclient.h"
+
+namespace Projects {
+
+QString Project::key() const {
+    QString r = root.trimmed();
+    while (r.size() > 1 && r.endsWith(QLatin1Char('/')))
+        r.chop(1);
+    return r.isEmpty() ? QStringLiteral("id:%1/%2").arg(profile, id) : r;
+}
+
+QList<Project> fromTree(const QJsonObject &answer, const QString &profile) {
+    QList<Project> out;
+    for (const QJsonValue &value : answer.value("projects").toArray()) {
+        const QJsonObject node = value.toObject();
+        if (node.value("isNoProject").toBool() || node.value("id").toString() == HomeKey)
+            continue;
+        Project p;
+        p.id = node.value("id").toString();
+        p.label = node.value("label").toString(node.value("name").toString(p.id));
+        p.root = node.value("path").toString(node.value("primary_path").toString()).trimmed();
+        p.profile = profile;
+        p.isAuto = node.value("isAuto").toBool();
+        if (!p.id.isEmpty())
+            out << p;
+    }
+    return out;
+}
+
+QString ownerOf(const QString &cwd, const QList<Project> &projects) {
+    const QString c = cwd.trimmed();
+    if (c.isEmpty())
+        return {};
+    QString best;
+    qsizetype length = -1;
+    for (const Project &p : projects) {
+        QString path = p.root;
+        while (path.size() > 1 && path.endsWith(QLatin1Char('/')))
+            path.chop(1);
+        if (path.isEmpty())
+            continue;
+        if ((c == path || c.startsWith(path + QLatin1Char('/'))) && path.size() > length) {
+            best = p.id;
+            length = path.size();
+        }
+    }
+    return best;
+}
+
+QString autoFolder(const QString &name, int attempt) {
+    QString slug;
+    for (const QChar ch : name.toLower()) {
+        if ((ch >= u'a' && ch <= u'z') || (ch >= u'0' && ch <= u'9'))
+            slug += ch;
+        else if (!slug.isEmpty() && !slug.endsWith(QLatin1Char('-')))
+            slug += QLatin1Char('-');
+    }
+    slug = slug.left(64);
+    while (slug.endsWith(QLatin1Char('-')))
+        slug.chop(1);
+    if (slug.isEmpty())
+        slug = QStringLiteral("project");
+    return QStringLiteral("~/Projects/") + slug + (attempt > 1 ? QStringLiteral("-%1").arg(attempt) : QString());
+}
+
+bool lessByLabel(const QString &a, const QString &b) {
+    qsizetype i = 0, j = 0;
+    while (i < a.size() && j < b.size()) {
+        if (a.at(i).isDigit() && b.at(j).isDigit()) {
+            const qsizetype si = i, sj = j;
+            while (i < a.size() && a.at(i).isDigit()) ++i;
+            while (j < b.size() && b.at(j).isDigit()) ++j;
+            QString x = a.mid(si, i - si), y = b.mid(sj, j - sj);
+            while (x.size() > 1 && x.startsWith(QLatin1Char('0'))) x.remove(0, 1);
+            while (y.size() > 1 && y.startsWith(QLatin1Char('0'))) y.remove(0, 1);
+            if (x.size() != y.size())
+                return x.size() < y.size();
+            if (x != y)
+                return x < y;
+            continue;
+        }
+        const int c = QString::compare(a.mid(i, 1), b.mid(j, 1), Qt::CaseInsensitive);
+        if (c != 0)
+            return c < 0;
+        ++i;
+        ++j;
+    }
+    return (a.size() - i) < (b.size() - j);
+}
+
+} // namespace Projects
+
+// ---- ProjectModel
+
+QVariant ProjectModel::data(const QModelIndex &index, int role) const {
+    if (!index.isValid() || index.row() >= m_rows.size())
+        return {};
+    const Row &row = m_rows.at(index.row());
+    switch (role) {
+    case KeyRole: return row.key;
+    case LabelRole: return row.label;
+    case RootRole: return row.root;
+    case ChatsRole: return row.chats;
+    case SelectedRole: return row.selected;
+    }
+    return {};
+}
+
+QHash<int, QByteArray> ProjectModel::roleNames() const {
+    return {{KeyRole, "key"}, {LabelRole, "label"}, {RootRole, "root"}, {ChatsRole, "chats"}, {SelectedRole, "selected"}};
+}
+
+void ProjectModel::set(const QList<Row> &rows) {
+    bool same = rows.size() == m_rows.size();
+    for (int i = 0; same && i < rows.size(); ++i)
+        same = rows.at(i).key == m_rows.at(i).key;
+    if (same) {
+        for (int i = 0; i < rows.size(); ++i) {
+            m_rows[i] = rows.at(i);
+            emit dataChanged(index(i), index(i));
+        }
+        return;
+    }
+    beginResetModel();
+    m_rows = rows;
+    endResetModel();
+    emit countChanged();
+}
+
+// ---- ProjectList
+
+ProjectList::ProjectList(GatewayClient *client, BotModel *bots, QObject *parent)
+    : QObject(parent), m_client(client), m_bots(bots) {}
+
+void ProjectList::reset() {
+    ++m_generation;
+    m_byProfile.clear();
+    m_readAt.clear();
+    m_unsupported.clear();
+    m_rows.clear();
+    m_creating = false;
+    m_createError.clear();
+    emit creatingChanged();
+    if (!m_selected.isEmpty()) {
+        m_selected.clear();
+        emit selectedChanged();
+    }
+    rebuild();
+}
+
+void ProjectList::load(const QStringList &profiles, bool force) {
+    if (m_client->status() != GatewayClient::Status::Connected)
+        return;
+    const QDateTime now = QDateTime::currentDateTimeUtc();
+    const int generation = m_generation;
+    for (const QString &profile : profiles) {
+        if (profile.isEmpty() || (!force && m_unsupported.contains(profile)))
+            continue;
+        const auto at = m_readAt.constFind(profile);
+        if (!force && at != m_readAt.constEnd() && at->secsTo(now) < 60)
+            continue;
+        m_readAt.insert(profile, now);
+        // Only the keys Hermes allows (3x-sessions §4.4): any other answers 4000.
+        m_client->call(QStringLiteral("projects.tree"), QJsonObject{{"preview_limit", 3}, {"profile", profile}},
+                       [this, generation, profile](const QJsonValue &result, const QJsonObject &error) {
+            if (generation != m_generation)
+                return;
+            if (!error.isEmpty()) {
+                // A gateway without projects says so; any other failure is tried again on the next read.
+                if (error.value("code").toInt() == -32601)
+                    m_unsupported.insert(profile);
+                else
+                    m_readAt.remove(profile);
+                return;
+            }
+            m_unsupported.remove(profile);
+            m_byProfile.insert(profile, Projects::fromTree(result.toObject(), profile));
+            rebuild();
+        });
+    }
+}
+
+void ProjectList::setRows(const QList<Sessions::Row> &rows) {
+    m_rows = rows;
+    rebuild();
+}
+
+QString ProjectList::keyOf(const QString &profile, const QString &cwd) const {
+    const QList<Projects::Project> projects = m_byProfile.value(profile);
+    const QString id = Projects::ownerOf(cwd, projects);
+    if (id.isEmpty())
+        return Projects::HomeKey;
+    for (const Projects::Project &p : projects)
+        if (p.id == id)
+            return p.key();
+    return Projects::HomeKey;
+}
+
+QString ProjectList::keyOf(const Sessions::Row &row) const { return keyOf(row.profile, row.cwd); }
+
+const Projects::Project *ProjectList::find(const QString &profile, const QString &key) const {
+    const auto it = m_byProfile.constFind(profile);
+    if (it == m_byProfile.constEnd())
+        return nullptr;
+    for (const Projects::Project &p : *it)
+        if (p.key() == key)
+            return &p;
+    return nullptr;
+}
+
+const Sessions::Row *ProjectList::row(const QString &profile, const QString &chatId) const {
+    for (const Sessions::Row &r : m_rows)
+        if (r.profile == profile && r.id == chatId)
+            return &r;
+    return nullptr;
+}
+
+void ProjectList::rebuild() {
+    // One row per folder, named by the first bot (in the list's order) that has it.
+    QHash<QString, int> counts;
+    for (const Sessions::Row &r : std::as_const(m_rows))
+        ++counts[keyOf(r)];
+    QStringList order;
+    for (const BotModel::Bot &bot : m_bots->bots())
+        order << bot.profile;
+    QStringList profiles = m_byProfile.keys();
+    std::sort(profiles.begin(), profiles.end(), [&](const QString &a, const QString &b) {
+        const qsizetype x = order.indexOf(a), y = order.indexOf(b);
+        if ((x < 0) != (y < 0))
+            return x >= 0;
+        return x != y ? x < y : a < b;
+    });
+    QList<ProjectModel::Row> rows;
+    QSet<QString> seen;
+    for (const QString &profile : std::as_const(profiles))
+        for (const Projects::Project &p : m_byProfile.value(profile)) {
+            const QString key = p.key();
+            if (seen.contains(key))
+                continue;
+            seen.insert(key);
+            rows << ProjectModel::Row{key, p.label, p.root, counts.value(key), key == m_selected};
+        }
+    std::sort(rows.begin(), rows.end(), [](const ProjectModel::Row &a, const ProjectModel::Row &b) {
+        if (a.label.compare(b.label, Qt::CaseInsensitive) != 0)
+            return Projects::lessByLabel(a.label, b.label);
+        return a.key < b.key;
+    });
+    m_model.set(rows);
+    // A project that's gone takes the list back to every chat.
+    if (!m_selected.isEmpty() && !seen.contains(m_selected) && !m_byProfile.isEmpty()) {
+        m_selected.clear();
+        emit selectedChanged();
+    }
+    emit changed();
+}
+
+QString ProjectList::selectedLabel() const {
+    for (const ProjectModel::Row &r : m_model.rows())
+        if (r.key == m_selected)
+            return r.label;
+    return {};
+}
+
+QString ProjectList::selectedRoot() const {
+    for (const ProjectModel::Row &r : m_model.rows())
+        if (r.key == m_selected)
+            return r.root;
+    return {};
+}
+
+void ProjectList::select(const QString &key) {
+    if (key == m_selected)
+        return;
+    m_selected = key;
+    rebuild();
+    emit selectedChanged();
+}
+
+QVariantList ProjectList::targets(const QString &profile, const QString &chatId) const {
+    const Sessions::Row *r = row(profile, chatId);
+    const QString current = r ? keyOf(*r) : QString();
+    QList<Projects::Project> saved;
+    for (const Projects::Project &p : m_byProfile.value(profile))
+        if (!p.isAuto && !p.root.isEmpty())
+            saved << p;
+    std::sort(saved.begin(), saved.end(), [](const Projects::Project &a, const Projects::Project &b) {
+        return Projects::lessByLabel(a.label, b.label);
+    });
+    QVariantList out;
+    for (const Projects::Project &p : std::as_const(saved))
+        out << QVariantMap{{"key", p.key()}, {"label", p.label}, {"current", p.key() == current}};
+    return out;
+}
+
+QVariantMap ProjectList::moveQuestion(const QString &profile, const QString &chatId, const QString &key) const {
+    const Projects::Project *p = find(profile, key);
+    if (!p)
+        return {};
+    const Sessions::Row *r = row(profile, chatId);
+    const QString from = r && !r->cwd.isEmpty() ? r->cwd : tr("Home");
+    const BotModel::Bot *bot = m_bots->find(profile);
+    const QString name = bot && !bot->name.isEmpty() ? bot->name : profile;
+    return {{"title", tr("Move to %1?").arg(p->label)},
+            {"message", tr("From %1\nTo %2\n\n%3 will use the new folder for future work. The chat keeps its history and "
+                           "existing files stay where they are.").arg(from, p->root, name)}};
+}
+
+void ProjectList::move(const QString &profile, const QString &chatId, const QString &key) {
+    const Projects::Project *p = find(profile, key);
+    if (!p || m_client->status() != GatewayClient::Status::Connected)
+        return;
+    const QString root = p->root;
+    const QString label = p->label;
+    const int generation = m_generation;
+    m_client->call(QStringLiteral("session.workspace.move"), QJsonObject{{"cwd", root}, {"session_key", chatId}, {"profile", profile}},
+                   [this, generation, profile, chatId, root, label](const QJsonValue &result, const QJsonObject &error) {
+        if (generation != m_generation)
+            return;
+        if (!error.isEmpty()) {
+            emit notice(tr("Couldn’t Move Chat: %1").arg(error.value("message").toString()));
+            return;
+        }
+        const QString cwd = result.toObject().value("cwd").toString(root);
+        for (Sessions::Row &r : m_rows)
+            if (r.profile == profile && r.id == chatId)
+                r.cwd = cwd;
+        rebuild();
+        emit moved(profile, chatId, cwd);
+        emit notice(tr("Moved to %1").arg(label));
+    });
+}
+
+void ProjectList::clearCreateError() {
+    if (m_createError.isEmpty())
+        return;
+    m_createError.clear();
+    emit creatingChanged();
+}
+
+void ProjectList::createFailed(const QString &reason) {
+    m_creating = false;
+    m_createError = reason;
+    emit creatingChanged();
+}
+
+void ProjectList::create(const QString &profile, const QString &name, const QString &folder, const QString &chatId) {
+    const QString clean = name.trimmed();
+    if (clean.isEmpty() || m_creating || m_client->status() != GatewayClient::Status::Connected)
+        return;
+    m_creating = true;
+    m_createError.clear();
+    emit creatingChanged();
+    const QString path = folder.trimmed();
+    if (!path.isEmpty()) {
+        createAt(profile, clean, path, chatId, 0);
+        return;
+    }
+    createAt(profile, clean, {}, chatId, 1);
+}
+
+// With no folder typed, ~/Projects/<slug> is made first, the next free one when it already belongs to a project.
+void ProjectList::createAt(const QString &profile, const QString &name, const QString &folder, const QString &chatId, int attempt) {
+    const int generation = m_generation;
+    const auto make = [this, generation, profile, name, chatId, attempt](const QString &path) {
+        m_client->call(QStringLiteral("projects.create"),
+                       QJsonObject{{"name", name}, {"folders", QJsonArray{path}}, {"use", false}, {"profile", profile}},
+                       [this, generation, profile, name, chatId, attempt, path](const QJsonValue &result, const QJsonObject &error) {
+            if (generation != m_generation)
+                return;
+            if (!error.isEmpty()) {
+                const QString message = error.value("message").toString();
+                if (attempt > 0 && attempt < 5 && message.contains(QLatin1String("already belongs to project"))) {
+                    createAt(profile, name, {}, chatId, attempt + 1);
+                    return;
+                }
+                createFailed(error.value("code").toInt() == -32601
+                                 ? tr("This gateway doesn’t have projects yet. Update Hermes on the computer running Hermes, then try again.")
+                                 : message);
+                return;
+            }
+            const QJsonObject made = result.toObject().value("project").toObject();
+            Projects::Project p;
+            p.id = made.value("id").toString(name);
+            p.label = made.value("name").toString(name);
+            p.root = made.value("primary_path").toString();
+            if (p.root.isEmpty())
+                p.root = made.value("folders").toArray().first().toObject().value("path").toString(path);
+            p.profile = profile;
+            m_byProfile[profile].append(p);
+            m_readAt.remove(profile);
+            m_creating = false;
+            emit creatingChanged();
+            rebuild();
+            emit notice(tr("Created %1").arg(p.label));
+            emit created(profile, p.key(), chatId);
+        });
+    };
+    if (attempt == 0) {
+        make(folder);
+        return;
+    }
+    const QString wanted = Projects::autoFolder(name, attempt);
+    m_client->post(QStringLiteral("/api/files/mkdir"), {}, QJsonObject{{"path", wanted}},
+                   [this, generation, wanted, make](int status, const QByteArray &body) {
+        if (generation != m_generation)
+            return;
+        const QJsonObject answer = QJsonDocument::fromJson(body).object();
+        if (status != 200) {
+            const QString why = status == 404 ? QString() : answer.value("detail").toString().trimmed();
+            createFailed(tr("Couldn’t make the folder %1. %2Type a folder to use instead.")
+                             .arg(wanted, why.isEmpty() ? QString() : why + (why.endsWith(QLatin1Char('.')) ? QStringLiteral(" ") : QStringLiteral(". "))));
+            return;
+        }
+        make(answer.value("path").toString(wanted));
+    });
+}
