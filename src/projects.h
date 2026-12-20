@@ -74,7 +74,8 @@ private:
     QList<Row> m_rows;
 };
 
-// Reads each bot's projects, makes new ones and moves chats into them.
+// Reads each bot's projects, makes new ones and moves chats into them. A project is a folder: two bots' projects on
+// one folder are one project, and any bot's chat in that folder is in it.
 class ProjectList : public QObject {
     Q_OBJECT
     Q_PROPERTY(ProjectModel *model READ model CONSTANT)
@@ -82,6 +83,8 @@ class ProjectList : public QObject {
     Q_PROPERTY(QString selected READ selected NOTIFY selectedChanged)
     Q_PROPERTY(QString selectedLabel READ selectedLabel NOTIFY selectedChanged)
     Q_PROPERTY(QString selectedRoot READ selectedRoot NOTIFY selectedChanged)
+    // How many listed chats are in no project (Home).
+    Q_PROPERTY(int homeCount READ homeCount NOTIFY changed)
     Q_PROPERTY(bool creating READ creating NOTIFY creatingChanged)
     Q_PROPERTY(QString createError READ createError NOTIFY creatingChanged)
 
@@ -92,6 +95,7 @@ public:
     QString selected() const { return m_selected; }
     QString selectedLabel() const;
     QString selectedRoot() const;
+    int homeCount() const { return m_homeCount; }
     bool creating() const { return m_creating; }
     QString createError() const { return m_createError; }
 
@@ -102,13 +106,13 @@ public:
     // The key of the project a chat is in: Home when none holds its folder.
     QString keyOf(const Sessions::Row &row) const;
     QString keyOf(const QString &profile, const QString &cwd) const;
-    // A project of this bot, by key; null when the bot has none on that folder.
-    const Projects::Project *find(const QString &profile, const QString &key) const;
+    // A project by key, any bot's: a project is a folder the bots share.
+    const Projects::Project *find(const QString &key) const;
     void reset();
 
     Q_INVOKABLE void select(const QString &key);
     Q_INVOKABLE void clearSelection() { select({}); }
-    // Move to Project's list for a chat: the bot's saved projects, as {key, label, current}.
+    // Move to Project's list for a chat: every saved project (not the folders Hermes found), as {key, label, current}.
     Q_INVOKABLE QVariantList targets(const QString &profile, const QString &chatId) const;
     // The question before a move: {title, message}.
     Q_INVOKABLE QVariantMap moveQuestion(const QString &profile, const QString &chatId, const QString &key) const;
@@ -140,6 +144,7 @@ private:
     QSet<QString> m_unsupported;
     QList<Sessions::Row> m_rows;
     QString m_selected;
+    int m_homeCount = 0;
     bool m_creating = false;
     QString m_createError;
     int m_generation = 0;

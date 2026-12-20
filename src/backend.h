@@ -355,9 +355,9 @@ public:
     QString botHead() const;
     // A new chat with the bot, apart from its own: it's listed once its first message goes.
     Q_INVOKABLE bool newChat();
-    // A new chat with the bot in use, in the project the list shows (its folder); false when the bot has no project
-    // on that folder.
-    Q_INVOKABLE bool newChatHere();
+    // A new chat in the project the list shows (its folder), with this bot, or the bot in use when none is named; in
+    // Home, one in no project.
+    Q_INVOKABLE bool newChatHere(const QString &profile = {});
     Q_INVOKABLE bool canStartHere() const;
     // A chat's row: pinned first, named, marked unread, archived or deleted, here at once and on the gateway.
     Q_INVOKABLE void setSessionPinned(const QString &profile, const QString &id, bool pinned);
@@ -702,7 +702,7 @@ private:
     int m_openGeneration = 0;
     QTimer m_sessionsSoon; // a read soon after a turn, which may have named or added a chat
     QList<Sessions::Row> projectRows() const;
-    bool startChat(const QString &cwd);
+    bool startChat(const QString &profile, const QString &cwd);
     void showSessions();
     void leaveChat();
     void resumeChat(const QString &stored, int generation);

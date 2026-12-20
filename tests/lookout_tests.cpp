@@ -4651,9 +4651,13 @@ private slots:
                 spec.insert("cwd", cwd);
             return spec;
         };
+        gateway.post("/__fixture/bots", {{"research", QJsonObject{}}});
+        QJsonObject research = chat("Read the site's docs", "/home/hermes/site", 240);
+        research.insert("profile", "research");
         gateway.post("/__fixture/chats", {{"c-site", chat("Fix the header", "/home/hermes/site/app", 60)},
                                           {"c-other", chat("Plan the trip", "/home/hermes/other", 120)},
-                                          {"c-none", chat("Hello there", QJsonValue::Null, 180)}});
+                                          {"c-none", chat("Hello there", QJsonValue::Null, 180)},
+                                          {"c-research", research}});
         Backend backend;
         QSignalSpy notices(&backend, &Backend::notice);
         backend.start(gateway.config(), gateway.password);
@@ -4662,9 +4666,12 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(projects->model()->count(), 3, 5000);
         // By name, numbers in order; each with how many listed chats it holds.
         QStringList names;
+        // Research has no project of its own on the folder, but its chat there is in Site: a project is a folder.
+        QTRY_COMPARE_WITH_TIMEOUT(projects->model()->rows().last().chats, 2, 5000);
         for (const auto &row : projects->model()->rows())
             names << row.label + ":" + QString::number(row.chats);
-        QCOMPARE(names, (QStringList{"Docs:0", "scratch:0", "Site:1"}));
+        QCOMPARE(names, (QStringList{"Docs:0", "scratch:0", "Site:2"}));
+        QCOMPARE(projects->homeCount(), 2);
         // Only the projects tree's own keys go to the gateway.
         QCOMPARE(gateway.state().value("project_reads").toArray().first().toString(), QString("default"));
 
@@ -4673,9 +4680,15 @@ private slots:
         QVERIFY(all >= 3);
         projects->select("/home/hermes/site");
         QCOMPARE(projects->selectedLabel(), QString("Site"));
-        QCOMPARE(backend.sessions()->count(), 1);
+        QCOMPARE(backend.sessions()->count(), 2);
         QCOMPARE(backend.sessions()->rows().first().id, QString("c-site"));
+        QCOMPARE(backend.sessions()->rows().last().id, QString("c-research"));
         QVERIFY(backend.canStartHere());
+        // Home holds the chats in no project.
+        projects->select("home");
+        QCOMPARE(projects->selectedLabel(), QString("Home"));
+        QCOMPARE(backend.sessions()->count(), 2);
+        projects->select("/home/hermes/site");
 
         // Move to project lists the bot's saved projects (not the folders Hermes found), its own ticked.
         const QVariantList targets = projects->targets("default", "c-site");
@@ -4690,7 +4703,7 @@ private slots:
         QCOMPARE(projects->moveQuestion("default", "c-none", "/home/hermes/site").value("message").toString().section('\n', 0, 0),
                  QString("From Home"));
         projects->move("default", "c-other", "/home/hermes/site");
-        QTRY_COMPARE_WITH_TIMEOUT(backend.sessions()->count(), 2, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.sessions()->count(), 3, 5000);
         const QJsonObject move = gateway.state().value("moves").toArray().first().toObject();
         QCOMPARE(move, (QJsonObject{{"cwd", "/home/hermes/site"}, {"session_key", "c-other"}, {"profile", "default"}}));
         QCOMPARE(notices.last().first().toString(), QString("Moved to Site"));
@@ -4713,17 +4726,27 @@ private slots:
         QCOMPARE(projects->createError(), QString("/home/hermes/docs already belongs to project"));
         projects->clearCreateError();
 
-        // New chat here starts one in the project's folder.
+        // New chat here starts one in the project's folder, with the bot in use or whichever bot is picked.
+        const int before = gateway.state().value("created").toArray().size();
         QVERIFY(backend.newChatHere());
-        QTRY_VERIFY_WITH_TIMEOUT(!gateway.state().value("created").toArray().isEmpty(), 5000);
-        const QJsonObject create = gateway.state().value("created").toArray().last().toObject();
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("created").toArray().size(), before + 1, 5000);
+        QJsonObject create = gateway.state().value("created").toArray().last().toObject();
         QCOMPARE(create.value("cwd").toString(), QString("/home/hermes/site"));
+        QCOMPARE(create.value("profile").toString(), QString("default"));
         QVERIFY(create.value("cwd_explicit").toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.chatId().isEmpty(), 5000);
+        QVERIFY(backend.newChatHere("research"));
+        QCOMPARE(backend.botName(), QString("Research"));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("created").toArray().size(), before + 2, 5000);
+        create = gateway.state().value("created").toArray().last().toObject();
+        QCOMPARE(create.value("profile").toString(), QString("research"));
+        QCOMPARE(create.value("cwd").toString(), QString("/home/hermes/site"));
 
         // Showing every chat again.
         projects->clearSelection();
         QTRY_VERIFY(backend.sessions()->count() >= all);
         QVERIFY(!backend.canStartHere());
+        QVERIFY(!backend.newChatHere());
     }
 
     void projectsSayWhenTheGatewayHasNone() {
@@ -4779,16 +4802,37 @@ private slots:
         backend.start(gateway.config(), gateway.password);
         QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
 
+        // The switch: Chats shows the bots and every chat; Projects shows each project, then Home.
+        auto *chatsSide = item(window->contentItem(), "chatsSide");
+        QVERIFY(chatsSide->isVisible());
         QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "projectRow-0"), 5000);
+        QVERIFY(!item(window->contentItem(), "projectRow-0")->isVisible());
+        QMetaObject::invokeMethod(item(window->contentItem(), "sidebarProjects"), "clicked");
+        QTRY_VERIFY(!chatsSide->isVisible());
+        QVERIFY(item(window->contentItem(), "projectRow-0")->isVisible());
+        QVERIFY(item(window->contentItem(), "projectHome")->isVisible());
+        QVERIFY(!item(window->contentItem(), "sessionList")->isVisible());
         auto *bar = item(window->contentItem(), "projectBar");
         QVERIFY(!bar->isVisible());
         QMetaObject::invokeMethod(item(window->contentItem(), "projectRow-0"), "clicked");
         QTRY_VERIFY(bar->isVisible());
         QCOMPARE(item(window->contentItem(), "projectBarName")->property("text").toString(), QString("Site"));
         QTRY_COMPARE(backend.sessions()->count(), 1);
+        QVERIFY(item(window->contentItem(), "sessionList")->isVisible());
         QVERIFY(item(window->contentItem(), "newChatHere")->property("enabled").toBool());
+        // New chat ▾ lists the bots to start it with.
+        QMetaObject::invokeMethod(item(window->contentItem(), "newChatHere"), "clicked");
+        auto *withHermes = window->findChild<QObject *>("newChatWith-0");
+        QTRY_VERIFY(withHermes);
+        QCOMPARE(withHermes->property("text").toString(), QString("Hermes"));
+        QMetaObject::invokeMethod(window->findChild<QObject *>("newChatHereMenu"), "close");
         QMetaObject::invokeMethod(item(window->contentItem(), "projectBarClose"), "clicked");
         QTRY_VERIFY(!bar->isVisible());
+        QVERIFY(item(window->contentItem(), "projectRow-0")->isVisible());
+        // Back on Chats, every chat shows.
+        QMetaObject::invokeMethod(item(window->contentItem(), "sidebarChats"), "clicked");
+        QTRY_VERIFY(chatsSide->isVisible());
+        QTRY_COMPARE(backend.sessions()->count(), 2);
 
         // A chat's menu moves it, after asking.
         QTRY_VERIFY(item(window->contentItem(), "sessionRow-1"));
@@ -4812,7 +4856,8 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("moves").toArray().size(), 1, 5000);
         QTRY_COMPARE(backend.projects()->model()->rows().first().chats, 2);
 
-        // New project from the + button.
+        // New project from the + button, on the Projects side.
+        QMetaObject::invokeMethod(item(window->contentItem(), "sidebarProjects"), "clicked");
         QMetaObject::invokeMethod(item(window->contentItem(), "newProjectButton"), "clicked");
         auto *projectDialog = window->findChild<QObject *>("projectDialog");
         QTRY_VERIFY(projectDialog->property("opened").toBool());

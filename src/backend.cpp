@@ -3536,28 +3536,45 @@ bool Backend::openBotChat() {
 }
 
 bool Backend::canStartHere() const {
-    return !m_projects.selected().isEmpty() && m_projects.find(m_profile, m_projects.selected()) != nullptr;
+    const QString key = m_projects.selected();
+    if (key == Projects::HomeKey)
+        return true;
+    const Projects::Project *project = m_projects.find(key);
+    return project && !project->root.isEmpty();
 }
 
-bool Backend::newChatHere() {
-    const Projects::Project *project = m_projects.find(m_profile, m_projects.selected());
+bool Backend::newChatHere(const QString &profile) {
+    const QString key = m_projects.selected();
+    const QString bot = profile.isEmpty() ? m_profile : profile;
+    if (key == Projects::HomeKey)
+        return startChat(bot, {});
+    const Projects::Project *project = m_projects.find(key);
     if (!project || project->root.isEmpty())
         return false;
-    return startChat(project->root);
+    return startChat(bot, project->root);
 }
 
-bool Backend::newChat() { return startChat({}); }
+bool Backend::newChat() { return startChat(m_profile, {}); }
 
-bool Backend::startChat(const QString &cwd) {
+bool Backend::startChat(const QString &bot, const QString &cwd) {
     if (m_client.status() != GatewayClient::Status::Connected)
         return false;
     m_groups.close();
     m_jobs.hide();
     m_kanban.hide();
     m_artifacts.hide();
-    const QString profile = m_profile;
+    const QString profile = bot.isEmpty() ? m_profile : bot;
     saveCache();
     leaveChat();
+    // Another bot's chat: that bot is the one in use now.
+    if (profile != m_profile) {
+        m_profile = profile;
+        const BotModel::Bot *owner = m_botModel.find(profile);
+        m_botChatId = owner ? owner->chatId : QString();
+        m_botName = m_botNames.value(profile, profile);
+        emit botChanged();
+        showBots();
+    }
     m_profile = profile;
     m_sessionModel.setCurrent({});
     const int generation = ++m_openGeneration;

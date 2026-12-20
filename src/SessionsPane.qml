@@ -12,6 +12,14 @@ Rectangle {
     signal opened()
     // Hidden bots are folded away until asked for, for this run.
     property bool showHiddenBots: false
+    // Which side of the switch shows: "chats" or "projects".
+    property string side: "chats"
+    function showSide(key) {
+        side = key
+        // Chats lists every chat; a project opened on the Projects side stays for when it comes back.
+        if (key === "chats")
+            backend.projects.clearSelection()
+    }
     // A delete is asked about first, by the window.
     signal deleteAsked(string profile, string sessionId, string title)
     // So is deleting a group chat, which goes for every device.
@@ -41,11 +49,35 @@ Rectangle {
 
         RowLayout {
             Layout.fillWidth: true
-            Label {
+            // HQ's switch: Chats (the bots, group chats and every chat) or Projects (each project's chats).
+            Row {
                 Layout.fillWidth: true
-                text: qsTr("Chats")
-                font.pixelSize: 16
-                font.bold: true
+                spacing: 4
+                Repeater {
+                    model: [{ key: "chats", label: qsTr("Chats") }, { key: "projects", label: qsTr("Projects") }]
+                    delegate: AbstractButton {
+                        id: sideButton
+                        required property var modelData
+                        readonly property bool chosen: pane.side === modelData.key
+                        objectName: modelData.key === "chats" ? "sidebarChats" : "sidebarProjects"
+                        height: 30
+                        leftPadding: 12
+                        rightPadding: 12
+                        Accessible.name: modelData.label
+                        onClicked: pane.showSide(modelData.key)
+                        background: Rectangle {
+                            radius: height / 2
+                            color: sideButton.chosen ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.16) : "transparent"
+                        }
+                        contentItem: Label {
+                            text: sideButton.modelData.label
+                            font.pixelSize: 15
+                            font.bold: true
+                            color: sideButton.chosen ? theme.accent : theme.colors.muted
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
+                }
             }
             Button {
                 objectName: "chatsMoreButton"
@@ -78,6 +110,12 @@ Rectangle {
             }
         }
 
+        // The Chats side: places, bots and group chats, over every chat.
+        ColumnLayout {
+            objectName: "chatsSide"
+            Layout.fillWidth: true
+            visible: pane.side === "chats"
+            spacing: 8
         // HQ's places above the bots: Jobs, Kanban and Artifacts, for now.
         ItemDelegate {
             objectName: "jobsPlace"
@@ -458,14 +496,17 @@ Rectangle {
             }
         }
 
-        // Each bot's projects: a folder on the computer running Hermes, holding the chats that work in it. A press
-        // shows only that project's chats.
+        }
+
+        // The Projects side: each project, a folder on the computer running Hermes that any bot can work in, and
+        // Home, the chats in none. A press opens one: its chats, from every bot.
         RowLayout {
             Layout.fillWidth: true
+            visible: pane.side === "projects" && backend.projects.selected.length === 0
             Label {
                 Layout.fillWidth: true
                 Layout.leftMargin: 8
-                text: qsTr("Projects")
+                text: qsTr("All projects")
                 color: theme.colors.muted
                 font.pixelSize: 12
                 font.bold: true
@@ -485,9 +526,10 @@ Rectangle {
         ListView {
             objectName: "projectList"
             Layout.fillWidth: true
-            // A few rows show; more scroll, so the chats keep their room.
-            Layout.preferredHeight: Math.min(contentHeight, 168)
-            visible: count > 0
+            Layout.preferredHeight: contentHeight
+            Layout.maximumHeight: contentHeight
+            Layout.fillHeight: true
+            visible: pane.side === "projects" && backend.projects.selected.length === 0 && count > 0
             clip: true
             interactive: contentHeight > height
             boundsBehavior: Flickable.StopAtBounds
@@ -524,51 +566,97 @@ Rectangle {
                 }
             }
         }
+        ItemDelegate {
+            objectName: "projectHome"
+            Layout.fillWidth: true
+            visible: pane.side === "projects" && backend.projects.selected.length === 0
+            topPadding: 4
+            bottomPadding: 4
+            ToolTip.visible: hovered
+            ToolTip.text: qsTr("Chats in no project")
+            onClicked: backend.projects.select("home")
+            contentItem: RowLayout {
+                spacing: 8
+                Label {
+                    Layout.fillWidth: true
+                    text: "🏠  " + qsTr("Home")
+                }
+                Label {
+                    visible: backend.projects.homeCount > 0
+                    text: backend.projects.homeCount
+                    color: theme.colors.muted
+                    font.pixelSize: 12
+                }
+            }
+        }
         Label {
             objectName: "projectsEmpty"
             Layout.fillWidth: true
             Layout.leftMargin: 8
-            visible: backend.projects.model.count === 0
-            text: qsTr("No projects yet.")
+            Layout.preferredWidth: 1
+            wrapMode: Text.Wrap
+            visible: pane.side === "projects" && backend.projects.selected.length === 0 && backend.projects.model.count === 0
+            text: qsTr("No projects yet. Press + to make one, or move a chat into one from its menu.")
             color: theme.colors.muted
             font.pixelSize: 12
+        }
+
+        Item {
+            Layout.fillHeight: true
+            visible: pane.side === "projects" && backend.projects.selected.length === 0
         }
 
         // The open project, over its chats.
         RowLayout {
             objectName: "projectBar"
             Layout.fillWidth: true
-            visible: backend.projects.selected.length > 0
+            visible: pane.side === "projects" && backend.projects.selected.length > 0
+            Button {
+                objectName: "projectBarClose"
+                flat: true
+                focusPolicy: Qt.NoFocus
+                text: "‹"
+                Accessible.name: qsTr("All projects")
+                ToolTip.visible: hovered
+                ToolTip.text: qsTr("All projects")
+                onClicked: backend.projects.clearSelection()
+            }
             Label {
                 objectName: "projectBarName"
                 Layout.fillWidth: true
-                Layout.leftMargin: 8
                 text: backend.projects.selectedLabel
                 font.bold: true
                 elide: Text.ElideRight
             }
+            // A new chat here, with whichever bot you pick.
             Button {
                 objectName: "newChatHere"
                 flat: true
                 focusPolicy: Qt.NoFocus
                 font.capitalization: Font.MixedCase
-                text: qsTr("New chat here")
-                enabled: backend.status === "connected" && backend.projects.selected.length > 0
-                         && backend.botProfile.length > 0 && backend.canStartHere()
+                text: qsTr("New chat") + " ▾"
+                enabled: backend.status === "connected" && backend.projects.selected.length > 0 && backend.canStartHere()
                 ToolTip.visible: hovered
-                ToolTip.text: enabled ? qsTr("A new chat with %1 in %2").arg(backend.botName).arg(backend.projects.selectedRoot)
-                                      : qsTr("%1 has no project on this folder.").arg(backend.botName)
-                onClicked: if (backend.newChatHere()) pane.opened()
-            }
-            Button {
-                objectName: "projectBarClose"
-                flat: true
-                focusPolicy: Qt.NoFocus
-                text: "✕"
-                Accessible.name: qsTr("Show all chats")
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Show all chats")
-                onClicked: backend.projects.clearSelection()
+                ToolTip.text: backend.projects.selectedRoot.length > 0 ? qsTr("A new chat in %1").arg(backend.projects.selectedRoot)
+                                                                       : qsTr("A new chat in no project")
+                onClicked: hereMenu.popup(this, 0, height)
+                Menu {
+                    id: hereMenu
+                    objectName: "newChatHereMenu"
+                    Instantiator {
+                        model: backend.bots
+                        delegate: MenuItem {
+                            required property int index
+                            required property string profile
+                            required property string name
+                            objectName: "newChatWith-" + index
+                            text: name
+                            onTriggered: if (backend.newChatHere(profile)) pane.opened()
+                        }
+                        onObjectAdded: (index, object) => hereMenu.insertItem(index, object)
+                        onObjectRemoved: (index, object) => hereMenu.removeItem(object)
+                    }
+                }
             }
         }
 
@@ -576,6 +664,7 @@ Rectangle {
             id: search
             objectName: "sessionSearch"
             Layout.fillWidth: true
+            visible: pane.side === "chats" || backend.projects.selected.length > 0
             placeholderText: qsTr("Search chats")
             selectByMouse: true
             onTextChanged: searchSoon.restart()
@@ -600,6 +689,7 @@ Rectangle {
             id: list
             objectName: "sessionList"
             Layout.fillWidth: true
+            visible: pane.side === "chats" || backend.projects.selected.length > 0
             Layout.fillHeight: true
             clip: true
             model: backend.sessions

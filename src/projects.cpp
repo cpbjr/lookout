@@ -195,25 +195,32 @@ void ProjectList::setRows(const QList<Sessions::Row> &rows) {
 }
 
 QString ProjectList::keyOf(const QString &profile, const QString &cwd) const {
-    const QList<Projects::Project> projects = m_byProfile.value(profile);
-    const QString id = Projects::ownerOf(cwd, projects);
-    if (id.isEmpty())
-        return Projects::HomeKey;
-    for (const Projects::Project &p : projects)
-        if (p.id == id)
-            return p.key();
-    return Projects::HomeKey;
+    Q_UNUSED(profile);
+    QList<Projects::Project> all;
+    for (const QList<Projects::Project> &list : m_byProfile)
+        all += list;
+    const QString c = cwd.trimmed();
+    QString best;
+    qsizetype length = -1;
+    for (const Projects::Project &p : std::as_const(all)) {
+        const QString key = p.key();
+        if (p.root.trimmed().isEmpty() || c.isEmpty())
+            continue;
+        if ((c == key || c.startsWith(key + QLatin1Char('/'))) && key.size() > length) {
+            best = key;
+            length = key.size();
+        }
+    }
+    return best.isEmpty() ? Projects::HomeKey : best;
 }
 
 QString ProjectList::keyOf(const Sessions::Row &row) const { return keyOf(row.profile, row.cwd); }
 
-const Projects::Project *ProjectList::find(const QString &profile, const QString &key) const {
-    const auto it = m_byProfile.constFind(profile);
-    if (it == m_byProfile.constEnd())
-        return nullptr;
-    for (const Projects::Project &p : *it)
-        if (p.key() == key)
-            return &p;
+const Projects::Project *ProjectList::find(const QString &key) const {
+    for (const QList<Projects::Project> &list : m_byProfile)
+        for (const Projects::Project &p : list)
+            if (p.key() == key)
+                return &p;
     return nullptr;
 }
 
@@ -229,6 +236,7 @@ void ProjectList::rebuild() {
     QHash<QString, int> counts;
     for (const Sessions::Row &r : std::as_const(m_rows))
         ++counts[keyOf(r)];
+    m_homeCount = counts.value(Projects::HomeKey);
     QStringList order;
     for (const BotModel::Bot &bot : m_bots->bots())
         order << bot.profile;
@@ -256,7 +264,7 @@ void ProjectList::rebuild() {
     });
     m_model.set(rows);
     // A project that's gone takes the list back to every chat.
-    if (!m_selected.isEmpty() && !seen.contains(m_selected) && !m_byProfile.isEmpty()) {
+    if (!m_selected.isEmpty() && m_selected != Projects::HomeKey && !seen.contains(m_selected) && !m_byProfile.isEmpty()) {
         m_selected.clear();
         emit selectedChanged();
     }
@@ -264,6 +272,8 @@ void ProjectList::rebuild() {
 }
 
 QString ProjectList::selectedLabel() const {
+    if (m_selected == Projects::HomeKey)
+        return tr("Home");
     for (const ProjectModel::Row &r : m_model.rows())
         if (r.key == m_selected)
             return r.label;
@@ -289,9 +299,13 @@ QVariantList ProjectList::targets(const QString &profile, const QString &chatId)
     const Sessions::Row *r = row(profile, chatId);
     const QString current = r ? keyOf(*r) : QString();
     QList<Projects::Project> saved;
-    for (const Projects::Project &p : m_byProfile.value(profile))
-        if (!p.isAuto && !p.root.isEmpty())
-            saved << p;
+    QSet<QString> seen;
+    for (const QList<Projects::Project> &list : m_byProfile)
+        for (const Projects::Project &p : list)
+            if (!p.isAuto && !p.root.isEmpty() && !seen.contains(p.key())) {
+                seen.insert(p.key());
+                saved << p;
+            }
     std::sort(saved.begin(), saved.end(), [](const Projects::Project &a, const Projects::Project &b) {
         return Projects::lessByLabel(a.label, b.label);
     });
@@ -302,7 +316,7 @@ QVariantList ProjectList::targets(const QString &profile, const QString &chatId)
 }
 
 QVariantMap ProjectList::moveQuestion(const QString &profile, const QString &chatId, const QString &key) const {
-    const Projects::Project *p = find(profile, key);
+    const Projects::Project *p = find(key);
     if (!p)
         return {};
     const Sessions::Row *r = row(profile, chatId);
@@ -315,7 +329,7 @@ QVariantMap ProjectList::moveQuestion(const QString &profile, const QString &cha
 }
 
 void ProjectList::move(const QString &profile, const QString &chatId, const QString &key) {
-    const Projects::Project *p = find(profile, key);
+    const Projects::Project *p = find(key);
     if (!p || m_client->status() != GatewayClient::Status::Connected)
         return;
     const QString root = p->root;
