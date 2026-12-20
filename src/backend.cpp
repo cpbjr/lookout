@@ -871,7 +871,10 @@ void Backend::deliver(const QString &text, bool autoNote, bool queued) {
 }
 
 void Backend::submit(const QString &text, bool queued, bool autoNote, int key, const QJsonObject &extra) {
-    QJsonObject params{{"session_id", m_sessionId}, {"text", text}, {"profile", m_profile}};
+    // Every admission names itself: a prompt.submit without a submission id is refused outright, and a
+    // retried send with the same one is answered by its receipt instead of running a second turn.
+    QJsonObject params{{"session_id", m_sessionId}, {"text", text}, {"profile", m_profile},
+                       {"submission_id", QUuid::createUuid().toString(QUuid::WithoutBraces)}};
     for (auto it = extra.begin(); it != extra.end(); ++it)
         params.insert(it.key(), it.value());
     if (queued)
@@ -2439,7 +2442,8 @@ bool Backend::rewindFrom(int row, const QString &text) {
     const QJsonObject params{{"session_id", m_sessionId},         {"text", text},
                              {"profile", m_profile},              {"truncate_before_row_id", before},
                              {"confirm_truncate", true},          {"confirm_empty_truncate", true},
-                             {"rebind_survivor_row_ids", survivors}};
+                             {"rebind_survivor_row_ids", survivors},
+                             {"submission_id", QUuid::createUuid().toString(QUuid::WithoutBraces)}};
     m_client.call(QStringLiteral("prompt.submit"), params, [this, key, snapshot](const QJsonValue &result, const QJsonObject &error) {
         if (!error.isEmpty()) {
             // Refused: the chat as it was before, and why.
@@ -4022,7 +4026,9 @@ bool Backend::startThread(const QString &text, int anchorKey, std::function<void
                 each.storedId = made.value("stored_session_id").toString(runtime);
                 profile = each.profile;
             }
-        m_client.call(QStringLiteral("prompt.submit"), QJsonObject{{"session_id", runtime}, {"text", text}, {"profile", profile}},
+        m_client.call(QStringLiteral("prompt.submit"),
+                      QJsonObject{{"session_id", runtime}, {"text", text}, {"profile", profile},
+                                  {"submission_id", QUuid::createUuid().toString(QUuid::WithoutBraces)}},
                       [this, failed, done](const QJsonValue &, const QJsonObject &refused) {
             if (!refused.isEmpty()) {
                 failed(refused.value("message").toString());

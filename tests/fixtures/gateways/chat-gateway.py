@@ -9,7 +9,8 @@ talks to anything but the client on 127.0.0.1.
   event gateway.ready                     sent when the socket opens
   client.capabilities {server_requests}  remembered per socket
   profiles.list                          one bot, "Hermes", with one chat
-  prompt.submit {session_id,text,profile}
+  prompt.submit {session_id,text,profile,submission_id}
+      a missing submission_id is refused as invalid_params, as a canonical owner refuses it; otherwise
       streams message.start, message.delta x3, message.complete
       a text containing "approve" first sends an `approval` server request for `rm -rf build/`,
       waits for the answer (a result {"choice": ...} or approval.respond), then replies with what was chosen;
@@ -1085,6 +1086,9 @@ def rpc(sock, method, params):
     if method == 'prompt.submit':
         if not isinstance(params.get('text'), str) or not params.get('session_id'):
             raise ValueError('prompt.submit needs session_id and text')
+        # A canonical owner refuses an admission that doesn't name itself, before anything else.
+        if not isinstance(params.get('submission_id'), str) or not params.get('submission_id'):
+            raise RpcError(4001, 'invalid_params')
         with LOCK:
             other = next((stored for stored, chat in CHATS.items() if chat['runtime'] == params['session_id']), None)
         if other is not None and other != STORED:
@@ -1109,6 +1113,7 @@ def rpc(sock, method, params):
             survivors = {str(row): (row if row in kept else None) for row in params.get('rebind_survivor_row_ids') or []}
         with LOCK:
             STATE['prompts'].append({'session_id': params['session_id'], 'text': params['text'], 'profile': params.get('profile'),
+                                     'submission_id': params.get('submission_id'),
                                      'queued': bool(params.get('queued')), 'mid_turn': RUNNING.is_set(),
                                      'api_text': params.get('api_text')})
         with LOCK:
