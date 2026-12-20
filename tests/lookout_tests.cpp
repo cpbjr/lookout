@@ -4673,7 +4673,8 @@ private slots:
         QCOMPARE(names, (QStringList{"Docs:0", "scratch:0", "Site:2"}));
         QCOMPARE(projects->homeCount(), 2);
         // Only the projects tree's own keys go to the gateway.
-        QCOMPARE(gateway.state().value("project_reads").toArray().first().toString(), QString("default"));
+        QVERIFY(gateway.state().value("project_reads").toArray().contains(QJsonValue("default")));
+        QVERIFY(gateway.state().value("project_reads").toArray().contains(QJsonValue("research")));
 
         // Opening a project lists its chats only.
         const int all = backend.sessions()->count();
@@ -4805,12 +4806,12 @@ private slots:
         // The switch: Chats shows the bots and every chat; Projects shows each project, then Home.
         auto *chatsSide = item(window->contentItem(), "chatsSide");
         QVERIFY(chatsSide->isVisible());
-        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "projectRow-0"), 5000);
-        QVERIFY(!item(window->contentItem(), "projectRow-0")->isVisible());
+        QTRY_COMPARE_WITH_TIMEOUT(backend.projects()->model()->count(), 1, 5000);
+        QVERIFY(!item(window->contentItem(), "projectList")->isVisible());
         QMetaObject::invokeMethod(item(window->contentItem(), "sidebarProjects"), "clicked");
         QTRY_VERIFY(!chatsSide->isVisible());
-        QVERIFY(item(window->contentItem(), "projectRow-0")->isVisible());
-        QVERIFY(item(window->contentItem(), "projectHome")->isVisible());
+        QTRY_VERIFY(item(window->contentItem(), "projectRow-0") && item(window->contentItem(), "projectRow-0")->isVisible());
+        QTRY_VERIFY(item(window->contentItem(), "projectHome") && item(window->contentItem(), "projectHome")->isVisible());
         QVERIFY(!item(window->contentItem(), "sessionList")->isVisible());
         auto *bar = item(window->contentItem(), "projectBar");
         QVERIFY(!bar->isVisible());
@@ -4828,7 +4829,7 @@ private slots:
         QMetaObject::invokeMethod(window->findChild<QObject *>("newChatHereMenu"), "close");
         QMetaObject::invokeMethod(item(window->contentItem(), "projectBarClose"), "clicked");
         QTRY_VERIFY(!bar->isVisible());
-        QVERIFY(item(window->contentItem(), "projectRow-0")->isVisible());
+        QTRY_VERIFY(item(window->contentItem(), "projectRow-0") && item(window->contentItem(), "projectRow-0")->isVisible());
         // Back on Chats, every chat shows.
         QMetaObject::invokeMethod(item(window->contentItem(), "sidebarChats"), "clicked");
         QTRY_VERIFY(chatsSide->isVisible());

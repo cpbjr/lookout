@@ -526,14 +526,12 @@ Rectangle {
         ListView {
             objectName: "projectList"
             Layout.fillWidth: true
-            Layout.preferredHeight: contentHeight
-            Layout.maximumHeight: contentHeight
             Layout.fillHeight: true
-            visible: pane.side === "projects" && backend.projects.selected.length === 0 && count > 0
+            visible: pane.side === "projects" && backend.projects.selected.length === 0
             clip: true
-            interactive: contentHeight > height
             boundsBehavior: Flickable.StopAtBounds
             model: backend.projects.model
+            ScrollBar.vertical: ScrollBar {}
             delegate: ItemDelegate {
                 id: projectRow
                 required property int index
@@ -565,45 +563,43 @@ Rectangle {
                     }
                 }
             }
-        }
-        ItemDelegate {
-            objectName: "projectHome"
-            Layout.fillWidth: true
-            visible: pane.side === "projects" && backend.projects.selected.length === 0
-            topPadding: 4
-            bottomPadding: 4
-            ToolTip.visible: hovered
-            ToolTip.text: qsTr("Chats in no project")
-            onClicked: backend.projects.select("home")
-            contentItem: RowLayout {
-                spacing: 8
-                Label {
-                    Layout.fillWidth: true
-                    text: "🏠  " + qsTr("Home")
+            // Home last: the chats in no project.
+            footer: Column {
+                width: ListView.view.width
+                ItemDelegate {
+                    objectName: "projectHome"
+                    width: parent.width
+                    topPadding: 4
+                    bottomPadding: 4
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Chats in no project")
+                    onClicked: backend.projects.select("home")
+                    contentItem: RowLayout {
+                        spacing: 8
+                        Label {
+                            Layout.fillWidth: true
+                            text: "🏠  " + qsTr("Home")
+                        }
+                        Label {
+                            visible: backend.projects.homeCount > 0
+                            text: backend.projects.homeCount
+                            color: theme.colors.muted
+                            font.pixelSize: 12
+                        }
+                    }
                 }
                 Label {
-                    visible: backend.projects.homeCount > 0
-                    text: backend.projects.homeCount
+                    objectName: "projectsEmpty"
+                    width: parent.width
+                    leftPadding: 8
+                    topPadding: 8
+                    wrapMode: Text.Wrap
+                    visible: backend.projects.model.count === 0
+                    text: qsTr("No projects yet. Press + to make one, or move a chat into one from its menu.")
                     color: theme.colors.muted
                     font.pixelSize: 12
                 }
             }
-        }
-        Label {
-            objectName: "projectsEmpty"
-            Layout.fillWidth: true
-            Layout.leftMargin: 8
-            Layout.preferredWidth: 1
-            wrapMode: Text.Wrap
-            visible: pane.side === "projects" && backend.projects.selected.length === 0 && backend.projects.model.count === 0
-            text: qsTr("No projects yet. Press + to make one, or move a chat into one from its menu.")
-            color: theme.colors.muted
-            font.pixelSize: 12
-        }
-
-        Item {
-            Layout.fillHeight: true
-            visible: pane.side === "projects" && backend.projects.selected.length === 0
         }
 
         // The open project, over its chats.
