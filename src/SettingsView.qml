@@ -1,0 +1,368 @@
+// Lookout: HQ for Hermes agents, as a native Omarchy app.
+// Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+// Settings (HQ's spec 1x-settings §3, §6 and §8): the gateway in use and the others saved, each bot with Edit, New
+// Bot, Capabilities, and About. The look follows Omarchy's theme and language, so there's nothing to set for it here.
+Item {
+    id: page
+    objectName: "settingsView"
+
+    function stateWords() {
+        switch (backend.status) {
+        case "connected": return qsTr("Connected")
+        case "connecting": return qsTr("Connecting…")
+        default: return qsTr("Offline")
+        }
+    }
+    function cardLine() {
+        const parts = [page.stateWords()]
+        if (backend.bots.count > 0)
+            parts.push(qsTr("%n Bots", "", backend.bots.count))
+        if (backend.hermesVersion.length > 0)
+            parts.push("Hermes " + backend.hermesVersion)
+        return parts.join(" · ")
+    }
+
+    // Edit Bot: its title and what it helps with.
+    Dialog {
+        id: editDialog
+        objectName: "editBotDialog"
+        property string profile: ""
+        property var before: ({})
+        readonly property bool dirty: editTitle.text.trim() !== (before.title || "").trim()
+                                      || editDescription.text.trim() !== (before.description || "").trim()
+        function ask(profile) {
+            editDialog.profile = profile
+            editDialog.before = backend.botDetails(profile)
+            editTitle.text = before.title || ""
+            editDescription.text = before.description || ""
+            editError.text = ""
+            open()
+        }
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        title: qsTr("Edit Bot")
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        Connections {
+            target: backend
+            function onBotSaved(profile) {
+                if (editDialog.visible && profile === editDialog.profile)
+                    editDialog.close()
+            }
+            function onBotWriteFailed(title, reason) {
+                if (editDialog.visible)
+                    editError.text = reason.length > 0 ? title + ": " + reason : title
+            }
+        }
+        contentItem: ColumnLayout {
+            spacing: 8
+            Label {
+                Layout.preferredWidth: 380
+                wrapMode: Text.Wrap
+                color: theme.colors.muted
+                text: qsTr("Appearance and role for %1.").arg(editDialog.before.name || "")
+            }
+            Label { text: qsTr("Title") }
+            TextField {
+                id: editTitle
+                objectName: "editBotTitle"
+                Layout.fillWidth: true
+                placeholderText: editDialog.before.name || ""
+                selectByMouse: true
+            }
+            Label { text: qsTr("Description") }
+            TextArea {
+                id: editDescription
+                objectName: "editBotDescription"
+                Layout.fillWidth: true
+                Layout.preferredHeight: 90
+                wrapMode: TextEdit.Wrap
+                placeholderText: qsTr("What should this bot help with?")
+                selectByMouse: true
+            }
+            Label {
+                id: editError
+                objectName: "editBotError"
+                Layout.preferredWidth: 380
+                visible: text.length > 0
+                wrapMode: Text.Wrap
+                color: theme.colors.red
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                Button {
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Cancel")
+                    onClicked: editDialog.close()
+                }
+                Button {
+                    objectName: "editBotSave"
+                    font.capitalization: Font.MixedCase
+                    text: backend.botWriting ? qsTr("Saving…") : qsTr("Save")
+                    enabled: editDialog.dirty && !backend.botWriting
+                    onClicked: backend.editBot(editDialog.profile, editTitle.text, editDescription.text)
+                }
+            }
+        }
+    }
+
+    // New Bot: a name (its profile), a title and what it helps with.
+    Dialog {
+        id: newDialog
+        objectName: "newBotDialog"
+        readonly property var check: backend.newBotCheck(newName.text, newTitle.text)
+        function ask() {
+            newName.text = ""
+            newTitle.text = ""
+            newDescription.text = ""
+            newError.text = ""
+            open()
+        }
+        onOpened: newName.forceActiveFocus()
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        title: qsTr("New Bot")
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        Connections {
+            target: backend
+            function onBotSaved(profile) {
+                if (newDialog.visible && profile === newDialog.check.slug)
+                    newDialog.close()
+            }
+            function onBotWriteFailed(title, reason) {
+                if (newDialog.visible)
+                    newError.text = reason.length > 0 ? title + ": " + reason : title
+            }
+        }
+        contentItem: ColumnLayout {
+            spacing: 8
+            Label {
+                Layout.preferredWidth: 380
+                wrapMode: Text.Wrap
+                color: theme.colors.muted
+                text: qsTr("A named teammate with its own memory, skills, and chat. It can message your other agents.")
+            }
+            Label { text: qsTr("Name") }
+            TextField {
+                id: newName
+                objectName: "newBotName"
+                Layout.fillWidth: true
+                placeholderText: "inbox-triage"
+                selectByMouse: true
+            }
+            Label {
+                objectName: "newBotTaken"
+                visible: newDialog.check.taken
+                text: qsTr("An agent named “%1” already exists.").arg(newDialog.check.slug)
+                color: theme.accent
+            }
+            Label { text: qsTr("Title") }
+            TextField {
+                id: newTitle
+                objectName: "newBotTitle"
+                Layout.fillWidth: true
+                placeholderText: "Inbox Triage"
+                selectByMouse: true
+            }
+            Label { text: qsTr("Description") }
+            TextArea {
+                id: newDescription
+                objectName: "newBotDescription"
+                Layout.fillWidth: true
+                Layout.preferredHeight: 90
+                wrapMode: TextEdit.Wrap
+                placeholderText: qsTr("What should this bot help with?")
+                selectByMouse: true
+            }
+            Label {
+                id: newError
+                objectName: "newBotError"
+                Layout.preferredWidth: 380
+                visible: text.length > 0
+                wrapMode: Text.Wrap
+                color: theme.colors.red
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                Button {
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Cancel")
+                    onClicked: newDialog.close()
+                }
+                Button {
+                    objectName: "newBotCreate"
+                    font.capitalization: Font.MixedCase
+                    text: backend.botWriting ? qsTr("Creating…") : qsTr("Create")
+                    enabled: newDialog.check.valid && !newDialog.check.taken && !backend.botWriting
+                             && backend.status === "connected"
+                    onClicked: {
+                        newError.text = ""
+                        backend.createBot(newName.text, newTitle.text, newDescription.text)
+                    }
+                }
+            }
+        }
+    }
+
+    ScrollView {
+        anchors.fill: parent
+        contentWidth: availableWidth
+        ColumnLayout {
+            width: parent.width
+            spacing: 6
+
+            // The gateway in use.
+            Rectangle {
+                objectName: "gatewayCard"
+                Layout.fillWidth: true
+                Layout.margins: 16
+                implicitHeight: card.implicitHeight + 24
+                radius: theme.radius
+                color: theme.colors.selection
+                ColumnLayout {
+                    id: card
+                    anchors.fill: parent
+                    anchors.margins: 12
+                    spacing: 2
+                    Label {
+                        objectName: "gatewayCardName"
+                        text: backend.gatewayName
+                        font.pixelSize: 18
+                        font.bold: true
+                    }
+                    RowLayout {
+                        spacing: 6
+                        Rectangle {
+                            width: 8
+                            height: 8
+                            radius: 4
+                            color: backend.status === "connected" ? theme.colors.green
+                                 : backend.status === "connecting" ? theme.colors.orange : theme.colors.red
+                        }
+                        Label {
+                            objectName: "gatewayCardLine"
+                            text: page.cardLine()
+                            color: theme.colors.muted
+                        }
+                    }
+                    Label {
+                        objectName: "gatewayCardAddress"
+                        text: backend.gatewayAddress
+                        color: theme.colors.muted
+                        font.pixelSize: 12
+                    }
+                }
+            }
+
+            Label {
+                Layout.leftMargin: 16
+                text: qsTr("Gateways")
+                color: theme.colors.muted
+                font.pixelSize: 12
+                font.bold: true
+            }
+            Repeater {
+                // The one in use shows even when none is saved yet, as when it came from the command line.
+                model: backend.gateways.length > 0 ? backend.gateways : [backend.gatewayName]
+                delegate: ItemDelegate {
+                    required property int index
+                    required property string modelData
+                    objectName: "settingsGateway-" + index
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 8
+                    Layout.rightMargin: 8
+                    text: (modelData === backend.gatewayName ? "✓  " : "    ") + modelData
+                    onClicked: if (modelData !== backend.gatewayName) backend.use(modelData)
+                }
+            }
+            Label {
+                Layout.leftMargin: 16
+                Layout.rightMargin: 16
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: theme.colors.muted
+                font.pixelSize: 12
+                text: backend.gateways.length > 1
+                      ? qsTr("Each gateway keeps its own chats and sign-in. Switching doesn’t sign you out, and approvals still come from every saved gateway.")
+                      : qsTr("Add another gateway with lookout setup in a terminal to switch between them here.")
+            }
+
+            Label {
+                Layout.leftMargin: 16
+                Layout.topMargin: 12
+                text: qsTr("Bots")
+                color: theme.colors.muted
+                font.pixelSize: 12
+                font.bold: true
+            }
+            Repeater {
+                model: backend.bots
+                delegate: ItemDelegate {
+                    required property int index
+                    required property string profile
+                    required property string name
+                    objectName: "settingsBot-" + index
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 8
+                    Layout.rightMargin: 8
+                    text: name
+                    onClicked: editDialog.ask(profile)
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Edit %1").arg(name)
+                }
+            }
+            RowLayout {
+                Layout.leftMargin: 8
+                Button {
+                    objectName: "newBotButton"
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: "+  " + qsTr("New Bot…")
+                    enabled: backend.status === "connected"
+                    onClicked: newDialog.ask()
+                }
+                Button {
+                    objectName: "settingsCapabilities"
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Capabilities") + "  ›"
+                    enabled: backend.status === "connected"
+                    onClicked: backend.capabilities.show(backend.botProfile)
+                }
+            }
+
+            Label {
+                Layout.leftMargin: 16
+                Layout.topMargin: 12
+                text: qsTr("About")
+                color: theme.colors.muted
+                font.pixelSize: 12
+                font.bold: true
+            }
+            Label {
+                objectName: "settingsAbout"
+                Layout.leftMargin: 16
+                Layout.rightMargin: 16
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: qsTr("Lookout %1, HQ for Hermes agents on Omarchy. Free software under the GNU GPL v3 or later. Its look and language follow your Omarchy theme and system.").arg(Qt.application.version)
+            }
+            Item { Layout.preferredHeight: 16 }
+        }
+    }
+}

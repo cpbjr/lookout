@@ -20,6 +20,7 @@
 #include "jobspage.h"
 #include "artifactspage.h"
 #include "capabilities.h"
+#include "settingspage.h"
 #include "kanbanpage.h"
 #include "projects.h"
 #include "sessions.h"
@@ -199,6 +200,11 @@ class Backend : public QObject {
     Q_PROPERTY(ArtifactsPage *artifacts READ artifacts CONSTANT)
     Q_PROPERTY(ProjectList *projects READ projects CONSTANT)
     Q_PROPERTY(CapabilitiesPage *capabilities READ capabilities CONSTANT)
+    Q_PROPERTY(SettingsPage *settings READ settings CONSTANT)
+    // "0.22.3", from GET /api/status; empty until read.
+    Q_PROPERTY(QString hermesVersion READ hermesVersion NOTIFY versionChanged)
+    // A bot's name or description being saved, or a new bot being made.
+    Q_PROPERTY(bool botWriting READ botWriting NOTIFY botWritingChanged)
     // The open chat's bot's head, as an image:// address.
     Q_PROPERTY(QString botHead READ botHead NOTIFY chatChanged)
     // Threads (spec 3x-threads): a count that moves whenever one changes, for bindings, and the message the next
@@ -336,6 +342,16 @@ public:
     // Pin a bot (a tile at the top, filed under Pinned) or hide it from the list; it keeps working either way.
     Q_INVOKABLE void setBotPinned(const QString &profile, bool pinned);
     Q_INVOKABLE void setBotHidden(const QString &profile, bool hidden);
+    // Edit Bot (HQ's spec 1x-settings §6): {profile, name, title, description}.
+    Q_INVOKABLE QVariantMap botDetails(const QString &profile) const;
+    // Saves what changed: the title in the bot's meta, the description beside it.
+    Q_INVOKABLE void editBot(const QString &profile, const QString &title, const QString &description);
+    // New Bot (§8): {slug, valid, taken, name} for what's typed so far.
+    Q_INVOKABLE QVariantMap newBotCheck(const QString &name, const QString &title) const;
+    // Makes the bot, gives it its meta, opens its chat and has it say hello when a model is ready for it.
+    Q_INVOKABLE void createBot(const QString &name, const QString &title, const QString &description);
+    // Reads the gateway's Hermes version for Settings.
+    Q_INVOKABLE void loadVersion();
     BotModel *bots() { return &m_botModel; }
     GroupRooms *groups() { return &m_groups; }
     JobsPage *jobs() { return &m_jobs; }
@@ -343,6 +359,9 @@ public:
     ArtifactsPage *artifacts() { return &m_artifacts; }
     ProjectList *projects() { return &m_projects; }
     CapabilitiesPage *capabilities() { return &m_capabilities; }
+    SettingsPage *settings() { return &m_settings; }
+    QString hermesVersion() const { return m_hermesVersion; }
+    bool botWriting() const { return m_botWriting; }
     QString botProfile() const { return m_profile; }
     // A thread under a message: its menu's Reply in thread marks the next send, which starts it; a queued
     // message can go to one at once. threadsAt lists the threads hanging under a message, for drawing:
@@ -462,6 +481,11 @@ signals:
     void threadsChanged();
     void busyChanged();
     void readyChanged();
+    void versionChanged();
+    void botWritingChanged();
+    // An Edit Bot save or a New Bot landed, or didn't: the form closes on the first and stays on the second.
+    void botSaved(const QString &profile);
+    void botWriteFailed(const QString &title, const QString &reason);
     void openRequested();
     // An answer to a prompt couldn't be sent; its card is back, as it was.
     void promptFailed(int number);
@@ -675,6 +699,11 @@ private:
     ArtifactsPage m_artifacts{&m_client, &m_botModel};
     ProjectList m_projects{&m_client, &m_botModel};
     CapabilitiesPage m_capabilities{&m_client, &m_botModel};
+    SettingsPage m_settings;
+    QString m_hermesVersion;
+    bool m_botWriting = false;
+    QHash<QString, QString> m_botDescriptions;
+    QString m_introFor; // a new bot to say hello to once its chat is open
     QList<Threads::Thread> m_threads;
     int m_threadsVersion = 0;
     int m_threadAnchorKey = 0;

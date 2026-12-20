@@ -108,7 +108,7 @@ LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
          'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'mutates': [], 'model_options': [],
-         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0,
+         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [],
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
          'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': []}
 QUEUE = {}       # request_id -> entry
@@ -145,6 +145,7 @@ PROJECTS_OFF = set()
 # "servers": [...] (with "status"), "plugins": [...]}, and "refuse": {name: [status, detail]} to refuse a write.
 CAPS = {}
 CAPS_REFUSE = {}
+DEFAULT_PROFILE = {'description': ''}  # the default bot's description (profiles.configure)
 
 
 def caps_of(profile):
@@ -1007,7 +1008,7 @@ def rpc(sock, method, params):
                    'started_at': 1797508800, 'last_active': 1797508800}
         return {'active': 'default', 'profiles': [{'name': 'default', 'is_active': True, 'model': 'fixture-model',
                                                    'canonical_session': session, 'sessions': [session],
-                                                   'ui_meta': DEFAULT_META}]
+                                                   'ui_meta': DEFAULT_META, 'description': DEFAULT_PROFILE['description']}]
                 + [dict({'name': name, 'is_active': False, 'model': 'fixture-model',
                          'ui_meta': {'hermes-bots': {'display_name': name.title()}}}, **BOTS.get(name, {}))
                    for name in sorted(({chat['profile'] for chat in CHATS.values()} | set(BOTS)) - {'default', '__fail_configure'})]}
@@ -1021,9 +1022,32 @@ def rpc(sock, method, params):
             name = params['name']
             if name == 'default':
                 DEFAULT_META.update(params.get('ui_meta') or {})
+                if 'description' in params:
+                    DEFAULT_PROFILE['description'] = params['description']
             else:
                 BOTS.setdefault(name, {}).setdefault('ui_meta', {}).update(params.get('ui_meta') or {})
-        return {'ok': True, 'applied': {'ui_meta': list((params.get('ui_meta') or {}).keys())}}
+                if 'description' in params:
+                    BOTS[name]['description'] = params['description']
+        applied = {'ui_meta': list((params.get('ui_meta') or {}).keys())}
+        if 'description' in params:
+            applied['description'] = True
+        return {'ok': True, 'applied': applied}
+    if method == 'profiles.create':
+        if set(params) - {'name', 'description', 'clone_from', 'no_skills', 'share_auth', 'soul'}:
+            raise RpcError(4000, 'invalid params for profiles.create')
+        with LOCK:
+            STATE['bot_creates'].append(params)
+            name = params.get('name') or ''
+            if name == 'default' or name in BOTS:
+                raise RpcError(4062, f"Profile '{name}' already exists")
+            BOTS[name] = {'description': params.get('description', ''), 'ui_meta': {}}
+        return {'ok': True, 'name': name, 'path': f'/home/hermes/.hermes/profiles/{name}', 'soul_written': True,
+                'model_set': False, 'mirrored': {}}
+    if method == 'setup.runtime_check':
+        if set(params) - {'profile'}:
+            raise RpcError(4000, 'invalid params for setup.runtime_check')
+        with LOCK:
+            return {'ok': not BOTS.get(params.get('profile'), {}).get('_no_model', False)}
     if method in ('mcp.servers.list', 'mcp.servers.status', 'reload.mcp', 'plugins.manage'):
         allowed = {'mcp.servers.list': {'profile'}, 'mcp.servers.status': {'profile'}, 'reload.mcp': {'confirm'},
                    'plugins.manage': {'action', 'profile', 'key', 'enable', 'name'}}[method]
@@ -1854,6 +1878,9 @@ def handler(gateway):
             if NOUS['on'] and path == '/api/status':
                 return self.reply(200, {'version': '1.0.0', 'release_date': '2026.12.01', 'auth_required': True,
                                         'auth_providers': ['basic', 'nous'], 'auth_flows': ['cookie', 'native_pkce']})
+            if path == '/api/status':
+                return self.reply(200, {'version': 'v0.22.3+fixture', 'release_date': '2026.12.01', 'auth_required': True,
+                                        'auth_providers': ['basic'], 'auth_flows': ['cookie']})
             if NOUS['on'] and path == '/auth/native/authorize':
                 query = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
                 target = urlsplit(query.get('redirect_uri', ''))

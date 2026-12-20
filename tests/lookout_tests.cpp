@@ -44,6 +44,7 @@
 #include "artifactspage.h"
 #include "projects.h"
 #include "capabilities.h"
+#include "botnames.h"
 #include "heads.h"
 #include "headprovider.h"
 #include "mediaprovider.h"
@@ -3134,7 +3135,7 @@ private slots:
         // And a gateway that doesn't offer Nous says so before any browser opens.
         Gateway plain;
         QVERIFY(!signInWithNous(plain.url, &failure));
-        QCOMPARE(failure, QString("not-hermes")); // the plain fake has no /api/status at all
+        QCOMPARE(failure, QString("nous-unavailable")); // the plain fake is Hermes with only password sign-in
     }
 
     void nousTokensRotateAndAreKeptAndASpentOneEndsTheSession() {
@@ -4783,6 +4784,154 @@ private slots:
         QCOMPARE(item(window->contentItem(), "capabilitiesEmpty")->property("text").toString(), QString("No plugins for Hermes."));
         QMetaObject::invokeMethod(item(window->contentItem(), "jobsPlace"), "clicked");
         QTRY_VERIFY(!view->isVisible());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void botsAreNamedAsHQNamesThem() {
+        QCOMPARE(BotNames::slug("Inbox Triage"), QString("inbox-triage"));
+        QCOMPARE(BotNames::slug("Café Résumé"), QString("cafe-resume"));
+        QCOMPARE(BotNames::slug("小助手"), QString("u5c0f-u52a9-u624b"));
+        QCOMPARE(BotNames::slug("🤖"), QString());
+        QCOMPARE(BotNames::slug("  Research_Bot 2 "), QString("research_bot-2"));
+        QVERIFY(BotNames::valid("inbox-triage"));
+        QVERIFY(!BotNames::valid(""));
+        QVERIFY(!BotNames::valid("-x"));
+        QCOMPARE(BotNames::title("inbox", ""), QString());
+        QCOMPARE(BotNames::title("小助手", ""), QString("小助手"));
+        QCOMPARE(BotNames::title("inbox", " Inbox Triage "), QString("Inbox Triage"));
+        QCOMPARE(BotNames::displayName("inbox-triage", ""), QString("Inbox Triage"));
+        QCOMPARE(BotNames::displayName("x", "the scout"), QString("The Scout"));
+        QCOMPARE(BotNames::soul("inbox-triage", "", "Sorts my email"),
+                 QString("# Inbox Triage\n\n**Mission:** Sorts my email\n\nYou are Inbox Triage, a persistent named agent "
+                         "(profile `inbox-triage`) on this machine.\nYou keep your own memory, skills, and conversation "
+                         "history across sessions."));
+    }
+
+    void botsAreEditedAndMade() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        QSignalSpy saved(&backend, &Backend::botSaved);
+        QSignalSpy failed(&backend, &Backend::botWriteFailed);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+
+        // The version Settings shows, without its leading v or build part.
+        backend.loadVersion();
+        QTRY_COMPARE_WITH_TIMEOUT(backend.hermesVersion(), QString("0.22.3"), 5000);
+
+        // Edit Bot sends only what changed: the title in the whole meta, the description beside it.
+        QCOMPARE(backend.botDetails("default").value("name").toString(), QString("Hermes"));
+        backend.editBot("default", "The Lead", "Runs the team");
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 5000);
+        QJsonObject sent = gateway.state().value("configures").toArray().last().toObject();
+        QCOMPARE(sent.value("name").toString(), QString("default"));
+        QCOMPARE(sent.value("description").toString(), QString("Runs the team"));
+        QCOMPARE(sent.value("ui_meta").toObject().value("hermes-bots").toObject().value("title").toString(), QString("The Lead"));
+        QCOMPARE(backend.botName(), QString("The Lead"));
+        QCOMPARE(backend.botDetails("default").value("description").toString(), QString("Runs the team"));
+        const int configures = gateway.state().value("configures").toArray().size();
+        backend.editBot("default", "The Lead", "Runs the whole team");
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 2, 5000);
+        sent = gateway.state().value("configures").toArray().last().toObject();
+        QCOMPARE(gateway.state().value("configures").toArray().size(), configures + 1);
+        QVERIFY(!sent.contains("ui_meta"));
+
+        // New Bot: the name checked as it's typed, then made, given its meta, opened, and asked to say hello.
+        QVariantMap check = backend.newBotCheck("Inbox Triage", "");
+        QCOMPARE(check.value("slug").toString(), QString("inbox-triage"));
+        QVERIFY(check.value("valid").toBool());
+        QVERIFY(!check.value("taken").toBool());
+        QCOMPARE(check.value("name").toString(), QString("Inbox Triage"));
+        QVERIFY(backend.newBotCheck("default", "").value("taken").toBool());
+        backend.createBot("Inbox Triage", "", "Sorts my email");
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 3, 5000);
+        const QJsonObject made = gateway.state().value("bot_creates").toArray().first().toObject();
+        QCOMPARE(made.value("name").toString(), QString("inbox-triage"));
+        QCOMPARE(made.value("description").toString(), QString("Sorts my email"));
+        QCOMPARE(made.value("clone_from").toString(), QString("default"));
+        QVERIFY(made.value("share_auth").toBool());
+        QVERIFY(made.value("soul").toString().startsWith("# Inbox Triage\n"));
+        QVERIFY(backend.bots()->find("inbox-triage"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.botName(), QString("Inbox Triage"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(gateway.state().value("prompts").toArray().size() > 0, 5000);
+        QCOMPARE(gateway.state().value("prompts").toArray().last().toObject().value("text").toString(),
+                 QString("Hey, tell me about yourself!"));
+        // The same name again says so.
+        backend.createBot("Inbox Triage", "", "");
+        QCOMPARE(gateway.state().value("bot_creates").toArray().size(), 1);
+        QCOMPARE(failed.size(), 0);
+    }
+
+    void windowShowsSettings() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+
+        auto *view = item(window->contentItem(), "settingsView");
+        QVERIFY(view && !view->isVisible());
+        QMetaObject::invokeMethod(item(window->contentItem(), "settingsPlace"), "clicked");
+        QTRY_VERIFY(view->isVisible());
+        QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Settings"));
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "gatewayCardLine")->property("text").toString()
+                                     .endsWith("Hermes 0.22.3"), 5000);
+        QVERIFY(item(window->contentItem(), "gatewayCardLine")->property("text").toString().startsWith("Connected · "));
+        QVERIFY(item(window->contentItem(), "settingsGateway-0"));
+
+        // Edit Bot, from the bot's row.
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "settingsBot-0"), 5000);
+        QMetaObject::invokeMethod(item(window->contentItem(), "settingsBot-0"), "clicked");
+        auto *edit = window->findChild<QObject *>("editBotDialog");
+        QTRY_VERIFY(edit->property("opened").toBool());
+        auto *editForm = qvariant_cast<QQuickItem *>(edit->property("contentItem"));
+        auto *save = item(editForm, "editBotSave");
+        QVERIFY(!save->property("enabled").toBool());
+        item(editForm, "editBotDescription")->setProperty("text", "Keeps the house in order");
+        QTRY_VERIFY(save->property("enabled").toBool());
+        QMetaObject::invokeMethod(save, "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(!edit->property("opened").toBool(), 5000);
+        QCOMPARE(gateway.state().value("configures").toArray().last().toObject().value("description").toString(),
+                 QString("Keeps the house in order"));
+
+        // New Bot: a taken name says so and can't be made.
+        QMetaObject::invokeMethod(item(window->contentItem(), "newBotButton"), "clicked");
+        auto *made = window->findChild<QObject *>("newBotDialog");
+        QTRY_VERIFY(made->property("opened").toBool());
+        auto *newForm = qvariant_cast<QQuickItem *>(made->property("contentItem"));
+        auto *create = item(newForm, "newBotCreate");
+        item(newForm, "newBotName")->setProperty("text", "default");
+        QTRY_VERIFY(item(newForm, "newBotTaken")->isVisible());
+        QVERIFY(!create->property("enabled").toBool());
+        item(newForm, "newBotName")->setProperty("text", "Scout");
+        QTRY_VERIFY(create->property("enabled").toBool());
+        QVERIFY(!item(newForm, "newBotTaken")->isVisible());
+        QMetaObject::invokeMethod(create, "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(!made->property("opened").toBool(), 5000);
+        QCOMPARE(gateway.state().value("bot_creates").toArray().first().toObject().value("name").toString(), QString("scout"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.botProfile(), QString("scout"), 5000);
+        QVERIFY(!view->isVisible());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 

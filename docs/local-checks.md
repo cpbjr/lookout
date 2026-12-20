@@ -393,6 +393,20 @@ curl -s -X POST http://127.0.0.1:9400/__fixture/capabilities -d '{"default": {"s
 8. Pick another bot under Bot: its own lists show.
 9. On your own gateway, each bot's real skills, tools, connectors and plugins show, and turning one off there turns it off in Hermes Desktop too.
 
+## O22: settings (Phase 4)
+
+The fake gateway needs nothing extra for this one.
+
+1. Settings shows under Capabilities at the top of the chats list, and Ctrl+, opens it too (it's in the ? overlay as Open Settings). It takes the chat's place and the header reads Settings.
+2. The top card shows Fixture with a green dot, "Connected · 1 Bot · Hermes 0.22.3" and its address.
+3. Under Gateways, Fixture has a ✓. With a second gateway saved by `lookout setup`, it shows too; pressing it switches, as Ctrl+G does.
+4. Under Bots, press the first bot. Edit Bot opens with its title and description. Save is off until you change one. Change the description and Save: the dialog closes, and opening it again shows the new description.
+5. Change the title too and Save: the bot's name in the chats list and the header changes to the new title.
+6. Press New Bot…. Type `default` as the name: "An agent named “default” already exists." shows and Create stays off.
+7. Type `Scout` as the name, "Finds leads" as the description, and Create. The dialog closes, Settings gives way to Scout's chat, and Scout gets a first message from you, "Hey, tell me about yourself!", and answers it. Scout is in the bots list.
+8. About shows Lookout's version, GPLv3, and that the look follows your Omarchy theme.
+9. On your own gateway, the version is your Hermes version, and a bot made here shows in Hermes Desktop with the same name and description.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

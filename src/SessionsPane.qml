@@ -176,6 +176,20 @@ Rectangle {
                 list.opened()
             }
         }
+        // The gateway, your bots' names and New Bot.
+        ItemDelegate {
+            objectName: "settingsPlace"
+            Layout.fillWidth: true
+            highlighted: backend.settings.shown
+            topPadding: 6
+            bottomPadding: 6
+            text: "⚙  " + qsTr("Settings")
+            onClicked: {
+                const list = pane
+                backend.settings.show()
+                list.opened()
+            }
+        }
 
         // Each bot, with its head; a press opens its own chat (HQ's Bots list): pinned bots as tiles first, then the
         // rows under their headings, hidden bots folded away at the bottom. Right-click one to pin or hide it.

@@ -287,6 +287,11 @@ ApplicationWindow {
         }
     }
     Shortcut {
+        objectName: "settingsShortcut"
+        sequence: "Ctrl+,"
+        onActivated: backend.settings.shown ? backend.settings.hide() : backend.settings.show()
+    }
+    Shortcut {
         sequence: "Ctrl+G"
         enabled: backend.gateways.length > 1
         onActivated: gatewayMenu.opened ? gatewayMenu.close() : gatewayMenu.open()
@@ -486,7 +491,9 @@ ApplicationWindow {
     readonly property bool artifactsOpen: backend.artifacts.shown
     // And Capabilities.
     readonly property bool capabilitiesOpen: backend.capabilities.shown
-    readonly property bool pageOpen: jobsOpen || kanbanOpen || artifactsOpen || capabilitiesOpen
+    // And Settings.
+    readonly property bool settingsOpen: backend.settings.shown
+    readonly property bool pageOpen: jobsOpen || kanbanOpen || artifactsOpen || capabilitiesOpen || settingsOpen
     readonly property bool sidebarOver: width < 760
     function toggleSidebar() { sidebarOpen = !sidebarOpen }
     Connections {
@@ -587,7 +594,7 @@ ApplicationWindow {
                 }
                 Label {
                     objectName: "botName"
-                    text: win.capabilitiesOpen ? qsTr("Capabilities") : win.artifactsOpen ? qsTr("Artifacts") : win.kanbanOpen ? qsTr("Kanban") : win.jobsOpen ? qsTr("Jobs") : win.roomOpen ? backend.groups.openName : backend.botName.length > 0 ? backend.botName : "Lookout"
+                    text: win.settingsOpen ? qsTr("Settings") : win.capabilitiesOpen ? qsTr("Capabilities") : win.artifactsOpen ? qsTr("Artifacts") : win.kanbanOpen ? qsTr("Kanban") : win.jobsOpen ? qsTr("Jobs") : win.roomOpen ? backend.groups.openName : backend.botName.length > 0 ? backend.botName : "Lookout"
                     font.pixelSize: 20
                     font.bold: true
                 }
@@ -1347,6 +1354,11 @@ ApplicationWindow {
                 Layout.fillHeight: true
                 visible: win.capabilitiesOpen
             }
+            SettingsView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                visible: win.settingsOpen
+            }
 
             Repeater {
                 objectName: "prompts"
@@ -1744,6 +1756,7 @@ ApplicationWindow {
                     { keys: "Ctrl+End", action: qsTr("Go to the newest message") },
                     { keys: "Ctrl+Home", action: qsTr("Go to the oldest message shown") },
                     { keys: "Ctrl+G", action: qsTr("Switch to another gateway") },
+                    { keys: "Ctrl+,", action: qsTr("Open Settings") },
                     { keys: "?", action: qsTr("Show or hide the shortcuts") },
                     { keys: "Ctrl+W", action: qsTr("Close the window") }
                 ]

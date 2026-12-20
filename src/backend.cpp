@@ -2,6 +2,8 @@
 // Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
 #include "backend.h"
 
+#include "botnames.h"
+
 #include <algorithm>
 
 #include <QClipboard>
@@ -276,6 +278,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_kanban.hide();
             m_artifacts.hide();
             m_capabilities.hide();
+            m_settings.hide();
         }
     });
     connect(&m_jobs, &JobsPage::shownChanged, this, [this] {
@@ -284,6 +287,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_kanban.hide();
             m_artifacts.hide();
             m_capabilities.hide();
+            m_settings.hide();
         }
     });
     connect(&m_kanban, &KanbanPage::shownChanged, this, [this] {
@@ -292,6 +296,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_jobs.hide();
             m_artifacts.hide();
             m_capabilities.hide();
+            m_settings.hide();
         }
     });
     connect(&m_artifacts, &ArtifactsPage::shownChanged, this, [this] {
@@ -300,6 +305,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_jobs.hide();
             m_kanban.hide();
             m_capabilities.hide();
+            m_settings.hide();
         }
     });
     connect(&m_capabilities, &CapabilitiesPage::shownChanged, this, [this] {
@@ -308,9 +314,31 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_jobs.hide();
             m_kanban.hide();
             m_artifacts.hide();
+            m_settings.hide();
         }
     });
     connect(&m_capabilities, &CapabilitiesPage::notice, this, &Backend::notice);
+    connect(&m_settings, &SettingsPage::shownChanged, this, [this] {
+        if (m_settings.shown()) {
+            m_groups.close();
+            m_jobs.hide();
+            m_kanban.hide();
+            m_artifacts.hide();
+            m_capabilities.hide();
+            loadVersion();
+        }
+    });
+    // A new bot says hello once its own chat is open (HQ's spec 1x-settings §8.2, step 7).
+    connect(this, &Backend::readyChanged, this, [this] {
+        if (m_introFor.isEmpty() || m_profile != m_introFor || !ready())
+            return;
+        const QString profile = m_introFor;
+        m_introFor.clear();
+        QTimer::singleShot(400, this, [this, profile] {
+            if (m_profile == profile && onBotChat())
+                send(QStringLiteral("Hey, tell me about yourself!"));
+        });
+    });
     connect(&m_artifacts, &ArtifactsPage::notice, this, &Backend::notice);
     connect(&m_projects, &ProjectList::notice, this, &Backend::notice);
     connect(&m_projects, &ProjectList::selectedChanged, this, [this] {
@@ -553,6 +581,7 @@ void Backend::onReady() {
         const QString active = list.value("active").toString();
         QJsonObject chosen;
         m_botNames.clear();
+        m_botDescriptions.clear();
         QList<BotModel::Bot> bots;
         for (const QJsonValue &value : list.value("profiles").toArray()) {
             const QJsonObject profile = value.toObject();
@@ -561,6 +590,7 @@ void Backend::onReady() {
                 continue;
             const QJsonObject uiMeta = profile.value("ui_meta").toObject();
             const QJsonObject meta = uiMeta.value("hermes-bots").toObject();
+            m_botDescriptions.insert(name, profile.value("description").toString());
             // HQ's name rule (spec 02 §6.1): its title, its display name, "Hermes" for the default, else the name in
             // words.
             QString shown = meta.value("title").toString().trimmed();
@@ -3493,6 +3523,7 @@ bool Backend::openChat(const QString &profile, const QString &id) {
     m_kanban.hide();
     m_artifacts.hide();
     m_capabilities.hide();
+    m_settings.hide();
     if (id == m_storedId)
         return true;
     const auto listed = std::find_if(m_sessionRows.begin(), m_sessionRows.end(),
@@ -3583,6 +3614,7 @@ bool Backend::startChat(const QString &bot, const QString &cwd) {
     m_kanban.hide();
     m_artifacts.hide();
     m_capabilities.hide();
+    m_settings.hide();
     const QString profile = bot.isEmpty() ? m_profile : bot;
     saveCache();
     leaveChat();
@@ -3948,6 +3980,7 @@ bool Backend::openBot(const QString &profile) {
     m_kanban.hide();
     m_artifacts.hide();
     m_capabilities.hide();
+    m_settings.hide();
     if (!bot->chatId.isEmpty())
         return openChat(profile, bot->chatId);
     // No chat of its own yet: HQ makes one, hidden from Sessions and named "Bot Chat" (spec 02 §8.2).
@@ -4015,6 +4048,170 @@ void Backend::writeBotMeta(const QString &profile, const QJsonObject &patch, con
             return;
         apply(before);
         emit notice(QStringLiteral("%1 %2").arg(failed, error.value("message").toString()).trimmed());
+    });
+}
+
+QVariantMap Backend::botDetails(const QString &profile) const {
+    const BotModel::Bot *bot = m_botModel.find(profile);
+    if (!bot)
+        return {};
+    return {{"profile", profile}, {"name", bot->name}, {"title", bot->meta.value("title").toString()},
+            {"description", m_botDescriptions.value(profile)}};
+}
+
+void Backend::loadVersion() {
+    if (m_client.status() != GatewayClient::Status::Connected)
+        return;
+    m_client.get(QStringLiteral("/api/status"), {}, [this](int status, const QByteArray &body) {
+        if (status != 200)
+            return;
+        QString version = QJsonDocument::fromJson(body).object().value("version").toString().trimmed();
+        if (version.startsWith(QLatin1Char('v')))
+            version.remove(0, 1);
+        const qsizetype cut = version.indexOf(QRegularExpression(QStringLiteral("[+-]")));
+        if (cut > 0)
+            version.truncate(cut);
+        if (version != m_hermesVersion) {
+            m_hermesVersion = version;
+            emit versionChanged();
+        }
+    });
+}
+
+void Backend::editBot(const QString &profile, const QString &title, const QString &description) {
+    const BotModel::Bot *bot = m_botModel.find(profile);
+    if (!bot || m_botWriting || m_client.status() != GatewayClient::Status::Connected)
+        return;
+    const QString newTitle = title.trimmed();
+    const QString newDescription = description.trimmed();
+    const bool titleChanged = newTitle != bot->meta.value("title").toString().trimmed();
+    const bool descriptionChanged = newDescription != m_botDescriptions.value(profile).trimmed();
+    if (!titleChanged && !descriptionChanged) {
+        emit botSaved(profile);
+        return;
+    }
+    // One profiles.configure with what changed (spec 1x-settings §6.3): the whole merged meta when the title did.
+    QJsonObject params{{"name", profile}};
+    QJsonObject merged = bot->meta;
+    if (titleChanged) {
+        if (newTitle.isEmpty())
+            merged.remove("title");
+        else
+            merged.insert("title", newTitle);
+        merged.remove("image");
+        merged.remove("chat");
+        params.insert("ui_meta", QJsonObject{{"hermes-bots", merged}});
+    }
+    if (descriptionChanged)
+        params.insert("description", newDescription);
+    m_botWriting = true;
+    emit botWritingChanged();
+    m_client.call(QStringLiteral("profiles.configure"), params,
+                  [this, profile, merged, titleChanged, descriptionChanged, newDescription](const QJsonValue &result, const QJsonObject &error) {
+        m_botWriting = false;
+        emit botWritingChanged();
+        const QJsonObject applied = result.toObject().value("applied").toObject();
+        if (!error.isEmpty()) {
+            emit botWriteFailed(tr("Couldn’t Save Changes"), error.value("message").toString());
+            return;
+        }
+        QString failed;
+        // Hermes says true for each part it wrote; only an explicit false is a part it didn't.
+        const auto refused = [&applied](const char *part) { return applied.value(part).isBool() && !applied.value(part).toBool(); };
+        if (titleChanged && refused("ui_meta"))
+            failed = tr("Couldn’t Save Changes");
+        if (descriptionChanged && refused("description"))
+            failed = failed.isEmpty() ? tr("Couldn’t Save the Description") : failed;
+        if (titleChanged && !refused("ui_meta")) {
+            QList<BotModel::Bot> bots = m_botModel.bots();
+            for (BotModel::Bot &each : bots)
+                if (each.profile == profile) {
+                    each.meta = merged;
+                    const QString shown = merged.value("title").toString().trimmed();
+                    if (!shown.isEmpty())
+                        each.name = shown;
+                    m_botNames.insert(profile, each.name);
+                    if (profile == m_profile) {
+                        m_botName = each.name;
+                        emit botChanged();
+                    }
+                }
+            m_botModel.set(bots);
+            showBots();
+        }
+        if (descriptionChanged && !refused("description"))
+            m_botDescriptions.insert(profile, newDescription);
+        if (!failed.isEmpty()) {
+            emit botWriteFailed(failed, QString());
+            return;
+        }
+        emit botSaved(profile);
+    });
+}
+
+QVariantMap Backend::newBotCheck(const QString &name, const QString &title) const {
+    const QString slug = BotNames::slug(name);
+    const QString kept = BotNames::title(name, title);
+    return {{"slug", slug}, {"valid", BotNames::valid(slug)}, {"taken", m_botModel.find(slug) != nullptr},
+            {"name", BotNames::displayName(slug, kept)}};
+}
+
+void Backend::createBot(const QString &name, const QString &title, const QString &description) {
+    const QString slug = BotNames::slug(name);
+    if (!BotNames::valid(slug) || m_botModel.find(slug) || m_botWriting || m_client.status() != GatewayClient::Status::Connected)
+        return;
+    const QString kept = BotNames::title(name, title);
+    const QString about = description.trimmed();
+    const QString shown = BotNames::displayName(slug, kept);
+    m_botWriting = true;
+    emit botWritingChanged();
+    // Spec 1x-settings §8.2: the profile, cloned from the default with its sign-ins and skills, and its SOUL.md.
+    QStringList described;
+    if (!kept.isEmpty())
+        described << kept;
+    if (!about.isEmpty())
+        described << about;
+    m_client.call(QStringLiteral("profiles.create"),
+                  QJsonObject{{"name", slug}, {"description", described.join(QStringLiteral(" — "))}, {"clone_from", "default"},
+                              {"no_skills", false}, {"share_auth", true}, {"soul", BotNames::soul(slug, kept, about)}},
+                  [this, slug, kept, shown, about](const QJsonValue &, const QJsonObject &error) {
+        if (!error.isEmpty()) {
+            m_botWriting = false;
+            emit botWritingChanged();
+            emit botWriteFailed(tr("Couldn’t Create %1").arg(shown), error.value("message").toString());
+            return;
+        }
+        QJsonObject meta{{"shape", "blobatar"}, {"imageKind", "shape"}, {"created", QDateTime::currentMSecsSinceEpoch()}};
+        if (!kept.isEmpty())
+            meta.insert("title", kept);
+        // Its meta is best-effort: a failure here doesn't undo the bot.
+        m_client.call(QStringLiteral("profiles.configure"), QJsonObject{{"name", slug}, {"ui_meta", QJsonObject{{"hermes-bots", meta}}}});
+        // In the list at once; the next roster read replaces the row.
+        BotModel::Bot bot;
+        bot.profile = slug;
+        bot.name = shown;
+        bot.meta = meta;
+        QList<BotModel::Bot> bots = m_botModel.bots();
+        bots.append(bot);
+        m_botModel.set(bots);
+        m_botNames.insert(slug, shown);
+        m_botDescriptions.insert(slug, about);
+        showBots();
+        // It says hello only when a model is ready for it.
+        m_client.call(QStringLiteral("setup.runtime_check"), QJsonObject{{"profile", slug}},
+                      [this, slug, shown](const QJsonValue &result, const QJsonObject &) {
+            m_botWriting = false;
+            emit botWritingChanged();
+            const bool noModel = result.toObject().contains("ok") && !result.toObject().value("ok").toBool();
+            m_settings.hide();
+            if (!noModel)
+                m_introFor = slug;
+            openBot(slug);
+            if (noModel)
+                emit notice(tr("%1 is made. No model provider is ready for it yet, so it skipped its introduction. Pick a "
+                               "provider and model for it in Hermes on your computer.").arg(shown));
+            emit botSaved(slug);
+        });
     });
 }
 
