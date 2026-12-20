@@ -17,6 +17,7 @@
         <file alias="DiagnosticsView.qml">DiagnosticsView.qml</file>
         <file alias="StatusView.qml">StatusView.qml</file>
         <file alias="UsageView.qml">UsageView.qml</file>
+        <file alias="SpawnTreeView.qml">SpawnTreeView.qml</file>
         <file alias="KanbanView.qml">KanbanView.qml</file>
         <file alias="KanbanNewTask.qml">KanbanNewTask.qml</file>
         <file alias="KanbanTask.qml">KanbanTask.qml</file>

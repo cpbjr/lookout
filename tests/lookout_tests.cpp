@@ -48,6 +48,7 @@
 #include "botnames.h"
 #include "diagnostics.h"
 #include "statuspages.h"
+#include "spawntree.h"
 #include "heads.h"
 #include "headprovider.h"
 #include "mediaprovider.h"
@@ -5328,6 +5329,125 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(backend.usage()->daily().size(), 7, 5000);
         QCOMPARE(gateway.state().value("usage_reads").toArray().last().toInt(), 7);
         QVERIFY(!item(usage, "usageEmpty")->isVisible());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void spawnTreeIsBuiltAsHQBuildsIt() {
+        using SpawnTree::Record;
+        const auto rec = [](const QString &id, const QString &parent, double started, const QString &owner = "s1") {
+            Record r;
+            r.id = id;
+            r.parentId = parent;
+            r.startedAt = started;
+            r.ownerSession = owner;
+            return r;
+        };
+        // A parent, then its children by start time; an orphan is a root; a cycle is entered at its earliest member.
+        const QList<QPair<Record, int>> flat = SpawnTree::flatten(
+            {rec("c", "a", 30), rec("a", "", 10), rec("b", "a", 20), rec("d", "b", 25), rec("o", "missing", 5),
+             rec("x", "y", 50), rec("y", "x", 40), rec("a", "", 99)});
+        QStringList order;
+        QList<int> levels;
+        for (const auto &[record, level] : flat) {
+            order << record.id;
+            levels << level;
+        }
+        QCOMPARE(order, (QStringList{"o", "a", "b", "d", "c", "y", "x"}));
+        QCOMPARE(levels, (QList<int>{0, 0, 1, 2, 1, 0, 1}));
+
+        QVERIFY(!SpawnTree::fromJson(QJsonObject{{"goal", "no id"}}));
+        const auto parsed = SpawnTree::fromJson(QJsonObject{{"subagent_id", 7}, {"status", "timed_out"}, {"tool_count", -2},
+                                                            {"goal", "  read\n the docs "}});
+        QCOMPARE(parsed->id, QString("7"));
+        QCOMPARE(parsed->status, SpawnTree::Status::Failed);
+        QCOMPARE(parsed->toolCount, 0);
+        QCOMPARE(parsed->goal, QString("read the docs"));
+        QCOMPARE(SpawnTree::statusOf("pending"), SpawnTree::Status::Queued);
+        QCOMPARE(SpawnTree::statusOf("whatever"), SpawnTree::Status::Running);
+
+        // Grouped by bot, then chat; one listed by two bots is kept under the bot that owns its chat.
+        const SpawnTree::Tree tree = SpawnTree::build(
+            {{"default", {rec("a", "", 1, "s1"), rec("z", "", 2, "s9")}}, {"research", {rec("z", "", 2, "s9"), rec("r", "", 3, "s2")}}},
+            {false, true}, {{"s1", {"default", "Plan the trip"}}, {"s9", {"research", "Papers"}}});
+        QVERIFY(tree.paused);
+        QCOMPARE(tree.bots.size(), 2);
+        QCOMPARE(tree.bots.at(0).profile, QString("default"));
+        QCOMPARE(tree.bots.at(0).chats.size(), 1);
+        QCOMPARE(tree.bots.at(0).chats.at(0).title, QString("Plan the trip"));
+        QCOMPARE(tree.bots.at(1).chats.size(), 2);
+        QCOMPARE(tree.bots.at(1).chats.at(0).title, QString("Papers"));
+        QCOMPARE(tree.bots.at(1).chats.at(1).title, QString("Chat"));
+        QCOMPARE(tree.total(), 3);
+        QCOMPARE(tree.active(), 3);
+
+        QCOMPARE(SpawnTree::duration(45), QString("45s"));
+        QCOMPARE(SpawnTree::duration(130), QString("2m 10s"));
+        QCOMPARE(SpawnTree::duration(3900), QString("1h 5m"));
+        QCOMPARE(SpawnTree::duration(93600), QString("1d 2h"));
+        QCOMPARE(SpawnTree::duration(-1), QString());
+    }
+
+    void windowShowsSpawnTree() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double now = QDateTime::currentSecsSinceEpoch();
+        gateway.post("/__fixture/delegation", {{"default", QJsonObject{{"paused", true}, {"active", QJsonArray{
+            QJsonObject{{"subagent_id", "a1"}, {"goal", "Survey the papers"}, {"model", "claude-sonnet-5"}, {"tool_count", 3},
+                        {"started_at", now - 130}, {"status", "running"}},
+            QJsonObject{{"subagent_id", "a2"}, {"parent_id", "a1"}, {"goal", "Read one paper"}, {"status", "queued"}}}}}}});
+        Backend backend;
+        backend.spawnTree()->setInterval(200);
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+
+        QMetaObject::invokeMethod(item(window->contentItem(), "settingsPlace"), "clicked");
+        QTRY_VERIFY(item(window->contentItem(), "settingsSpawn")->property("enabled").toBool());
+        QMetaObject::invokeMethod(item(window->contentItem(), "settingsSpawn"), "clicked");
+        auto *view = item(window->contentItem(), "spawnView");
+        QTRY_VERIFY(view->isVisible());
+        QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Spawn Tree"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.spawnTree()->header(), QString("2 subagents · 1 active"), 5000);
+        QVERIFY(item(view, "spawnPaused")->isVisible());
+        const QVariantList rows = backend.spawnTree()->rows();
+        QCOMPARE(rows.size(), 4); // the bot, the chat, and its two subagents
+        QCOMPARE(rows.at(2).toMap().value("goal").toString(), QString("Survey the papers"));
+        QVERIFY(rows.at(2).toMap().value("detail").toString().contains("3 tools · running 2m "));
+        QCOMPARE(rows.at(3).toMap().value("indent").toInt(), 1);
+        QCOMPARE(rows.at(3).toMap().value("detail").toString(), QString("queued"));
+        QTRY_VERIFY(item(view, "spawnRow-3"));
+        // Only {} for the default bot.
+        QCOMPARE(gateway.state().value("delegation_params").toArray().first().toObject(), QJsonObject());
+
+        // Read again while it shows: once they finish, the empty state.
+        gateway.post("/__fixture/delegation", {});
+        QTRY_VERIFY_WITH_TIMEOUT(item(view, "spawnEmpty")->isVisible(), 4000);
+        QVERIFY(!item(view, "spawnPaused")->isVisible());
+        // Not read once it's left.
+        QMetaObject::invokeMethod(item(view, "spawnBack"), "clicked");
+        QTRY_VERIFY(!view->isVisible());
+        const int reads = gateway.state().value("delegation_params").toArray().size();
+        QTest::qWait(600);
+        QCOMPARE(gateway.state().value("delegation_params").toArray().size(), reads);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 

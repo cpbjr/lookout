@@ -431,6 +431,20 @@ The fake gateway needs nothing extra for this one.
 8. Press 7 days: seven bars, and Est. Cost reads $2.94. Press 90 days: ninety thin bars.
 9. On your own gateway, the platforms are the ones Hermes Desktop shows, and Run Doctor's lines match `hermes doctor` in a terminal there. Try Restart Gateway there only when no bot is in the middle of a job.
 
+## O25: spawn tree (Phase 4)
+
+Give the default bot two subagents, one started by the other, and pause new ones:
+
+```bash
+now=$(date +%s); curl -s -X POST http://127.0.0.1:9400/__fixture/delegation -d '{"default": {"paused": true, "active": [{"subagent_id": "a1", "goal": "Survey the papers", "model": "claude-sonnet-5", "tool_count": 3, "started_at": '$((now - 130))', "status": "running"}, {"subagent_id": "a2", "parent_id": "a1", "goal": "Read one paper", "status": "queued"}]}}'
+```
+
+1. In Settings, press Spawn Tree › beside Status & Maintenance. The header says Spawn Tree, and the line at the top right reads "2 subagents · 1 active".
+2. "New subagents are paused on this gateway." shows in orange.
+3. Under the bot's name and "Chat": "Survey the papers" with a green dot and "Claude Sonnet 5 · 3 tools · running 2m 10s", the time counting up as it reads again. "Read one paper" is indented under it with "queued".
+4. Clear them with `curl -s -X POST http://127.0.0.1:9400/__fixture/delegation -d '{}'`. Within a few seconds the page says "No Live Subagents".
+5. On your own gateway, ask a bot for something it splits among helpers: they show here while they run, and pressing one opens the chat that started it.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

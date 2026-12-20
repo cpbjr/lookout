@@ -332,7 +332,34 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     });
     m_status.setClient(&m_client);
     m_usage.setClient(&m_client);
+    m_spawn.setClient(&m_client);
+    m_spawn.setSources(
+        [this] {
+            QStringList bots{QStringLiteral("default")};
+            for (const BotModel::Bot &bot : m_botModel.bots())
+                if (!bots.contains(bot.profile))
+                    bots.append(bot.profile);
+            return bots;
+        },
+        [this] {
+            QHash<QString, SpawnTree::Session> known;
+            for (const Sessions::Row &row : std::as_const(m_sessionRows))
+                known.insert(row.id, {row.profile.isEmpty() ? QStringLiteral("default") : row.profile, Sessions::titleOf(row)});
+            // The bot's own chat, by both of its ids.
+            for (const QString &id : {m_sessionId, m_storedId})
+                if (!id.isEmpty() && !known.contains(id))
+                    known.insert(id, {m_profile.isEmpty() ? QStringLiteral("default") : m_profile, m_botName});
+            return known;
+        });
+    connect(&m_settings, &SettingsPage::shownChanged, this, [this] {
+        if (!m_settings.shown())
+            m_spawn.stop();
+    });
     connect(&m_settings, &SettingsPage::sectionChanged, this, [this] {
+        if (m_settings.section() == QLatin1String("spawn"))
+            m_spawn.start();
+        else
+            m_spawn.stop();
         if (m_settings.diagnosticsShown())
             m_diagnostics.refresh();
         if (m_settings.section() == QLatin1String("status")) {

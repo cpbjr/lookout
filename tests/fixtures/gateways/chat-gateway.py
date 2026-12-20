@@ -108,7 +108,7 @@ LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
          'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'mutates': [], 'model_options': [],
-         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [],
+         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [],
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
          'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': []}
 QUEUE = {}       # request_id -> entry
@@ -156,6 +156,8 @@ LOG_LINES = ['2026-12-20 09:15:00,101 INFO gateway.run: started',
 # Actions on the gateway's computer, by name: when each started, how long it runs, its lines and exit code.
 ACTIONS = {}
 UPDATED = [False]
+# Spawn Tree: what delegation.status answers, by profile (POST /__fixture/delegation).
+DELEGATION = {}
 
 
 def begin_action(name, seconds, lines, exit_code=0, then=None):
@@ -1285,6 +1287,14 @@ def rpc(sock, method, params):
         if survivors is not None:
             answer['survivor_row_id_map'] = survivors
         return answer
+    if method == 'delegation.status':
+        if set(params) - {'profile'}:
+            raise RpcError(4000, 'invalid params for delegation.status: Extra inputs are not permitted')
+        with LOCK:
+            STATE['delegation_params'].append(dict(params))
+            mine = DELEGATION.get(params.get('profile', 'default'), {})
+        return {'active': list(mine.get('active', [])), 'paused': bool(mine.get('paused')),
+                'max_spawn_depth': 3, 'max_concurrent_children': 8}
     if method in ('session.redirect', 'session.steer'):
         if set(params) - {'session_id', 'text', 'profile'}:
             raise ValueError(f'invalid params for {method}: Extra inputs are not permitted')
@@ -1860,6 +1870,12 @@ def handler(gateway):
                                            {'id': who, 'profile': who})
                     GROUPS.update(body)
                     return self.reply(200, dict(GROUPS, rooms=sorted(ROOMS)))
+            if path == '/__fixture/delegation':
+                body = self.body_json()
+                with LOCK:
+                    DELEGATION.clear()
+                    DELEGATION.update(body)
+                return self.reply(200, {'profiles': sorted(DELEGATION)})
             if path == '/__fixture/capabilities':
                 body = self.body_json()
                 with LOCK:
