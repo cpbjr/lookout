@@ -247,6 +247,10 @@ Item {
         anchors.fill: parent
         visible: backend.settings.section === "messaging"
     }
+    StarMapView {
+        anchors.fill: parent
+        visible: backend.settings.section === "starmap"
+    }
 
     ScrollView {
         anchors.fill: parent
@@ -332,6 +336,14 @@ Item {
                     text: qsTr("Usage") + "  ›"
                     enabled: backend.status === "connected"
                     onClicked: backend.settings.open("usage")
+                }
+                Button {
+                    objectName: "settingsStarMap"
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Star Map") + "  ›"
+                    enabled: backend.status === "connected"
+                    onClicked: backend.settings.open("starmap")
                 }
             }
 

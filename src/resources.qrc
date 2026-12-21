@@ -21,6 +21,7 @@
         <file alias="WebhooksView.qml">WebhooksView.qml</file>
         <file alias="MessagingView.qml">MessagingView.qml</file>
         <file alias="CommandPalette.qml">CommandPalette.qml</file>
+        <file alias="StarMapView.qml">StarMapView.qml</file>
         <file alias="KanbanView.qml">KanbanView.qml</file>
         <file alias="KanbanNewTask.qml">KanbanNewTask.qml</file>
         <file alias="KanbanTask.qml">KanbanTask.qml</file>

@@ -27,6 +27,7 @@
 #include "webhooks.h"
 #include "messaging.h"
 #include "palette.h"
+#include "starmap.h"
 #include "settingspage.h"
 #include "kanbanpage.h"
 #include "projects.h"
@@ -219,6 +220,7 @@ class Backend : public QObject {
     Q_PROPERTY(MessagingPage *messaging READ messaging CONSTANT)
     // Ctrl+K: chats, pages, bots, settings and actions in one search.
     Q_PROPERTY(PalettePage *palette READ palette CONSTANT)
+    Q_PROPERTY(StarMapPage *starMap READ starMap CONSTANT)
     // A bot's name or description being saved, or a new bot being made.
     Q_PROPERTY(bool botWriting READ botWriting NOTIFY botWritingChanged)
     // The open chat's bot's head, as an image:// address.
@@ -385,6 +387,7 @@ public:
     WebhooksPage *webhooks() { return &m_webhooks; }
     MessagingPage *messaging() { return &m_messaging; }
     PalettePage *palette() { return &m_palette; }
+    StarMapPage *starMap() { return &m_starMap; }
     // What Ctrl+K can find right now.
     QList<Palette::Entry> paletteEntries() const;
     // The Diagnostics page's sections as they stand (HQ's spec 3x-diagnostics §2).
@@ -744,6 +747,7 @@ private:
     WebhooksPage m_webhooks;
     MessagingPage m_messaging;
     PalettePage m_palette;
+    StarMapPage m_starMap;
     Diagnostics::Connections m_connections;
     bool m_botWriting = false;
     QHash<QString, QString> m_botDescriptions;

@@ -497,6 +497,19 @@ The fake gateway has four apps: Slack (connected), Telegram (needs setup), Email
 7. Type `new chat` after Ctrl+K and press Enter: a new chat starts. Type `new bot`: the New Bot window opens in Settings.
 8. Hover a row: it lights up, and a click opens it.
 
+## O31: Star Map (Phase 4)
+
+The fake gateway's map has 61 skills in 12 categories, a memory, and two memory notes.
+
+1. In Settings, press Star Map ›. The header says Star Map, and the line under it reads "61 skills across 12 categories". The map shows twelve coloured clusters on a ring, each named, with faint lines between some stars; a few stars have a ring around them (pinned).
+2. Drag the map: it moves. Scroll up over it: it zooms in where the pointer is; past about 1.6× the stars show their names. The + and − buttons zoom too, and ⤢ shows the whole map again. On a touchpad, pinch zooms.
+3. Double-click a cluster: the map zooms to it.
+4. Click a star: a window shows its name, what it is (such as "Skill · Coding · Not used yet · Active · Made by Hermes") and "How to do skill-…, step by step." Press Done.
+5. Pick Used in the filter: fewer stars, and the line under the title counts fewer skills. Pick Learned, then All again.
+6. Press List: skills grouped by category ("Coding · 6" and so on), most used first, then Memory with two notes. The long note shows four lines and Show More; press it to read the rest.
+7. Run `curl -s -X POST http://127.0.0.1:9400/__fixture/graph -d '{"nodes": 2000}'` and press Refresh: the map still moves and zooms smoothly with 2,000 stars. Then `-d '{"nodes": 0}'` and Refresh: "Nothing Learned Yet".
+8. On your own gateway, the clusters match your bot's skills, and the counts match Hermes Desktop's Memory Graph.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.
