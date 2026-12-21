@@ -125,6 +125,215 @@ Item {
         }
     }
 
+    // Restarting asks first: bots stop for a moment.
+    Dialog {
+        id: restartAsk
+        objectName: "messagingRestartAsk"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: 420
+        modal: true
+        title: qsTr("Restart Gateway?")
+        background: Rectangle { color: theme.background; border.color: theme.colors.selection; radius: theme.radius }
+        contentItem: ColumnLayout {
+            spacing: 12
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: qsTr("Your bots stop for a moment while the gateway restarts, and Lookout reconnects by itself.")
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                Button { flat: true; font.capitalization: Font.MixedCase; text: qsTr("Cancel"); onClicked: restartAsk.close() }
+                Button {
+                    objectName: "messagingRestartYes"
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Restart")
+                    onClicked: {
+                        restartAsk.close()
+                        page.restarting = true
+                        backend.gatewayStatus.run("restart")
+                    }
+                }
+            }
+        }
+    }
+    property bool restarting: false
+    Connections {
+        target: backend.gatewayStatus
+        function onActionChanged() {
+            const status = backend.gatewayStatus
+            if (page.restarting && status.actionKind === "restart" && !status.actionBusy) {
+                page.restarting = false
+                if (!status.actionFailed)
+                    page.msg.restartDone()
+            }
+        }
+    }
+
+    // "Set Up with Telegram": Open Telegram here, or scan the code with Telegram on another device.
+    Dialog {
+        id: telegramSetup
+        objectName: "telegramSetup"
+        readonly property var setup: page.msg.telegram
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: 460
+        modal: true
+        closePolicy: Popup.CloseOnEscape
+        title: qsTr("Set Up with Telegram")
+        onOpened: setup.start()
+        onClosed: setup.close()
+        background: Rectangle { color: theme.background; border.color: theme.colors.selection; radius: theme.radius }
+        contentItem: ColumnLayout {
+            spacing: 12
+            readonly property string phase: telegramSetup.setup.phase
+
+            Label {
+                visible: parent.phase === "starting" || parent.phase === "applying"
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignHCenter
+                color: theme.colors.muted
+                text: parent.phase === "applying" ? qsTr("Saving…") : qsTr("Starting…")
+            }
+
+            // Waiting.
+            Label {
+                visible: parent.phase === "waiting"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                horizontalAlignment: Text.AlignHCenter
+                text: telegramSetup.setup.link.length > 0
+                      ? qsTr("Press Open Telegram and confirm there. Hermes creates the bot and finds your Telegram user ID for you.")
+                      : qsTr("Scan the code with Telegram and confirm there. Hermes creates the bot and finds your Telegram user ID for you.")
+            }
+            AccentButton {
+                objectName: "telegramOpen"
+                visible: parent.phase === "waiting" && telegramSetup.setup.link.length > 0
+                Layout.fillWidth: true
+                text: qsTr("Open Telegram")
+                onClicked: Qt.openUrlExternally(telegramSetup.setup.link)
+            }
+            Rectangle {
+                visible: parent.phase === "waiting" && telegramSetup.setup.qr.length > 0
+                Layout.alignment: Qt.AlignHCenter
+                width: 224
+                height: 224
+                radius: 12
+                color: "white"
+                Image {
+                    objectName: "telegramQr"
+                    anchors.centerIn: parent
+                    width: 200
+                    height: 200
+                    sourceSize: Qt.size(400, 400)
+                    smooth: false
+                    source: telegramSetup.setup.qr
+                }
+            }
+            Label {
+                visible: parent.phase === "waiting" && telegramSetup.setup.qr.length > 0
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                horizontalAlignment: Text.AlignHCenter
+                color: theme.colors.muted
+                font.pixelSize: 12
+                text: qsTr("The QR code is for Telegram on your phone or another device.")
+            }
+            Label {
+                objectName: "telegramWaiting"
+                visible: parent.phase === "waiting"
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignHCenter
+                color: theme.colors.muted
+                text: qsTr("Waiting for Telegram…") + (telegramSetup.setup.remaining.length > 0
+                      ? "  " + qsTr("Expires in %1").arg(telegramSetup.setup.remaining) : "")
+            }
+
+            // Ready.
+            Label {
+                objectName: "telegramConnected"
+                visible: parent.phase === "ready" || parent.phase === "applied"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                horizontalAlignment: Text.AlignHCenter
+                font.bold: true
+                font.pixelSize: 18
+                color: theme.colors.green
+                text: telegramSetup.setup.connected
+            }
+            Label {
+                visible: parent.phase === "ready" && telegramSetup.setup.owner.length > 0
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                horizontalAlignment: Text.AlignHCenter
+                text: qsTr("Only you (Telegram user %1) can message this bot at first. You can approve more people later.").arg(telegramSetup.setup.owner)
+            }
+            TextField {
+                id: telegramIds
+                objectName: "telegramUserId"
+                visible: parent.phase === "ready" && telegramSetup.setup.owner.length === 0
+                Layout.fillWidth: true
+                placeholderText: qsTr("Telegram User ID")
+            }
+            Label {
+                visible: telegramIds.visible
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: theme.colors.muted
+                font.pixelSize: 12
+                text: qsTr("Telegram didn’t say who you are. Type your numeric Telegram user ID (the bot @userinfobot tells you), so only you can message this bot.")
+            }
+
+            // Expired, or it couldn't start.
+            Label {
+                objectName: "telegramExpired"
+                visible: parent.phase === "expired" || parent.phase === "failed"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                horizontalAlignment: Text.AlignHCenter
+                text: parent.phase === "expired" ? qsTr("This link expired. Start again.")
+                                                 : qsTr("Couldn’t Start Telegram Setup") + ": " + telegramSetup.setup.notice
+            }
+            Label {
+                objectName: "telegramNotice"
+                visible: telegramSetup.setup.notice.length > 0 && parent.phase !== "failed"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                horizontalAlignment: Text.AlignHCenter
+                color: parent.phase === "waiting" ? theme.colors.orange : theme.colors.red
+                font.pixelSize: 12
+                text: telegramSetup.setup.notice
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                Button {
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: parent.parent.phase === "applied" ? qsTr("Done") : qsTr("Cancel")
+                    enabled: parent.parent.phase !== "applying"
+                    onClicked: telegramSetup.close()
+                }
+                Button {
+                    objectName: "telegramAgain"
+                    visible: parent.parent.phase === "expired" || parent.parent.phase === "failed"
+                    font.capitalization: Font.MixedCase
+                    text: parent.parent.phase === "expired" ? qsTr("Start Again") : qsTr("Try Again")
+                    onClicked: telegramSetup.setup.start()
+                }
+                AccentButton {
+                    objectName: "telegramFinish"
+                    visible: parent.parent.phase === "ready"
+                    text: qsTr("Finish")
+                    enabled: telegramSetup.setup.owner.length > 0 || telegramIds.text.trim().length > 0
+                    onClicked: telegramSetup.setup.finish(telegramIds.text)
+                }
+            }
+        }
+    }
+
     ScrollView {
         anchors.fill: parent
         contentWidth: availableWidth
@@ -168,15 +377,28 @@ Item {
                 color: theme.colors.red
                 text: qsTr("Can’t Load Messaging") + ": " + page.msg.error
             }
-            Label {
+            RowLayout {
                 objectName: "messagingRestart"
                 visible: page.msg.needsRestart
                 Layout.leftMargin: 16
                 Layout.rightMargin: 16
                 Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                color: theme.colors.orange
-                text: qsTr("Restart your gateway to use this change. You can do it from Status & Maintenance.")
+                Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    color: backend.gatewayStatus.actionFailed && backend.gatewayStatus.actionKind === "restart" ? theme.colors.red : theme.colors.orange
+                    text: page.restarting ? qsTr("Restarting…")
+                        : backend.gatewayStatus.actionFailed && backend.gatewayStatus.actionKind === "restart" ? backend.gatewayStatus.actionWords
+                        : qsTr("Restart your gateway to use this change.")
+                }
+                Button {
+                    objectName: "messagingRestartGateway"
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Restart Gateway")
+                    enabled: !page.restarting && !backend.gatewayStatus.actionBusy && backend.status === "connected"
+                    onClicked: restartAsk.open()
+                }
             }
 
             // The list.
@@ -262,6 +484,15 @@ Item {
                     wrapMode: Text.Wrap
                     color: theme.colors.muted
                     text: page.detail.description || ""
+                }
+
+                AccentButton {
+                    objectName: "telegramSetUp"
+                    visible: page.detail.id === "telegram" && page.detail.configured !== true
+                    Layout.leftMargin: 16
+                    Layout.topMargin: 8
+                    text: qsTr("Set Up with Telegram")
+                    onClicked: telegramSetup.open()
                 }
 
                 Heading { text: qsTr("Keys") }

@@ -480,11 +480,24 @@ The fake gateway has four apps: Slack (connected), Telegram (needs setup), Email
 1. In Settings, press Messaging ›. The header says Messaging. Slack has a green dot and Connected, Telegram says Needs Setup, Email says Off, and Discord has a red dot and "token rejected".
 2. Open Slack. Bot Token reads "Set · xoxb-…a1b2". Press Test Connection: "Connected as @hermes" in green.
 3. Under Who Can Message This Bot, Ana shows "Waiting · 3 min ago" and Ben "Waiting · just now". Press Approve on Ana: she moves to Approved. Press Remove on Cy: it asks "Remove Cy?" first. Press Remove: Cy goes.
-4. Press ‹ Messaging, then open Telegram. Bot Token reads Not Set. Press it: the box hides what you type. Type `12345:abcdef` and press Save: an orange line says to restart your gateway, and the row reads "Set · 123…".
+4. Press ‹ Messaging, then open Telegram. Bot Token reads Not Set. Press it: the box hides what you type. Type `12345:abcdef` and press Save: an orange line says to restart your gateway, with Restart Gateway beside it, and the row reads "Set · 123…".
 5. Turn On on: the switch stays on. Tick Advanced: Home Channel shows. Press Bot Token again and press Remove: it reads Not Set again.
 6. Press Test Connection: red words, with no key in them.
 7. Press Setup Guide ↗: your browser opens the guide. ‹ Messaging, then ‹ Settings, goes back.
 8. On your own gateway, the apps and keys match Hermes Desktop's Messaging page, and a change here shows there.
+
+## O29: Set Up with Telegram (Phase 4)
+
+Saving a key in O28 marks Telegram as set up, so first stop the fake gateway (Ctrl+C) and start it again with the same command as before.
+
+1. In Settings › Messaging, open Telegram. "Set Up with Telegram" leads the page. Slack's page has no such button.
+2. Press it. A window shows Open Telegram, a QR code, and "Waiting for Telegram…" with the time left. Scan the code with your phone's camera: it reads https://t.me/newbot?start=abc. Open Telegram tries to open Telegram (if you don't have it, nothing else happens).
+3. Press Cancel. Press Set Up with Telegram again: a fresh window, waiting again.
+4. Run `curl -s -X POST http://127.0.0.1:9400/__fixture/telegram -d '{"status": "ready", "bot_username": "demo_bot", "owner_user_id": "42"}'`. Within a few seconds the window reads "Connected to @demo_bot" and says only Telegram user 42 can message the bot at first.
+5. Press Finish, then Done. Telegram now says Connected, the Set Up button is gone, and the orange line says to restart your gateway.
+6. Press Restart Gateway: it asks "Restart Gateway?" first. Press Restart: the line reads "Restarting…", Lookout reconnects, and the line goes.
+7. For a link that runs out: restart the fake gateway, run `curl -s -X POST http://127.0.0.1:9400/__fixture/telegram -d '{"expires_in": 5}'`, and press Set Up with Telegram. After about five seconds: "This link expired. Start again." with Start Again.
+8. On your own gateway, the code and Open Telegram take you to BotFather's new bot in Telegram, and Finish leaves Telegram connected in Hermes Desktop too.
 
 ## What to send back
 

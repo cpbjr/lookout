@@ -18,6 +18,8 @@ pkg_check_modules(LIBSECRET REQUIRED IMPORTED_TARGET libsecret-1)
 # compiles once and a new file in src/ needs no line here.
 file(GLOB lookout_sources CONFIGURE_DEPENDS src/*.cpp src/*.h)
 list(REMOVE_ITEM lookout_sources ${CMAKE_SOURCE_DIR}/src/main.cpp)
+# Nayuki's QR Code generator (MIT), for the Telegram setup code.
+list(APPEND lookout_sources third_party/qrcodegen/qrcodegen.cpp)
 add_library(lookout_core STATIC ${lookout_sources})
 target_include_directories(lookout_core PUBLIC src)
 target_link_libraries(lookout_core PUBLIC

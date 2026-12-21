@@ -55,3 +55,11 @@ in tests/lookout_tests.cpp. They carry this license:
   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
   SOFTWARE.
+
+-------------------------------------------------------------------------------
+QR Code generator (MIT)
+-------------------------------------------------------------------------------
+
+third_party/qrcodegen/qrcodegen.hpp and qrcodegen.cpp are Project Nayuki's QR
+Code generator library (https://www.nayuki.io/page/qr-code-generator-library),
+copied unchanged. They carry their MIT license at the top of each file.

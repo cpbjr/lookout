@@ -5980,6 +5980,126 @@ private slots:
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
+    void telegramSetupIsHQs() {
+        QVERIFY(Telegram::qrImage("https://t.me/newbot?start=abc").startsWith("data:image/svg+xml;base64,"));
+        const QByteArray svg = QByteArray::fromBase64(Telegram::qrImage("https://t.me/x").mid(26).toLatin1());
+        QVERIFY(svg.contains("<path d=\"M"));
+        QVERIFY(Telegram::qrImage("").isEmpty());
+        QCOMPARE(Telegram::openable("tg://resolve?domain=newbot"), QString("tg://resolve?domain=newbot"));
+        QCOMPARE(Telegram::openable("https://t.me/newbot"), QString("https://t.me/newbot"));
+        QVERIFY(Telegram::openable("javascript:alert(1)").isEmpty());
+        QVERIFY(Telegram::openable("file:///etc/passwd").isEmpty());
+        QCOMPARE(Telegram::userIds("42, 43 42"), (QStringList{"42", "43"}));
+        QVERIFY(Telegram::userIds("42, @me").isEmpty());
+        QVERIFY(Telegram::userIds(" ").isEmpty());
+        QVERIFY(!Telegram::isUserId("123456789012345678901"));
+        QCOMPARE(Telegram::time(QJsonValue(1767225600.0)), QDateTime::fromSecsSinceEpoch(1767225600, QTimeZone::utc()));
+        QCOMPARE(Telegram::time(QJsonValue("2026-01-01T00:00:00")), QDateTime::fromSecsSinceEpoch(1767225600, QTimeZone::utc()));
+        QCOMPARE(Telegram::time(QJsonValue("2026-01-01T01:00:00+01:00")).toSecsSinceEpoch(), qint64(1767225600));
+        QVERIFY(!Telegram::time(QJsonValue("soon")).isValid());
+        QCOMPARE(Telegram::connectedWords("@demo_bot"), QString("Connected to @demo_bot"));
+        QCOMPARE(Telegram::connectedWords(""), QString("Connected to Telegram"));
+    }
+
+    void windowSetsUpTelegram() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.messaging()->telegram()->setPollInterval(100);
+        backend.gatewayStatus()->setPollInterval(200);
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+
+        QMetaObject::invokeMethod(item(window->contentItem(), "settingsPlace"), "clicked");
+        QTRY_VERIFY(item(window->contentItem(), "settingsMessaging")->property("enabled").toBool());
+        QMetaObject::invokeMethod(item(window->contentItem(), "settingsMessaging"), "clicked");
+        auto *view = item(window->contentItem(), "messagingView");
+        auto *page = backend.messaging();
+        auto *setup = page->telegram();
+        QTRY_COMPARE_WITH_TIMEOUT(page->platforms().size(), 4, 5000);
+        // Slack is set up, so it has no Telegram button.
+        QMetaObject::invokeMethod(item(view, "messagingPlatform-0"), "clicked");
+        QTRY_VERIFY(item(view, "messagingDetail")->isVisible());
+        QVERIFY(!item(view, "telegramSetUp")->isVisible());
+        QMetaObject::invokeMethod(item(view, "messagingBack"), "clicked");
+        QTRY_VERIFY(item(view, "messagingPlatform-1"));
+        QMetaObject::invokeMethod(item(view, "messagingPlatform-1"), "clicked");
+        QTRY_VERIFY(item(view, "telegramSetUp")->isVisible());
+
+        // A link that runs out says so, and Start Again makes a new one.
+        gateway.post("/__fixture/telegram", {{"expires_in", 1}});
+        QMetaObject::invokeMethod(item(view, "telegramSetUp"), "clicked");
+        auto *dialog = window->findChild<QObject *>("telegramSetup");
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        auto *form = qvariant_cast<QQuickItem *>(dialog->property("contentItem"));
+        QTRY_COMPARE_WITH_TIMEOUT(setup->phase(), QString("waiting"), 5000);
+        QCOMPARE(setup->link(), QString("tg://resolve?domain=newbot&start=abc"));
+        QVERIFY(setup->qr().startsWith("data:image/svg+xml"));
+        QVERIFY(item(form, "telegramOpen")->isVisible());
+        QTRY_COMPARE_WITH_TIMEOUT(setup->phase(), QString("expired"), 5000);
+        QTRY_VERIFY(item(form, "telegramExpired")->isVisible());
+        QCOMPARE(item(form, "telegramExpired")->property("text").toString(), QString("This link expired. Start again."));
+        gateway.post("/__fixture/telegram", {{"expires_in", 600}});
+        QMetaObject::invokeMethod(item(form, "telegramAgain"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(setup->phase(), QString("waiting"), 5000);
+        QVERIFY(!setup->remaining().isEmpty());
+
+        // Cancel gives the pairing back.
+        dialog->setProperty("visible", false);
+        QTRY_COMPARE(setup->phase(), QString("idle"));
+        QTRY_VERIFY_WITH_TIMEOUT(gateway.state().value("telegram").toArray().last().toObject().value("verb").toString() == "DELETE", 5000);
+
+        // Once Telegram says who you are, Finish lets only you message the bot.
+        QMetaObject::invokeMethod(item(view, "telegramSetUp"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(setup->phase(), QString("waiting"), 5000);
+        QTRY_VERIFY(item(form, "telegramWaiting")->isVisible());
+        gateway.post("/__fixture/telegram", {{"status", "ready"}, {"bot_username", "demo_bot"}, {"owner_user_id", "42"}});
+        QTRY_COMPARE_WITH_TIMEOUT(setup->phase(), QString("ready"), 5000);
+        QCOMPARE(item(form, "telegramConnected")->property("text").toString(), QString("Connected to @demo_bot"));
+        QVERIFY(!item(form, "telegramUserId")->isVisible());
+        QMetaObject::invokeMethod(item(form, "telegramFinish"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(setup->phase(), QString("applied"), 5000);
+        const QJsonObject apply = gateway.state().value("telegram").toArray().last().toObject();
+        QVERIFY(apply.value("tail").toString().endsWith("/apply"));
+        QCOMPARE(apply.value("body").toObject(), (QJsonObject{{"allowed_user_ids", QJsonArray{"42"}}}));
+        // Done closes it with nothing more to give back; Telegram reads as set up, and the restart notice shows.
+        const int calls = gateway.state().value("telegram").toArray().size();
+        dialog->setProperty("visible", false);
+        QTRY_VERIFY(!dialog->property("opened").toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(item(view, "messagingRestart")->isVisible(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!item(view, "telegramSetUp")->isVisible(), 5000);
+        QCOMPARE(gateway.state().value("telegram").toArray().size(), calls);
+
+        // Restart Gateway asks first, and the notice goes once it has restarted.
+        QMetaObject::invokeMethod(item(view, "messagingRestartGateway"), "clicked");
+        auto *ask = window->findChild<QObject *>("messagingRestartAsk");
+        QTRY_VERIFY(ask->property("opened").toBool());
+        QMetaObject::invokeMethod(item(qvariant_cast<QQuickItem *>(ask->property("contentItem")), "messagingRestartYes"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(!page->needsRestart(), 15000);
+        QTRY_VERIFY(!item(view, "messagingRestart")->isVisible());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
     void projectsAreFoundAsHQFindsThem() {
         using Projects::Project;
         const QList<Project> projects{Project{"p1", "Site", "/home/h/site", "default"},
