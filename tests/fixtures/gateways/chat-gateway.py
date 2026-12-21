@@ -108,7 +108,7 @@ LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
          'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'mutates': [], 'model_options': [],
-         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'telegram': [], 'graph_reads': [], 'node_reads': [],
+         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'telegram': [], 'graph_reads': [], 'node_reads': [], 'foreign': [],
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
          'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': []}
 QUEUE = {}       # request_id -> entry
@@ -213,6 +213,22 @@ def learning_graph(size):
     memory = [{'source': 'memory', 'title': 'Prefers short replies', 'body': 'Keep answers brief.'},
               {'source': 'memory', 'title': 'Long note', 'body': 'Line\n' * 30}] if size else []
     return {'nodes': nodes, 'edges': edges, 'memory': memory, 'clusters': [], 'stats': {}}
+
+# Import Sessions: Claude Code and Codex conversations on the gateway's computer (POST /__fixture/foreign
+# {"count": N, "error": true}). Importing one makes a chat of it; one is already in Hermes.
+FOREIGN = {'count': 120, 'error': False, 'imported': {'claude-0004': 'imported-0004'}}
+
+
+def foreign_rows():
+    rows = []
+    for i in range(FOREIGN['count']):
+        source = 'claude' if i % 3 else 'codex'
+        handle = '%s-%04d' % (source, i)
+        rows.append({'id': handle, 'source': source, 'label': 'Claude Code' if source == 'claude' else 'Codex',
+                     'title': '' if i % 11 == 5 else 'Fix the login page %d' % i, 'cwd': '/home/me/project%d' % (i % 4),
+                     'mtime': 1797500000 - i * 3600, 'turn_count': 0 if i == 7 else (i % 9) + 2,
+                     'excerpt': 'We changed the form so the password field keeps its value.'})
+    return rows
 
 
 def begin_action(name, seconds, lines, exit_code=0, then=None):
@@ -1363,6 +1379,38 @@ def rpc(sock, method, params):
         if survivors is not None:
             answer['survivor_row_id_map'] = survivors
         return answer
+    if method.startswith('session.foreign.'):
+        allowed = {'session.foreign.list': {'profile', 'source', 'offset', 'limit'},
+                   'session.foreign.preview': {'profile', 'id'}, 'session.foreign.import': {'profile', 'id'}}[method]
+        if set(params) - allowed:
+            raise RpcError(4000, f'invalid params for {method}')
+        with LOCK:
+            STATE['foreign'].append(dict(params, method=method))
+            if FOREIGN['error']:
+                raise RpcError(5000, 'could not read the logs')
+            rows = foreign_rows()
+            if method == 'session.foreign.list':
+                if params.get('source'):
+                    rows = [r for r in rows if r['source'] == params['source']]
+                offset, limit = int(params.get('offset', 0)), int(params.get('limit', 50))
+                page = rows[offset:offset + limit]
+                return {'sessions': page, 'next_offset': offset + limit if offset + limit < len(rows) else None,
+                        'host': 'fixture-box', 'unreadable': 3}
+            row = next((r for r in rows if r['id'] == params.get('id')), None)
+            if row is None:
+                raise RpcError(4040, 'unknown session')
+            already = FOREIGN['imported'].get(row['id'])
+            if method == 'session.foreign.preview':
+                return {'messages': [{'role': 'user', 'content': 'The login page forgets my password.'},
+                                     {'role': 'assistant', 'content': 'I changed the form so it keeps the value.'}],
+                        'total': 40, 'truncated': True, 'already_imported': already, 'cwd': row['cwd']}
+            if already:
+                return {'session_id': already, 'already_imported': True}
+            stored = 'imported-' + row['id'][-4:]
+            seed_chat(stored, {'title': row['title'] or row['label'], 'last_active': time.time(),
+                               'messages': [{'role': 'user', 'content': 'The login page forgets my password.'}]})
+            FOREIGN['imported'][row['id']] = stored
+            return {'session_id': stored, 'already_imported': False}
     if method == 'slash.exec':
         if set(params) - {'session_id', 'command', 'profile', 'ask_owner', 'attachments'} or not params.get('command'):
             raise RpcError(4000, 'invalid params for slash.exec')
@@ -1913,6 +1961,11 @@ def handler(gateway):
                         MESSAGING['default'] = body['platforms']
                     if 'pairing' in body:
                         PAIRING.update(body['pairing'])
+                return self.reply(200, {})
+            if path == '/__fixture/foreign':
+                body = self.body_json()
+                with LOCK:
+                    FOREIGN.update(body)
                 return self.reply(200, {})
             if path == '/__fixture/graph':
                 body = self.body_json()

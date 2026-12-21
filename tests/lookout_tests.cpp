@@ -54,6 +54,7 @@
 #include "messaging.h"
 #include "palette.h"
 #include "starmap.h"
+#include "importsessions.h"
 #include "heads.h"
 #include "headprovider.h"
 #include "mediaprovider.h"
@@ -6319,6 +6320,118 @@ private slots:
         gateway.post("/__fixture/graph", {{"nodes", 0}});
         map->refresh();
         QTRY_VERIFY_WITH_TIMEOUT(item(view, "starMapEmpty")->isVisible(), 5000);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void importSessionsAreHQs() {
+        using namespace ImportSessions;
+        QCOMPARE(listParams("default", "", 0, 50), (QJsonObject{{"limit", 50}}));
+        QCOMPARE(listParams("writer", "codex", 50, 50),
+                 (QJsonObject{{"profile", "writer"}, {"source", "codex"}, {"offset", 50}, {"limit", 50}}));
+        QCOMPARE(listParams("default", "anything", 0, 10), (QJsonObject{{"limit", 10}}));
+        QCOMPARE(oneParams("default", "h1"), (QJsonObject{{"id", "h1"}}));
+        const Row a{"a", "claude", "Claude Code", "One", "/home/me/site/", 0, 3, "x"};
+        const Row b{"b", "codex", "Codex", "", "/w", 0, 1, "y"};
+        QCOMPARE(merge({a}, {a, b}).size(), 2);
+        QCOMPARE(line(a, QDateTime::currentDateTime()), QString("site · 3 messages"));
+        QVERIFY(matches(a, "SITE"));
+        QVERIFY(matches(b, "codex"));
+        QVERIFY(!matches(a, "zebra"));
+    }
+
+    void windowImportsSessions() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/chats", {{"imported-0004", QJsonObject{{"title", "Fix the login page 4"}}}});
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto calls = [&] { return gateway.state().value("foreign").toArray(); };
+
+        QMetaObject::invokeMethod(item(window->contentItem(), "settingsPlace"), "clicked");
+        QTRY_VERIFY(item(window->contentItem(), "settingsImport")->property("enabled").toBool());
+        QMetaObject::invokeMethod(item(window->contentItem(), "settingsImport"), "clicked");
+        auto *view = item(window->contentItem(), "importView");
+        QTRY_VERIFY(view->isVisible());
+        QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Import Sessions"));
+        auto *imp = backend.importer();
+        QTRY_COMPARE_WITH_TIMEOUT(imp->total(), 50, 5000);
+        QCOMPARE(calls().first().toObject(), (QJsonObject{{"method", "session.foreign.list"}, {"limit", 50}}));
+        QCOMPARE(item(view, "importHost")->property("text").toString(), QString("Reading from fixture-box"));
+        QVERIFY(item(view, "importUnreadable")->isVisible());
+        // A row with no title goes by its label.
+        QCOMPARE(imp->rows().at(5).toMap().value("title").toString(), QString("Claude Code"));
+
+        // Load More reaches all 120.
+        QMetaObject::invokeMethod(item(view, "importMore"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(imp->total(), 100, 5000);
+        QCOMPARE(calls().last().toObject().value("offset").toInt(), 50);
+        QTest::qWait(50);
+        QMetaObject::invokeMethod(item(view, "importMore"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(imp->total(), 120, 5000);
+        QTRY_VERIFY(!item(view, "importMore")->isVisible());
+
+        // Codex sends source:"codex"; the search filters what's loaded.
+        QMetaObject::invokeMethod(item(view, "importSource-codex"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(calls().last().toObject().value("source").toString(), QString("codex"), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(imp->total(), 40, 5000);
+        imp->setQuery("page 9");
+        QTRY_VERIFY(imp->rows().size() < 40 && imp->rows().size() > 0);
+        imp->setQuery("zebra");
+        QTRY_VERIFY(item(view, "importNoMatch")->isVisible());
+        imp->setQuery("");
+        QTest::qWait(50);
+        QMetaObject::invokeMethod(item(view, "importSource-all"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(imp->total(), 50, 5000);
+
+        // The one already in Hermes opens the copy, with no second import.
+        imp->openPreview("claude-0004");
+        QTRY_COMPARE_WITH_TIMEOUT(imp->preview().value("status").toString(), QString("ok"), 5000);
+        QVERIFY(item(view, "importAlready")->isVisible());
+        QCOMPARE(item(view, "importButton")->property("text").toString(), QString("Open in Hermes"));
+        QVERIFY(item(view, "importTruncated")->isVisible());
+        QMetaObject::invokeMethod(item(view, "importButton"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(backend.chatId(), QString("imported-0004"), 5000);
+        for (const QJsonValue &call : calls())
+            QVERIFY(call.toObject().value("method").toString() != "session.foreign.import");
+
+        // Another imports, and its chat opens, titled as it was (this one had no title, so by its label).
+        backend.settings()->open("import");
+        QTRY_COMPARE_WITH_TIMEOUT(imp->total(), 50, 5000);
+        imp->openPreview("claude-0005");
+        QTRY_COMPARE_WITH_TIMEOUT(imp->preview().value("status").toString(), QString("ok"), 5000);
+        QCOMPARE(imp->preview().value("messages").toList().size(), 2);
+        QCOMPARE(item(view, "importButton")->property("text").toString(), QString("Import"));
+        QMetaObject::invokeMethod(item(view, "importButton"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(backend.chatId(), QString("imported-0005"), 5000);
+        QCOMPARE(calls().last().toObject(), (QJsonObject{{"method", "session.foreign.import"}, {"id", "claude-0005"}}));
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "chatTitle")
+                                     && item(window->contentItem(), "chatTitle")->property("text").toString() == "· Claude Code", 5000); // no title: its label
+
+        // A gateway that can't read the logs says so.
+        gateway.post("/__fixture/foreign", {{"error", true}});
+        backend.settings()->open("import");
+        QTRY_VERIFY_WITH_TIMEOUT(item(view, "importError")->isVisible(), 5000);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 

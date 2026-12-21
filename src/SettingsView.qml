@@ -251,6 +251,10 @@ Item {
         anchors.fill: parent
         visible: backend.settings.section === "starmap"
     }
+    ImportView {
+        anchors.fill: parent
+        visible: backend.settings.section === "import"
+    }
 
     ScrollView {
         anchors.fill: parent
@@ -421,6 +425,14 @@ Item {
                     text: qsTr("Messaging") + "  ›"
                     enabled: backend.status === "connected"
                     onClicked: backend.settings.open("messaging")
+                }
+                Button {
+                    objectName: "settingsImport"
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Import Sessions") + "  ›"
+                    enabled: backend.status === "connected"
+                    onClicked: backend.settings.open("import")
                 }
                 Button {
                     objectName: "settingsCapabilities"
