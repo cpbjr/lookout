@@ -27,6 +27,12 @@ public:
         setSection(section);
     }
     Q_INVOKABLE void back() { setSection({}); }
+    // Settings, with New Bot open (from Ctrl+K).
+    Q_INVOKABLE void askNewBot() {
+        show();
+        setSection({});
+        emit newBotAsked();
+    }
     Q_INVOKABLE void show() {
         if (m_shown)
             return;
@@ -43,6 +49,7 @@ public:
 
 signals:
     void shownChanged();
+    void newBotAsked();
     void sectionChanged();
 
 private:

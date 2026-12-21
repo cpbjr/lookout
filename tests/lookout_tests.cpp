@@ -52,6 +52,7 @@
 #include "slashmenu.h"
 #include "webhooks.h"
 #include "messaging.h"
+#include "palette.h"
 #include "heads.h"
 #include "headprovider.h"
 #include "mediaprovider.h"
@@ -4519,9 +4520,9 @@ private slots:
         QCOMPARE(title->property("text").toString(), QString("· Trip to Lisbon"));
         QVERIFY(trip->property("highlighted").toBool());
 
-        // Ctrl+K searches; Enter opens the first match, here one found in what was said.
-        QTest::keyClick(window, Qt::Key_K, Qt::ControlModifier);
+        // The search above the chats; Enter opens the first match, here one found in what was said.
         auto *search = item(window->contentItem(), "sessionSearch");
+        search->forceActiveFocus();
         QVERIFY(search && search->hasActiveFocus());
         for (const char c : QByteArray("tomatoes"))
             QTest::keyClick(window, c);
@@ -6097,6 +6098,165 @@ private slots:
         QMetaObject::invokeMethod(item(qvariant_cast<QQuickItem *>(ask->property("contentItem")), "messagingRestartYes"), "clicked");
         QTRY_VERIFY_WITH_TIMEOUT(!page->needsRestart(), 15000);
         QTRY_VERIFY(!item(view, "messagingRestart")->isVisible());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void paletteFindsAsHQFinds() {
+        using Palette::Entry;
+        const QList<Entry> entries{
+            {"goto", "settings", "webhooks", {}, "Webhooks", "Settings", {}, {"hooks", "triggers"}},
+            {"goto", "settings", "status", {}, "Status & Maintenance", "Settings", {}, {"command center", "logs"}},
+            {"bots", "bot", "chef", "chef", "Café Chef", "Bot", {}, {"chef"}},
+            {"sessions", "session", "s1", "default", "Weekly web review", "", {}, {}},
+            {"sessions", "session", "s2", "default", "A new website", "", {}, {}},
+            {"actions", "action", "new-chat", {}, "New Chat", "", {}, {"start"}},
+            {"actions", "settings", "status", {}, "Restart Gateway", "", {}, {"reboot"}}};
+        // A title that starts with it first, then a word that does, then the rest; groups in HQ's order.
+        QList<Entry> found = Palette::results(entries, "web");
+        QCOMPARE(found.size(), 3);
+        QCOMPARE(found.at(0).title, QString("Webhooks"));
+        QCOMPARE(found.at(1).title, QString("Weekly web review"));
+        QCOMPARE(found.at(2).title, QString("A new website"));
+        // Keywords count; accents don't; every word has to match.
+        QCOMPARE(Palette::results(entries, "logs").first().id, QString("status"));
+        QCOMPARE(Palette::results(entries, "cafe").first().id, QString("chef"));
+        QCOMPARE(Palette::results(entries, "rest").first().title, QString("Restart Gateway"));
+        QVERIFY(Palette::results(entries, "new zebra").isEmpty());
+        QCOMPARE(Palette::results(entries, "  ").size(), 0);
+        // At most six to a group, and the chats left out are counted.
+        QList<Entry> many;
+        for (int i = 0; i < 9; ++i)
+            many.append({"sessions", "session", QString::number(i), "default", QString("Plan %1").arg(i), "", {}, {}});
+        int more = 0;
+        QCOMPARE(Palette::results(many, "plan", 6, &more).size(), 6);
+        QCOMPARE(more, 3);
+    }
+
+    void windowSearchesWithCtrlK() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double now = double(QDateTime::currentSecsSinceEpoch());
+        gateway.post("/__fixture/chats", {
+            {"trip", QJsonObject{{"title", "Trip to Lisbon"}, {"last_active", now - 60},
+                                 {"messages", QJsonArray{QJsonObject{{"role", "user"}, {"content", "Plan three days in Lisbon"}}}}}}});
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.sessions()->count() > 0, 5000);
+        auto *palette = window->findChild<QObject *>("commandPalette");
+        auto *page = backend.palette();
+        auto type = [&](const QByteArray &text) {
+            for (const char c : text)
+                QTest::keyClick(window, c);
+        };
+
+        // Ctrl+K, "web": Webhooks first; Enter opens it under Settings.
+        QTRY_VERIFY(!palette->property("visible").toBool());
+        QTest::keyClick(window, Qt::Key_K, Qt::ControlModifier);
+        QTRY_VERIFY(palette->property("opened").toBool());
+        auto *form = qvariant_cast<QQuickItem *>(palette->property("contentItem"));
+        QVERIFY(item(form, "paletteHint")->isVisible());
+        type("web");
+        QTRY_VERIFY(page->count() > 0);
+        QCOMPARE(page->results().first().toMap().value("title").toString(), QString("Webhooks"));
+        QCOMPARE(page->results().first().toMap().value("groupTitle").toString(), QString("Go To"));
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!palette->property("visible").toBool());
+        QTRY_VERIFY(item(window->contentItem(), "webhooksView")->isVisible());
+
+        // "rest" offers Restart Gateway, which opens Status & Maintenance, where it's asked.
+        QTRY_VERIFY(!palette->property("visible").toBool());
+        QTest::keyClick(window, Qt::Key_K, Qt::ControlModifier);
+        QTRY_VERIFY(palette->property("opened").toBool());
+        type("rest");
+        QTRY_VERIFY(page->count() > 0);
+        int at = -1;
+        for (int i = 0; i < page->count(); ++i)
+            if (page->results().at(i).toMap().value("title").toString() == "Restart Gateway")
+                at = i;
+        QVERIFY(at >= 0);
+        for (int i = 0; i < at; ++i)
+            QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(backend.settings()->property("section").toString(), QString("status"));
+
+        // A bot's name opens its chat.
+        const QString botName = backend.bots()->data(backend.bots()->index(0), BotModel::NameRole).toString();
+        QTRY_VERIFY(!palette->property("visible").toBool());
+        QTest::keyClick(window, Qt::Key_K, Qt::ControlModifier);
+        QTRY_VERIFY(palette->property("opened").toBool());
+        type(botName.toUtf8());
+        QTRY_VERIFY(page->count() > 0);
+        int bot = -1;
+        for (int i = 0; i < page->count() && bot < 0; ++i)
+            if (page->results().at(i).toMap().value("kind").toString() == "bot")
+                bot = i;
+        QVERIFY(bot >= 0);
+        for (int i = 0; i < bot; ++i)
+            QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.settings()->property("shown").toBool() && backend.onBotChat(), 5000);
+
+        // A chat by its title, with its bot and time beside it.
+        QTRY_VERIFY(!palette->property("visible").toBool());
+        QTest::keyClick(window, Qt::Key_K, Qt::ControlModifier);
+        QTRY_VERIFY(palette->property("opened").toBool());
+        type("lisbon");
+        QTRY_VERIFY(page->count() > 0);
+        QCOMPARE(page->results().first().toMap().value("groupTitle").toString(), QString("Chats"));
+        QCOMPARE(page->results().first().toMap().value("title").toString(), QString("Trip to Lisbon"));
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.chatId(), QString("trip"), 5000);
+
+        // Nothing found says so; "Search what was said" hands the words to the chats' search.
+        QTRY_VERIFY(!palette->property("visible").toBool());
+        QTest::keyClick(window, Qt::Key_K, Qt::ControlModifier);
+        QTRY_VERIFY(palette->property("opened").toBool());
+        type("zucchini");
+        QTRY_VERIFY(item(form, "paletteEmpty")->isVisible());
+        QCOMPARE(item(form, "paletteEmpty")->property("text").toString(), QString("No Results for “zucchini”"));
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!palette->property("visible").toBool());
+        QTRY_COMPARE_WITH_TIMEOUT(backend.sessionQuery(), QString("zucchini"), 2000);
+        QCOMPARE(item(window->contentItem(), "sessionSearch")->property("text").toString(), QString("zucchini"));
+
+        // New Chat from the keyboard; Esc closes without doing anything.
+        QTRY_VERIFY(!palette->property("visible").toBool());
+        QTest::keyClick(window, Qt::Key_K, Qt::ControlModifier);
+        QTRY_VERIFY(palette->property("opened").toBool());
+        type("new chat");
+        QTRY_COMPARE(page->results().first().toMap().value("title").toString(), QString("New Chat"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!palette->property("visible").toBool());
+
+        // New Bot opens its window in Settings.
+        QTest::keyClick(window, Qt::Key_K, Qt::ControlModifier);
+        QTRY_VERIFY(palette->property("opened").toBool());
+        type("new bot");
+        QTRY_COMPARE(page->results().first().toMap().value("title").toString(), QString("New Bot"));
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(window->findChild<QObject *>("newBotDialog")->property("opened").toBool());
+        QVERIFY(backend.settings()->property("shown").toBool());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 

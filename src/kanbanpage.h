@@ -149,6 +149,11 @@ public:
     bool logTruncated() const { return m_logTruncated; }
 
     Q_INVOKABLE void show();
+    // The board, with New Task open (from Ctrl+K).
+    Q_INVOKABLE void askNewTask() {
+        show();
+        emit newTaskAsked();
+    }
     Q_INVOKABLE void hide();
     Q_INVOKABLE void refresh();
     // "" for the server's current board.
@@ -197,6 +202,7 @@ public:
     void setUndoInterval(int ms) { m_undoTimer.setInterval(ms); }
 
 signals:
+    void newTaskAsked();
     void availableChanged();
     void shownChanged();
     void stateChanged();

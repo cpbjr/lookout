@@ -26,6 +26,13 @@ Rectangle {
     signal groupDeleteAsked(string roomKey, string name)
     color: theme.background
     function focusSearch() { search.forceActiveFocus(); search.selectAll() }
+    // Ctrl+K's "Search what was said": the chats side, searching for `text`.
+    function searchFor(text) {
+        if (pane.side !== "chats")
+            pane.showSide("chats")
+        search.text = text
+        search.forceActiveFocus()
+    }
 
     // The match in a hit's words, marked; everything else is shown as text.
     function marked(line) {

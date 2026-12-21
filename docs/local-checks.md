@@ -218,7 +218,7 @@ Your chats are listed on the left when the window is wide enough. With the fake 
 
 1. Press Ctrl+N. The header reads "Hermes · New chat" and the chat is empty. Send `planning a trip to Lisbon`. Once the reply ends, the chat shows in the list under Today, named by your message.
 2. Press Hermes at the top of the list. You're back in the bot's own chat, as you left it. Press the Lisbon chat: its two messages come back.
-3. Press Ctrl+K and type `fake gateway`. A search shows the chats that said those words under "In What Was Said", with the words in bold. The bot's own chat is never among them. Press Esc to empty the search.
+3. Click Search chats above the list and type `fake gateway`. (Ctrl+K, typing `fake gateway` and picking Search what was said does the same.) A search shows the chats that said those words under "In What Was Said", with the words in bold. The bot's own chat is never among them. Press Esc to empty the search.
 4. Press Ctrl+B. The list hides and the chat takes the room. Press it again to bring the list back. Make the window narrow: the list covers the chat, and goes once you pick a chat.
 5. Run `systemctl --user restart lookout` while the Lisbon chat is open, and open the window. The chat shows again at once from this computer's copy, then the gateway's.
 6. Right-click the Lisbon chat in the list. Pin moves it to the top under Pinned. Rename… names it "Lisbon in May", in the list and the header. Mark as unread puts a dot on it, and opening it takes the dot off.
@@ -498,6 +498,17 @@ Saving a key in O28 marks Telegram as set up, so first stop the fake gateway (Ct
 6. Press Restart Gateway: it asks "Restart Gateway?" first. Press Restart: the line reads "Restarting…", Lookout reconnects, and the line goes.
 7. For a link that runs out: restart the fake gateway, run `curl -s -X POST http://127.0.0.1:9400/__fixture/telegram -d '{"expires_in": 5}'`, and press Set Up with Telegram. After about five seconds: "This link expired. Start again." with Start Again.
 8. On your own gateway, the code and Open Telegram take you to BotFather's new bot in Telegram, and Finish leaves Telegram connected in Hermes Desktop too.
+
+## O30: Ctrl+K search (Phase 4)
+
+1. Press Ctrl+K. A window opens over the chat with a search box and a line saying what you can find. Press Esc: it closes. Ctrl+K again opens it, and Ctrl+K once more closes it.
+2. Press Ctrl+K and type `web`. Under Go To, Webhooks is first. Press Enter: Webhooks opens under Settings.
+3. Press Ctrl+K and type `rest`. Under Actions, Restart Gateway shows with your Hermes version beside it. Pick it with the arrow keys and Enter: Status & Maintenance opens, where Restart Gateway still asks first.
+4. Press Ctrl+K and type `hermes`. Under Bots, Hermes shows. Pick it: its chat opens.
+5. Press Ctrl+K and type a word from a chat's title: the chat shows under Chats with its bot and when it last spoke. Pick it: it opens.
+6. Press Ctrl+K and type `zucchini`: "No Results for “zucchini”", and below it Search what was said for “zucchini”. Press Enter: the sidebar opens with `zucchini` in its search.
+7. Type `new chat` after Ctrl+K and press Enter: a new chat starts. Type `new bot`: the New Bot window opens in Settings.
+8. Hover a row: it lights up, and a click opens it.
 
 ## What to send back
 
