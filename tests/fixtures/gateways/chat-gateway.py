@@ -108,7 +108,7 @@ LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
          'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'mutates': [], 'model_options': [],
-         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'telegram': [], 'graph_reads': [], 'node_reads': [], 'foreign': [],
+         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'graph_reads': [], 'node_reads': [], 'foreign': [],
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
          'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': []}
 QUEUE = {}       # request_id -> entry
@@ -187,9 +187,6 @@ PAIRING = {'pending': [{'platform': 'slack', 'user_id': 'U1', 'user_name': 'Ana'
                        {'platform': 'slack', 'user_id': 'U2', 'user_name': 'Ben', 'request_id': 'r2', 'age_minutes': 0},
                        {'platform': 'telegram', 'user_id': 'T9', 'user_name': 'Tess', 'request_id': 'r9', 'age_minutes': 40}],
            'approved': [{'platform': 'slack', 'user_id': 'U7', 'user_name': 'Cy'}]}
-
-# Telegram setup: one pairing at a time. POST /__fixture/telegram {"status": "ready", ...} or {"expires_in": 0} changes it.
-TELEGRAM = {'pairing': None, 'status': 'waiting', 'bot_username': None, 'owner_user_id': None, 'expires_in': 600, 'expires': 0}
 
 # Star Map: a graph of `size` nodes in 12 categories (POST /__fixture/graph {"nodes": 0 | 60 | 2000}).
 GRAPH = {'nodes': 60}
@@ -1972,42 +1969,6 @@ def handler(gateway):
                 with LOCK:
                     GRAPH.update(body)
                 return self.reply(200, {})
-            if path == '/__fixture/telegram':
-                body = self.body_json()
-                with LOCK:
-                    TELEGRAM.update(body)
-                    if 'expires_in' in body:
-                        TELEGRAM['expires'] = time.time() + body['expires_in']
-                return self.reply(200, {})
-            if path.startswith('/api/messaging/telegram/onboarding/'):
-                if not self.session():
-                    return self.reply(401, {'detail': 'unauthorized'})
-                profile = parse_qs(urlsplit(self.path).query).get('profile', ['default'])[0]
-                body = self.body_json()
-                tail = path[len('/api/messaging/telegram/onboarding/'):]
-                with LOCK:
-                    STATE['telegram'].append({'verb': 'POST', 'tail': tail, 'profile': profile, 'body': body})
-                    if tail == 'start':
-                        if set(body) - {'bot_name'}:
-                            return self.reply(422, {'detail': 'unknown field'})
-                        TELEGRAM.update(pairing='pair-%d' % len(STATE['telegram']), status='waiting',
-                                        expires=time.time() + TELEGRAM['expires_in'])
-                        return self.reply(200, {'pairing_id': TELEGRAM['pairing'], 'deep_link': 'tg://resolve?domain=newbot&start=abc',
-                                                'qr_payload': 'https://t.me/newbot?start=abc', 'suggested_username': 'hermes_demo_bot',
-                                                'expires_at': TELEGRAM['expires']})
-                    pairing = unquote(tail[:-len('/apply')]) if tail.endswith('/apply') else None
-                    if pairing is None or pairing != TELEGRAM['pairing']:
-                        return self.reply(404, {'detail': 'Unknown pairing'})
-                    if TELEGRAM['status'] != 'ready':
-                        return self.reply(409, {'detail': 'Not ready yet'})
-                    if set(body) - {'allowed_user_ids', 'profile'} or not body.get('allowed_user_ids'):
-                        return self.reply(422, {'detail': 'allowed_user_ids required'})
-                    TELEGRAM['pairing'] = None
-                    for platform in MESSAGING.get(body.get('profile', 'default'), []):
-                        if platform['id'] == 'telegram':
-                            platform.update(configured=True, enabled=True)
-                    return self.reply(200, {'ok': True, 'platform': 'telegram', 'needs_restart': True,
-                                            'bot_username': TELEGRAM['bot_username']})
             if path.startswith('/api/messaging/platforms/') and path.endswith('/test'):
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})
@@ -2312,22 +2273,6 @@ def handler(gateway):
                         return self.reply(404, {'detail': 'not found'})
                     return self.reply(200, {'ok': True, 'kind': 'skill', 'id': ident, 'label': ident,
                                             'content': 'How to do %s, step by step.' % ident})
-            if path.startswith('/api/messaging/telegram/onboarding/'):
-                if not self.session():
-                    return self.reply(401, {'detail': 'unauthorized'})
-                pairing = unquote(path[len('/api/messaging/telegram/onboarding/'):])
-                with LOCK:
-                    STATE['telegram'].append({'verb': 'GET', 'tail': pairing})
-                    if pairing != TELEGRAM['pairing']:
-                        return self.reply(404, {'detail': 'Unknown pairing'})
-                    if time.time() >= TELEGRAM['expires']:
-                        return self.reply(410, {'detail': 'Expired'})
-                    if TELEGRAM['status'] == 'ready':
-                        answer = {'status': 'ready', 'bot_username': TELEGRAM['bot_username'], 'expires_at': TELEGRAM['expires']}
-                        if TELEGRAM['owner_user_id']:
-                            answer['owner_user_id'] = TELEGRAM['owner_user_id']
-                        return self.reply(200, answer)
-                    return self.reply(200, {'status': 'waiting', 'expires_at': TELEGRAM['expires']})
             if path in ('/api/messaging/platforms', '/api/pairing'):
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})

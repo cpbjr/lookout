@@ -486,7 +486,7 @@ The fake gateway has four apps: Slack (connected), Telegram (needs setup), Email
 7. Press Setup Guide ↗: your browser opens the guide. ‹ Messaging, then ‹ Settings, goes back.
 8. On your own gateway, the apps and keys match Hermes Desktop's Messaging page, and a change here shows there.
 
-## O30: Ctrl+K search (Phase 4)
+## O29: Ctrl+K search (Phase 4)
 
 1. Press Ctrl+K. A window opens over the chat with a search box and a line saying what you can find. Press Esc: it closes. Ctrl+K again opens it, and Ctrl+K once more closes it.
 2. Press Ctrl+K and type `web`. Under Go To, Webhooks is first. Press Enter: Webhooks opens under Settings.
@@ -497,7 +497,7 @@ The fake gateway has four apps: Slack (connected), Telegram (needs setup), Email
 7. Type `new chat` after Ctrl+K and press Enter: a new chat starts. Type `new bot`: the New Bot window opens in Settings.
 8. Hover a row: it lights up, and a click opens it.
 
-## O31: Star Map (Phase 4)
+## O30: Star Map (Phase 4)
 
 The fake gateway's map has 61 skills in 12 categories, a memory, and two memory notes.
 
@@ -510,7 +510,7 @@ The fake gateway's map has 61 skills in 12 categories, a memory, and two memory 
 7. Run `curl -s -X POST http://127.0.0.1:9400/__fixture/graph -d '{"nodes": 2000}'` and press Refresh: the map still moves and zooms smoothly with 2,000 stars. Then `-d '{"nodes": 0}'` and Refresh: "Nothing Learned Yet".
 8. On your own gateway, the clusters match your bot's skills, and the counts match Hermes Desktop's Memory Graph.
 
-## O32: Import Sessions (Phase 4)
+## O31: Import Sessions (Phase 4)
 
 The fake gateway has 120 made-up Claude Code and Codex conversations, one of them already in Hermes.
 
