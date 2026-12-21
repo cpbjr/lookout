@@ -19,6 +19,7 @@
         <file alias="UsageView.qml">UsageView.qml</file>
         <file alias="SpawnTreeView.qml">SpawnTreeView.qml</file>
         <file alias="WebhooksView.qml">WebhooksView.qml</file>
+        <file alias="MessagingView.qml">MessagingView.qml</file>
         <file alias="KanbanView.qml">KanbanView.qml</file>
         <file alias="KanbanNewTask.qml">KanbanNewTask.qml</file>
         <file alias="KanbanTask.qml">KanbanTask.qml</file>

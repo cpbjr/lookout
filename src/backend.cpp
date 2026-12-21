@@ -335,6 +335,8 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     m_spawn.setClient(&m_client);
     m_webhooks.setClient(&m_client);
     connect(&m_webhooks, &WebhooksPage::notice, this, &Backend::notice);
+    m_messaging.setClient(&m_client);
+    connect(&m_messaging, &MessagingPage::notice, this, &Backend::notice);
     // The slash menu reads commands for the chat's session, or its bot before the chat has one.
     m_slash.setClient(&m_client);
     m_slash.setScope([this] {
@@ -381,6 +383,10 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_usage.load(m_usage.days());
         if (m_settings.section() == QLatin1String("webhooks"))
             m_webhooks.load();
+        if (m_settings.section() == QLatin1String("messaging")) {
+            m_messaging.back();
+            m_messaging.load(m_profile);
+        }
     });
     connect(this, &Backend::versionChanged, this, [this] {
         if (m_settings.diagnosticsShown())

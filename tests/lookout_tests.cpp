@@ -51,6 +51,7 @@
 #include "spawntree.h"
 #include "slashmenu.h"
 #include "webhooks.h"
+#include "messaging.h"
 #include "heads.h"
 #include "headprovider.h"
 #include "mediaprovider.h"
@@ -5761,6 +5762,151 @@ private slots:
         QMetaObject::invokeMethod(item(view, "webhooksTurnOn"), "clicked");
         QTRY_VERIFY_WITH_TIMEOUT(item(view, "webhooksRestart")->isVisible(), 5000);
         QTRY_VERIFY(!item(view, "webhooksOff")->isVisible());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void messagingStatusIsHQs() {
+        QCOMPARE(Messaging::statusOf(QJsonObject{{"configured", false}}).words, QString("Needs Setup"));
+        QCOMPARE(Messaging::statusOf(QJsonObject{{"configured", true}, {"enabled", false}}).words, QString("Off"));
+        QCOMPARE(Messaging::statusOf(QJsonObject{{"configured", true}, {"enabled", true}, {"state", "connected"}}).kind, QString("ok"));
+        QCOMPARE(Messaging::statusOf(QJsonObject{{"configured", true}, {"enabled", true}, {"gateway_running", false}}).words, QString("Not Running"));
+        // An error wins, and never shows a key.
+        const Messaging::Status error = Messaging::statusOf(QJsonObject{{"configured", true}, {"enabled", true},
+                                                                        {"error_message", "bad token=sk-xxxxxxxxxxxxxxxxxxxxxxxx"}});
+        QCOMPARE(error.kind, QString("error"));
+        QVERIFY(!error.words.contains("sk-xxxx"));
+        QCOMPARE(Messaging::scoped("/api/pairing", "default"), QString("/api/pairing"));
+        QCOMPARE(Messaging::scoped("/api/pairing", "my bot"), QString("/api/pairing?profile=my%20bot"));
+    }
+
+    void windowShowsMessaging() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+
+        QMetaObject::invokeMethod(item(window->contentItem(), "settingsPlace"), "clicked");
+        QTRY_VERIFY(item(window->contentItem(), "settingsMessaging")->property("enabled").toBool());
+        QMetaObject::invokeMethod(item(window->contentItem(), "settingsMessaging"), "clicked");
+        auto *view = item(window->contentItem(), "messagingView");
+        QTRY_VERIFY(view->isVisible());
+        QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Messaging"));
+        auto *page = backend.messaging();
+        QTRY_COMPARE_WITH_TIMEOUT(page->platforms().size(), 4, 5000);
+        const QStringList words{"Connected", "Needs Setup", "Off", "token rejected"};
+        for (int i = 0; i < 4; ++i)
+            QCOMPARE(page->platforms().at(i).toMap().value("status").toString(), words.at(i));
+        QCOMPARE(page->platforms().at(3).toMap().value("statusKind").toString(), QString("error"));
+
+        // Slack: its key, shown redacted; who has asked, and who may.
+        QMetaObject::invokeMethod(item(view, "messagingPlatform-0"), "clicked");
+        QTRY_VERIFY(item(view, "messagingDetail")->isVisible());
+        QTRY_COMPARE_WITH_TIMEOUT(page->detail().value("pending").toList().size(), 2, 5000);
+        QCOMPARE(page->detail().value("approved").toList().size(), 1);
+        QCOMPARE(page->detail().value("pending").toList().at(0).toMap().value("age").toString(), QString("3 min ago"));
+        QCOMPARE(page->detail().value("pending").toList().at(1).toMap().value("age").toString(), QString("just now"));
+        QTRY_VERIFY(item(view, "messagingKeyRow-0"));
+        QCOMPARE(item(item(view, "messagingKeyRow-0"), "messagingKeyState")->property("text").toString(), QString("Set · xoxb-…a1b2"));
+
+        // Test Connection says what the gateway says, in green.
+        QMetaObject::invokeMethod(item(view, "messagingTest"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(page->testWords(), QString("Connected as @hermes"), 5000);
+        QVERIFY(page->testOk());
+
+        // Approve moves Ana across.
+        QMetaObject::invokeMethod(item(view, "messagingApprove-0"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(page->detail().value("approved").toList().size(), 2, 5000);
+        const QJsonObject approved = gateway.state().value("pairing_writes").toArray().last().toObject();
+        QCOMPARE(approved.value("path").toString(), QString("/api/pairing/approve"));
+        QCOMPARE(approved.value("request_id").toString(), QString("r1"));
+        QCOMPARE(approved.value("platform").toString(), QString("slack"));
+        QVERIFY(!approved.contains("profile"));
+
+        // Remove asks first.
+        QTRY_VERIFY(item(view, "messagingRevoke-0"));
+        QMetaObject::invokeMethod(item(view, "messagingRevoke-0"), "clicked");
+        auto *ask = window->findChild<QObject *>("messagingRemove");
+        QTRY_VERIFY(ask->property("opened").toBool());
+        QCOMPARE(ask->property("title").toString(), QString("Remove Cy?"));
+        QMetaObject::invokeMethod(item(qvariant_cast<QQuickItem *>(ask->property("contentItem")), "messagingRemoveYes"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(page->detail().value("approved").toList().size(), 1, 5000);
+        QCOMPARE(gateway.state().value("pairing_writes").toArray().last().toObject().value("user_id").toString(), QString("U7"));
+
+        // Back to the list, then Telegram: a key typed once, saved, and the restart it needs.
+        QMetaObject::invokeMethod(item(view, "messagingBack"), "clicked");
+        QTRY_VERIFY(!item(view, "messagingDetail")->isVisible());
+        QTRY_VERIFY(item(view, "messagingPlatform-1"));
+        QMetaObject::invokeMethod(item(view, "messagingPlatform-1"), "clicked");
+        QTRY_VERIFY(item(view, "messagingDetail")->isVisible());
+        QTRY_VERIFY(item(view, "messagingKeyRow-0"));
+        QVERIFY(!item(view, "messagingKeyRow-1")); // the advanced key waits behind Advanced
+        QCOMPARE(item(item(view, "messagingKeyRow-0"), "messagingKeyState")->property("text").toString(), QString("Not Set"));
+        QMetaObject::invokeMethod(item(view, "messagingKeyRow-0"), "clicked");
+        auto *key = window->findChild<QObject *>("messagingKey");
+        QTRY_VERIFY(key->property("opened").toBool());
+        auto *form = qvariant_cast<QQuickItem *>(key->property("contentItem"));
+        QCOMPARE(item(form, "messagingKeyValue")->property("echoMode").toInt(), 2); // TextInput.Password
+        item(form, "messagingKeyValue")->setProperty("text", " 12345:abcdef ");
+        QMetaObject::invokeMethod(item(form, "messagingKeySave"), "clicked");
+        QTRY_VERIFY(!key->property("opened").toBool());
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("messaging_writes").toArray().size(), 1, 5000);
+        const QJsonObject saved = gateway.state().value("messaging_writes").toArray().last().toObject();
+        QCOMPARE(saved.value("id").toString(), QString("telegram"));
+        QCOMPARE(saved.value("body").toObject(), (QJsonObject{{"env", QJsonObject{{"TELEGRAM_BOT_TOKEN", "12345:abcdef"}}}}));
+        QTRY_VERIFY_WITH_TIMEOUT(item(view, "messagingRestart")->isVisible(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(item(item(view, "messagingKeyRow-0"), "messagingKeyState")->property("text").toString(),
+                                  QString("Set · 123…"), 5000);
+
+        // The switch writes {"enabled": true}.
+        auto *on = item(view, "messagingOn");
+        QVERIFY(!on->property("checked").toBool());
+        QMetaObject::invokeMethod(on, "toggle");
+        QMetaObject::invokeMethod(on, "toggled");
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("messaging_writes").toArray().size(), 2, 5000);
+        QCOMPARE(gateway.state().value("messaging_writes").toArray().last().toObject().value("body").toObject(),
+                 (QJsonObject{{"enabled", true}}));
+        QTRY_VERIFY(page->detail().value("enabled").toBool());
+
+        // Remove clears the key; a failing test shows red, without the secret in it.
+        QMetaObject::invokeMethod(item(view, "messagingKeyRow-0"), "clicked");
+        QTRY_VERIFY(key->property("opened").toBool());
+        QMetaObject::invokeMethod(item(form, "messagingKeyRemove"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("messaging_writes").toArray().size(), 3, 5000);
+        QCOMPARE(gateway.state().value("messaging_writes").toArray().last().toObject().value("body").toObject(),
+                 (QJsonObject{{"clear_env", QJsonArray{"TELEGRAM_BOT_TOKEN"}}}));
+        QMetaObject::invokeMethod(item(view, "messagingTest"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(!page->testWords().isEmpty(), 5000);
+        QVERIFY(!page->testOk());
+        QVERIFY(!page->testWords().contains("sk-secretvalue"));
+
+        // Advanced shows the other key; Back with nothing open goes back to Settings.
+        QMetaObject::invokeMethod(item(view, "messagingAdvanced"), "toggle");
+        QTRY_VERIFY(item(view, "messagingKeyRow-1"));
+        QMetaObject::invokeMethod(item(view, "messagingBack"), "clicked");
+        QTRY_VERIFY(!item(view, "messagingDetail")->isVisible());
+        QMetaObject::invokeMethod(item(view, "messagingBack"), "clicked");
+        QTRY_VERIFY(!view->isVisible());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 

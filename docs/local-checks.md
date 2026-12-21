@@ -473,6 +473,19 @@ The fake gateway has two webhooks: github-push (on) and alerts (off).
 6. Turn the receiver off with `curl -s -X POST http://127.0.0.1:9400/__fixture/webhooks -d '{"enabled": false}'` and open Webhooks again: "Webhook Receiver Is Off" with Turn On Webhooks. Press it: the card goes, and an orange line says the gateway still needs a restart.
 7. On your own gateway, your webhooks are the ones in Hermes Desktop, and one made here fires when its service sends an event.
 
+## O28: messaging (Phase 4)
+
+The fake gateway has four apps: Slack (connected), Telegram (needs setup), Email (off) and Discord (an error). On Slack, Ana and Ben have asked to message the bot and Cy may.
+
+1. In Settings, press Messaging ›. The header says Messaging. Slack has a green dot and Connected, Telegram says Needs Setup, Email says Off, and Discord has a red dot and "token rejected".
+2. Open Slack. Bot Token reads "Set · xoxb-…a1b2". Press Test Connection: "Connected as @hermes" in green.
+3. Under Who Can Message This Bot, Ana shows "Waiting · 3 min ago" and Ben "Waiting · just now". Press Approve on Ana: she moves to Approved. Press Remove on Cy: it asks "Remove Cy?" first. Press Remove: Cy goes.
+4. Press ‹ Messaging, then open Telegram. Bot Token reads Not Set. Press it: the box hides what you type. Type `12345:abcdef` and press Save: an orange line says to restart your gateway, and the row reads "Set · 123…".
+5. Turn On on: the switch stays on. Tick Advanced: Home Channel shows. Press Bot Token again and press Remove: it reads Not Set again.
+6. Press Test Connection: red words, with no key in them.
+7. Press Setup Guide ↗: your browser opens the guide. ‹ Messaging, then ‹ Settings, goes back.
+8. On your own gateway, the apps and keys match Hermes Desktop's Messaging page, and a change here shows there.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

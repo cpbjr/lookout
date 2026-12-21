@@ -108,7 +108,7 @@ LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
          'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'mutates': [], 'model_options': [],
-         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [],
+         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [],
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
          'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': []}
 QUEUE = {}       # request_id -> entry
@@ -162,6 +162,31 @@ DELEGATION = {}
 WEBHOOKS = {'enabled': True, 'subscriptions': [
     {'name': 'github-push', 'description': 'Review new pushes', 'events': ['push'], 'deliver': 'github_comment', 'enabled': True},
     {'name': 'alerts', 'description': '', 'events': [], 'deliver': 'telegram', 'enabled': False}]}
+
+
+# Messaging: the apps a bot can be messaged through, and who has asked to message it (POST /__fixture/messaging).
+def messaging_platforms():
+    return [
+        {'id': 'slack', 'name': 'Slack', 'description': 'Message your bot in Slack.', 'configured': True, 'enabled': True,
+         'state': 'connected', 'gateway_running': True, 'docs_url': 'https://hermes.example/docs/slack',
+         'env_vars': [{'key': 'SLACK_BOT_TOKEN', 'prompt': 'Bot Token', 'description': 'From your Slack app.', 'is_password': True,
+                       'is_set': True, 'redacted_value': 'xoxb-…a1b2', 'required': True}]},
+        {'id': 'telegram', 'name': 'Telegram', 'description': 'Message your bot from Telegram.', 'configured': False, 'enabled': False,
+         'docs_url': 'https://hermes.example/docs/telegram',
+         'env_vars': [{'key': 'TELEGRAM_BOT_TOKEN', 'prompt': 'Bot Token', 'description': 'From BotFather.', 'is_password': True,
+                       'is_set': False, 'required': True, 'url': 'https://t.me/BotFather'},
+                      {'key': 'TELEGRAM_HOME_CHANNEL', 'prompt': 'Home Channel', 'description': 'Where the bot posts first.',
+                       'is_password': False, 'is_set': False, 'advanced': True}]},
+        {'id': 'email', 'name': 'Email', 'configured': True, 'enabled': False, 'env_vars': []},
+        {'id': 'discord', 'name': 'Discord', 'configured': True, 'enabled': True, 'state': 'error',
+         'error_message': 'token rejected', 'env_vars': []}]
+
+
+MESSAGING = {'default': messaging_platforms(), 'writer': messaging_platforms()[:1]}
+PAIRING = {'pending': [{'platform': 'slack', 'user_id': 'U1', 'user_name': 'Ana', 'request_id': 'r1', 'age_minutes': 3},
+                       {'platform': 'slack', 'user_id': 'U2', 'user_name': 'Ben', 'request_id': 'r2', 'age_minutes': 0},
+                       {'platform': 'telegram', 'user_id': 'T9', 'user_name': 'Tess', 'request_id': 'r9', 'age_minutes': 40}],
+           'approved': [{'platform': 'slack', 'user_id': 'U7', 'user_name': 'Cy'}]}
 
 
 def begin_action(name, seconds, lines, exit_code=0, then=None):
@@ -1780,6 +1805,31 @@ def handler(gateway):
 
         def do_PUT(self):
             path = self.path.split('?')[0]
+            if path.startswith('/api/messaging/platforms/'):
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                profile = parse_qs(urlsplit(self.path).query).get('profile', ['default'])[0]
+                ident = unquote(path[len('/api/messaging/platforms/'):])
+                body = self.body_json()
+                with LOCK:
+                    STATE['messaging_writes'].append({'profile': profile, 'id': ident, 'body': body})
+                    if set(body) - {'enabled', 'env', 'clear_env'}:
+                        return self.reply(422, {'detail': 'unknown field'})
+                    for platform in MESSAGING.get(profile, []):
+                        if platform['id'] != ident:
+                            continue
+                        if 'enabled' in body:
+                            platform['enabled'] = bool(body['enabled'])
+                        for var in platform['env_vars']:
+                            if var['key'] in body.get('env', {}):
+                                var['is_set'] = True
+                                var['redacted_value'] = body['env'][var['key']][:3] + '…'
+                                platform['configured'] = True
+                            if var['key'] in body.get('clear_env', []):
+                                var['is_set'] = False
+                                var.pop('redacted_value', None)
+                        return self.reply(200, {'ok': True, 'hot_served': False})
+                return self.reply(404, {'detail': 'Unknown platform'})
             if path.startswith('/api/webhooks/') and path.endswith('/enabled'):
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})
@@ -1830,6 +1880,40 @@ def handler(gateway):
 
         def do_POST(self):
             path = self.path.split('?')[0]
+            if path == '/__fixture/messaging':
+                body = self.body_json()
+                with LOCK:
+                    if 'platforms' in body:
+                        MESSAGING['default'] = body['platforms']
+                    if 'pairing' in body:
+                        PAIRING.update(body['pairing'])
+                return self.reply(200, {})
+            if path.startswith('/api/messaging/platforms/') and path.endswith('/test'):
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                ident = unquote(path[len('/api/messaging/platforms/'):-len('/test')])
+                self.body_json()  # read, so the next request on this connection starts clean
+                with LOCK:
+                    STATE['messaging_tests'].append(ident)
+                if ident == 'slack':
+                    return self.reply(200, {'ok': True, 'message': 'Connected as @hermes'})
+                return self.reply(200, {'ok': False, 'message': 'Bot token rejected: sk-secretvalue1234567890'})
+            if path in ('/api/pairing/approve', '/api/pairing/revoke'):
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                body = self.body_json()
+                with LOCK:
+                    STATE['pairing_writes'].append(dict(body, path=path))
+                    if path.endswith('approve'):
+                        for person in list(PAIRING['pending']):
+                            if person['request_id'] == body.get('request_id') and person['platform'] == body.get('platform'):
+                                PAIRING['pending'].remove(person)
+                                PAIRING['approved'].append({k: person[k] for k in ('platform', 'user_id', 'user_name')})
+                                return self.reply(200, {'ok': True})
+                        return self.reply(404, {'detail': 'No such request'})
+                    PAIRING['approved'] = [p for p in PAIRING['approved']
+                                           if not (p['user_id'] == body.get('user_id') and p['platform'] == body.get('platform'))]
+                    return self.reply(200, {'ok': True})
             if path == '/__fixture/webhooks':
                 body = self.body_json()
                 with LOCK:
@@ -2094,6 +2178,17 @@ def handler(gateway):
                                         'gateway_platforms': {'telegram': {'state': 'connected'},
                                                               'discord': {'state': 'error', 'error_message': 'token rejected'},
                                                               'api_server': 'running'}})
+            if path in ('/api/messaging/platforms', '/api/pairing'):
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                profile = parse_qs(urlsplit(self.path).query).get('profile', ['default'])[0]
+                with LOCK:
+                    STATE['messaging_reads'].append({'path': path, 'profile': profile})
+                    if path == '/api/pairing':
+                        return self.reply(200, json.loads(json.dumps(PAIRING)))
+                    if profile not in MESSAGING:
+                        return self.reply(404, {'detail': 'Unknown profile'})
+                    return self.reply(200, {'platforms': json.loads(json.dumps(MESSAGING[profile]))})
             if path == '/api/webhooks':
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})

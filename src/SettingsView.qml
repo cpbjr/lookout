@@ -239,6 +239,10 @@ Item {
         anchors.fill: parent
         visible: backend.settings.section === "webhooks"
     }
+    MessagingView {
+        anchors.fill: parent
+        visible: backend.settings.section === "messaging"
+    }
 
     ScrollView {
         anchors.fill: parent
@@ -393,6 +397,14 @@ Item {
                     text: "+  " + qsTr("New Bot…")
                     enabled: backend.status === "connected"
                     onClicked: newDialog.ask()
+                }
+                Button {
+                    objectName: "settingsMessaging"
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Messaging") + "  ›"
+                    enabled: backend.status === "connected"
+                    onClicked: backend.settings.open("messaging")
                 }
                 Button {
                     objectName: "settingsCapabilities"
