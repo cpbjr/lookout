@@ -337,6 +337,8 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     connect(&m_webhooks, &WebhooksPage::notice, this, &Backend::notice);
     m_messaging.setClient(&m_client);
     m_palette.setSource([this] { return paletteEntries(); });
+    m_starMap.setClient(&m_client);
+    StarMap::registerTypes();
     connect(&m_messaging, &MessagingPage::notice, this, &Backend::notice);
     // The slash menu reads commands for the chat's session, or its bot before the chat has one.
     m_slash.setClient(&m_client);
@@ -387,6 +389,10 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         if (m_settings.section() == QLatin1String("messaging")) {
             m_messaging.back();
             m_messaging.load(m_profile);
+        }
+        if (m_settings.section() == QLatin1String("starmap")) {
+            m_starMap.closeNode();
+            m_starMap.load(m_profile);
         }
     });
     connect(this, &Backend::versionChanged, this, [this] {
@@ -4725,6 +4731,8 @@ QList<Palette::Entry> Backend::paletteEntries() const {
     out.append({"goto", "settings", "messaging", {}, tr("Messaging"), underSettings, QStringLiteral("💬"),
                 {"telegram", "slack", "discord", "whatsapp", "pairing", "platforms"}});
     out.append({"goto", "settings", "diagnostics", {}, tr("Diagnostics"), underSettings, QStringLiteral("🧾"), {"errors", "report", "debug"}});
+    out.append({"goto", "settings", "starmap", {}, tr("Star Map"), underSettings, QStringLiteral("✨"),
+                {"memory", "graph", "learned", "skills", "memories"}});
 
     // Bots: by name or profile; a press opens the bot's own chat.
     for (const BotModel::Bot &bot : m_botModel.bots())

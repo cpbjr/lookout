@@ -53,6 +53,7 @@
 #include "webhooks.h"
 #include "messaging.h"
 #include "palette.h"
+#include "starmap.h"
 #include "heads.h"
 #include "headprovider.h"
 #include "mediaprovider.h"
@@ -6257,6 +6258,187 @@ private slots:
         QTest::keyClick(window, Qt::Key_Return);
         QTRY_VERIFY(window->findChild<QObject *>("newBotDialog")->property("opened").toBool());
         QVERIFY(backend.settings()->property("shown").toBool());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void starMapIsHQs() {
+        using namespace StarMap;
+        bool ok = false;
+        const Graph graph = fromJson(QJsonDocument::fromJson(R"json({
+            "nodes": [{"id": "a", "category": "coding", "useCount": 3, "createdBy": "agent", "pinned": "yes"},
+                      {"id": "a", "label": "again"}, {"label": "no id"},
+                      {"id": "b", "label": "Bash", "category": "coding", "useCount": "9", "createdBy": "user"},
+                      {"id": 7, "label": "Notes", "kind": "memory"},
+                      {"id": "c", "label": "Cook", "category": "home-life", "createdBy": "learn"}],
+            "edges": [{"source": "a", "target": "b"}, {"source": "b", "target": "a"}, {"source": "a", "target": "a"},
+                      {"source": "a", "target": "zz"}],
+            "memory": [{"title": "Likes tea", "body": ""}, {"title": " ", "body": " "}]})json").object(), &ok);
+        QVERIFY(ok);
+        QCOMPARE(graph.nodes.size(), 4);
+        QCOMPARE(graph.nodes.at(0).label, QString("a"));
+        QVERIFY(graph.nodes.at(0).pinned);
+        QCOMPARE(graph.nodes.at(1).useCount, 9);
+        QCOMPARE(graph.nodes.at(2).id, QString("7"));
+        QCOMPARE(graph.nodes.at(2).category, QString("memory"));
+        QCOMPARE(graph.edges.size(), 1);
+        QCOMPARE(graph.memory.size(), 1);
+        fromJson(QJsonObject{{"oops", 1}}, &ok);
+        QVERIFY(!ok);
+
+        QVERIFY(matches(graph.nodes.at(0), "learned"));
+        QVERIFY(!matches(graph.nodes.at(1), "learned"));
+        QVERIFY(matches(graph.nodes.at(3), "learned"));
+        QVERIFY(!matches(graph.nodes.at(3), "used"));
+        QCOMPARE(categoryTitle("software-development"), QString("Software Development"));
+        QCOMPARE(categoryTitle("GitHub"), QString("GitHub"));
+        QCOMPARE(usedLine(0), QString("Not used yet"));
+        QCOMPARE(createdByWord("learn"), QString("Taught by You"));
+        const QList<Section> list = sections(graph.nodes, "all");
+        QCOMPARE(list.size(), 2);
+        QCOMPARE(list.at(0).title, QString("Coding"));
+        QCOMPARE(list.at(0).nodes.at(0).id, QString("b")); // the most used first
+
+        // Twelve categories get twelve colours; the same graph in any order gives the same points.
+        QStringList twelve;
+        for (int i = 0; i < 12; ++i)
+            twelve << QString("cat%1").arg(i);
+        const QHash<QString, int> palette = colors(twelve, PaletteCount);
+        QCOMPARE(QSet<int>(palette.cbegin(), palette.cend()).size(), 12);
+        QList<Node> nodes;
+        for (int i = 0; i < 300; ++i)
+            nodes.append({QString("n%1").arg(i), QString("N%1").arg(i), "skill", twelve.at(i % 5), (i * 7) % 23, "active", "", false, ""});
+        const Layout one = layout(nodes, {}, palette);
+        QList<Node> shuffled = nodes;
+        std::reverse(shuffled.begin(), shuffled.end());
+        const Layout two = layout(shuffled, {}, palette);
+        QCOMPARE(one.stars.size(), 300);
+        for (const Star &star : one.stars) {
+            bool found = false;
+            for (const Star &other : two.stars)
+                if (other.id == star.id) {
+                    found = true;
+                    QVERIFY(qAbs(other.point.x() - star.point.x()) < 1e-6 && qAbs(other.point.y() - star.point.y()) < 1e-6);
+                }
+            QVERIFY(found);
+        }
+        // No two stars of a cluster overlap at 1×, and clusters keep apart.
+        for (const Cluster &c : one.clusters)
+            for (int i = c.first; i < c.first + c.count; ++i)
+                for (int j = i + 1; j < c.first + c.count; ++j) {
+                    const QPointF d = one.stars.at(i).point - one.stars.at(j).point;
+                    QVERIFY(qSqrt(d.x() * d.x() + d.y() * d.y()) >= one.stars.at(i).radius + one.stars.at(j).radius);
+                }
+        for (int i = 0; i < one.clusters.size(); ++i)
+            for (int j = i + 1; j < one.clusters.size(); ++j) {
+                const QPointF d = one.clusters.at(i).center - one.clusters.at(j).center;
+                QVERIFY(qSqrt(d.x() * d.x() + d.y() * d.y()) >= one.clusters.at(i).radius + one.clusters.at(j).radius);
+            }
+        QVERIFY(one.bounds.isValid());
+        // A tap finds the nearest star, within reach.
+        QCOMPARE(one.hit(one.stars.at(5).point + QPointF(0.5, 0), 22), 5);
+        QCOMPARE(one.hit(QPointF(1e6, 1e6), 22), -1);
+        QCOMPARE(ring({10}).size(), 1);
+        QCOMPARE(ring({10}).first(), QPointF());
+    }
+
+    void windowShowsStarMap() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+
+        QMetaObject::invokeMethod(item(window->contentItem(), "settingsPlace"), "clicked");
+        QTRY_VERIFY(item(window->contentItem(), "settingsStarMap")->property("enabled").toBool());
+        QMetaObject::invokeMethod(item(window->contentItem(), "settingsStarMap"), "clicked");
+        auto *view = item(window->contentItem(), "starMapView");
+        QTRY_VERIFY(view->isVisible());
+        QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Star Map"));
+        auto *map = backend.starMap();
+        QTRY_VERIFY_WITH_TIMEOUT(map->loaded(), 5000);
+        QCOMPARE(map->subtitle(), QString("61 skills across 12 categories"));
+        QCOMPARE(item(view, "starMapSubtitle")->property("text").toString(), map->subtitle());
+        QCOMPARE(map->starCount(), 62);
+
+        // The map draws, and a click on a star opens what it says.
+        auto *canvas = item(view, "starMapCanvas");
+        QTRY_VERIFY(canvas->isVisible() && canvas->width() > 100);
+        const QImage shot = window->grabWindow();
+        const QPointF origin = canvas->mapToScene(QPointF(0, 0));
+        const QColor background = shot.pixelColor(int(origin.x()) + 2, int(origin.y()) + 2);
+        int lit = 0;
+        for (int y = int(origin.y()); y < int(origin.y() + canvas->height()); y += 3)
+            for (int x = int(origin.x()); x < int(origin.x() + canvas->width()); x += 3)
+                if (shot.pixelColor(x, y) != background)
+                    ++lit;
+        QVERIFY2(lit > 100, qPrintable(QString::number(lit)));
+        QVariantMap point;
+        QMetaObject::invokeMethod(canvas, "starPoint", Q_RETURN_ARG(QVariantMap, point), Q_ARG(QString, "skill-0"));
+        QVERIFY(!point.isEmpty());
+        const QPoint at = canvas->mapToScene(QPointF(point.value("x").toDouble(), point.value("y").toDouble())).toPoint();
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, at);
+        auto *node = window->findChild<QObject *>("starMapNode");
+        QTRY_VERIFY(node->property("opened").toBool());
+        auto *nodeForm = qvariant_cast<QQuickItem *>(node->property("contentItem"));
+        QTRY_COMPARE_WITH_TIMEOUT(item(nodeForm, "starMapNodeText")->property("text").toString(),
+                                  QString("How to do skill-0, step by step."), 5000);
+        QVERIFY(item(nodeForm, "starMapNodeFacts")->property("text").toString().contains("Made by Hermes"));
+        node->setProperty("visible", false);
+        QTRY_VERIFY(map->node().isEmpty());
+        // One that's gone says so.
+        map->openNode("gone");
+        QTRY_VERIFY(node->property("opened").toBool());
+        QTRY_COMPARE_WITH_TIMEOUT(item(nodeForm, "starMapNodeText")->property("text").toString(), QString("This is no longer in the map."), 5000);
+        node->setProperty("visible", false);
+
+        // Zooming changes the scale, within its limits.
+        const qreal before = canvas->property("zoom").toReal();
+        QMetaObject::invokeMethod(item(view, "starMapZoomIn"), "clicked");
+        QTRY_VERIFY(canvas->property("zoom").toReal() > before);
+        for (int i = 0; i < 20; ++i)
+            QMetaObject::invokeMethod(item(view, "starMapZoomIn"), "clicked");
+        QCOMPARE(canvas->property("zoom").toReal(), 4.0);
+
+        // List: the same count as the subtitle; Used keeps fewer.
+        QMetaObject::invokeMethod(item(view, "starMapList"), "clicked");
+        QTRY_COMPARE(map->mode(), QString("list"));
+        int rows = 0;
+        for (const QVariant &section : map->sectionsList())
+            rows += section.toMap().value("rows").toList().size();
+        QCOMPARE(rows, 61);
+        QTRY_VERIFY(item(view, "starMapHeader-0") && item(view, "starMapHeader-0")->isVisible());
+        QCOMPARE(map->memoryList().size(), 2);
+        QVERIFY(map->memoryList().at(1).toMap().value("folds").toBool());
+        map->setFilter("used");
+        QVERIFY(map->subtitle().startsWith("5")); // the ones with a use count
+        QTest::qWait(100); // a person changes the filter one at a time
+        map->setFilter("all");
+        QTest::qWait(100);
+
+        // An empty graph: Nothing Learned Yet.
+        gateway.post("/__fixture/graph", {{"nodes", 0}});
+        map->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(item(view, "starMapEmpty")->isVisible(), 5000);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 

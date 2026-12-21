@@ -108,7 +108,7 @@ LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
          'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'mutates': [], 'model_options': [],
-         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'telegram': [],
+         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'telegram': [], 'graph_reads': [], 'node_reads': [],
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
          'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': []}
 QUEUE = {}       # request_id -> entry
@@ -190,6 +190,29 @@ PAIRING = {'pending': [{'platform': 'slack', 'user_id': 'U1', 'user_name': 'Ana'
 
 # Telegram setup: one pairing at a time. POST /__fixture/telegram {"status": "ready", ...} or {"expires_in": 0} changes it.
 TELEGRAM = {'pairing': None, 'status': 'waiting', 'bot_username': None, 'owner_user_id': None, 'expires_in': 600, 'expires': 0}
+
+# Star Map: a graph of `size` nodes in 12 categories (POST /__fixture/graph {"nodes": 0 | 60 | 2000}).
+GRAPH = {'nodes': 60}
+
+
+def learning_graph(size):
+    categories = ['coding', 'research', 'writing', 'devops', 'data', 'design', 'email', 'calendar', 'finance', 'travel',
+                  'health', 'home'][:max(1, min(12, size // 5 or 1))]
+    nodes, edges = [], []
+    for i in range(size):
+        category = categories[i % len(categories)]
+        nodes.append({'id': 'skill-%d' % i, 'label': '%s skill %d' % (category.title(), i), 'kind': 'skill',
+                      'category': category, 'useCount': (i * 7) % 23, 'state': 'active',
+                      'createdBy': 'agent' if i % 4 == 0 else 'learn' if i % 4 == 1 else 'user', 'pinned': i % 17 == 0})
+        if i:
+            edges.append({'source': 'skill-%d' % i, 'target': 'skill-%d' % (i // 2)})
+    if size:
+        nodes.append({'id': 'memory-user', 'label': 'About you', 'kind': 'memory', 'category': 'memory', 'useCount': 0,
+                      'memorySource': 'profile'})
+        nodes.append({'id': 'gone', 'label': 'A removed skill', 'kind': 'skill', 'category': 'coding', 'useCount': 0})
+    memory = [{'source': 'memory', 'title': 'Prefers short replies', 'body': 'Keep answers brief.'},
+              {'source': 'memory', 'title': 'Long note', 'body': 'Line\n' * 30}] if size else []
+    return {'nodes': nodes, 'edges': edges, 'memory': memory, 'clusters': [], 'stats': {}}
 
 
 def begin_action(name, seconds, lines, exit_code=0, then=None):
@@ -1901,6 +1924,11 @@ def handler(gateway):
                     if 'pairing' in body:
                         PAIRING.update(body['pairing'])
                 return self.reply(200, {})
+            if path == '/__fixture/graph':
+                body = self.body_json()
+                with LOCK:
+                    GRAPH.update(body)
+                return self.reply(200, {})
             if path == '/__fixture/telegram':
                 body = self.body_json()
                 with LOCK:
@@ -2227,6 +2255,20 @@ def handler(gateway):
                                         'gateway_platforms': {'telegram': {'state': 'connected'},
                                                               'discord': {'state': 'error', 'error_message': 'token rejected'},
                                                               'api_server': 'running'}})
+            if path in ('/api/learning/graph', '/api/learning/node'):
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                query = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
+                with LOCK:
+                    if path == '/api/learning/graph':
+                        STATE['graph_reads'].append(query)
+                        return self.reply(200, learning_graph(GRAPH['nodes']))
+                    STATE['node_reads'].append(query)
+                    ident = query.get('id', '')
+                    if ident == 'gone' or not ident:
+                        return self.reply(404, {'detail': 'not found'})
+                    return self.reply(200, {'ok': True, 'kind': 'skill', 'id': ident, 'label': ident,
+                                            'content': 'How to do %s, step by step.' % ident})
             if path.startswith('/api/messaging/telegram/onboarding/'):
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})
