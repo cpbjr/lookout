@@ -338,6 +338,13 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     m_messaging.setClient(&m_client);
     m_palette.setSource([this] { return paletteEntries(); });
     m_starMap.setClient(&m_client);
+    m_import.setClient(&m_client);
+    connect(&m_import, &ImportPage::notice, this, &Backend::notice);
+    // An imported conversation opens as a chat, as a notification opens one.
+    connect(&m_import, &ImportPage::imported, this, [this](const QString &profile, const QString &sessionId) {
+        loadSessions();
+        openChat(profile, sessionId);
+    });
     StarMap::registerTypes();
     connect(&m_messaging, &MessagingPage::notice, this, &Backend::notice);
     // The slash menu reads commands for the chat's session, or its bot before the chat has one.
@@ -389,6 +396,10 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         if (m_settings.section() == QLatin1String("messaging")) {
             m_messaging.back();
             m_messaging.load(m_profile);
+        }
+        if (m_settings.section() == QLatin1String("import")) {
+            m_import.closePreview();
+            m_import.load(m_profile);
         }
         if (m_settings.section() == QLatin1String("starmap")) {
             m_starMap.closeNode();
@@ -4731,6 +4742,8 @@ QList<Palette::Entry> Backend::paletteEntries() const {
     out.append({"goto", "settings", "messaging", {}, tr("Messaging"), underSettings, QStringLiteral("💬"),
                 {"telegram", "slack", "discord", "whatsapp", "pairing", "platforms"}});
     out.append({"goto", "settings", "diagnostics", {}, tr("Diagnostics"), underSettings, QStringLiteral("🧾"), {"errors", "report", "debug"}});
+    out.append({"goto", "settings", "import", {}, tr("Import Sessions"), underSettings, QStringLiteral("📥"),
+                {"import", "claude", "codex", "conversation", "sessions"}});
     out.append({"goto", "settings", "starmap", {}, tr("Star Map"), underSettings, QStringLiteral("✨"),
                 {"memory", "graph", "learned", "skills", "memories"}});
 

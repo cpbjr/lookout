@@ -523,6 +523,18 @@ The fake gateway's map has 61 skills in 12 categories, a memory, and two memory 
 7. Run `curl -s -X POST http://127.0.0.1:9400/__fixture/graph -d '{"nodes": 2000}'` and press Refresh: the map still moves and zooms smoothly with 2,000 stars. Then `-d '{"nodes": 0}'` and Refresh: "Nothing Learned Yet".
 8. On your own gateway, the clusters match your bot's skills, and the counts match Hermes Desktop's Memory Graph.
 
+## O32: Import Sessions (Phase 4)
+
+The fake gateway has 120 made-up Claude Code and Codex conversations, one of them already in Hermes.
+
+1. In Settings, press Import Sessions ›. The header says Import Sessions; the page says "Reading from fixture-box" and lists 50 conversations, each with its title (or "Claude Code" or "Codex" when it has none), "project1 · 5 messages · <when>" and two lines of what was said. At the bottom: "Some logs were empty, unreadable, or too large to preview."
+2. Press Load More Sessions twice: 120 in all, and the button goes.
+3. Press Codex: only Codex ones (40). Type `page 9` in the search: fewer rows; type `zebra`: "No Matching Conversations". Empty the search and press All.
+4. Open "Fix the login page 4": the two turns as bubbles, "Preview shortened…", the note that it's already in Hermes, and Open in Hermes in place of Import. Press it: that chat opens.
+5. Settings › Import Sessions again, open the sixth row (no title, so it reads "Claude Code") and press Import: it reads "Importing…", then the new chat opens, named Claude Code.
+6. Run `curl -s -X POST http://127.0.0.1:9400/__fixture/foreign -d '{"error": true}'` and open Import Sessions again: "Couldn’t Find Sessions" with Try Again.
+7. On your own gateway, your Claude Code and Codex conversations show, and one you import opens as a chat you can carry on in.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.
