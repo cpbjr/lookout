@@ -264,6 +264,10 @@ Item {
 
     KanbanNewTask {
         id: newTask
+        Connections {
+            target: backend.kanban
+            function onNewTaskAsked() { newTask.begin() }
+        }
     }
     KanbanTask {
         id: taskSheet

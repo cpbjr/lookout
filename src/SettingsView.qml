@@ -118,6 +118,10 @@ Item {
     // New Bot: a name (its profile), a title and what it helps with.
     Dialog {
         id: newDialog
+        Connections {
+            target: backend.settings
+            function onNewBotAsked() { newDialog.ask() }
+        }
         objectName: "newBotDialog"
         readonly property var check: backend.newBotCheck(newName.text, newTitle.text)
         function ask() {

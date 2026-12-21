@@ -307,11 +307,17 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+B"; onActivated: win.toggleSidebar() }
     Shortcut { sequence: "Ctrl+N"; onActivated: backend.newChat() }
     Shortcut {
+        objectName: "paletteShortcut"
         sequence: "Ctrl+K"
-        onActivated: {
+        onActivated: palette.visible ? palette.close() : palette.open()
+    }
+    CommandPalette {
+        id: palette
+        onSearchSaid: (text) => {
             win.sidebarOpen = true
-            sessionsPane.focusSearch()
+            sessionsPane.searchFor(text)
         }
+        onSwitchGateway: gatewayMenu.open()
     }
     Shortcut {
         objectName: "settingsShortcut"
@@ -1910,7 +1916,7 @@ ApplicationWindow {
                     { keys: "Ctrl+L", action: qsTr("Go to the message box") },
                     { keys: "Ctrl+F", action: qsTr("Find in the chat") },
                     { keys: "Ctrl+B", action: qsTr("Show or hide your chats") },
-                    { keys: "Ctrl+K", action: qsTr("Search your chats") },
+                    { keys: "Ctrl+K", action: qsTr("Search chats, pages, bots and actions") },
                     { keys: "Ctrl+N", action: qsTr("Start a new chat") },
                     { keys: "Ctrl+Shift+A", action: qsTr("Approve the oldest command once") },
                     { keys: "Ctrl+Shift+D", action: qsTr("Deny the oldest command") },

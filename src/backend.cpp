@@ -336,6 +336,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     m_webhooks.setClient(&m_client);
     connect(&m_webhooks, &WebhooksPage::notice, this, &Backend::notice);
     m_messaging.setClient(&m_client);
+    m_palette.setSource([this] { return paletteEntries(); });
     connect(&m_messaging, &MessagingPage::notice, this, &Backend::notice);
     // The slash menu reads commands for the chat's session, or its bot before the chat has one.
     m_slash.setClient(&m_client);
@@ -4702,4 +4703,59 @@ bool Backend::threadEvent(const QString &type, const QString &sessionId, const Q
     }
     touchThreads();
     return true;
+}
+
+QList<Palette::Entry> Backend::paletteEntries() const {
+    using Palette::Entry;
+    QList<Entry> out;
+    const bool connected = status() == QLatin1String("connected");
+    // Go To: the places in the sidebar and the pages under Settings, with the web's words for them.
+    out.append({"goto", "page", "jobs", {}, tr("Jobs"), {}, QStringLiteral("🕑"), {"cron", "schedule", "scheduled", "tasks"}});
+    if (m_kanban.available())
+        out.append({"goto", "page", "kanban", {}, tr("Kanban"), {}, QStringLiteral("▦"), {"board", "tasks", "todo"}});
+    out.append({"goto", "page", "artifacts", {}, tr("Artifacts"), {}, QStringLiteral("🗂"), {"files", "images", "links", "made"}});
+    out.append({"goto", "page", "capabilities", {}, tr("Capabilities"), {}, QStringLiteral("🧩"), {"skills", "tools", "connectors", "plugins", "mcp"}});
+    out.append({"goto", "page", "settings", {}, tr("Settings"), {}, QStringLiteral("⚙"), {"preferences", "gateway"}});
+    const QString underSettings = tr("Settings");
+    out.append({"goto", "settings", "status", {}, tr("Status & Maintenance"), underSettings, QStringLiteral("🩺"),
+                {"command center", "system", "status", "maintenance", "logs", "doctor", "backup", "audit"}});
+    out.append({"goto", "settings", "usage", {}, tr("Usage"), underSettings, QStringLiteral("📊"), {"tokens", "cost", "analytics"}});
+    out.append({"goto", "settings", "spawn", {}, tr("Spawn Tree"), underSettings, QStringLiteral("🌳"), {"subagents", "delegation", "children"}});
+    out.append({"goto", "settings", "webhooks", {}, tr("Webhooks"), underSettings, QStringLiteral("🪝"), {"hooks", "triggers"}});
+    out.append({"goto", "settings", "messaging", {}, tr("Messaging"), underSettings, QStringLiteral("💬"),
+                {"telegram", "slack", "discord", "whatsapp", "pairing", "platforms"}});
+    out.append({"goto", "settings", "diagnostics", {}, tr("Diagnostics"), underSettings, QStringLiteral("🧾"), {"errors", "report", "debug"}});
+
+    // Bots: by name or profile; a press opens the bot's own chat.
+    for (const BotModel::Bot &bot : m_botModel.bots())
+        out.append({"bots", "bot", bot.profile, bot.profile, bot.name, tr("Bot"), QStringLiteral("🤖"), {bot.profile, bot.line}});
+
+    // Chats: those loaded in the sidebar, newest first, by title or what they said last.
+    const QDateTime now = QDateTime::currentDateTime();
+    for (const Sessions::Row &row : m_sessionRows) {
+        const QString bot = m_botNames.value(row.profile, row.profile);
+        const QString when = Sessions::timeLabel(row.lastActive, now);
+        out.append({"sessions", "session", row.id, row.profile, Sessions::titleOf(row),
+                    when.isEmpty() ? bot : bot + QStringLiteral(" · ") + when, QStringLiteral("💭"), {row.preview}});
+    }
+
+    // Settings: the rows on the Settings page itself.
+    out.append({"settings", "settings", "", {}, tr("Gateways"), underSettings, QStringLiteral("⚙"), {"server", "address", "switch"}});
+    out.append({"settings", "settings", "", {}, tr("Bot Names and Roles"), underSettings, QStringLiteral("⚙"), {"bots", "title", "description", "edit"}});
+    out.append({"settings", "settings", "about", {}, tr("About Lookout"), underSettings, QStringLiteral("⚙"), {"version", "license", "gpl"}});
+
+    // Actions: only where they can be done now. Restart and Update open Status & Maintenance, which asks first.
+    if (connected) {
+        out.append({"actions", "action", "new-chat", {}, tr("New Chat"), m_botNames.value(m_profile, m_profile), QStringLiteral("✎"), {"start", "conversation"}});
+        out.append({"actions", "action", "new-bot", {}, tr("New Bot"), {}, QStringLiteral("＋"), {"agent", "profile", "create"}});
+        if (m_kanban.available())
+            out.append({"actions", "action", "new-task", {}, tr("New Task"), tr("Kanban"), QStringLiteral("＋"), {"kanban", "todo", "create"}});
+        // "Hermes 1.2.3", as Status & Maintenance says it, once read.
+        const QString version = m_status.version().startsWith(QLatin1String("Hermes")) ? m_status.version() : QString();
+        out.append({"actions", "settings", "status", {}, tr("Restart Gateway"), version, QStringLiteral("↻"), {"reboot", "reload"}});
+        out.append({"actions", "settings", "status", {}, tr("Update Hermes"), version, QStringLiteral("⬆"), {"upgrade", "version"}});
+    }
+    if (gateways().size() > 1)
+        out.append({"actions", "action", "switch-gateway", {}, tr("Switch Gateway"), {}, QStringLiteral("⇄"), {"server", "change"}});
+    return out;
 }
