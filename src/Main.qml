@@ -1590,6 +1590,8 @@ ApplicationWindow {
                         text: "+"
                         font.pixelSize: 18
                         enabled: backend.ready && !win.editing
+                        // On the box's last line, as the box grows.
+                        Layout.alignment: Qt.AlignBottom
                         Accessible.name: qsTr("Attach")
                         ToolTip.visible: hovered
                         ToolTip.text: qsTr("Attach photos or files")
@@ -1619,66 +1621,78 @@ ApplicationWindow {
                         }
                     }
 
-                    TextField {
-                        id: composer
-                        objectName: "composer"
+                    // The box wraps and grows with what's typed, up to about eight lines, then it scrolls,
+                    // as the room's composer does (spec 3x-composer).
+                    ScrollView {
                         Layout.fillWidth: true
-                        placeholderText: backend.busy ? qsTr("%1 is replying").arg(backend.botName) : qsTr("Message")
-                        enabled: backend.ready
-                        focus: true
-                        onAccepted: win.sendComposer()
-                        onTextChanged: {
-                            win.slashIndex = -1
-                            if (win.editing)
-                                backend.slash.close()
-                            else
-                                backend.slash.setText(text)
-                        }
-                        // Ctrl+Enter sends the other way: Queue, or Steer when Queue is what Enter does.
-                        Keys.onPressed: (event) => {
-                            // The slash menu's keys, while it shows.
-                            if (slashPanel.visible) {
-                                const count = backend.slash.pickable
-                                if (event.key === Qt.Key_Down && count > 0) {
-                                    win.slashIndex = (win.slashIndex + 1) % count
-                                    win.showSlashRow()
-                                    event.accepted = true
-                                    return
-                                }
-                                if (event.key === Qt.Key_Up && count > 0) {
-                                    win.slashIndex = win.slashIndex <= 0 ? count - 1 : win.slashIndex - 1
-                                    win.showSlashRow()
-                                    event.accepted = true
-                                    return
-                                }
-                                if (event.key === Qt.Key_Tab && count > 0) {
-                                    win.pickSlash(Math.max(0, win.slashIndex))
-                                    event.accepted = true
-                                    return
-                                }
-                                if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && win.slashIndex >= 0
-                                        && !(event.modifiers & Qt.ControlModifier)) {
-                                    win.pickSlash(win.slashIndex)
-                                    event.accepted = true
-                                    return
-                                }
-                                if (event.key === Qt.Key_Escape) {
+                        Layout.maximumHeight: 160
+                        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                        TextArea {
+                            id: composer
+                            objectName: "composer"
+                            placeholderText: backend.busy ? qsTr("%1 is replying").arg(backend.botName) : qsTr("Message")
+                            enabled: backend.ready
+                            focus: true
+                            wrapMode: TextArea.Wrap
+                            onTextChanged: {
+                                win.slashIndex = -1
+                                if (win.editing)
                                     backend.slash.close()
+                                else
+                                    backend.slash.setText(text)
+                            }
+                            Keys.onPressed: (event) => {
+                                // The slash menu's keys, while it shows.
+                                if (slashPanel.visible) {
+                                    const count = backend.slash.pickable
+                                    if (event.key === Qt.Key_Down && count > 0) {
+                                        win.slashIndex = (win.slashIndex + 1) % count
+                                        win.showSlashRow()
+                                        event.accepted = true
+                                        return
+                                    }
+                                    if (event.key === Qt.Key_Up && count > 0) {
+                                        win.slashIndex = win.slashIndex <= 0 ? count - 1 : win.slashIndex - 1
+                                        win.showSlashRow()
+                                        event.accepted = true
+                                        return
+                                    }
+                                    if (event.key === Qt.Key_Tab && count > 0) {
+                                        win.pickSlash(Math.max(0, win.slashIndex))
+                                        event.accepted = true
+                                        return
+                                    }
+                                    if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && win.slashIndex >= 0
+                                            && !(event.modifiers & Qt.ControlModifier)) {
+                                        win.pickSlash(win.slashIndex)
+                                        event.accepted = true
+                                        return
+                                    }
+                                    if (event.key === Qt.Key_Escape) {
+                                        backend.slash.close()
+                                        event.accepted = true
+                                        return
+                                    }
+                                }
+                                // A picture on the clipboard, and no words with it, goes into the tray.
+                                if (event.matches(StandardKey.Paste) && !win.editing && backend.canPasteImage(true)) {
                                     event.accepted = true
+                                    backend.pasteImage()
                                     return
                                 }
-                            }
-                            // A picture on the clipboard, and no words with it, goes into the tray.
-                            if (event.matches(StandardKey.Paste) && !win.editing && backend.canPasteImage(true)) {
+                                if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter)
+                                    return
+                                // Shift+Enter is a line break: the box takes it and starts a new line.
+                                if (event.modifiers & Qt.ShiftModifier)
+                                    return
                                 event.accepted = true
-                                backend.pasteImage()
-                                return
-                            }
-                            if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
-                                    && (event.modifiers & Qt.ControlModifier)) {
-                                event.accepted = true
-                                if (!win.editing && composer.text.trim().length > 0)
-                                    win.sendComposer(backend.alternateMode())
+                                // Ctrl+Enter sends the other way: Queue, or Steer when Queue is what Enter does.
+                                if (event.modifiers & Qt.ControlModifier) {
+                                    if (!win.editing && composer.text.trim().length > 0)
+                                        win.sendComposer(backend.alternateMode())
+                                } else {
+                                    win.sendComposer()
+                                }
                             }
                         }
                     }
@@ -1695,6 +1709,7 @@ ApplicationWindow {
                         // Photos and files go once every one of them is up.
                         enabled: backend.ready && (stops || (typed && backend.tray.ready)) && !(win.editingKey !== 0 && backend.busy)
                         focusPolicy: Qt.NoFocus
+                        Layout.alignment: Qt.AlignBottom
                         onClicked: stops ? backend.stop() : win.sendComposer()
                         TapHandler {
                             acceptedButtons: Qt.RightButton
@@ -1889,6 +1904,7 @@ ApplicationWindow {
             Repeater {
                 model: [
                     { keys: "Enter", action: qsTr("Send the message") },
+                    { keys: "Shift+Enter", action: qsTr("Start a new line in the message") },
                     { keys: "Ctrl+Enter", action: qsTr("Queue the message, or steer it if Queue is chosen") },
                     { keys: "Esc", action: qsTr("Stop the reply") },
                     { keys: "Ctrl+L", action: qsTr("Go to the message box") },
