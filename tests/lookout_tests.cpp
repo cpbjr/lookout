@@ -48,6 +48,9 @@
 #include "botnames.h"
 #include "diagnostics.h"
 #include "statuspages.h"
+#include "spawntree.h"
+#include "slashmenu.h"
+#include "webhooks.h"
 #include "heads.h"
 #include "headprovider.h"
 #include "mediaprovider.h"
@@ -615,19 +618,22 @@ private slots:
         QCOMPARE(redirects.at(0).toObject().value("text").toString(), QString("also mention the tests"));
         QCOMPARE(gateway.state().value("prompts").toArray().size(), 1); // one admission, never a second copy
 
-        // The next Auto message carries only the tag, and a /command none at all.
+        // The next Auto message carries only the tag; a /command isn't a message at all, and runs on the gateway.
         QVERIFY(backend.send("hello"));
         QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && messages->count() == 6, 5000);
-        QVERIFY(backend.send("/help"));
-        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("prompts").toArray().size(), 3, 5000);
+        QVERIFY(backend.send("/status"));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("slash_execs").toArray().size(), 1, 5000);
         const QJsonArray prompts = gateway.state().value("prompts").toArray();
+        QCOMPARE(prompts.size(), 2);
         QCOMPARE(prompts.at(1).toObject().value("api_text").toString(), QString("[Lookout Auto]\n\nhello"));
-        QVERIFY(prompts.at(2).toObject().value("api_text").isNull());
+        QVERIFY(backend.send("again"));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("prompts").toArray().size(), 3, 5000);
         // Every admission names itself, and two sends are two admissions.
-        QVERIFY(!prompts.at(1).toObject().value("submission_id").toString().isEmpty());
-        QVERIFY(!prompts.at(2).toObject().value("submission_id").toString().isEmpty());
-        QVERIFY(prompts.at(1).toObject().value("submission_id").toString()
-                != prompts.at(2).toObject().value("submission_id").toString());
+        const QJsonArray all = gateway.state().value("prompts").toArray();
+        QVERIFY(!all.at(1).toObject().value("submission_id").toString().isEmpty());
+        QVERIFY(!all.at(2).toObject().value("submission_id").toString().isEmpty());
+        QVERIFY(all.at(1).toObject().value("submission_id").toString() != all.at(2).toObject().value("submission_id").toString());
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
 
         // The choice and the chats that had the guidance are kept for next time.
         backend.setSendMode("queue");
@@ -5398,6 +5404,433 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(backend.usage()->daily().size(), 7, 5000);
         QCOMPARE(gateway.state().value("usage_reads").toArray().last().toInt(), 7);
         QVERIFY(!item(usage, "usageEmpty")->isVisible());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void spawnTreeIsBuiltAsHQBuildsIt() {
+        using SpawnTree::Record;
+        const auto rec = [](const QString &id, const QString &parent, double started, const QString &owner = "s1") {
+            Record r;
+            r.id = id;
+            r.parentId = parent;
+            r.startedAt = started;
+            r.ownerSession = owner;
+            return r;
+        };
+        // A parent, then its children by start time; an orphan is a root; a cycle is entered at its earliest member.
+        const QList<QPair<Record, int>> flat = SpawnTree::flatten(
+            {rec("c", "a", 30), rec("a", "", 10), rec("b", "a", 20), rec("d", "b", 25), rec("o", "missing", 5),
+             rec("x", "y", 50), rec("y", "x", 40), rec("a", "", 99)});
+        QStringList order;
+        QList<int> levels;
+        for (const auto &[record, level] : flat) {
+            order << record.id;
+            levels << level;
+        }
+        QCOMPARE(order, (QStringList{"o", "a", "b", "d", "c", "y", "x"}));
+        QCOMPARE(levels, (QList<int>{0, 0, 1, 2, 1, 0, 1}));
+
+        QVERIFY(!SpawnTree::fromJson(QJsonObject{{"goal", "no id"}}));
+        const auto parsed = SpawnTree::fromJson(QJsonObject{{"subagent_id", 7}, {"status", "timed_out"}, {"tool_count", -2},
+                                                            {"goal", "  read\n the docs "}});
+        QCOMPARE(parsed->id, QString("7"));
+        QCOMPARE(parsed->status, SpawnTree::Status::Failed);
+        QCOMPARE(parsed->toolCount, 0);
+        QCOMPARE(parsed->goal, QString("read the docs"));
+        QCOMPARE(SpawnTree::statusOf("pending"), SpawnTree::Status::Queued);
+        QCOMPARE(SpawnTree::statusOf("whatever"), SpawnTree::Status::Running);
+
+        // Grouped by bot, then chat; one listed by two bots is kept under the bot that owns its chat.
+        const SpawnTree::Tree tree = SpawnTree::build(
+            {{"default", {rec("a", "", 1, "s1"), rec("z", "", 2, "s9")}}, {"research", {rec("z", "", 2, "s9"), rec("r", "", 3, "s2")}}},
+            {false, true}, {{"s1", {"default", "Plan the trip"}}, {"s9", {"research", "Papers"}}});
+        QVERIFY(tree.paused);
+        QCOMPARE(tree.bots.size(), 2);
+        QCOMPARE(tree.bots.at(0).profile, QString("default"));
+        QCOMPARE(tree.bots.at(0).chats.size(), 1);
+        QCOMPARE(tree.bots.at(0).chats.at(0).title, QString("Plan the trip"));
+        QCOMPARE(tree.bots.at(1).chats.size(), 2);
+        QCOMPARE(tree.bots.at(1).chats.at(0).title, QString("Papers"));
+        QCOMPARE(tree.bots.at(1).chats.at(1).title, QString("Chat"));
+        QCOMPARE(tree.total(), 3);
+        QCOMPARE(tree.active(), 3);
+
+        QCOMPARE(SpawnTree::duration(45), QString("45s"));
+        QCOMPARE(SpawnTree::duration(130), QString("2m 10s"));
+        QCOMPARE(SpawnTree::duration(3900), QString("1h 5m"));
+        QCOMPARE(SpawnTree::duration(93600), QString("1d 2h"));
+        QCOMPARE(SpawnTree::duration(-1), QString());
+    }
+
+    void windowShowsSpawnTree() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double now = QDateTime::currentSecsSinceEpoch();
+        gateway.post("/__fixture/delegation", {{"default", QJsonObject{{"paused", true}, {"active", QJsonArray{
+            QJsonObject{{"subagent_id", "a1"}, {"goal", "Survey the papers"}, {"model", "claude-sonnet-5"}, {"tool_count", 3},
+                        {"started_at", now - 130}, {"status", "running"}},
+            QJsonObject{{"subagent_id", "a2"}, {"parent_id", "a1"}, {"goal", "Read one paper"}, {"status", "queued"}}}}}}});
+        Backend backend;
+        backend.spawnTree()->setInterval(200);
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+
+        QMetaObject::invokeMethod(item(window->contentItem(), "settingsPlace"), "clicked");
+        QTRY_VERIFY(item(window->contentItem(), "settingsSpawn")->property("enabled").toBool());
+        QMetaObject::invokeMethod(item(window->contentItem(), "settingsSpawn"), "clicked");
+        auto *view = item(window->contentItem(), "spawnView");
+        QTRY_VERIFY(view->isVisible());
+        QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Spawn Tree"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.spawnTree()->header(), QString("2 subagents · 1 active"), 5000);
+        QVERIFY(item(view, "spawnPaused")->isVisible());
+        const QVariantList rows = backend.spawnTree()->rows();
+        QCOMPARE(rows.size(), 4); // the bot, the chat, and its two subagents
+        QCOMPARE(rows.at(2).toMap().value("goal").toString(), QString("Survey the papers"));
+        QVERIFY(rows.at(2).toMap().value("detail").toString().contains("3 tools · running 2m "));
+        QCOMPARE(rows.at(3).toMap().value("indent").toInt(), 1);
+        QCOMPARE(rows.at(3).toMap().value("detail").toString(), QString("queued"));
+        QTRY_VERIFY(item(view, "spawnRow-3"));
+        // Only {} for the default bot.
+        QCOMPARE(gateway.state().value("delegation_params").toArray().first().toObject(), QJsonObject());
+
+        // Read again while it shows: once they finish, the empty state.
+        gateway.post("/__fixture/delegation", {});
+        QTRY_VERIFY_WITH_TIMEOUT(item(view, "spawnEmpty")->isVisible(), 4000);
+        QVERIFY(!item(view, "spawnPaused")->isVisible());
+        // Not read once it's left.
+        QMetaObject::invokeMethod(item(view, "spawnBack"), "clicked");
+        QTRY_VERIFY(!view->isVisible());
+        const int reads = gateway.state().value("delegation_params").toArray().size();
+        QTest::qWait(600);
+        QCOMPARE(gateway.state().value("delegation_params").toArray().size(), reads);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void slashCommandsAreListedAsHQListsThem() {
+        const QJsonObject catalog = QJsonDocument::fromJson(R"json({
+            "pairs": [["/new", "Start a new session (usage: /new [name])"], ["/status", "Show session info"],
+                      ["/model", "Switch model"], ["/gif-search", "Find a GIF"], ["/old", "Gone"]],
+            "categories": [{"name": "Session", "pairs": [["/new", "Start a new session (usage: /new [name])"],
+                                                          ["/status", "Show session info"], ["/old", "Gone"]]},
+                           {"name": "Configuration", "pairs": [["/model", "Switch model"]]}],
+            "commands": {"/new": {"argument_mode": "text"}, "/status": {}, "/model": {"desktop": "hidden"}},
+            "skills": {"/gif-search": {"usage": 2}}, "retired": {"/old": "Use /status"}})json").object();
+        const QList<Slash::Command> commands = Slash::fromCatalog(catalog);
+        QStringList names;
+        for (const Slash::Command &command : commands)
+            names << command.name;
+        QCOMPARE(names, (QStringList{"/new", "/status", "/gif-search"})); // /model shows elsewhere; /old is retired
+        QCOMPARE(commands.at(0).description, QString("Start a new session"));
+        QCOMPARE(commands.at(0).usage, QString("[name]"));
+        QVERIFY(commands.at(0).takesArgument);
+        QVERIFY(!commands.at(1).takesArgument);
+        QVERIFY(commands.at(2).skill);
+        QCOMPARE(commands.at(2).category, QString("Skills"));
+        QCOMPARE(commands.at(2).description, QString("Find a GIF"));
+        // Starts with, then holds; case ignored.
+        QStringList found;
+        for (const Slash::Command &command : Slash::matching(commands, "S"))
+            found << command.name;
+        QCOMPARE(found, (QStringList{"/status", "/gif-search"}));
+        QCOMPARE(Slash::parse("/Compress  the plan "), (QPair<QString, QString>{"compress", "the plan"}));
+        QCOMPARE(Slash::parse("/"), (QPair<QString, QString>{"", ""}));
+    }
+
+    void slashMenuShowsAsYouType() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        SlashMenu *menu = backend.slash();
+        menu->setDebounce(10);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        const auto titles = [&] {
+            QStringList out;
+            for (const QVariant &row : menu->rows())
+                out << row.toMap().value("title").toString();
+            return out;
+        };
+
+        // Just "/": every command by category, then the skills; /model isn't listed.
+        menu->setText("/");
+        QTRY_COMPARE_WITH_TIMEOUT(menu->pickable(), 6, 5000);
+        QVERIFY(menu->open());
+        QCOMPARE(titles(), (QStringList{"Session", "/new", "/retry", "/compress", "/status", "Configuration", "/reasoning",
+                                        "Skills", "/release-notes"}));
+        QCOMPARE(gateway.state().value("catalog_params").toArray().first().toObject().keys(), QStringList{"session_id"});
+
+        // Narrowed as it's typed; a command with nothing after it sends, one that takes something goes in the field.
+        menu->setText("/st");
+        QTRY_COMPARE(titles(), (QStringList{"Commands", "/status"}));
+        QCOMPARE(menu->pick(0).value("action").toString(), QString("send"));
+        QCOMPARE(menu->pick(0).value("text").toString(), QString("/status"));
+        menu->setText("/comp");
+        QTRY_COMPARE(titles(), (QStringList{"Commands", "/compress"}));
+        QCOMPARE(menu->pick(0).value("action").toString(), QString("insert"));
+        QCOMPARE(menu->pick(0).value("text").toString(), QString("/compress "));
+        QTRY_VERIFY_WITH_TIMEOUT(gateway.state().value("completions").toArray().contains(QJsonValue("/comp")), 5000);
+
+        // Options once there's a space, replacing from where the gateway says.
+        menu->setText("/reasoning h");
+        QTRY_COMPARE_WITH_TIMEOUT(titles(), (QStringList{"Options", "high", "hide"}), 5000);
+        QCOMPARE(menu->pick(1).value("text").toString(), QString("/reasoning hide"));
+        QCOMPARE(menu->pick(1).value("action").toString(), QString("insert"));
+
+        // Nothing that matches, then not a command at all.
+        menu->setText("/zzz");
+        QTRY_COMPARE_WITH_TIMEOUT(titles(), QStringList{"No matches."}, 5000);
+        menu->setText("hello /st");
+        QVERIFY(!menu->open());
+        menu->setText("/st\nmore");
+        QVERIFY(!menu->open());
+    }
+
+    void typedCommandsRunOnTheGateway() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        QSignalSpy prefilled(&backend, &Backend::prefill);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto *messages = backend.messages();
+        const int before = messages->count();
+
+        // Its answer is a row of its own; nothing goes to the bot.
+        QVERIFY(backend.send("/compress the plan"));
+        QTRY_COMPARE_WITH_TIMEOUT(messages->at(before).text, QString("/compress\nCompressed 12 messages into 3 (focus: the plan)"), 5000);
+        QCOMPARE(messages->at(before).kind, QString("slash"));
+        const QJsonObject exec = gateway.state().value("slash_execs").toArray().last().toObject();
+        QCOMPARE(exec.value("command").toString(), QString("compress the plan"));
+        QVERIFY(exec.value("ask_owner").toString().startsWith("slash:"));
+        QCOMPARE(gateway.state().value("prompts").toArray().size(), 0);
+        QVERIFY(!backend.busy());
+
+        // A skill's message goes to the bot, and its bubble shows the command.
+        QVERIFY(backend.send("/release-notes v2"));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("prompts").toArray().size(), 1, 5000);
+        QCOMPARE(gateway.state().value("prompts").toArray().first().toObject().value("text").toString(),
+                 QString("[Skill: release-notes] Draft release notes. v2"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 10000);
+        bool bubble = false;
+        for (int i = before; i < messages->count(); ++i)
+            bubble = bubble || (messages->at(i).kind == "user" && messages->at(i).text == "/release-notes v2");
+        QVERIFY(bubble);
+
+        // An alias from command.dispatch runs its target; words to finish go into the field.
+        const int skills = gateway.state().value("prompts").toArray().size();
+        QVERIFY(backend.send("/rn"));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("prompts").toArray().size(), skills + 1, 5000);
+        QCOMPARE(gateway.state().value("dispatches").toArray().last().toObject().value("name").toString(), QString("rn"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 10000);
+        QVERIFY(backend.send("/idea"));
+        QTRY_COMPARE_WITH_TIMEOUT(prefilled.size(), 1, 5000);
+        QCOMPARE(prefilled.first().first().toString(), QString("Write an idea about "));
+
+        // A command the gateway doesn't know says so, with its words.
+        QVERIFY(backend.send("/nope"));
+        QTRY_VERIFY_WITH_TIMEOUT(messages->at(messages->count() - 1).text.contains("Couldn’t run /nope: unknown command: /nope"), 5000);
+        // Queue still holds a command as words.
+        QVERIFY(backend.send("/status", "queue"));
+        QTRY_VERIFY_WITH_TIMEOUT(gateway.state().value("prompts").toArray().last().toObject().value("text").toString() == "/status", 5000);
+    }
+
+    void windowShowsTheSlashMenu() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.slash()->setDebounce(10);
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+
+        auto *composer = item(window->contentItem(), "composer");
+        auto *panel = item(window->contentItem(), "slashMenu");
+        QTRY_VERIFY(composer->property("enabled").toBool());
+        composer->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Slash);
+        QTRY_VERIFY_WITH_TIMEOUT(panel->isVisible(), 5000);
+        for (const char c : QByteArray("comp"))
+            QTest::keyClick(window, c);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.slash()->pickable(), 1, 5000);
+        // Tab picks: a command that takes something goes into the field, with a space after it.
+        QTest::keyClick(window, Qt::Key_Tab);
+        QTRY_COMPARE(composer->property("text").toString(), QString("/compress "));
+        QVERIFY(composer->hasActiveFocus());
+        // Esc closes it; deleting back to nothing leaves nothing behind.
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!panel->isVisible());
+        composer->setProperty("text", "");
+        QVERIFY(!backend.slash()->open());
+
+        // Arrows choose, Enter picks: a command with nothing after it is sent.
+        for (const char c : QByteArray("/st"))
+            QTest::keyClick(window, c);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.slash()->pickable(), 1, 5000);
+        QTRY_VERIFY(panel->isVisible());
+        QTest::keyClick(window, Qt::Key_Down);
+        QTRY_VERIFY(item(panel, "slashItem-0")->property("highlighted").toBool());
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("slash_execs").toArray().size(), 1, 5000);
+        QCOMPARE(gateway.state().value("slash_execs").toArray().first().toObject().value("command").toString(), QString("status"));
+        QTRY_COMPARE(composer->property("text").toString(), QString());
+        QVERIFY(!panel->isVisible());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void webhooksAreMadeAsHQMakesThem() {
+        QCOMPARE(Webhooks::deliverLabel("github_comment"), QString("GitHub Comment"));
+        QCOMPARE(Webhooks::deliverLabel("matrix_room"), QString("Matrix room"));
+        QVERIFY(Webhooks::needsChat("telegram"));
+        QVERIFY(!Webhooks::needsChat("email"));
+        QCOMPARE(Webhooks::payload(" ci ", "", "", "", "log", "", false, ""), (QJsonObject{{"name", "ci"}, {"deliver", "log"}}));
+        QCOMPARE(Webhooks::payload("ci", "Builds", " push, ,pull_request ", "arxiv", "telegram", " 42 ", true, " Review it "),
+                 (QJsonObject{{"name", "ci"}, {"description", "Builds"}, {"events", QJsonArray{"push", "pull_request"}},
+                              {"skills", QJsonArray{"arxiv"}}, {"deliver", "telegram"}, {"deliver_chat_id", "42"},
+                              {"deliver_only", true}, {"prompt", "Review it"}}));
+        // A chat only goes with a chat platform.
+        QVERIFY(!Webhooks::payload("ci", "", "", "", "email", "42", false, "").contains("deliver_chat_id"));
+    }
+
+    void windowShowsWebhooks() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+
+        QMetaObject::invokeMethod(item(window->contentItem(), "settingsPlace"), "clicked");
+        QTRY_VERIFY(item(window->contentItem(), "settingsWebhooks")->property("enabled").toBool());
+        QMetaObject::invokeMethod(item(window->contentItem(), "settingsWebhooks"), "clicked");
+        auto *view = item(window->contentItem(), "webhooksView");
+        QTRY_VERIFY(view->isVisible());
+        QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Webhooks"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.webhooks()->rows().size(), 2, 5000);
+        QCOMPARE(backend.webhooks()->rows().at(0).toMap().value("line").toString(), QString("push → GitHub Comment"));
+        QCOMPARE(backend.webhooks()->rows().at(1).toMap().value("line").toString(), QString("All Events → Telegram"));
+        QVERIFY(!item(view, "webhooksOff")->isVisible());
+
+        // The switch writes {"enabled": …}; Copy URL puts the address on the clipboard.
+        QTRY_VERIFY(item(view, "webhookSwitch-1"));
+        auto *toggle = item(view, "webhookSwitch-1");
+        QMetaObject::invokeMethod(toggle, "toggle");
+        QMetaObject::invokeMethod(toggle, "toggled");
+        QTRY_VERIFY_WITH_TIMEOUT(!gateway.state().value("webhook_writes").toArray().isEmpty(), 5000);
+        const QJsonObject write = gateway.state().value("webhook_writes").toArray().last().toObject();
+        QCOMPARE(write.value("path").toString(), QString("/api/webhooks/alerts/enabled"));
+        QCOMPARE(write.value("body").toObject(), (QJsonObject{{"enabled", true}}));
+        // The list is drawn again from the change, so the switch is found again.
+        QTRY_VERIFY(item(view, "webhookSwitch-1") && item(view, "webhookSwitch-1")->property("checked").toBool());
+        QMetaObject::invokeMethod(item(view, "webhookCopy-0"), "clicked");
+        QCOMPARE(QGuiApplication::clipboard()->text(), QString("http://127.0.0.1:8644/webhooks/github-push"));
+
+        // New Webhook with only a name; its secret shows once, and Done forgets it.
+        QMetaObject::invokeMethod(item(view, "webhookNewButton"), "clicked");
+        auto *made = window->findChild<QObject *>("webhookNew");
+        QTRY_VERIFY(made->property("opened").toBool());
+        auto *form = qvariant_cast<QQuickItem *>(made->property("contentItem"));
+        item(form, "webhookName")->setProperty("text", "deploys");
+        QMetaObject::invokeMethod(item(form, "webhookCreate"), "clicked");
+        auto *created = window->findChild<QObject *>("webhookCreated");
+        QTRY_VERIFY_WITH_TIMEOUT(created->property("opened").toBool(), 5000);
+        QCOMPARE(gateway.state().value("webhook_writes").toArray().last().toObject().value("body").toObject(),
+                 (QJsonObject{{"name", "deploys"}, {"deliver", "log"}}));
+        auto *createdForm = qvariant_cast<QQuickItem *>(created->property("contentItem"));
+        QCOMPARE(item(createdForm, "webhookSecret")->property("text").toString(), QString("whsec_fixture_secret"));
+        QMetaObject::invokeMethod(item(createdForm, "webhookCopySecret"), "clicked");
+        QCOMPARE(QGuiApplication::clipboard()->text(), QString("whsec_fixture_secret"));
+        QMetaObject::invokeMethod(item(createdForm, "webhookDone"), "clicked");
+        QTRY_VERIFY(!created->property("opened").toBool());
+        QVERIFY(backend.webhooks()->createdSecret().isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(backend.webhooks()->rows().size(), 3, 5000);
+
+        // A name that's taken says so.
+        QMetaObject::invokeMethod(item(view, "webhookNewButton"), "clicked");
+        QTRY_VERIFY(made->property("opened").toBool());
+        item(form, "webhookName")->setProperty("text", "deploys");
+        QMetaObject::invokeMethod(item(form, "webhookCreate"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(backend.webhooks()->createError(), QString("A webhook with that name already exists."), 5000);
+        made->setProperty("visible", false);
+
+        // Delete asks, then the row goes.
+        QMetaObject::invokeMethod(item(view, "webhookDelete-0"), "clicked");
+        auto *ask = window->findChild<QObject *>("webhookDelete");
+        QTRY_VERIFY(ask->property("opened").toBool());
+        QMetaObject::invokeMethod(item(qvariant_cast<QQuickItem *>(ask->property("contentItem")), "webhookDeleteYes"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(backend.webhooks()->rows().size(), 2, 5000);
+        QCOMPARE(backend.webhooks()->rows().at(0).toMap().value("name").toString(), QString("alerts"));
+
+        // With the receiver off: the card, Turn On, and the restart it still needs.
+        gateway.post("/__fixture/webhooks", {{"enabled", false}});
+        backend.webhooks()->load();
+        QTRY_VERIFY_WITH_TIMEOUT(item(view, "webhooksOff")->isVisible(), 5000);
+        QMetaObject::invokeMethod(item(view, "webhooksTurnOn"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(item(view, "webhooksRestart")->isVisible(), 5000);
+        QTRY_VERIFY(!item(view, "webhooksOff")->isVisible());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 

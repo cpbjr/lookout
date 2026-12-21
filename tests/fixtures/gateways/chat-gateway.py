@@ -108,7 +108,7 @@ LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
          'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'mutates': [], 'model_options': [],
-         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [],
+         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [],
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
          'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': []}
 QUEUE = {}       # request_id -> entry
@@ -156,6 +156,12 @@ LOG_LINES = ['2026-12-20 09:15:00,101 INFO gateway.run: started',
 # Actions on the gateway's computer, by name: when each started, how long it runs, its lines and exit code.
 ACTIONS = {}
 UPDATED = [False]
+# Spawn Tree: what delegation.status answers, by profile (POST /__fixture/delegation).
+DELEGATION = {}
+# Webhooks: the receiver and its subscriptions (POST /__fixture/webhooks), and what was written to them.
+WEBHOOKS = {'enabled': True, 'subscriptions': [
+    {'name': 'github-push', 'description': 'Review new pushes', 'events': ['push'], 'deliver': 'github_comment', 'enabled': True},
+    {'name': 'alerts', 'description': '', 'events': [], 'deliver': 'telegram', 'enabled': False}]}
 
 
 def begin_action(name, seconds, lines, exit_code=0, then=None):
@@ -188,6 +194,27 @@ def usage_of(days):
             'by_model': [{'model': 'claude-sonnet-5', 'input_tokens': 9000, 'output_tokens': 3000, 'sessions': 4, 'estimated_cost': 1.5},
                          {'model': 'gpt-6-mini', 'input_tokens': 500, 'output_tokens': 120}],
             'skills': {'summary': {}, 'top_skills': [{'skill': 'arxiv', 'total_count': 12}, {'skill': 'blender', 'view_count': 2, 'manage_count': 1}]}}
+
+
+# The slash menu (HQ's spec 3x-composer §9): a small commands catalog, its skills, and options for /reasoning.
+SLASH_CATEGORIES = [
+    ('Session', [('/new', 'Start a new session (usage: /new [name])'), ('/retry', 'Retry the last message'),
+                 ('/compress', 'Manually compress conversation context (usage: /compress [focus topic])'),
+                 ('/status', 'Show session info')]),
+    ('Configuration', [('/model', 'Switch model for this session (usage: /model [model])'),
+                       ('/reasoning', 'Manage reasoning effort and display (usage: /reasoning [level|show|hide])')]),
+]
+SLASH_MODES = {'/new': 'text', '/compress': 'text', '/reasoning': 'options', '/model': None}
+SLASH_SKILLS = {'/release-notes': 'Draft release notes from the changelog'}
+SLASH_OPTIONS = {'/reasoning': ['low', 'medium', 'high', 'show', 'hide']}
+
+
+def slash_catalog():
+    pairs = [[c, d] for _, rows in SLASH_CATEGORIES for c, d in rows] + [[c, d] for c, d in SLASH_SKILLS.items()]
+    commands = {c: {'argument_mode': SLASH_MODES.get(c)} for _, rows in SLASH_CATEGORIES for c, _ in rows}
+    commands['/model']['desktop'] = 'hidden'
+    return {'pairs': pairs, 'categories': [{'name': n, 'pairs': [[c, d] for c, d in rows]} for n, rows in SLASH_CATEGORIES],
+            'commands': commands, 'skills': {c: {'usage': 1} for c in SLASH_SKILLS}, 'skill_count': len(SLASH_SKILLS)}
 
 
 def caps_of(profile):
@@ -1285,6 +1312,60 @@ def rpc(sock, method, params):
         if survivors is not None:
             answer['survivor_row_id_map'] = survivors
         return answer
+    if method == 'slash.exec':
+        if set(params) - {'session_id', 'command', 'profile', 'ask_owner', 'attachments'} or not params.get('command'):
+            raise RpcError(4000, 'invalid params for slash.exec')
+        with LOCK:
+            STATE['slash_execs'].append(dict(params))
+        name, _, arg = params['command'].partition(' ')
+        if name == 'status':
+            return {'output': 'Session: fixture\nModel: fixture-model'}
+        if name == 'compress':
+            return {'output': f'Compressed 12 messages into 3' + (f' (focus: {arg})' if arg else ''), 'warning': ''}
+        if name == 'release-notes':
+            return {'type': 'skill', 'message': '[Skill: release-notes] Draft release notes. ' + arg, 'display': '/release-notes ' + arg}
+        if name == 'idea':
+            return {'type': 'prefill', 'message': 'Write an idea about ', 'notice': ''}
+        raise RpcError(4044, f'unknown command: /{name}')
+    if method == 'command.dispatch':
+        if set(params) - {'name', 'arg', 'session_id', 'profile'}:
+            raise RpcError(4000, 'invalid params for command.dispatch')
+        with LOCK:
+            STATE['dispatches'].append(dict(params))
+        if params.get('name') == 'rn':
+            return {'type': 'alias', 'target': 'release-notes'}
+        raise RpcError(4044, 'not a command')
+    if method == 'commands.catalog':
+        if set(params) - {'session_id', 'profile'}:
+            raise RpcError(4000, 'invalid params for commands.catalog: Extra inputs are not permitted')
+        with LOCK:
+            STATE['catalog_params'].append(dict(params))
+        return slash_catalog()
+    if method == 'complete.slash':
+        if set(params) - {'text', 'session_id', 'profile'}:
+            raise RpcError(4000, 'invalid params for complete.slash: Extra inputs are not permitted')
+        text = params.get('text') or ''
+        with LOCK:
+            STATE['completions'].append(text)
+        if ' ' in text:
+            name, _, rest = text.partition(' ')
+            options = SLASH_OPTIONS.get(name, [])
+            word = rest.split(' ')[-1]
+            return {'items': [{'text': o, 'display': o, 'meta': ''} for o in options if o.startswith(word)],
+                    'replace_from': len(text) - len(word)}
+        query = text[1:].lower()
+        items = [{'text': c, 'display': c, 'meta': d, 'kind': 'skill' if c in SLASH_SKILLS else 'command'}
+                 for c, d in [p for _, rows in SLASH_CATEGORIES for p in rows] + list(SLASH_SKILLS.items())
+                 if c[1:].startswith(query)]
+        return {'items': items}
+    if method == 'delegation.status':
+        if set(params) - {'profile'}:
+            raise RpcError(4000, 'invalid params for delegation.status: Extra inputs are not permitted')
+        with LOCK:
+            STATE['delegation_params'].append(dict(params))
+            mine = DELEGATION.get(params.get('profile', 'default'), {})
+        return {'active': list(mine.get('active', [])), 'paused': bool(mine.get('paused')),
+                'max_spawn_depth': 3, 'max_concurrent_children': 8}
     if method in ('session.redirect', 'session.steer'):
         if set(params) - {'session_id', 'text', 'profile'}:
             raise ValueError(f'invalid params for {method}: Extra inputs are not permitted')
@@ -1638,6 +1719,17 @@ def handler(gateway):
 
         def do_DELETE(self):
             path = self.path.split('?')[0]
+            if path.startswith('/api/webhooks/'):
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                name = unquote(path[len('/api/webhooks/'):])
+                with LOCK:
+                    STATE['webhook_writes'].append({'path': path, 'body': None})
+                    before = len(WEBHOOKS['subscriptions'])
+                    WEBHOOKS['subscriptions'] = [sub for sub in WEBHOOKS['subscriptions'] if sub['name'] != name]
+                    if len(WEBHOOKS['subscriptions']) == before:
+                        return self.reply(404, {'detail': 'not found'})
+                return self.reply(200, {'ok': True})
             if path.startswith('/api/cron/jobs/'):
                 self.rfile.read(int(self.headers.get('Content-Length') or 0))
                 return self.cron('DELETE', path)
@@ -1688,6 +1780,18 @@ def handler(gateway):
 
         def do_PUT(self):
             path = self.path.split('?')[0]
+            if path.startswith('/api/webhooks/') and path.endswith('/enabled'):
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                name = unquote(path[len('/api/webhooks/'):-len('/enabled')])
+                body = self.body_json()
+                with LOCK:
+                    STATE['webhook_writes'].append({'path': path, 'body': body})
+                    for sub in WEBHOOKS['subscriptions']:
+                        if sub['name'] == name:
+                            sub['enabled'] = bool(body.get('enabled'))
+                            return self.reply(200, {'ok': True, 'name': name, 'enabled': sub['enabled']})
+                return self.reply(404, {'detail': 'not found'})
             if path.startswith('/api/cron/jobs/'):
                 return self.cron('PUT', path, self.body_json())
             if path == '/api/skills/toggle' or path.startswith('/api/tools/toolsets/') or \
@@ -1726,6 +1830,28 @@ def handler(gateway):
 
         def do_POST(self):
             path = self.path.split('?')[0]
+            if path == '/__fixture/webhooks':
+                body = self.body_json()
+                with LOCK:
+                    WEBHOOKS.update(body)
+                return self.reply(200, {'enabled': WEBHOOKS['enabled']})
+            if path in ('/api/webhooks', '/api/webhooks/enable'):
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                body = self.body_json()
+                with LOCK:
+                    STATE['webhook_writes'].append({'path': path, 'body': body})
+                    if path == '/api/webhooks/enable':
+                        WEBHOOKS['enabled'] = True
+                        return self.reply(200, {'ok': True, 'enabled': True, 'platform': 'webhook', 'needs_restart': True})
+                    if set(body) - {'name', 'description', 'events', 'skills', 'deliver', 'deliver_chat_id', 'deliver_only', 'prompt'}:
+                        return self.reply(422, {'detail': 'unknown field'})
+                    if any(sub['name'] == body.get('name') for sub in WEBHOOKS['subscriptions']):
+                        return self.reply(409, {'detail': 'exists'})
+                    sub = {'name': body['name'], 'description': body.get('description', ''), 'events': body.get('events', []),
+                           'deliver': body.get('deliver', 'log'), 'enabled': True}
+                    WEBHOOKS['subscriptions'].append(sub)
+                    return self.reply(200, dict(sub, url='http://127.0.0.1:8644/webhooks/' + sub['name'], secret='whsec_fixture_secret'))
             if path in ('/api/ops/doctor', '/api/ops/security-audit', '/api/ops/backup', '/api/gateway/restart', '/api/hermes/update'):
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})
@@ -1860,6 +1986,12 @@ def handler(gateway):
                                            {'id': who, 'profile': who})
                     GROUPS.update(body)
                     return self.reply(200, dict(GROUPS, rooms=sorted(ROOMS)))
+            if path == '/__fixture/delegation':
+                body = self.body_json()
+                with LOCK:
+                    DELEGATION.clear()
+                    DELEGATION.update(body)
+                return self.reply(200, {'profiles': sorted(DELEGATION)})
             if path == '/__fixture/capabilities':
                 body = self.body_json()
                 with LOCK:
@@ -1962,6 +2094,13 @@ def handler(gateway):
                                         'gateway_platforms': {'telegram': {'state': 'connected'},
                                                               'discord': {'state': 'error', 'error_message': 'token rejected'},
                                                               'api_server': 'running'}})
+            if path == '/api/webhooks':
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                with LOCK:
+                    base = 'http://127.0.0.1:8644/webhooks/'
+                    subs = [dict(sub, url=base + sub['name'], secret_set=True) for sub in WEBHOOKS['subscriptions']]
+                    return self.reply(200, {'enabled': WEBHOOKS['enabled'], 'base_url': base, 'subscriptions': subs})
             if path in ('/api/hermes/update/check', '/api/logs', '/api/analytics/usage') or path.startswith('/api/actions/'):
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})

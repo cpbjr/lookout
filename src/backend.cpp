@@ -332,7 +332,45 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     });
     m_status.setClient(&m_client);
     m_usage.setClient(&m_client);
+    m_spawn.setClient(&m_client);
+    m_webhooks.setClient(&m_client);
+    connect(&m_webhooks, &WebhooksPage::notice, this, &Backend::notice);
+    // The slash menu reads commands for the chat's session, or its bot before the chat has one.
+    m_slash.setClient(&m_client);
+    m_slash.setScope([this] {
+        if (!m_sessionId.isEmpty())
+            return QJsonObject{{"session_id", m_sessionId}};
+        return QJsonObject{{"profile", m_profile}};
+    });
+    connect(this, &Backend::botChanged, &m_slash, &SlashMenu::reset);
+    connect(this, &Backend::gatewayChanged, &m_slash, &SlashMenu::reset);
+    m_spawn.setSources(
+        [this] {
+            QStringList bots{QStringLiteral("default")};
+            for (const BotModel::Bot &bot : m_botModel.bots())
+                if (!bots.contains(bot.profile))
+                    bots.append(bot.profile);
+            return bots;
+        },
+        [this] {
+            QHash<QString, SpawnTree::Session> known;
+            for (const Sessions::Row &row : std::as_const(m_sessionRows))
+                known.insert(row.id, {row.profile.isEmpty() ? QStringLiteral("default") : row.profile, Sessions::titleOf(row)});
+            // The bot's own chat, by both of its ids.
+            for (const QString &id : {m_sessionId, m_storedId})
+                if (!id.isEmpty() && !known.contains(id))
+                    known.insert(id, {m_profile.isEmpty() ? QStringLiteral("default") : m_profile, m_botName});
+            return known;
+        });
+    connect(&m_settings, &SettingsPage::shownChanged, this, [this] {
+        if (!m_settings.shown())
+            m_spawn.stop();
+    });
     connect(&m_settings, &SettingsPage::sectionChanged, this, [this] {
+        if (m_settings.section() == QLatin1String("spawn"))
+            m_spawn.start();
+        else
+            m_spawn.stop();
         if (m_settings.diagnosticsShown())
             m_diagnostics.refresh();
         if (m_settings.section() == QLatin1String("status")) {
@@ -341,6 +379,8 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         }
         if (m_settings.section() == QLatin1String("usage"))
             m_usage.load(m_usage.days());
+        if (m_settings.section() == QLatin1String("webhooks"))
+            m_webhooks.load();
     });
     connect(this, &Backend::versionChanged, this, [this] {
         if (m_settings.diagnosticsShown())
@@ -925,6 +965,11 @@ bool Backend::send(const QString &text, const QString &mode) {
         touchThreads();
         return startThread(trimmed, anchor);
     }
+    // A typed /command runs on the gateway at once, not as a message to the bot. Queue still holds it as words.
+    if (!withFiles && QueueModel::isSlashCommand(trimmed) && normalMode(mode.isEmpty() ? m_sendMode : mode) != QLatin1String("queue")) {
+        runSlash(trimmed);
+        return true;
+    }
     if (withFiles) {
         // Only once every photo and file is on the gateway; then they go with the words, never into a
         // running reply (spec 1x-attachments, §6.4).
@@ -972,9 +1017,111 @@ QString Backend::alternateMode() const {
     return m_sendMode == QLatin1String("queue") ? QStringLiteral("steer") : QStringLiteral("queue");
 }
 
-void Backend::deliver(const QString &text, bool autoNote, bool queued) {
+void Backend::runSlash(const QString &command, bool shown) {
+    const auto [name, arg] = Slash::parse(command);
+    if (name.isEmpty()) {
+        m_messages.append({QStringLiteral("error"), tr("Type a command after the slash."), false});
+        return;
+    }
+    // /new is the app's own: a fresh chat with this bot.
+    if (name == QLatin1String("new") || name == QLatin1String("reset") || name == QLatin1String("clear")) {
+        if (!newChat())
+            m_messages.append({QStringLiteral("error"), tr("Couldn’t start a new chat with this bot."), false});
+        else if (!arg.isEmpty())
+            emit prefill(arg);
+        return;
+    }
+    const QString title = QStringLiteral("/") + name;
+    m_messages.append({QStringLiteral("slash"), shown ? title + QStringLiteral("\n") + tr("Running…") : tr("Running…"), false});
+    const int key = m_messages.at(m_messages.count() - 1).key;
+    const auto finish = [this, key, title, shown](const QString &output) {
+        const int row = m_messages.rowOfKey(key);
+        if (row < 0)
+            return;
+        if (output.isEmpty()) {
+            m_messages.remove(row);
+            return;
+        }
+        m_messages.update(row, shown ? title + QStringLiteral("\n") + output : output, false);
+        saveCache();
+    };
+    const auto directive = [this, name, arg, finish](const QJsonObject &d) {
+        const QString type = d.value("type").toString();
+        if (type == QLatin1String("exec") || type == QLatin1String("plugin")) {
+            finish(d.value("output").toString(tr("(no output)")));
+            return;
+        }
+        if (type == QLatin1String("alias")) {
+            finish({});
+            const QString target = d.value("target").toString(name);
+            runSlash(QStringLiteral("/") + target + (arg.isEmpty() ? QString() : u' ' + arg), false);
+            return;
+        }
+        const QString notice = d.value("notice").toString().trimmed();
+        const QString message = d.value("message").toString().trimmed();
+        if (type == QLatin1String("prefill")) {
+            finish(notice);
+            if (!message.isEmpty())
+                emit prefill(d.value("message").toString()); // as given: a space at its end is where you type on
+            return;
+        }
+        if (message.isEmpty()) {
+            finish(QStringLiteral("/%1: %2").arg(name, type == QLatin1String("skill") ? tr("the skill sent nothing") : tr("nothing to send")));
+            return;
+        }
+        // A skill's message goes to the bot as any message does; the bubble shows the command, not its body.
+        const QString display = d.value("display").toString().trimmed();
+        finish(notice);
+        sendFromCommand(message, display.isEmpty() ? QStringLiteral("/") + name + (arg.isEmpty() ? QString() : u' ' + arg) : display);
+    };
+    const QString line = command.trimmed().mid(1);
+    m_client.call(QStringLiteral("slash.exec"),
+                  QJsonObject{{"session_id", m_sessionId}, {"command", line}, {"profile", m_profile},
+                              {"ask_owner", QStringLiteral("slash:") + QUuid::createUuid().toString(QUuid::WithoutBraces)}},
+                  [this, name, arg, finish, directive](const QJsonValue &result, const QJsonObject &error) {
+        if (error.isEmpty()) {
+            const QJsonObject answer = result.toObject();
+            if (answer.value("type").isString() && !answer.value("type").toString().isEmpty()) {
+                directive(answer);
+                return;
+            }
+            QString output = answer.value("output").toString();
+            if (output.isEmpty())
+                output = QStringLiteral("/%1: %2").arg(name, tr("no output"));
+            const QString warning = answer.value("warning").toString();
+            finish(warning.isEmpty() ? output : tr("Warning: %1").arg(warning) + u'\n' + output);
+            return;
+        }
+        // Skills, sends and aliases can need command.dispatch; slash.exec's error is kept for the answer.
+        const QString execError = error.value("message").toString();
+        m_client.call(QStringLiteral("command.dispatch"),
+                      QJsonObject{{"name", name}, {"arg", arg}, {"session_id", m_sessionId}, {"profile", m_profile}},
+                      [name, execError, finish, directive](const QJsonValue &result, const QJsonObject &error) {
+            if (error.isEmpty() && result.toObject().value("type").isString()) {
+                directive(result.toObject());
+                return;
+            }
+            const QString reason = error.isEmpty() ? tr("the gateway’s answer couldn’t be read") : execError.isEmpty() ? error.value("message").toString() : execError;
+            finish(Diagnostics::failed(tr("Couldn’t run /%1: %2").arg(name, reason)));
+        });
+    });
+}
+
+void Backend::sendFromCommand(const QString &message, const QString &display) {
+    if (m_busy || m_interrupted || !m_queue.isEmpty() || m_steer.active) {
+        // It waits behind the running reply; it is never steered into it.
+        m_queue.add(message);
+        m_queue.setPaused(false);
+        saveCache();
+        drainHead();
+        return;
+    }
+    deliver(message, false, false, display);
+}
+
+void Backend::deliver(const QString &text, bool autoNote, bool queued, const QString &shown) {
     m_reader.stop(); // a new message stops a reply being read
-    m_messages.append({QStringLiteral("user"), text, false});
+    m_messages.append({QStringLiteral("user"), shown.isEmpty() ? text : shown, false});
     const int key = m_messages.at(m_messages.count() - 1).key;
     saveCache();
     setBusy(true);

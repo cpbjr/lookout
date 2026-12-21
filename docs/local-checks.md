@@ -431,6 +431,48 @@ The fake gateway needs nothing extra for this one.
 8. Press 7 days: seven bars, and Est. Cost reads $2.94. Press 90 days: ninety thin bars.
 9. On your own gateway, the platforms are the ones Hermes Desktop shows, and Run Doctor's lines match `hermes doctor` in a terminal there. Try Restart Gateway there only when no bot is in the middle of a job.
 
+## O25: spawn tree (Phase 4)
+
+Give the default bot two subagents, one started by the other, and pause new ones:
+
+```bash
+now=$(date +%s); curl -s -X POST http://127.0.0.1:9400/__fixture/delegation -d '{"default": {"paused": true, "active": [{"subagent_id": "a1", "goal": "Survey the papers", "model": "claude-sonnet-5", "tool_count": 3, "started_at": '$((now - 130))', "status": "running"}, {"subagent_id": "a2", "parent_id": "a1", "goal": "Read one paper", "status": "queued"}]}}'
+```
+
+1. In Settings, press Spawn Tree › beside Status & Maintenance. The header says Spawn Tree, and the line at the top right reads "2 subagents · 1 active".
+2. "New subagents are paused on this gateway." shows in orange.
+3. Under the bot's name and "Chat": "Survey the papers" with a green dot and "Claude Sonnet 5 · 3 tools · running 2m 10s", the time counting up as it reads again. "Read one paper" is indented under it with "queued".
+4. Clear them with `curl -s -X POST http://127.0.0.1:9400/__fixture/delegation -d '{}'`. Within a few seconds the page says "No Live Subagents".
+5. On your own gateway, ask a bot for something it splits among helpers: they show here while they run, and pressing one opens the chat that started it.
+
+## O26: slash menu (Phase 3)
+
+The fake gateway lists a few commands (/new, /retry, /compress, /status, /reasoning) and one skill (/release-notes).
+
+1. In the chat's message field, type `/`. A list opens above the field: Session with /new, /retry, /compress and /status, Configuration with /reasoning, and Skills with /release-notes, each with what it does. /model isn't listed, since the model menu in the header does that.
+2. Type `comp`: only /compress is left, with "Manually compress conversation context · [focus topic]".
+3. Press Tab: the field reads "/compress " with the cursor after the space, and the list closes. Typing keeps working; the field never loses focus.
+4. Clear the field and type `/reasoning h`: Options lists high and hide. Press Down twice and Enter: the field reads "/reasoning hide".
+5. Clear the field and type `/st`, press Down, then Enter: /status is sent at once, and the field is empty.
+6. Type `/zzz`: "No matches." Press Esc: the list closes and what you typed stays. Typing `hello /st` opens nothing.
+7. Click a row instead of using the keys: it does the same as Enter.
+8. Send `/compress the plan`. Nothing goes to the bot: a boxed row in the chat reads "/compress" and "Compressed 12 messages into 3 (focus: the plan)" in a fixed-width font. `/status` answers with the session and model the same way.
+9. Send `/release-notes v2`. Your bubble reads "/release-notes v2" and the bot answers it, as a skill does.
+10. Send `/nope`: a row says "Couldn’t run /nope: unknown command: /nope". Send `/new`: a new chat with the same bot opens.
+11. On your own gateway, type `/`: your Hermes' own commands and skills are listed. Send `/compress` in a long chat: the row says what Hermes compressed, and the chat carries on from there.
+
+## O27: webhooks (Phase 4)
+
+The fake gateway has two webhooks: github-push (on) and alerts (off).
+
+1. In Settings, press Webhooks ›. The header says Webhooks. Subscriptions (2) lists github-push with "push → GitHub Comment" and "Review new pushes", and alerts with "All Events → Telegram", its switch off.
+2. Turn alerts on: the switch stays on. Press Copy URL on github-push and paste somewhere: it reads http://127.0.0.1:8644/webhooks/github-push.
+3. Press + New Webhook, type `deploys` as the name and press Create. "Webhook Created" shows its URL and the secret whsec_fixture_secret; clicking outside it or pressing Esc doesn't close it. Copy the secret, then press Done. deploys is in the list, and the secret is nowhere on screen.
+4. Press + New Webhook again with `deploys`: "A webhook with that name already exists." Cancel.
+5. Press Delete on deploys: it asks "Delete Webhook?" first. Press Delete: the row goes.
+6. Turn the receiver off with `curl -s -X POST http://127.0.0.1:9400/__fixture/webhooks -d '{"enabled": false}'` and open Webhooks again: "Webhook Receiver Is Off" with Turn On Webhooks. Press it: the card goes, and an orange line says the gateway still needs a restart.
+7. On your own gateway, your webhooks are the ones in Hermes Desktop, and one made here fires when its service sends an event.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

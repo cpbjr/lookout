@@ -22,6 +22,9 @@
 #include "capabilities.h"
 #include "diagnostics.h"
 #include "statuspages.h"
+#include "spawntree.h"
+#include "slashmenu.h"
+#include "webhooks.h"
 #include "settingspage.h"
 #include "kanbanpage.h"
 #include "projects.h"
@@ -208,6 +211,9 @@ class Backend : public QObject {
     Q_PROPERTY(DiagnosticsPage *diagnostics READ diagnostics CONSTANT)
     Q_PROPERTY(StatusPage *gatewayStatus READ gatewayStatus CONSTANT)
     Q_PROPERTY(UsagePage *usage READ usage CONSTANT)
+    Q_PROPERTY(SpawnTreePage *spawnTree READ spawnTree CONSTANT)
+    Q_PROPERTY(SlashMenu *slash READ slash CONSTANT)
+    Q_PROPERTY(WebhooksPage *webhooks READ webhooks CONSTANT)
     // A bot's name or description being saved, or a new bot being made.
     Q_PROPERTY(bool botWriting READ botWriting NOTIFY botWritingChanged)
     // The open chat's bot's head, as an image:// address.
@@ -369,6 +375,9 @@ public:
     DiagnosticsPage *diagnostics() { return &m_diagnostics; }
     StatusPage *gatewayStatus() { return &m_status; }
     UsagePage *usage() { return &m_usage; }
+    SpawnTreePage *spawnTree() { return &m_spawn; }
+    SlashMenu *slash() { return &m_slash; }
+    WebhooksPage *webhooks() { return &m_webhooks; }
     // The Diagnostics page's sections as they stand (HQ's spec 3x-diagnostics §2).
     QList<Diagnostics::Section> diagnosticsSections() const;
     bool botWriting() const { return m_botWriting; }
@@ -387,6 +396,9 @@ public:
     QString botHead() const;
     // A new chat with the bot, apart from its own: it's listed once its first message goes.
     Q_INVOKABLE bool newChat();
+    // A typed /command, run on the gateway (HQ's spec 1x-menus §8, 3x-composer §8): its answer is a row in the chat,
+    // and a command that hands back a message (a skill) sends it as any message goes.
+    void runSlash(const QString &command, bool shown = true);
     // A new chat in the project the list shows (its folder), with this bot, or the bot in use when none is named; in
     // Home, one in no project.
     Q_INVOKABLE bool newChatHere(const QString &profile = {});
@@ -482,6 +494,8 @@ public:
 signals:
     void statusChanged();
     void gatewayChanged();
+    // A command's words for the message field, to finish and send.
+    void prefill(const QString &text);
     void gatewaysChanged();
     void retryChanged();
     void olderChanged();
@@ -520,7 +534,9 @@ private:
     // again from there, truncating the stored chat before that message's row.
     bool rewindFrom(int row, const QString &text);
     // A message going out now: its bubble, then prompt.submit, or held while a stopped turn ends.
-    void deliver(const QString &text, bool autoNote, bool queued);
+    // `shown` is the bubble's words when they aren't the message itself, as for a skill run by its command.
+    void deliver(const QString &text, bool autoNote, bool queued, const QString &shown = {});
+    void sendFromCommand(const QString &message, const QString &display);
     // The queue's oldest message goes, if nothing holds the queue back.
     void drainHead();
     void drainSoon();
@@ -714,6 +730,9 @@ private:
     DiagnosticsPage m_diagnostics;
     StatusPage m_status;
     UsagePage m_usage;
+    SpawnTreePage m_spawn;
+    SlashMenu m_slash;
+    WebhooksPage m_webhooks;
     Diagnostics::Connections m_connections;
     bool m_botWriting = false;
     QHash<QString, QString> m_botDescriptions;
