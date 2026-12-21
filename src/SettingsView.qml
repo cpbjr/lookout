@@ -235,6 +235,10 @@ Item {
         anchors.fill: parent
         visible: backend.settings.section === "spawn"
     }
+    WebhooksView {
+        anchors.fill: parent
+        visible: backend.settings.section === "webhooks"
+    }
 
     ScrollView {
         anchors.fill: parent
@@ -304,6 +308,14 @@ Item {
                     text: qsTr("Spawn Tree") + "  ›"
                     enabled: backend.status === "connected"
                     onClicked: backend.settings.open("spawn")
+                }
+                Button {
+                    objectName: "settingsWebhooks"
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Webhooks") + "  ›"
+                    enabled: backend.status === "connected"
+                    onClicked: backend.settings.open("webhooks")
                 }
                 Button {
                     objectName: "settingsUsage"

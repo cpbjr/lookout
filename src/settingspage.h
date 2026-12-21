@@ -9,7 +9,7 @@
 class SettingsPage : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool shown READ shown NOTIFY shownChanged)
-    // A page within Settings: "" for Settings itself, "diagnostics", "status", "usage" or "spawn".
+    // A page within Settings: "" for Settings itself, "diagnostics", "status", "usage", "spawn" or "webhooks".
     Q_PROPERTY(QString section READ section NOTIFY sectionChanged)
 
 public:

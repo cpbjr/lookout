@@ -50,6 +50,7 @@
 #include "statuspages.h"
 #include "spawntree.h"
 #include "slashmenu.h"
+#include "webhooks.h"
 #include "heads.h"
 #include "headprovider.h"
 #include "mediaprovider.h"
@@ -5648,6 +5649,118 @@ private slots:
         QCOMPARE(gateway.state().value("slash_execs").toArray().first().toObject().value("command").toString(), QString("status"));
         QTRY_COMPARE(composer->property("text").toString(), QString());
         QVERIFY(!panel->isVisible());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void webhooksAreMadeAsHQMakesThem() {
+        QCOMPARE(Webhooks::deliverLabel("github_comment"), QString("GitHub Comment"));
+        QCOMPARE(Webhooks::deliverLabel("matrix_room"), QString("Matrix room"));
+        QVERIFY(Webhooks::needsChat("telegram"));
+        QVERIFY(!Webhooks::needsChat("email"));
+        QCOMPARE(Webhooks::payload(" ci ", "", "", "", "log", "", false, ""), (QJsonObject{{"name", "ci"}, {"deliver", "log"}}));
+        QCOMPARE(Webhooks::payload("ci", "Builds", " push, ,pull_request ", "arxiv", "telegram", " 42 ", true, " Review it "),
+                 (QJsonObject{{"name", "ci"}, {"description", "Builds"}, {"events", QJsonArray{"push", "pull_request"}},
+                              {"skills", QJsonArray{"arxiv"}}, {"deliver", "telegram"}, {"deliver_chat_id", "42"},
+                              {"deliver_only", true}, {"prompt", "Review it"}}));
+        // A chat only goes with a chat platform.
+        QVERIFY(!Webhooks::payload("ci", "", "", "", "email", "42", false, "").contains("deliver_chat_id"));
+    }
+
+    void windowShowsWebhooks() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+
+        QMetaObject::invokeMethod(item(window->contentItem(), "settingsPlace"), "clicked");
+        QTRY_VERIFY(item(window->contentItem(), "settingsWebhooks")->property("enabled").toBool());
+        QMetaObject::invokeMethod(item(window->contentItem(), "settingsWebhooks"), "clicked");
+        auto *view = item(window->contentItem(), "webhooksView");
+        QTRY_VERIFY(view->isVisible());
+        QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Webhooks"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.webhooks()->rows().size(), 2, 5000);
+        QCOMPARE(backend.webhooks()->rows().at(0).toMap().value("line").toString(), QString("push → GitHub Comment"));
+        QCOMPARE(backend.webhooks()->rows().at(1).toMap().value("line").toString(), QString("All Events → Telegram"));
+        QVERIFY(!item(view, "webhooksOff")->isVisible());
+
+        // The switch writes {"enabled": …}; Copy URL puts the address on the clipboard.
+        QTRY_VERIFY(item(view, "webhookSwitch-1"));
+        auto *toggle = item(view, "webhookSwitch-1");
+        QMetaObject::invokeMethod(toggle, "toggle");
+        QMetaObject::invokeMethod(toggle, "toggled");
+        QTRY_VERIFY_WITH_TIMEOUT(!gateway.state().value("webhook_writes").toArray().isEmpty(), 5000);
+        const QJsonObject write = gateway.state().value("webhook_writes").toArray().last().toObject();
+        QCOMPARE(write.value("path").toString(), QString("/api/webhooks/alerts/enabled"));
+        QCOMPARE(write.value("body").toObject(), (QJsonObject{{"enabled", true}}));
+        // The list is drawn again from the change, so the switch is found again.
+        QTRY_VERIFY(item(view, "webhookSwitch-1") && item(view, "webhookSwitch-1")->property("checked").toBool());
+        QMetaObject::invokeMethod(item(view, "webhookCopy-0"), "clicked");
+        QCOMPARE(QGuiApplication::clipboard()->text(), QString("http://127.0.0.1:8644/webhooks/github-push"));
+
+        // New Webhook with only a name; its secret shows once, and Done forgets it.
+        QMetaObject::invokeMethod(item(view, "webhookNewButton"), "clicked");
+        auto *made = window->findChild<QObject *>("webhookNew");
+        QTRY_VERIFY(made->property("opened").toBool());
+        auto *form = qvariant_cast<QQuickItem *>(made->property("contentItem"));
+        item(form, "webhookName")->setProperty("text", "deploys");
+        QMetaObject::invokeMethod(item(form, "webhookCreate"), "clicked");
+        auto *created = window->findChild<QObject *>("webhookCreated");
+        QTRY_VERIFY_WITH_TIMEOUT(created->property("opened").toBool(), 5000);
+        QCOMPARE(gateway.state().value("webhook_writes").toArray().last().toObject().value("body").toObject(),
+                 (QJsonObject{{"name", "deploys"}, {"deliver", "log"}}));
+        auto *createdForm = qvariant_cast<QQuickItem *>(created->property("contentItem"));
+        QCOMPARE(item(createdForm, "webhookSecret")->property("text").toString(), QString("whsec_fixture_secret"));
+        QMetaObject::invokeMethod(item(createdForm, "webhookCopySecret"), "clicked");
+        QCOMPARE(QGuiApplication::clipboard()->text(), QString("whsec_fixture_secret"));
+        QMetaObject::invokeMethod(item(createdForm, "webhookDone"), "clicked");
+        QTRY_VERIFY(!created->property("opened").toBool());
+        QVERIFY(backend.webhooks()->createdSecret().isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(backend.webhooks()->rows().size(), 3, 5000);
+
+        // A name that's taken says so.
+        QMetaObject::invokeMethod(item(view, "webhookNewButton"), "clicked");
+        QTRY_VERIFY(made->property("opened").toBool());
+        item(form, "webhookName")->setProperty("text", "deploys");
+        QMetaObject::invokeMethod(item(form, "webhookCreate"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(backend.webhooks()->createError(), QString("A webhook with that name already exists."), 5000);
+        made->setProperty("visible", false);
+
+        // Delete asks, then the row goes.
+        QMetaObject::invokeMethod(item(view, "webhookDelete-0"), "clicked");
+        auto *ask = window->findChild<QObject *>("webhookDelete");
+        QTRY_VERIFY(ask->property("opened").toBool());
+        QMetaObject::invokeMethod(item(qvariant_cast<QQuickItem *>(ask->property("contentItem")), "webhookDeleteYes"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(backend.webhooks()->rows().size(), 2, 5000);
+        QCOMPARE(backend.webhooks()->rows().at(0).toMap().value("name").toString(), QString("alerts"));
+
+        // With the receiver off: the card, Turn On, and the restart it still needs.
+        gateway.post("/__fixture/webhooks", {{"enabled", false}});
+        backend.webhooks()->load();
+        QTRY_VERIFY_WITH_TIMEOUT(item(view, "webhooksOff")->isVisible(), 5000);
+        QMetaObject::invokeMethod(item(view, "webhooksTurnOn"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(item(view, "webhooksRestart")->isVisible(), 5000);
+        QTRY_VERIFY(!item(view, "webhooksOff")->isVisible());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 

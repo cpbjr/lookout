@@ -108,7 +108,7 @@ LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
          'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'mutates': [], 'model_options': [],
-         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [],
+         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [],
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
          'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': []}
 QUEUE = {}       # request_id -> entry
@@ -158,6 +158,10 @@ ACTIONS = {}
 UPDATED = [False]
 # Spawn Tree: what delegation.status answers, by profile (POST /__fixture/delegation).
 DELEGATION = {}
+# Webhooks: the receiver and its subscriptions (POST /__fixture/webhooks), and what was written to them.
+WEBHOOKS = {'enabled': True, 'subscriptions': [
+    {'name': 'github-push', 'description': 'Review new pushes', 'events': ['push'], 'deliver': 'github_comment', 'enabled': True},
+    {'name': 'alerts', 'description': '', 'events': [], 'deliver': 'telegram', 'enabled': False}]}
 
 
 def begin_action(name, seconds, lines, exit_code=0, then=None):
@@ -1715,6 +1719,17 @@ def handler(gateway):
 
         def do_DELETE(self):
             path = self.path.split('?')[0]
+            if path.startswith('/api/webhooks/'):
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                name = unquote(path[len('/api/webhooks/'):])
+                with LOCK:
+                    STATE['webhook_writes'].append({'path': path, 'body': None})
+                    before = len(WEBHOOKS['subscriptions'])
+                    WEBHOOKS['subscriptions'] = [sub for sub in WEBHOOKS['subscriptions'] if sub['name'] != name]
+                    if len(WEBHOOKS['subscriptions']) == before:
+                        return self.reply(404, {'detail': 'not found'})
+                return self.reply(200, {'ok': True})
             if path.startswith('/api/cron/jobs/'):
                 self.rfile.read(int(self.headers.get('Content-Length') or 0))
                 return self.cron('DELETE', path)
@@ -1765,6 +1780,18 @@ def handler(gateway):
 
         def do_PUT(self):
             path = self.path.split('?')[0]
+            if path.startswith('/api/webhooks/') and path.endswith('/enabled'):
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                name = unquote(path[len('/api/webhooks/'):-len('/enabled')])
+                body = self.body_json()
+                with LOCK:
+                    STATE['webhook_writes'].append({'path': path, 'body': body})
+                    for sub in WEBHOOKS['subscriptions']:
+                        if sub['name'] == name:
+                            sub['enabled'] = bool(body.get('enabled'))
+                            return self.reply(200, {'ok': True, 'name': name, 'enabled': sub['enabled']})
+                return self.reply(404, {'detail': 'not found'})
             if path.startswith('/api/cron/jobs/'):
                 return self.cron('PUT', path, self.body_json())
             if path == '/api/skills/toggle' or path.startswith('/api/tools/toolsets/') or \
@@ -1803,6 +1830,28 @@ def handler(gateway):
 
         def do_POST(self):
             path = self.path.split('?')[0]
+            if path == '/__fixture/webhooks':
+                body = self.body_json()
+                with LOCK:
+                    WEBHOOKS.update(body)
+                return self.reply(200, {'enabled': WEBHOOKS['enabled']})
+            if path in ('/api/webhooks', '/api/webhooks/enable'):
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                body = self.body_json()
+                with LOCK:
+                    STATE['webhook_writes'].append({'path': path, 'body': body})
+                    if path == '/api/webhooks/enable':
+                        WEBHOOKS['enabled'] = True
+                        return self.reply(200, {'ok': True, 'enabled': True, 'platform': 'webhook', 'needs_restart': True})
+                    if set(body) - {'name', 'description', 'events', 'skills', 'deliver', 'deliver_chat_id', 'deliver_only', 'prompt'}:
+                        return self.reply(422, {'detail': 'unknown field'})
+                    if any(sub['name'] == body.get('name') for sub in WEBHOOKS['subscriptions']):
+                        return self.reply(409, {'detail': 'exists'})
+                    sub = {'name': body['name'], 'description': body.get('description', ''), 'events': body.get('events', []),
+                           'deliver': body.get('deliver', 'log'), 'enabled': True}
+                    WEBHOOKS['subscriptions'].append(sub)
+                    return self.reply(200, dict(sub, url='http://127.0.0.1:8644/webhooks/' + sub['name'], secret='whsec_fixture_secret'))
             if path in ('/api/ops/doctor', '/api/ops/security-audit', '/api/ops/backup', '/api/gateway/restart', '/api/hermes/update'):
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})
@@ -2045,6 +2094,13 @@ def handler(gateway):
                                         'gateway_platforms': {'telegram': {'state': 'connected'},
                                                               'discord': {'state': 'error', 'error_message': 'token rejected'},
                                                               'api_server': 'running'}})
+            if path == '/api/webhooks':
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                with LOCK:
+                    base = 'http://127.0.0.1:8644/webhooks/'
+                    subs = [dict(sub, url=base + sub['name'], secret_set=True) for sub in WEBHOOKS['subscriptions']]
+                    return self.reply(200, {'enabled': WEBHOOKS['enabled'], 'base_url': base, 'subscriptions': subs})
             if path in ('/api/hermes/update/check', '/api/logs', '/api/analytics/usage') or path.startswith('/api/actions/'):
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})

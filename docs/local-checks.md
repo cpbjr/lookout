@@ -461,6 +461,18 @@ The fake gateway lists a few commands (/new, /retry, /compress, /status, /reason
 10. Send `/nope`: a row says "Couldn’t run /nope: unknown command: /nope". Send `/new`: a new chat with the same bot opens.
 11. On your own gateway, type `/`: your Hermes' own commands and skills are listed. Send `/compress` in a long chat: the row says what Hermes compressed, and the chat carries on from there.
 
+## O27: webhooks (Phase 4)
+
+The fake gateway has two webhooks: github-push (on) and alerts (off).
+
+1. In Settings, press Webhooks ›. The header says Webhooks. Subscriptions (2) lists github-push with "push → GitHub Comment" and "Review new pushes", and alerts with "All Events → Telegram", its switch off.
+2. Turn alerts on: the switch stays on. Press Copy URL on github-push and paste somewhere: it reads http://127.0.0.1:8644/webhooks/github-push.
+3. Press + New Webhook, type `deploys` as the name and press Create. "Webhook Created" shows its URL and the secret whsec_fixture_secret; clicking outside it or pressing Esc doesn't close it. Copy the secret, then press Done. deploys is in the list, and the secret is nowhere on screen.
+4. Press + New Webhook again with `deploys`: "A webhook with that name already exists." Cancel.
+5. Press Delete on deploys: it asks "Delete Webhook?" first. Press Delete: the row goes.
+6. Turn the receiver off with `curl -s -X POST http://127.0.0.1:9400/__fixture/webhooks -d '{"enabled": false}'` and open Webhooks again: "Webhook Receiver Is Off" with Turn On Webhooks. Press it: the card goes, and an orange line says the gateway still needs a restart.
+7. On your own gateway, your webhooks are the ones in Hermes Desktop, and one made here fires when its service sends an event.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.
