@@ -120,12 +120,16 @@ QList<Item> servers(const QJsonArray &list, const QJsonArray &status) {
         item.title = item.key;
         item.on = r.value("enabled").toBool(true);
         const QJsonObject state = states.value(item.key);
-        QString word = !item.on ? QStringLiteral("off") : state.value("status").toString();
-        if (word.isEmpty() && state.value("connected").toBool())
-            word = QStringLiteral("ok");
+        // What the gateway says of it when on; a connector that's off has none, and starts when needed once on.
+        QString live = state.value("status").toString();
+        if (live.isEmpty() && state.value("connected").toBool())
+            live = QStringLiteral("ok");
+        if (live == u"off" || live == u"disabled")
+            live.clear();
+        const QString word = !item.on ? QStringLiteral("off") : live;
         const int tools = state.value("tools").toInt(r.value("tools").toInt());
         const QString words = statusWords(word, tools);
-        item.status = word;
+        item.status = live;
         item.tools = tools;
         if (word == u"error" || word == u"failed" || word == u"needs-auth" || word == u"needs_auth")
             item.warn = words;
