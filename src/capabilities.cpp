@@ -125,6 +125,8 @@ QList<Item> servers(const QJsonArray &list, const QJsonArray &status) {
             word = QStringLiteral("ok");
         const int tools = state.value("tools").toInt(r.value("tools").toInt());
         const QString words = statusWords(word, tools);
+        item.status = word;
+        item.tools = tools;
         if (word == u"error" || word == u"failed" || word == u"needs-auth" || word == u"needs_auth")
             item.warn = words;
         else
@@ -477,8 +479,20 @@ void CapabilitiesPage::written(const Write &w, bool ok, const QString &reason, b
     for (Capabilities::Item &item : list)
         if (item.key == w.key) {
             title = item.title;
-            if (ok)
+            if (ok) {
                 item.on = w.on;
+                // A connector's line says Off while it is off; its stored status is what it says when back on.
+                if (w.tab == u"connectors") {
+                    const QString word = item.on ? item.status : QStringLiteral("off");
+                    const QString words = Capabilities::statusWords(word, item.tools);
+                    item.meta.clear();
+                    item.warn.clear();
+                    if (word == u"error" || word == u"failed" || word == u"needs-auth" || word == u"needs_auth")
+                        item.warn = words;
+                    else
+                        item.meta = words;
+                }
+            }
         }
     if (!ok)
         emit notice(Diagnostics::failed(tr("Couldn’t Change %1: %2").arg(title, reason.isEmpty() ? tr("the gateway refused it.") : reason)));
