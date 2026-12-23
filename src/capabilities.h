@@ -29,6 +29,8 @@ struct Item {
     bool on = false;
     bool canToggle = true;
     QString why;         // when it can't be switched here, why
+    QString status;      // a connector's status, kept so a switch can reword its line without a reload
+    int tools = 0;       // a connector's tool count, for the same
 };
 
 // Installed skills, most used first, then by name: "<category> · used 12×".

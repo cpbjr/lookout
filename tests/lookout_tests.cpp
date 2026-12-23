@@ -4819,6 +4819,12 @@ private slots:
         caps->toggle("github", false);
         QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("reloads").toInt(), 1, 5000);
         QCOMPARE(gateway.state().value("cap_writes").toArray().last().toObject().value("kind").toString(), QString("server"));
+        // The switch is off, so its line says Off, and turning it back on restores the tool count.
+        QTRY_COMPARE_WITH_TIMEOUT(caps->items()->rows().first().meta, QString("Off"), 5000);
+        QCOMPARE(caps->items()->rows().first().warn, QString());
+        caps->toggle("github", true);
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("reloads").toInt(), 2, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(caps->items()->rows().first().meta, QString("Connected · 3 tools"), 5000);
 
         // Plugins.
         caps->pickTab("plugins");
