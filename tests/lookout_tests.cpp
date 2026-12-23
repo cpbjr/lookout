@@ -6773,6 +6773,12 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!projects->creating(), 5000);
         QCOMPARE(projects->createError(), QString("/home/hermes/docs already belongs to project"));
         projects->clearCreateError();
+        // Another bot's project on that folder is the same project in the list: it is taken for every bot.
+        projects->create("research", "Again", "/home/hermes/docs/");
+        QTRY_VERIFY_WITH_TIMEOUT(!projects->creating(), 5000);
+        QCOMPARE(projects->createError(), QString("/home/hermes/docs already belongs to project"));
+        QCOMPARE(gateway.state().value("project_creates").toArray().size(), 1);
+        projects->clearCreateError();
 
         // New chat here starts one in the project's folder, with the bot in use or whichever bot is picked.
         const int before = gateway.state().value("created").toArray().size();
