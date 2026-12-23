@@ -4759,6 +4759,23 @@ private slots:
         QCOMPARE(plugins.at(0).why, QString("Update Hermes on your computer to turn this plugin on or off here."));
     }
 
+    void connectorTurnedOnSaysWhatItWillDo() {
+        // One that starts off keeps no "off" of its own: turned on, it starts when needed, not Off.
+        const QList<Capabilities::Item> off = Capabilities::servers(
+            QJsonArray{QJsonObject{{"name", "notion"}, {"enabled", false}, {"tools", 2}}},
+            QJsonArray{QJsonObject{{"name", "notion"}, {"status", "disabled"}}});
+        QCOMPARE(off.size(), 1);
+        QCOMPARE(off.first().meta, QString("Off"));
+        QVERIFY(off.first().status.isEmpty());
+        QCOMPARE(Capabilities::statusWords(off.first().status, off.first().tools), QString("Starts when needed"));
+        // One that's on keeps what the gateway said of it.
+        const QList<Capabilities::Item> on = Capabilities::servers(
+            QJsonArray{QJsonObject{{"name", "github"}, {"enabled", true}}},
+            QJsonArray{QJsonObject{{"name", "github"}, {"connected", true}, {"tools", 3}}});
+        QCOMPARE(on.first().status, QString("ok"));
+        QCOMPARE(on.first().tools, 3);
+    }
+
     void capabilitiesAreReadAndSwitched() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
