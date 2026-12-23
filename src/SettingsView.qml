@@ -255,6 +255,10 @@ Item {
         anchors.fill: parent
         visible: backend.settings.section === "import"
     }
+    WorkspaceView {
+        anchors.fill: parent
+        visible: backend.settings.section === "files" || backend.settings.section === "review"
+    }
 
     ScrollView {
         anchors.fill: parent
@@ -307,8 +311,11 @@ Item {
                 }
             }
 
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 Layout.leftMargin: 8
+                Layout.rightMargin: 8
+                spacing: 2
                 Button {
                     objectName: "settingsStatus"
                     flat: true
@@ -340,6 +347,22 @@ Item {
                     text: qsTr("Usage") + "  ›"
                     enabled: backend.status === "connected"
                     onClicked: backend.settings.open("usage")
+                }
+                Button {
+                    objectName: "settingsFiles"
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Files") + "  ›"
+                    enabled: backend.status === "connected"
+                    onClicked: backend.settings.open("files")
+                }
+                Button {
+                    objectName: "settingsReview"
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Review") + "  ›"
+                    enabled: backend.status === "connected"
+                    onClicked: backend.settings.open("review")
                 }
                 Button {
                     objectName: "settingsStarMap"

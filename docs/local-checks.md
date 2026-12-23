@@ -522,6 +522,20 @@ The fake gateway has 120 made-up Claude Code and Codex conversations, one of the
 6. Run `curl -s -X POST http://127.0.0.1:9400/__fixture/foreign -d '{"error": true}'` and open Import Sessions again: "Couldn’t Find Sessions" with Try Again.
 7. On your own gateway, your Claude Code and Codex conversations show, and one you import opens as a chat you can carry on in.
 
+## O32: Files and Review (Phase 4)
+
+The fake gateway has a small made-up folder, /home/hermes/projects/site, with two changes in it since its last commit.
+
+1. In Settings, press Files ›. The header says Files; the folder is /home/hermes/projects/site, "The default folder on the computer running Hermes", with secret and src first, then big.log, logo.png and README.md.
+2. Open src, then press ↑ Up: back where you were. Open README.md: its text, read-only, and you can select and copy it. Press ‹ Files.
+3. Open big.log: an orange line says "Showing the first 512 KB of 3 MB."
+4. Open logo.png: it opens in your picture viewer.
+5. Open secret: "Can’t Open This Folder" in words, no error codes.
+6. Press Choose Folder…: a window opens at /home/hermes/projects with site and notes. Open notes and press Use This Folder: Files shows todo.txt, "Folder you chose", and a Use Chat’s Folder button. Quit Lookout and open Files again: still notes.
+7. Settings › Review: notes isn't a Git folder, so "Not a Git Folder" with Choose Folder…. Press Use Chat’s Folder: back to site, with src/app.py "+3 −1" and NEW.md "+5".
+8. Open src/app.py: the diff, added lines green, removed ones red. Nothing on either page changes anything on the gateway.
+9. On your own gateway, Files shows the folder of the chat you were last in (or Hermes' default), and Review its uncommitted changes.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

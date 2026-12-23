@@ -108,7 +108,7 @@ LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
          'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'mutates': [], 'model_options': [],
-         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'graph_reads': [], 'node_reads': [], 'foreign': [],
+         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'graph_reads': [], 'node_reads': [], 'foreign': [], 'workspace': [], 'workspace_writes': 0,
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
          'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': []}
 QUEUE = {}       # request_id -> entry
@@ -226,6 +226,18 @@ def foreign_rows():
                      'mtime': 1797500000 - i * 3600, 'turn_count': 0 if i == 7 else (i % 9) + 2,
                      'excerpt': 'We changed the form so the password field keeps its value.'})
     return rows
+
+# Files and Review: a small made-up tree, and what changed in it (only /home/hermes/projects/site is a Git folder).
+SITE = '/home/hermes/projects/site'
+TREE = {'/home/hermes': ['projects', '.hermes'], '/home/hermes/projects': ['site', 'notes'],
+        SITE: ['src', 'README.md', 'big.log', 'logo.png', 'secret'], SITE + '/src': ['app.py', 'util'],
+        SITE + '/src/util': ['strings.py'], '/home/hermes/projects/notes': ['todo.txt'], '/': ['home'], '/home': ['hermes'],
+        '/home/hermes/.hermes': []}
+TEXTS = {SITE + '/README.md': '# Site\n\nA small site.\n', SITE + '/src/app.py': 'print("hello")\n',
+         SITE + '/src/util/strings.py': 'WORDS = []\n', '/home/hermes/projects/notes/todo.txt': 'Buy milk\n'}
+CHANGES = [{'path': 'src/app.py', 'added': 3, 'removed': 1, 'status': 'M', 'staged': False},
+           {'path': 'NEW.md', 'added': 5, 'removed': 0, 'status': '?', 'staged': False}]
+FILES[SITE + '/logo.png'] = b'\x89PNG\r\n\x1a\n' + b'\x00' * 32
 
 
 def begin_action(name, seconds, lines, exit_code=0, then=None):
@@ -2259,6 +2271,37 @@ def handler(gateway):
                                         'gateway_platforms': {'telegram': {'state': 'connected'},
                                                               'discord': {'state': 'error', 'error_message': 'token rejected'},
                                                               'api_server': 'running'}})
+            if path in ('/api/fs/default-cwd', '/api/fs/list', '/api/fs/read-text', '/api/git/review/list', '/api/git/review/diff'):
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                query = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
+                with LOCK:
+                    STATE['workspace'].append(dict(query, route=path))
+                where = query.get('path', '').rstrip('/') or '/'
+                if path == '/api/fs/default-cwd':
+                    return self.reply(200, {'cwd': SITE, 'branch': 'main'})
+                if path == '/api/fs/list':
+                    if where == SITE + '/secret':
+                        return self.reply(200, {'entries': [], 'error': 'EACCES: permission denied'})
+                    if where not in TREE:
+                        return self.reply(200, {'entries': [], 'error': 'ENOENT: no such file or directory'})
+                    entries = [{'name': n, 'path': (where if where != '/' else '') + '/' + n,
+                                'isDirectory': ((where if where != '/' else '') + '/' + n) in TREE or n == 'secret'}
+                               for n in TREE[where]]
+                    return self.reply(200, {'entries': entries})
+                if path == '/api/fs/read-text':
+                    if where.endswith('big.log'):
+                        return self.reply(200, {'path': where, 'text': 'line\n' * 1000, 'truncated': True, 'byteSize': 3 * 1024 * 1024})
+                    if where.endswith('.png'):
+                        return self.reply(200, {'path': where, 'text': '', 'binary': True})
+                    if where not in TEXTS:
+                        return self.reply(404, {'detail': 'File not found'})
+                    return self.reply(200, {'path': where, 'text': TEXTS[where], 'byteSize': len(TEXTS[where])})
+                if where != SITE:
+                    return self.reply(400, {'detail': 'fatal: not a git repository (or any of the parent directories): .git'})
+                if path == '/api/git/review/list':
+                    return self.reply(200, {'files': CHANGES})
+                return self.reply(200, {'diff': '--- a/src/app.py\n+++ b/src/app.py\n@@ -1,1 +1,3 @@\n-print("hi")\n+print("hello")\n+print("again")\n+x = 1'})
             if path in ('/api/learning/graph', '/api/learning/node'):
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})
