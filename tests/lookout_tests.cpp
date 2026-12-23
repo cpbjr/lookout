@@ -4889,6 +4889,55 @@ private slots:
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
+    void noticesShowOnPages() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/capabilities", {
+            {"default", QJsonObject{{"skills", QJsonArray{
+                QJsonObject{{"name", "arxiv"}, {"category", "research"}, {"enabled", true}},
+                QJsonObject{{"name", "blender"}, {"category", "creative"}, {"enabled", true}}}}}},
+            {"refuse", QJsonObject{{"blender", QJsonArray{409, "blender is locked by the admin"}}}}});
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+
+        QMetaObject::invokeMethod(item(window->contentItem(), "capabilitiesPlace"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "capabilityRow-0"), 5000);
+        auto *notice = item(window->contentItem(), "pageNotice");
+        QVERIFY(notice);
+        QVERIFY(!notice->isVisible());
+
+        // The page takes the chat's place; its refusal notice has to show over the page, not only in the chat.
+        auto *toggle = item(window->contentItem(), "capabilitySwitch-1");
+        QVERIFY(toggle->property("checked").toBool());
+        QMetaObject::invokeMethod(toggle, "toggle");
+        QMetaObject::invokeMethod(toggle, "toggled");
+        QTRY_VERIFY_WITH_TIMEOUT(notice->isVisible(), 5000);
+        QVERIFY2(notice->property("text").toString().contains("Couldn’t Change blender"),
+                 qPrintable(notice->property("text").toString()));
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
     void botsAreNamedAsHQNamesThem() {
         QCOMPARE(BotNames::slug("Inbox Triage"), QString("inbox-triage"));
         QCOMPARE(BotNames::slug("Café Résumé"), QString("cafe-resume"));
