@@ -6346,7 +6346,7 @@ private slots:
         Theme theme(dir.path());
         Gateway gateway;
         QVERIFY(gateway.running());
-        gateway.post("/__fixture/chats", {{"imported-0004", QJsonObject{{"title", "Fix the login page 4"}}}});
+        // The fixture seeds an already-imported conversation as a chat when its preview says it is in Hermes.
         Backend backend;
         QQmlApplicationEngine engine;
         QStringList warnings;

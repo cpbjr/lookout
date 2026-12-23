@@ -1398,6 +1398,11 @@ def rpc(sock, method, params):
                 raise RpcError(4040, 'unknown session')
             already = FOREIGN['imported'].get(row['id'])
             if method == 'session.foreign.preview':
+                # A conversation the fixture says is already in Hermes is a chat there too, so Open in Hermes opens it.
+                if already and already not in CHATS:
+                    seed_chat(already, {'title': row['title'] or row['label'], 'last_active': time.time(),
+                                        'messages': [{'role': 'user', 'content': 'The login page forgets my password.'},
+                                                     {'role': 'assistant', 'content': 'I changed the form so it keeps the value.'}]})
                 return {'messages': [{'role': 'user', 'content': 'The login page forgets my password.'},
                                      {'role': 'assistant', 'content': 'I changed the form so it keeps the value.'}],
                         'total': 40, 'truncated': True, 'already_imported': already, 'cwd': row['cwd']}
