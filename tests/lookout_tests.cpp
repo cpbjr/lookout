@@ -7952,7 +7952,7 @@ private slots:
         QMetaObject::invokeMethod(item(window->contentItem(), "roomAllow-0"), "clicked");
         QTRY_VERIFY_WITH_TIMEOUT(backend.groups()->messages()->rows().last().text == "Pushed it.", 5000);
         QTRY_VERIFY_WITH_TIMEOUT(!backend.groups()->running(), 5000);
-        QVERIFY(!item(window->contentItem(), "roomAsk-0"));
+        QTRY_VERIFY(!item(window->contentItem(), "roomAsk-0")); // the card goes once its row is redrawn
 
         // A round at the room's limit waits for Continue.
         gateway.post("/__fixture/groups", {{"approval", QJsonValue()}, {"bound", true}});
