@@ -7,6 +7,7 @@
 #include <QJsonDocument>
 #include <QUrlQuery>
 #include <algorithm>
+#include <utility>
 
 #include "gatewayclient.h"
 
@@ -376,6 +377,20 @@ void ProjectList::create(const QString &profile, const QString &name, const QStr
     emit creatingChanged();
     const QString path = folder.trimmed();
     if (!path.isEmpty()) {
+        // A project is a folder every bot shares in the list, so a folder another bot already uses is taken too,
+        // even though the gateway only refuses one in the same bot's projects.
+        const auto tidy = [](QString value) {
+            while (value.size() > 1 && value.endsWith(QLatin1Char('/')))
+                value.chop(1);
+            return value;
+        };
+        const QString wanted = tidy(path);
+        for (const QList<Projects::Project> &projects : std::as_const(m_byProfile))
+            for (const Projects::Project &project : projects)
+                if (!project.root.isEmpty() && tidy(project.root) == wanted) {
+                    createFailed(tr("%1 already belongs to project").arg(wanted));
+                    return;
+                }
         createAt(profile, clean, path, chatId, 0);
         return;
     }
