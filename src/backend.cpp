@@ -339,6 +339,8 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     m_palette.setSource([this] { return paletteEntries(); });
     m_starMap.setClient(&m_client);
     m_import.setClient(&m_client);
+    m_workspace.setClient(&m_client);
+    connect(&m_workspace, &WorkspacePage::notice, this, &Backend::notice);
     connect(&m_import, &ImportPage::notice, this, &Backend::notice);
     // An imported conversation opens as a chat, as a notification opens one.
     connect(&m_import, &ImportPage::imported, this, [this](const QString &profile, const QString &sessionId) {
@@ -396,6 +398,17 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         if (m_settings.section() == QLatin1String("messaging")) {
             m_messaging.back();
             m_messaging.load(m_profile);
+        }
+        if (m_settings.section() == QLatin1String("files") || m_settings.section() == QLatin1String("review")) {
+            // The chat on screen, for "the folder of your chat".
+            QString cwd, title;
+            for (const Sessions::Row &row : m_sessionRows)
+                if (row.id == m_storedId) {
+                    cwd = row.cwd;
+                    title = Sessions::titleOf(row);
+                }
+            m_workspace.setChat(m_profile, cwd, title);
+            m_workspace.open(m_settings.section(), m_profile);
         }
         if (m_settings.section() == QLatin1String("import")) {
             m_import.closePreview();
@@ -740,6 +753,10 @@ void Backend::onReady() {
                              : QDir(m_cachePath + QStringLiteral("/../pages/")).absoluteFilePath(QString::fromLatin1(
                                    QCryptographicHash::hash(m_config.name.toUtf8(), QCryptographicHash::Sha1).toHex().left(16))));
         m_artifacts.connectionReady();
+        // The folders chosen in Files and Review, kept the same way.
+        m_workspace.setStore(m_cachePath.isEmpty() || m_config.name.isEmpty() ? QString()
+                             : QDir(m_cachePath + QStringLiteral("/../pages/")).absoluteFilePath(QString::fromLatin1(
+                                   QCryptographicHash::hash(m_config.name.toUtf8(), QCryptographicHash::Sha1).toHex().left(16))));
         if (chosen.isEmpty())
             return;
         const QString bot = chosen.value("name").toString(QStringLiteral("default"));
@@ -4742,6 +4759,10 @@ QList<Palette::Entry> Backend::paletteEntries() const {
     out.append({"goto", "settings", "messaging", {}, tr("Messaging"), underSettings, QStringLiteral("💬"),
                 {"telegram", "slack", "discord", "whatsapp", "pairing", "platforms"}});
     out.append({"goto", "settings", "diagnostics", {}, tr("Diagnostics"), underSettings, QStringLiteral("🧾"), {"errors", "report", "debug"}});
+    out.append({"goto", "settings", "files", {}, tr("Files"), underSettings, QStringLiteral("📁"),
+                {"files", "browse", "folder", "documents"}});
+    out.append({"goto", "settings", "review", {}, tr("Review"), underSettings, QStringLiteral("±"),
+                {"review", "changes", "diff", "git"}});
     out.append({"goto", "settings", "import", {}, tr("Import Sessions"), underSettings, QStringLiteral("📥"),
                 {"import", "claude", "codex", "conversation", "sessions"}});
     out.append({"goto", "settings", "starmap", {}, tr("Star Map"), underSettings, QStringLiteral("✨"),

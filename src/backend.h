@@ -29,6 +29,7 @@
 #include "palette.h"
 #include "starmap.h"
 #include "importsessions.h"
+#include "workspace.h"
 #include "settingspage.h"
 #include "kanbanpage.h"
 #include "projects.h"
@@ -223,6 +224,7 @@ class Backend : public QObject {
     Q_PROPERTY(PalettePage *palette READ palette CONSTANT)
     Q_PROPERTY(StarMapPage *starMap READ starMap CONSTANT)
     Q_PROPERTY(ImportPage *importer READ importer CONSTANT)
+    Q_PROPERTY(WorkspacePage *workspace READ workspace CONSTANT)
     // A bot's name or description being saved, or a new bot being made.
     Q_PROPERTY(bool botWriting READ botWriting NOTIFY botWritingChanged)
     // The open chat's bot's head, as an image:// address.
@@ -391,6 +393,7 @@ public:
     PalettePage *palette() { return &m_palette; }
     StarMapPage *starMap() { return &m_starMap; }
     ImportPage *importer() { return &m_import; }
+    WorkspacePage *workspace() { return &m_workspace; }
     // What Ctrl+K can find right now.
     QList<Palette::Entry> paletteEntries() const;
     // The Diagnostics page's sections as they stand (HQ's spec 3x-diagnostics §2).
@@ -752,6 +755,7 @@ private:
     PalettePage m_palette;
     StarMapPage m_starMap;
     ImportPage m_import;
+    WorkspacePage m_workspace;
     Diagnostics::Connections m_connections;
     bool m_botWriting = false;
     QHash<QString, QString> m_botDescriptions;

@@ -55,6 +55,7 @@
 #include "palette.h"
 #include "starmap.h"
 #include "importsessions.h"
+#include "workspace.h"
 #include "heads.h"
 #include "headprovider.h"
 #include "mediaprovider.h"
@@ -6487,6 +6488,166 @@ private slots:
         gateway.post("/__fixture/foreign", {{"error", true}});
         backend.settings()->open("import");
         QTRY_VERIFY_WITH_TIMEOUT(item(view, "importError")->isVisible(), 5000);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void workspaceIsHQs() {
+        using namespace Workspace;
+        QCOMPARE(resolve("/a/", "/b", "/c").path, QString("/a"));
+        QCOMPARE(resolve("", "/b", "/c").source, QString("chat"));
+        QCOMPARE(resolve("rel", "", "/c").source, QString("gateway"));
+        QVERIFY(resolve("", "", "").path.isEmpty());
+        QCOMPARE(display("/home/me/site", "/home/me"), QString("~/site"));
+        QCOMPARE(display("/home/me", "/home/me"), QString("~"));
+        QCOMPARE(display("/home/meow", "/home/me"), QString("/home/meow"));
+        QCOMPARE(home("/home/me/.hermes/profiles/x"), QString("/home/me"));
+        QVERIFY(home("/opt/hermes").isEmpty());
+        QCOMPARE(Workspace::parent("/a/b"), QString("/a"));
+        QCOMPARE(Workspace::parent("/a"), QString("/"));
+        QVERIFY(Workspace::parent("/").isEmpty());
+        const QList<Entry> list = sorted({{"b.txt", "/x/b.txt", false}, {"Zed", "/x/Zed", true}, {"a", "/x/a", true}, {"a", "/x/a", true}});
+        QCOMPARE(list.size(), 3);
+        QCOMPARE(list.at(0).name, QString("a"));
+        QCOMPARE(list.at(1).name, QString("Zed"));
+        QCOMPARE(folderError("ENOENT: no such file", true).value("title").toString(), QString("Folder Not Found"));
+        QCOMPARE(folderError("EACCES", false).value("body").toString(),
+                 QString("The computer running Hermes doesn’t allow Lookout to read this folder."));
+        QCOMPARE(folderError("ENOENTX", false).value("title").toString(), QString("Couldn’t Read This Folder"));
+        QCOMPARE(truncatedNotice(3 * 1024 * 1024 / 2 * 1 + 1024 * 1024), QString("Showing the first 512 KB of 2.5 MB."));
+        QCOMPARE(counts(5, 0), QString("+5"));
+        QCOMPARE(counts(12, 3), QString("+12 −3"));
+        QCOMPARE(statusLetter("x"), QString("M"));
+        QVERIFY(isNotGit("fatal: not a git repository"));
+        QVERIFY(opensAsText("Makefile"));
+        QVERIFY(opensAsText("app.py"));
+        QVERIFY(!opensAsText("logo.png"));
+
+        // A folder chosen for a bot is kept, per bot, until Use Chat's Folder.
+        QTemporaryDir dir;
+        {
+            WorkspacePage page;
+            page.setStore(dir.path());
+            QVERIFY(page.chosenFor("default").isEmpty());
+        }
+        QFile file(dir.path() + "/files-roots.json");
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(R"({"writer": "/home/w/", "default": "relative"})");
+        file.close();
+        WorkspacePage page;
+        page.setStore(dir.path());
+        QCOMPARE(page.chosenFor("writer"), QString("/home/w"));
+        QVERIFY(page.chosenFor("default").isEmpty());
+    }
+
+    void windowShowsFilesAndReview() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        QList<QUrl> opened;
+        backend.workspace()->setOpener([&](const QUrl &url) { opened << url; });
+        backend.workspace()->setDownloads(dir.path() + "/downloads");
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto *ws = backend.workspace();
+        const auto names = [&] {
+            QStringList out;
+            for (const QVariant &e : ws->entries())
+                out << e.toMap().value("name").toString();
+            return out;
+        };
+
+        QMetaObject::invokeMethod(item(window->contentItem(), "settingsPlace"), "clicked");
+        QTRY_VERIFY(item(window->contentItem(), "settingsFiles")->property("enabled").toBool());
+        QMetaObject::invokeMethod(item(window->contentItem(), "settingsFiles"), "clicked");
+        auto *view = item(window->contentItem(), "workspaceView");
+        QTRY_VERIFY(view->isVisible());
+        QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Files"));
+        // No chat folder and nothing chosen: the gateway's default folder.
+        QTRY_COMPARE_WITH_TIMEOUT(names(), (QStringList{"secret", "src", "big.log", "logo.png", "README.md"}), 5000);
+        QCOMPARE(ws->root(), QString("/home/hermes/projects/site"));
+        QCOMPARE(item(view, "workspaceRootLine")->property("text").toString(), QString("The default folder on the computer running Hermes"));
+
+        // Into a folder and back up; a text file opens; a long one says it was cut.
+        ws->openDir("/home/hermes/projects/site/src");
+        QTRY_COMPARE_WITH_TIMEOUT(names(), (QStringList{"util", "app.py"}), 5000);
+        QTRY_VERIFY(item(view, "workspaceUp")->isVisible());
+        QMetaObject::invokeMethod(item(view, "workspaceUp"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(ws->dir(), QString("/home/hermes/projects/site"), 5000);
+        QVERIFY(!ws->canGoUp());
+        ws->openFile("/home/hermes/projects/site/README.md");
+        QTRY_COMPARE_WITH_TIMEOUT(ws->file().value("status").toString(), QString("ok"), 5000);
+        QTRY_VERIFY(item(view, "workspaceFile")->isVisible());
+        QCOMPARE(item(view, "workspaceText")->property("text").toString(), QString("# Site\n\nA small site.\n"));
+        QMetaObject::invokeMethod(item(view, "workspaceBack"), "clicked");
+        QTRY_VERIFY(!item(view, "workspaceFile")->isVisible());
+        ws->openFile("/home/hermes/projects/site/big.log");
+        QTRY_COMPARE_WITH_TIMEOUT(item(view, "workspaceNotice")->property("text").toString(), QString("Showing the first 512 KB of 3 MB."), 5000);
+        ws->closeFile();
+        // A picture is fetched and opened in its own app.
+        ws->openFile("/home/hermes/projects/site/logo.png");
+        QTRY_COMPARE_WITH_TIMEOUT(opened.size(), 1, 5000);
+        QVERIFY(opened.first().toLocalFile().endsWith("logo.png"));
+        // A folder it may not read says so in words.
+        ws->openDir("/home/hermes/projects/site/secret");
+        QTRY_COMPARE_WITH_TIMEOUT(ws->problem().value("title").toString(), QString("Can’t Open This Folder"), 5000);
+        QTRY_VERIFY(item(view, "workspaceProblem")->isVisible());
+
+        // Choose Folder… → Use This Folder changes the root; Use Chat's Folder brings the old one back.
+        QMetaObject::invokeMethod(item(view, "workspaceChoose"), "clicked");
+        auto *picker = window->findChild<QObject *>("workspacePicker");
+        QTRY_VERIFY(picker->property("opened").toBool());
+        QTRY_COMPARE_WITH_TIMEOUT(ws->pickDir(), QString("/home/hermes/projects"), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(ws->pickFolders().size(), 2, 5000);
+        ws->pickInto("/home/hermes/projects/notes");
+        QTRY_COMPARE_WITH_TIMEOUT(ws->pickDir(), QString("/home/hermes/projects/notes"), 5000);
+        QMetaObject::invokeMethod(item(qvariant_cast<QQuickItem *>(picker->property("contentItem")), "workspaceUseThis"), "clicked");
+        QTRY_VERIFY(!picker->property("opened").toBool());
+        QTRY_COMPARE_WITH_TIMEOUT(names(), (QStringList{"todo.txt"}), 5000);
+        QVERIFY(ws->chosen());
+        QCOMPARE(item(view, "workspaceRootLine")->property("text").toString(), QString("Folder you chose"));
+        QTRY_VERIFY(item(view, "workspaceUseChat")->isVisible());
+        // Review there: not a Git folder.
+        backend.settings()->open("review");
+        QTRY_VERIFY_WITH_TIMEOUT(item(view, "workspaceNotGit")->isVisible(), 5000);
+        QMetaObject::invokeMethod(item(view, "workspaceUseChat"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(ws->root(), QString("/home/hermes/projects/site"), 5000);
+
+        // Review: two changes; a diff opens line by line, added lines green.
+        QTRY_COMPARE_WITH_TIMEOUT(ws->changes().size(), 2, 5000);
+        QCOMPARE(ws->changes().at(0).toMap().value("counts").toString(), QString("+3 −1"));
+        QCOMPARE(ws->changes().at(1).toMap().value("letter").toString(), QString("?"));
+        QTRY_VERIFY(item(view, "workspaceChange-0"));
+        QMetaObject::invokeMethod(item(view, "workspaceChange-0"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(ws->file().value("status").toString(), QString("ok"), 5000);
+        QVERIFY(ws->file().value("diff").toBool());
+        QTRY_VERIFY(item(view, "workspaceDiffLine-4"));
+        QCOMPARE(item(view, "workspaceDiffLine-4")->property("text").toString(), QString("+print(\"hello\")"));
+        QCOMPARE(item(view, "workspaceDiffLine-4")->property("color").value<QColor>(), theme.colors().value("green").value<QColor>());
+
+        // Nothing here wrote anything.
+        for (const QJsonValue &call : gateway.state().value("workspace").toArray())
+            QVERIFY(call.toObject().value("route").toString().startsWith("/api/"));
+        QCOMPARE(gateway.state().value("uploads").toArray().size(), 0);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
