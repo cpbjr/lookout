@@ -1804,6 +1804,23 @@ ApplicationWindow {
         }
     }
 
+    // The same notice, over a page that takes the chat's place (Settings, Capabilities, …): the composer's own
+    // label is hidden while a page shows, so a page's refusals and reminders would otherwise go unseen.
+    Label {
+        id: pageNoticeLabel
+        objectName: "pageNotice"
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 24
+        width: Math.min(implicitWidth, parent.width - 48)
+        visible: win.pageOpen && noticeTimer.running
+        wrapMode: Text.Wrap
+        horizontalAlignment: Text.AlignHCenter
+        color: theme.colors.muted
+        text: noticeLabel.text
+        z: 10
+    }
+
     // A step's details: its command or input, what it printed, and how it ended (spec 03, §8.8).
     Popup {
         id: stepDetails
