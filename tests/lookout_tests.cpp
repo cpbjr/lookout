@@ -6838,6 +6838,217 @@ private slots:
                  QString("This gateway doesn’t have projects yet. Update Hermes on the computer running Hermes, then try again."));
     }
 
+    void projectsSortDefaultBotAndChoices() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double now = QDateTime::currentSecsSinceEpoch();
+        const QString site = "/home/hermes/site";
+        gateway.post("/__fixture/projects", {{"default", QJsonArray{
+            QJsonObject{{"id", "p_site"}, {"label", "Site"}, {"path", site}},
+            QJsonObject{{"id", "p_docs"}, {"label", "Docs"}, {"path", "/home/hermes/docs"}}}}});
+        gateway.post("/__fixture/bots", {{"research", QJsonObject{}}});
+        const auto chat = [&](const QString &title, const QJsonValue &cwd, double ago, const QString &profile = {}) {
+            QJsonObject spec{{"title", title}, {"last_active", now - ago},
+                             {"messages", QJsonArray{QJsonObject{{"role", "user"}, {"content", "hello"}}}}};
+            if (!cwd.isNull())
+                spec.insert("cwd", cwd);
+            if (!profile.isEmpty())
+                spec.insert("profile", profile);
+            return spec;
+        };
+        gateway.post("/__fixture/chats", {
+            {"c-site", chat("Fix the header", site, 60)},
+            {"c-research", chat("Read the docs", site, 3 * 86400, "research")},
+            {"c-other", chat("Plan the trip", QJsonValue::Null, 180)}});
+        Backend backend;
+        backend.setSettingsPath(dir.path() + "/settings.json");
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.bots()->count() == 2, 5000);
+        ProjectList *projects = backend.projects();
+        QTRY_COMPARE_WITH_TIMEOUT(projects->model()->count(), 2, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(projects->homeCount() == 1, 5000);
+        projects->select(site);
+        QTRY_COMPARE(backend.sessions()->count(), 2);
+
+        // A project's own Sort: date groups by default, or one flat newest-first run.
+        QCOMPARE(projects->sort(site), QString("date"));
+        QCOMPARE(backend.sessions()->data(backend.sessions()->index(0), SessionModel::SectionRole).toString(), QString("Today"));
+        QCOMPARE(backend.sessions()->data(backend.sessions()->index(1), SessionModel::SectionRole).toString(),
+                 QString("Previous 7 Days"));
+        projects->setSort(site, "newest");
+        QCOMPARE(projects->sort(site), QString("newest"));
+        QCOMPARE(backend.sessions()->data(backend.sessions()->index(0), SessionModel::IdRole).toString(), QString("c-site"));
+        QCOMPARE(backend.sessions()->data(backend.sessions()->index(0), SessionModel::SectionRole).toString(), QString());
+        QCOMPARE(backend.sessions()->data(backend.sessions()->index(1), SessionModel::IdRole).toString(), QString("c-research"));
+        QCOMPARE(backend.sessions()->data(backend.sessions()->index(1), SessionModel::SectionRole).toString(), QString());
+
+        // Default Bot: several bots ask until one is chosen (or Ask Every Time); New Chat then uses it.
+        QCOMPARE(projects->resolvedDefaultBot(site), QString());
+        QCOMPARE(projects->botChoices().last().toMap().value("profile").toString(), QString("ask"));
+        QCOMPARE(projects->botChoices().last().toMap().value("name").toString(), QString("Ask Every Time"));
+        projects->setDefaultBot(site, "research");
+        QCOMPARE(projects->defaultBot(site), QString("research"));
+        QCOMPARE(projects->resolvedDefaultBot(site), QString("research"));
+        const int before = gateway.state().value("created").toArray().size();
+        QVERIFY(backend.newChatHere());
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("created").toArray().size(), before + 1, 5000);
+        QJsonObject create = gateway.state().value("created").toArray().last().toObject();
+        QCOMPARE(create.value("profile").toString(), QString("research"));
+        QCOMPARE(create.value("cwd").toString(), site);
+        projects->setDefaultBot(site, "ask");
+        QCOMPARE(projects->defaultBot(site), QString("ask"));
+        QCOMPARE(projects->resolvedDefaultBot(site), QString());
+
+        // Every choice is kept in settings.json, per gateway and project, and read back on a fresh start.
+        const QJsonObject saved = QJsonDocument::fromJson(read(dir.path() + "/settings.json")).object();
+        const QJsonObject one = saved.value("projects").toObject().value(gateway.config().name).toObject().value(site).toObject();
+        QCOMPARE(one.value("sort").toString(), QString("newest"));
+        QCOMPARE(one.value("defaultBot").toString(), QString("ask"));
+        Backend again;
+        again.setSettingsPath(dir.path() + "/settings.json");
+        again.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(again.ready() && !again.busy(), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(again.projects()->model()->count(), 2, 5000);
+        QCOMPARE(again.projects()->sort(site), QString("newest"));
+        QCOMPARE(again.projects()->defaultBot(site), QString("ask"));
+        QCOMPARE(again.projects()->resolvedDefaultBot(site), QString());
+    }
+
+    void projectsPinsKeptChatsAndGroupByProject() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double now = QDateTime::currentSecsSinceEpoch();
+        const QString site = "/home/hermes/site";
+        gateway.post("/__fixture/projects", {{"default", QJsonArray{
+            QJsonObject{{"id", "p_site"}, {"label", "Site"}, {"path", site}},
+            QJsonObject{{"id", "p_docs"}, {"label", "Docs"}, {"path", "/home/hermes/docs"}}}}});
+        gateway.post("/__fixture/bots", {{"research", QJsonObject{}}});
+        const auto chat = [&](const QString &title, const QJsonValue &cwd, double ago, const QString &profile = {}) {
+            QJsonObject spec{{"title", title}, {"last_active", now - ago},
+                             {"messages", QJsonArray{QJsonObject{{"role", "user"}, {"content", "hello"}}}}};
+            if (!cwd.isNull())
+                spec.insert("cwd", cwd);
+            if (!profile.isEmpty())
+                spec.insert("profile", profile);
+            return spec;
+        };
+        gateway.post("/__fixture/chats", {
+            {"c-site", chat("Fix the header", site, 60)},
+            {"c-research", chat("Read the docs", site, 240, "research")},
+            {"c-other", chat("Plan the trip", QJsonValue::Null, 180)},
+            {"c-docs", chat("Write the guide", "/home/hermes/docs", 300)}});
+        Backend backend;
+        backend.setSettingsPath(dir.path() + "/settings.json");
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        ProjectList *projects = backend.projects();
+        QTRY_COMPARE_WITH_TIMEOUT(projects->model()->count(), 2, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(projects->homeCount() == 1, 5000);
+        const auto edits = [&gateway] { return gateway.state().value("session_edits").toArray().size(); };
+        const auto rowPinned = [&](const QString &id) {
+            for (const Sessions::Row &row : backend.sessions()->rows())
+                if (row.id == id)
+                    return row.pinned;
+            return false;
+        };
+        projects->select(site);
+        QTRY_COMPARE(backend.sessions()->count(), 2);
+
+        // Pins Stay in Project: pinning on its page stays on its page and never writes the gateway.
+        const int editsBefore = edits();
+        projects->setPinsLocal(site, true);
+        QVERIFY(projects->pinsLocal(site));
+        backend.setSessionPinned("default", "c-site", true);
+        QVERIFY(projects->isProjectPinned(site, "default", "c-site"));
+        QVERIFY(rowPinned("c-site"));
+        QCOMPARE(backend.sessions()->data(backend.sessions()->index(0), SessionModel::SectionRole).toString(), QString("Pinned"));
+        QTest::qWait(150);
+        QCOMPARE(edits(), editsBefore);
+        // Elsewhere it is not pinned; its page still shows the project pin even with the switch back off.
+        projects->clearSelection();
+        QTRY_VERIFY(!rowPinned("c-site"));
+        projects->select(site);
+        QTRY_VERIFY(rowPinned("c-site"));
+        projects->setPinsLocal(site, false);
+        QVERIFY(rowPinned("c-site"));
+        // Unpin on its page takes the project pin off, still with no write.
+        backend.setSessionPinned("default", "c-site", false);
+        QVERIFY(!projects->isProjectPinned(site, "default", "c-site"));
+        QVERIFY(!rowPinned("c-site"));
+        QTest::qWait(150);
+        QCOMPARE(edits(), editsBefore);
+        // With the switch off, Pin is the gateway pin again.
+        backend.setSessionPinned("default", "c-site", true);
+        QTRY_COMPARE_WITH_TIMEOUT(edits(), editsBefore + 1, 5000);
+        QVERIFY(rowPinned("c-site"));
+        backend.setSessionPinned("default", "c-site", false);
+        QTRY_COMPARE_WITH_TIMEOUT(edits(), editsBefore + 2, 5000);
+        QVERIFY(!rowPinned("c-site"));
+
+        // Keep Chats in This Project: its chats leave the Chats side and search still finds them.
+        projects->setKeepChats(site, true);
+        projects->clearSelection();
+        QTRY_COMPARE(backend.sessions()->count(), 2);
+        for (const Sessions::Row &row : backend.sessions()->rows())
+            QVERIFY(row.id != "c-site" && row.id != "c-research");
+        backend.searchSessions("Fix the header");
+        QTRY_COMPARE(backend.sessions()->count(), 1);
+        QCOMPARE(backend.sessions()->rows().first().id, QString("c-site"));
+        backend.searchSessions("");
+        QTRY_COMPARE(backend.sessions()->count(), 2);
+        projects->select(site);
+        QTRY_COMPARE(backend.sessions()->count(), 2);
+        projects->setKeepChats(site, false);
+        projects->clearSelection();
+        QTRY_COMPARE(backend.sessions()->count(), 4);
+
+        // Group By Project: one heading per project, newest group first, Home last.
+        backend.setGroupByProject(true);
+        QVERIFY(backend.groupByProject());
+        QTRY_COMPARE(backend.sessions()->count(), 4);
+        QStringList sections;
+        for (int i = 0; i < backend.sessions()->count(); ++i)
+            sections << backend.sessions()->data(backend.sessions()->index(i), SessionModel::SectionRole).toString();
+        QCOMPARE(sections, (QStringList{"Site", "Site", "Docs", "Home"}));
+        QCOMPARE(backend.sessions()->data(backend.sessions()->index(0), SessionModel::IdRole).toString(), QString("c-site"));
+        QCOMPARE(backend.sessions()->data(backend.sessions()->index(2), SessionModel::IdRole).toString(), QString("c-docs"));
+        QCOMPARE(backend.sessions()->data(backend.sessions()->index(3), SessionModel::IdRole).toString(), QString("c-other"));
+
+        // Project choices, pins and the grouping survive a restart.
+        projects->setPinsLocal(site, true);
+        projects->setKeepChats(site, true);
+        projects->setSort(site, "newest");
+        projects->select(site);
+        QTRY_COMPARE(backend.sessions()->count(), 2);
+        backend.setSessionPinned("default", "c-site", true);
+        QVERIFY(projects->isProjectPinned(site, "default", "c-site"));
+        Backend again;
+        again.setSettingsPath(dir.path() + "/settings.json");
+        again.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(again.ready() && !again.busy(), 10000);
+        QVERIFY(again.groupByProject());
+        ProjectList *fresh = again.projects();
+        QTRY_COMPARE_WITH_TIMEOUT(fresh->model()->count(), 2, 5000);
+        QVERIFY(fresh->pinsLocal(site));
+        QVERIFY(fresh->keepChats(site));
+        QCOMPARE(fresh->sort(site), QString("newest"));
+        fresh->select(site);
+        QTRY_COMPARE_WITH_TIMEOUT(again.sessions()->count(), 2, 5000);
+        QVERIFY(fresh->isProjectPinned(site, "default", "c-site"));
+        bool pinned = false;
+        for (const Sessions::Row &row : again.sessions()->rows())
+            if (row.id == "c-site")
+                pinned = row.pinned;
+        QVERIFY(pinned);
+    }
+
     void windowShowsProjects() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
@@ -6940,6 +7151,106 @@ private slots:
         QMetaObject::invokeMethod(item(form, "projectCreate"), "clicked");
         QTRY_VERIFY_WITH_TIMEOUT(!projectDialog->property("opened").toBool(), 5000);
         QTRY_COMPARE(backend.projects()->model()->count(), 2);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void windowShowsProjectSettingsAndGrouping() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double now = QDateTime::currentSecsSinceEpoch();
+        const QString site = "/home/hermes/site";
+        gateway.post("/__fixture/projects", {{"default", QJsonArray{
+            QJsonObject{{"id", "p_site"}, {"label", "Site"}, {"path", site}}}}});
+        gateway.post("/__fixture/bots", {{"research", QJsonObject{}}});
+        const auto chat = [&](const QString &title, const QJsonValue &cwd, double ago, const QString &profile = {}) {
+            QJsonObject spec{{"title", title}, {"last_active", now - ago},
+                             {"messages", QJsonArray{QJsonObject{{"role", "user"}, {"content", "hello"}}}}};
+            if (!cwd.isNull())
+                spec.insert("cwd", cwd);
+            if (!profile.isEmpty())
+                spec.insert("profile", profile);
+            return spec;
+        };
+        gateway.post("/__fixture/chats", {
+            {"c-site", chat("Fix the header", site, 60)},
+            {"c-research", chat("Read the docs", site, 240, "research")},
+            {"c-other", chat("Plan the trip", QJsonValue::Null, 180)}});
+        Backend backend;
+        backend.setSettingsPath(dir.path() + "/settings.json");
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.bots()->count() == 2, 5000);
+        ProjectList *projects = backend.projects();
+        QTRY_COMPARE_WITH_TIMEOUT(projects->model()->count(), 1, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(projects->homeCount() == 1, 5000);
+
+        QMetaObject::invokeMethod(item(window->contentItem(), "sidebarProjects"), "clicked");
+        QTRY_VERIFY(item(window->contentItem(), "projectRow-0") && item(window->contentItem(), "projectRow-0")->isVisible());
+        QMetaObject::invokeMethod(item(window->contentItem(), "projectRow-0"), "clicked");
+        QTRY_VERIFY(item(window->contentItem(), "projectBar")->isVisible());
+        QMetaObject::invokeMethod(item(window->contentItem(), "projectMoreButton"), "clicked");
+        auto *menu = window->findChild<QObject *>("projectMenu");
+        QTRY_VERIFY(menu && menu->property("opened").toBool());
+        auto *openSettings = window->findChild<QObject *>("projectSettingsOpen");
+        QTRY_VERIFY(openSettings);
+        QMetaObject::invokeMethod(openSettings, "triggered");
+        auto *dialog = window->findChild<QObject *>("projectSettingsDialog");
+        QTRY_VERIFY(dialog && dialog->property("opened").toBool());
+        auto *form = qvariant_cast<QQuickItem *>(dialog->property("contentItem"));
+        QTRY_VERIFY(item(form, "projectSettingPinsLocal"));
+        QVERIFY(!item(form, "projectSettingPinsLocal")->property("checked").toBool());
+        QVERIFY(!item(form, "projectSettingKeepChats")->property("checked").toBool());
+        QCOMPARE(item(form, "projectSettingBot-0")->property("text").toString(), QString("Hermes"));
+        QCOMPARE(item(form, "projectSettingBot-1")->property("text").toString(), QString("Research"));
+        QCOMPARE(item(form, "projectSettingBot-2")->property("text").toString(), QString("Ask Every Time"));
+        auto *pins = item(form, "projectSettingPinsLocal");
+        QMetaObject::invokeMethod(pins, "toggle");
+        QMetaObject::invokeMethod(pins, "toggled");
+        QTRY_VERIFY(projects->pinsLocal(site));
+        QTRY_VERIFY(pins->property("checked").toBool());
+        auto *keep = item(form, "projectSettingKeepChats");
+        QMetaObject::invokeMethod(keep, "toggle");
+        QMetaObject::invokeMethod(keep, "toggled");
+        QTRY_VERIFY(projects->keepChats(site));
+        QMetaObject::invokeMethod(item(form, "projectSettingBot-1"), "clicked");
+        QTRY_COMPARE(projects->defaultBot(site), QString("research"));
+        QTRY_COMPARE(item(window->contentItem(), "newChatHere")->property("text").toString(), QString("New chat"));
+        QMetaObject::invokeMethod(item(form, "projectSettingSort"), "activated", Q_ARG(int, 1));
+        QTRY_COMPARE(projects->sort(site), QString("newest"));
+        QMetaObject::invokeMethod(item(form, "projectSettingsClose"), "clicked");
+        QTRY_VERIFY(!dialog->property("opened").toBool());
+
+        // Back on Chats, the More menu turns on Group By Project.
+        QMetaObject::invokeMethod(item(window->contentItem(), "projectBarClose"), "clicked");
+        QMetaObject::invokeMethod(item(window->contentItem(), "sidebarChats"), "clicked");
+        QMetaObject::invokeMethod(item(window->contentItem(), "chatsMoreButton"), "clicked");
+        auto *groupItem = window->findChild<QObject *>("groupByProject");
+        QTRY_VERIFY(groupItem);
+        groupItem->setProperty("checked", true);
+        QMetaObject::invokeMethod(groupItem, "triggered");
+        QTRY_VERIFY(backend.groupByProject());
+        QTRY_VERIFY(backend.sessions()->count() == 1); // c-other only; Site's chats are kept in the project
+        QCOMPARE(backend.sessions()->data(backend.sessions()->index(0), SessionModel::SectionRole).toString(), QString("Home"));
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 

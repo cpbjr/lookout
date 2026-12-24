@@ -34,6 +34,15 @@ struct Project {
     QString key() const;
 };
 
+// A project's own choices (HQ's spec 3x-sessions §3.4): kept here, per gateway and project key, in settings.json.
+struct Prefs {
+    bool pinsLocal = false; // Pins Stay in Project
+    bool keepChats = false; // Keep Chats in This Project
+    QString sort;           // "date" (the default) or "newest"
+    QString defaultBot;     // a profile, "ask" for Ask Every Time, or empty when nothing was chosen
+    QHash<QString, QSet<QString>> pins; // profile -> chat ids pinned in this project only
+};
+
 // projects.tree's answer: every project but Home.
 QList<Project> fromTree(const QJsonObject &answer, const QString &profile);
 // The id of the project that holds `cwd`: the longest folder match, or empty.
@@ -87,6 +96,8 @@ class ProjectList : public QObject {
     Q_PROPERTY(int homeCount READ homeCount NOTIFY changed)
     Q_PROPERTY(bool creating READ creating NOTIFY creatingChanged)
     Q_PROPERTY(QString createError READ createError NOTIFY creatingChanged)
+    // Moves whenever a project choice changes, so QML bindings read them again.
+    Q_PROPERTY(int settingsRevision READ settingsRevision NOTIFY settingsChanged)
 
 public:
     ProjectList(GatewayClient *client, BotModel *bots, QObject *parent = nullptr);
@@ -98,6 +109,36 @@ public:
     int homeCount() const { return m_homeCount; }
     bool creating() const { return m_creating; }
     QString createError() const { return m_createError; }
+    int settingsRevision() const { return m_settingsRevision; }
+
+    // What settings.json keeps under "projects": each gateway name -> project key -> its choices and pins.
+    void setSaved(const QJsonObject &byGateway);
+    QJsonObject saved() const { return m_saved; }
+    // Which saved gateway's choices are in use.
+    void setScope(const QString &gateway);
+    // A project's own choices, and its name (by key).
+    Q_INVOKABLE bool pinsLocal(const QString &key) const;
+    Q_INVOKABLE bool keepChats(const QString &key) const;
+    Q_INVOKABLE QString sort(const QString &key) const;
+    Q_INVOKABLE QString defaultBot(const QString &key) const;
+    Q_INVOKABLE void setPinsLocal(const QString &key, bool on);
+    Q_INVOKABLE void setKeepChats(const QString &key, bool on);
+    Q_INVOKABLE void setSort(const QString &key, const QString &sort);
+    // A profile, or "ask" for Ask Every Time.
+    Q_INVOKABLE void setDefaultBot(const QString &key, const QString &profile);
+    // The bot a project's New chat starts with, or "" to ask. With nothing chosen, a gateway with one visible bot
+    // has nothing to ask; several bots keep the chooser.
+    Q_INVOKABLE QString resolvedDefaultBot(const QString &key) const;
+    // The visible bots, then Ask Every Time, as {profile, name} for the Default Bot picker.
+    Q_INVOKABLE QVariantList botChoices() const;
+    // A chat pinned on this project's page only.
+    bool isProjectPinned(const QString &key, const QString &profile, const QString &id) const;
+    Q_INVOKABLE void setProjectPinned(const QString &key, const QString &profile, const QString &id, bool pinned);
+    // Whether this chat's project keeps its chats off the other lists, and whether any project does.
+    bool keepChatOf(const QString &profile, const QString &id) const;
+    bool anyKeepChats() const;
+    // A project's label by key: Home or its label, or the key itself when it isn't loaded.
+    QString labelOf(const QString &key) const;
 
     // projects.tree for each of these bots, at most once a minute each unless forced.
     void load(const QStringList &profiles, bool force = false);
@@ -126,6 +167,7 @@ signals:
     void changed();
     void selectedChanged();
     void creatingChanged();
+    void settingsChanged();
     void created(const QString &profile, const QString &key, const QString &chatId);
     void moved(const QString &profile, const QString &chatId, const QString &cwd);
     void notice(const QString &text);
@@ -135,10 +177,18 @@ private:
     void createAt(const QString &profile, const QString &name, const QString &folder, const QString &chatId, int attempt);
     void createFailed(const QString &reason);
     const Sessions::Row *row(const QString &profile, const QString &chatId) const;
+    void reloadScope();
+    // Keeps one project's choices in m_saved and tells everyone who reads them.
+    void storePrefs(const QString &key, const Projects::Prefs &prefs);
+    void syncSaved();
 
     GatewayClient *m_client;
     BotModel *m_bots;
     ProjectModel m_model;
+    QJsonObject m_saved;
+    QHash<QString, Projects::Prefs> m_prefs;
+    QString m_scope;
+    int m_settingsRevision = 0;
     QHash<QString, QList<Projects::Project>> m_byProfile;
     QHash<QString, QDateTime> m_readAt;
     QSet<QString> m_unsupported;

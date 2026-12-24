@@ -204,7 +204,8 @@ QHash<int, QByteArray> SessionModel::roleNames() const {
 }
 
 void SessionModel::set(const QList<Sessions::Row> &rows, const QHash<QString, QString> &botNames, const QString &current,
-                       const QDateTime &now) {
+                       const QDateTime &now, const QHash<QString, QString> &groupOf, const QStringList &groupOrder,
+                       bool flat) {
     beginResetModel();
     m_now = now;
     m_botNames = botNames;
@@ -213,8 +214,23 @@ void SessionModel::set(const QList<Sessions::Row> &rows, const QHash<QString, QS
     for (const Sessions::Row &row : rows)
         (row.hit ? hits : row.archived ? archived : row.pinned ? pinned : dated).append(row);
     const auto newest = [](const Sessions::Row &a, const Sessions::Row &b) { return a.lastActive > b.lastActive; };
+    const auto chatKey = [](const Sessions::Row &row) { return row.profile + QLatin1Char('\n') + row.id; };
     std::stable_sort(pinned.begin(), pinned.end(), newest);
-    std::stable_sort(dated.begin(), dated.end(), newest);
+    if (!groupOf.isEmpty()) {
+        // One run per project, in the order the groups hold their newest chat; chats in the same group newest first.
+        const auto rank = [&](const Sessions::Row &row) {
+            const int at = groupOrder.indexOf(groupOf.value(chatKey(row)));
+            return at < 0 ? groupOrder.size() : at;
+        };
+        std::stable_sort(dated.begin(), dated.end(), [&](const Sessions::Row &a, const Sessions::Row &b) {
+            const int x = rank(a), y = rank(b);
+            if (x != y)
+                return x < y;
+            return newest(a, b);
+        });
+    } else {
+        std::stable_sort(dated.begin(), dated.end(), newest);
+    }
     std::stable_sort(archived.begin(), archived.end(), newest);
     m_rows = pinned + dated + archived + hits;
     m_sections.clear();
@@ -222,7 +238,9 @@ void SessionModel::set(const QList<Sessions::Row> &rows, const QHash<QString, QS
         m_sections.append(row.hit ? QObject::tr("In What Was Said")
                           : row.archived ? QObject::tr("Archived")
                           : row.pinned ? QObject::tr("Pinned")
-                                       : Sessions::groupOf(row.lastActive, now));
+                          : !groupOf.isEmpty() ? groupOf.value(chatKey(row), QObject::tr("Home"))
+                          : flat ? QString()
+                                 : Sessions::groupOf(row.lastActive, now));
     endResetModel();
     emit countChanged();
 }
