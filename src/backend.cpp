@@ -3718,13 +3718,35 @@ void Backend::paintSessions() {
             }), listed.end());
             if (m_groupByProject) {
                 const QString home = tr("Home");
-                QHash<QString, double> newestAt;
+                // One group per project folder. Where two would read the same (two folders of one name, or a
+                // project called Home), each such project's heading adds its folder.
+                QHash<QString, QString> keyOfChat;
+                QHash<QString, QSet<QString>> keysByLabel;
                 for (const Sessions::Row &row : std::as_const(listed)) {
                     if (row.archived || row.hit)
                         continue;
                     const QString key = m_projects.keyOf(row);
-                    const QString label = key == Projects::HomeKey ? home : m_projects.labelOf(key);
-                    groupOf.insert(row.profile + '\n' + row.id, label);
+                    keyOfChat.insert(row.profile + '\n' + row.id, key);
+                    keysByLabel[key == Projects::HomeKey ? home : m_projects.labelOf(key)].insert(key);
+                }
+                QHash<QString, QString> headingOf;
+                for (auto it = keysByLabel.cbegin(); it != keysByLabel.cend(); ++it)
+                    for (const QString &key : it.value()) {
+                        QString heading = it.key();
+                        if (key != Projects::HomeKey && (it.value().size() > 1 || it.key() == home)) {
+                            const Projects::Project *project = m_projects.find(key);
+                            const QString folder = project && !project->root.isEmpty() ? project->root : key;
+                            heading = tr("%1 · %2").arg(it.key(), folder);
+                        }
+                        headingOf.insert(key, heading);
+                    }
+                QHash<QString, double> newestAt;
+                for (const Sessions::Row &row : std::as_const(listed)) {
+                    const QString chat = row.profile + '\n' + row.id;
+                    if (!keyOfChat.contains(chat))
+                        continue;
+                    const QString label = headingOf.value(keyOfChat.value(chat));
+                    groupOf.insert(chat, label);
                     newestAt[label] = qMax(newestAt.value(label, 0), row.lastActive);
                 }
                 groupOrder = newestAt.keys();

@@ -6918,6 +6918,48 @@ private slots:
         QCOMPARE(again.projects()->resolvedDefaultBot(site), QString());
     }
 
+    void groupByProjectNamesClashingFolders() {
+        // Two folders of one name, and a project called Home: each heading adds its folder, so none merge.
+        QTemporaryDir dir;
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double now = QDateTime::currentSecsSinceEpoch();
+        gateway.post("/__fixture/projects", {{"default", QJsonArray{
+            QJsonObject{{"id", "p_a"}, {"label", "Site"}, {"path", "/home/hermes/a/site"}},
+            QJsonObject{{"id", "p_b"}, {"label", "Site"}, {"path", "/home/hermes/b/site"}},
+            QJsonObject{{"id", "p_home"}, {"label", "Home"}, {"path", "/home/hermes/home"}},
+            QJsonObject{{"id", "p_docs"}, {"label", "Docs"}, {"path", "/home/hermes/docs"}}}}});
+        const auto chat = [&](const QString &title, const QJsonValue &cwd, double ago) {
+            QJsonObject spec{{"title", title}, {"last_active", now - ago},
+                             {"messages", QJsonArray{QJsonObject{{"role", "user"}, {"content", "hello"}}}}};
+            if (!cwd.isNull())
+                spec.insert("cwd", cwd);
+            return spec;
+        };
+        gateway.post("/__fixture/chats", {
+            {"c-a", chat("Fix the header", "/home/hermes/a/site", 60)},
+            {"c-b", chat("Fix the footer", "/home/hermes/b/site", 120)},
+            {"c-home", chat("Tidy the house", "/home/hermes/home", 180)},
+            {"c-docs", chat("Write the guide", "/home/hermes/docs", 240)},
+            {"c-other", chat("Plan the trip", QJsonValue::Null, 300)}});
+        Backend backend;
+        backend.setSettingsPath(dir.path() + "/settings.json");
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.projects()->model()->count(), 4, 5000);
+        QTRY_COMPARE(backend.sessions()->count(), 5);
+        backend.setGroupByProject(true);
+        QStringList sections;
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            sections.clear();
+            for (int i = 0; i < backend.sessions()->count(); ++i)
+                sections << backend.sessions()->data(backend.sessions()->index(i), SessionModel::SectionRole).toString();
+            return sections.size() == 5 && sections.first() != "Today";
+        }(), 5000);
+        QCOMPARE(sections, (QStringList{"Site · /home/hermes/a/site", "Site · /home/hermes/b/site",
+                                        "Home · /home/hermes/home", "Docs", "Home"}));
+    }
+
     void projectsPinsKeptChatsAndGroupByProject() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");

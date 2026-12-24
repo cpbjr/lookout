@@ -47,6 +47,7 @@
   "%1 refused the username or password.": "%1 refused the username or password.",
   "%1 wants to sign in to a site with a login saved in %2. Enter your master password to unlock it for this session. It goes straight to %2 on this computer and is never stored or shown to %3.": "%1 wants to sign in to a site with a login saved in %2. Enter your master password to unlock it for this session. It goes straight to %2 on this computer and is never stored or shown to %3.",
   "%1 will be used for your next message.": "%1 will be used for your next message.",
+  "%1 · %2": "%1 · %2",
   "%1 · %2 s": "%1 · %2 s",
   "%1 — set a home channel first": "%1 — set a home channel first",
   "%1, %2 and %3 more are replying…": "%1, %2 and %3 more are replying…",
