@@ -56,6 +56,7 @@
 #include "starmap.h"
 #include "importsessions.h"
 #include "workspace.h"
+#include "profilespage.h"
 #include "heads.h"
 #include "headprovider.h"
 #include "mediaprovider.h"
@@ -6554,6 +6555,270 @@ private slots:
         page.setStore(dir.path());
         QCOMPARE(page.chosenFor("writer"), QString("/home/w"));
         QVERIFY(page.chosenFor("default").isEmpty());
+    }
+
+    void profilesAreHQs() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        // The default first, each name once, nameless rows dropped.
+        const QList<BotProfiles::Row> rows = BotProfiles::rows(QJsonObject{{"profiles", QJsonArray{
+            QJsonObject{{"name", "writer"}, {"model", "claude-sonnet-5"}, {"skill_count", 1}, {"bot_title", "Writer"}},
+            QJsonObject{{"name", "default"}, {"is_default", true}, {"skill_count", 0}},
+            QJsonObject{{"name", "writer"}}, QJsonObject{{"name", ""}}, QJsonObject{{"name", "quiet"}}}}});
+        QCOMPARE(rows.size(), 3);
+        QCOMPARE(rows.at(0).name, QString("default"));
+        QVERIFY(rows.at(0).isDefault);
+        QCOMPARE(rows.at(1).displayName, QString("Writer"));
+        QCOMPARE(BotProfiles::line(rows.at(0)), QString("default · No skills"));
+        QCOMPARE(BotProfiles::line(rows.at(2)), QString("quiet"));
+        QCOMPARE(BotProfiles::skills(1), QString("1 skill"));
+        QCOMPARE(BotProfiles::skills(3), QString("3 skills"));
+        // The name rule, as HQ checks it before anything is sent.
+        QVERIFY(BotProfiles::validName("inbox-triage_2"));
+        QVERIFY(!BotProfiles::validName("-lead"));
+        QVERIFY(!BotProfiles::validName("Caps"));
+        QVERIFY(!BotProfiles::validName("café"));
+        QVERIFY(!BotProfiles::validName("has space"));
+        QVERIFY(!BotProfiles::validName(QString(65, 'a')));
+        QCOMPARE(BotProfiles::check("writer", "writer", {"writer"}), QString("unchanged"));
+        QCOMPARE(BotProfiles::check("default", "writer", {"writer"}), QString("invalid"));
+        QCOMPARE(BotProfiles::check("quiet", "writer", {"writer", "quiet"}), QString("taken"));
+        QCOMPARE(BotProfiles::check("editor", "writer", {"writer"}), QString("ok"));
+        // A kept draft names the text it began from, and nothing else reads as one.
+        QString text, base;
+        const QString hash = BotProfiles::hash("You are Hermes.\n");
+        QVERIFY(BotProfiles::decodeDraft(BotProfiles::encodeDraft("line one\nline two", hash), &text, &base));
+        QCOMPARE(text, QString("line one\nline two"));
+        QCOMPARE(base, hash);
+        QVERIFY(!BotProfiles::decodeDraft("just some text", &text, &base));
+        QVERIFY(!BotProfiles::decodeDraft("lookout-soul-draft base=xyz\nhello", &text, &base));
+        // Changed on the gateway: a different text, or one that came or went; none before and none now is the same.
+        QVERIFY(!BotProfiles::changedOnGateway(hash, true, "You are Hermes.\n", true));
+        QVERIFY(BotProfiles::changedOnGateway(hash, true, "You are someone else.\n", true));
+        QVERIFY(BotProfiles::changedOnGateway(BotProfiles::hash(""), false, "", true));
+        QVERIFY(!BotProfiles::changedOnGateway(BotProfiles::hash(""), false, "", false));
+        QCOMPARE(BotProfiles::deleteMessage("Writer"),
+                 QString("Writer’s memory, skills, settings and chats are deleted from your gateway. This can’t be undone."));
+    }
+
+    void profilesListRenameDeleteAndInstructions() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/bots", {{"writer", QJsonObject{{"ui_meta", QJsonObject{{"hermes-bots", QJsonObject{{"title", "Writer"}}}}}}},
+                                         {"quiet", QJsonObject{}}});
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        ProfilesPage *profiles = backend.profilesPage();
+        profiles->setStore(dir.path() + "/pages");
+        const auto names = [&] {
+            QStringList out;
+            for (const QVariant &row : profiles->rows())
+                out << row.toMap().value("name").toString();
+            return out;
+        };
+        const auto writes = [&gateway](const QString &verb) {
+            QList<QJsonObject> out;
+            for (const QJsonValue &w : gateway.state().value("profile_writes").toArray())
+                if (w.toObject().value("verb").toString() == verb)
+                    out << w.toObject();
+            return out;
+        };
+        backend.settings()->open("profiles");
+        QTRY_COMPARE_WITH_TIMEOUT(names(), (QStringList{"default", "quiet", "writer"}), 5000);
+        QCOMPARE(profiles->count(), QString("3 profiles"));
+        QCOMPARE(profiles->rows().at(0).toMap().value("title").toString(), QString("Hermes"));
+        QCOMPARE(profiles->rows().at(2).toMap().value("title").toString(), QString("Writer"));
+        QCOMPARE(profiles->rows().at(0).toMap().value("line").toString(), QString("default · %1 · 3 skills").arg(ModelNames::displayName("fixture-model")));
+        // Search by name, title or model.
+        profiles->setQuery("writ");
+        QCOMPARE(names(), QStringList{"writer"});
+        profiles->setQuery("");
+
+        // The default's page: its facts, and no Rename or Delete.
+        profiles->openProfile("default");
+        QCOMPARE(profiles->openRow().value("path").toString(), QString("/home/hermes/.hermes"));
+        QCOMPARE(profiles->openRow().value("provider").toString(), QString("anthropic"));
+        QVERIFY(profiles->openRow().value("isDefault").toBool());
+        profiles->rename("default", "boss");
+        profiles->remove("default");
+        QVERIFY(writes("PATCH").isEmpty() && writes("DELETE").isEmpty());
+
+        // Instructions: read, typed (kept as a draft after a pause), saved.
+        profiles->openSoul();
+        QTRY_COMPARE_WITH_TIMEOUT(profiles->soulState(), QString("shown"), 5000);
+        QCOMPARE(profiles->soulText(), QString("You are Hermes, a helpful assistant.\n"));
+        profiles->typed("You are Hermes, a careful assistant.\n");
+        const QString draft = dir.path() + "/pages/soul-draft-default.txt";
+        QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(draft), 3000);
+        // Opened again, the draft is offered back.
+        profiles->closeSoul();
+        profiles->openSoul();
+        QTRY_VERIFY_WITH_TIMEOUT(profiles->draftOffered(), 5000);
+        QCOMPARE(profiles->restoreDraft(), QString("You are Hermes, a careful assistant.\n"));
+        QSignalSpy saved(profiles, &ProfilesPage::soulSaved);
+        profiles->save("You are Hermes, a careful assistant.\n");
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 5000);
+        QCOMPARE(writes("PUT").last().value("body").toObject().value("content").toString(), QString("You are Hermes, a careful assistant.\n"));
+        QVERIFY(!QFile::exists(draft));
+        QCOMPARE(profiles->soulText(), QString("You are Hermes, a careful assistant.\n"));
+
+        // Changed on the gateway meanwhile: asked first; Replace It writes ours.
+        gateway.post("/__fixture/soul-edit", {{"profile", "default"}, {"content", "Theirs.\n"}});
+        profiles->save("Ours.\n");
+        QTRY_VERIFY_WITH_TIMEOUT(profiles->conflict(), 5000);
+        QCOMPARE(writes("PUT").size(), 1);
+        profiles->replaceTheirs();
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 2, 5000);
+        QCOMPARE(writes("PUT").last().value("body").toObject().value("content").toString(), QString("Ours.\n"));
+        // Or Use Their Version, which writes nothing.
+        gateway.post("/__fixture/soul-edit", {{"profile", "default"}, {"content", "Theirs again.\n"}});
+        profiles->save("Ours again.\n");
+        QTRY_VERIFY_WITH_TIMEOUT(profiles->conflict(), 5000);
+        profiles->useTheirs();
+        QCOMPARE(profiles->soulText(), QString("Theirs again.\n"));
+        QCOMPARE(writes("PUT").size(), 2);
+        // A refused save keeps the text and says why; Try Again then saves.
+        gateway.post("/__fixture/profiles", {{"soul", true}});
+        profiles->save("Kept.\n");
+        QTRY_COMPARE_WITH_TIMEOUT(profiles->saveError(), QString("SOUL.md is read-only on this computer"), 5000);
+        QCOMPARE(profiles->soulText(), QString("Theirs again.\n"));
+        gateway.post("/__fixture/profiles", {{"soul", false}});
+        profiles->save("Kept.\n");
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 3, 5000);
+        QVERIFY(profiles->saveError().isEmpty());
+        profiles->closeProfile();
+
+        // A bot with no SOUL.md yet.
+        profiles->openProfile("quiet");
+        profiles->openSoul();
+        QTRY_COMPARE_WITH_TIMEOUT(profiles->soulState(), QString("shown"), 5000);
+        QVERIFY(!profiles->soulExists());
+        profiles->closeProfile();
+
+        // Rename: a taken name isn't sent; a good one renames, and the bot keeps its title.
+        profiles->openProfile("writer");
+        QCOMPARE(profiles->renameCheck("Bad Name"), QString("invalid"));
+        QCOMPARE(profiles->renameCheck("quiet"), QString("taken"));
+        QSignalSpy failed(profiles, &ProfilesPage::failed);
+        profiles->rename("writer", "quiet");
+        QCOMPARE(failed.size(), 1);
+        QCOMPARE(failed.first().at(1).toString(), QString("A profile with that name already exists."));
+        QVERIFY(writes("PATCH").isEmpty());
+        profiles->rename("writer", "editor");
+        QTRY_COMPARE_WITH_TIMEOUT(names(), (QStringList{"default", "editor", "quiet"}), 5000);
+        QCOMPARE(profiles->openRow().value("name").toString(), QString("editor"));
+        QTRY_VERIFY_WITH_TIMEOUT(backend.bots()->find("editor") && !backend.bots()->find("writer"), 5000);
+        QCOMPARE(backend.bots()->find("editor")->name, QString("Writer"));
+
+        // Delete: the bot in the window goes, and its default takes its place.
+        QVERIFY(backend.openBot("editor"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.botProfile(), QString("editor"), 5000);
+        QSignalSpy deleted(profiles, &ProfilesPage::deleted);
+        profiles->remove("editor");
+        QTRY_COMPARE_WITH_TIMEOUT(deleted.size(), 1, 5000);
+        QCOMPARE(names(), (QStringList{"default", "quiet"}));
+        QVERIFY(profiles->openRow().isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.bots()->find("editor"), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.botProfile(), QString("default"), 5000);
+    }
+
+    void windowShowsBotProfiles() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/bots", {{"writer", QJsonObject{{"ui_meta", QJsonObject{{"hermes-bots", QJsonObject{{"title", "Writer"}}}}}}}});
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+
+        QMetaObject::invokeMethod(item(window->contentItem(), "settingsPlace"), "clicked");
+        QTRY_VERIFY(item(window->contentItem(), "settingsProfiles")->property("enabled").toBool());
+        QMetaObject::invokeMethod(item(window->contentItem(), "settingsProfiles"), "clicked");
+        auto *view = item(window->contentItem(), "profilesView");
+        QTRY_VERIFY(view->isVisible());
+        QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Bot Profiles"));
+        QTRY_VERIFY_WITH_TIMEOUT(item(view, "profileRow-1"), 5000);
+        QCOMPARE(item(view, "profilesCount")->property("text").toString(), QString("2 profiles"));
+
+        // The default's page has no Rename or Delete, and says why.
+        QMetaObject::invokeMethod(item(view, "profileRow-0"), "clicked");
+        QTRY_VERIFY(item(view, "profileTitle")->isVisible());
+        QCOMPARE(item(view, "profileTitle")->property("text").toString(), QString("Hermes"));
+        QVERIFY(item(view, "profileDefaultNote")->isVisible());
+        QVERIFY(!item(view, "profileRenameButton")->isVisible());
+        QMetaObject::invokeMethod(item(view, "profileBack"), "clicked");
+
+        // Writer's page: Instructions read-only until Edit; Save is off until something changes.
+        QTRY_VERIFY(item(view, "profileRow-1"));
+        QMetaObject::invokeMethod(item(view, "profileRow-1"), "clicked");
+        QTRY_COMPARE(item(view, "profileTitle")->property("text").toString(), QString("Writer"));
+        QVERIFY(item(view, "profileRenameButton")->property("enabled").toBool());
+        QMetaObject::invokeMethod(item(view, "profileInstructions"), "clicked");
+        auto *text = item(view, "soulText");
+        QTRY_VERIFY_WITH_TIMEOUT(text->isVisible(), 5000);
+        QVERIFY(text->property("readOnly").toBool());
+        QMetaObject::invokeMethod(item(view, "soulEdit"), "clicked");
+        QTRY_VERIFY(!text->property("readOnly").toBool());
+        QVERIFY(!item(view, "soulBack")->isVisible());
+        QVERIFY(item(view, "soulCancel")->isVisible());
+        QVERIFY(!item(view, "soulSave")->property("enabled").toBool());
+        text->setProperty("text", "You write plain words.\n");
+        QTRY_VERIFY(item(view, "soulSave")->property("enabled").toBool());
+
+        // Cancel with changes asks first; Keep Editing keeps the text.
+        QMetaObject::invokeMethod(item(view, "soulCancel"), "clicked");
+        auto *discard = window->findChild<QObject *>("soulDiscard");
+        QTRY_VERIFY(discard->property("opened").toBool());
+        QMetaObject::invokeMethod(qvariant_cast<QQuickItem *>(discard->property("contentItem"))->findChild<QObject *>("soulKeepEditing"), "clicked");
+        QTRY_VERIFY(!discard->property("visible").toBool());
+        QCOMPARE(text->property("text").toString(), QString("You write plain words.\n"));
+
+        // Save: written, and back to reading.
+        QMetaObject::invokeMethod(item(view, "soulSave"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(text->property("readOnly").toBool(), 5000);
+        const QJsonArray puts = gateway.state().value("profile_writes").toArray();
+        QCOMPARE(puts.size(), 1);
+        QCOMPARE(puts.at(0).toObject().value("body").toObject().value("content").toString(), QString("You write plain words.\n"));
+        QVERIFY(item(view, "soulBack")->isVisible());
+        QMetaObject::invokeMethod(item(view, "soulBack"), "clicked");
+
+        // Delete asks first, in HQ's words.
+        QTRY_VERIFY(item(view, "profileDeleteButton")->isVisible());
+        QMetaObject::invokeMethod(item(view, "profileDeleteButton"), "clicked");
+        auto *ask = window->findChild<QObject *>("profileDelete");
+        QTRY_VERIFY(ask->property("opened").toBool());
+        QCOMPARE(ask->property("title").toString(), QString("Delete “Writer”?"));
+        auto *askContent = qvariant_cast<QQuickItem *>(ask->property("contentItem"));
+        QCOMPARE(askContent->findChild<QObject *>("profileDeleteMessage")->property("text").toString(),
+                 QString("Writer’s memory, skills, settings and chats are deleted from your gateway. This can’t be undone."));
+        QMetaObject::invokeMethod(askContent->findChild<QObject *>("profileDeleteYes"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(!item(view, "profileRow-1"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.bots()->find("writer"), 5000);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
     void windowShowsFilesAndReview() {

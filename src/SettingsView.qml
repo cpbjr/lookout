@@ -243,6 +243,10 @@ Item {
         anchors.fill: parent
         visible: backend.settings.section === "webhooks"
     }
+    ProfilesView {
+        anchors.fill: parent
+        visible: backend.settings.section === "profiles"
+    }
     MessagingView {
         anchors.fill: parent
         visible: backend.settings.section === "messaging"
@@ -316,6 +320,14 @@ Item {
                 Layout.leftMargin: 8
                 Layout.rightMargin: 8
                 spacing: 2
+                Button {
+                    objectName: "settingsProfiles"
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Bot Profiles") + "  ›"
+                    enabled: backend.status === "connected"
+                    onClicked: backend.settings.open("profiles")
+                }
                 Button {
                     objectName: "settingsStatus"
                     flat: true

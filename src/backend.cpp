@@ -334,6 +334,13 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     m_usage.setClient(&m_client);
     m_spawn.setClient(&m_client);
     m_webhooks.setClient(&m_client);
+    m_profilesPage.setClient(&m_client);
+    connect(&m_profilesPage, &ProfilesPage::notice, this, &Backend::notice);
+    connect(&m_profilesPage, &ProfilesPage::failed, this, [this](const QString &title, const QString &reason) {
+        emit notice(Diagnostics::failed(reason.isEmpty() ? title : tr("%1: %2").arg(title, reason)));
+    });
+    connect(&m_profilesPage, &ProfilesPage::renamed, this, [this](const QString &from, const QString &to) { refreshBots(from, to); });
+    connect(&m_profilesPage, &ProfilesPage::deleted, this, [this](const QString &) { refreshBots(); });
     connect(&m_webhooks, &WebhooksPage::notice, this, &Backend::notice);
     m_messaging.setClient(&m_client);
     m_palette.setSource([this] { return paletteEntries(); });
@@ -395,6 +402,11 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_usage.load(m_usage.days());
         if (m_settings.section() == QLatin1String("webhooks"))
             m_webhooks.load();
+        if (m_settings.section() == QLatin1String("profiles")) {
+            m_profilesPage.closeProfile();
+            m_profilesPage.setNames(m_botNames);
+            m_profilesPage.load();
+        }
         if (m_settings.section() == QLatin1String("messaging")) {
             m_messaging.back();
             m_messaging.load(m_profile);
@@ -479,6 +491,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     });
     connect(&m_settleTimer, &QTimer::timeout, this, &Backend::sendHeldQueued);
     connect(&m_client, &GatewayClient::statusChanged, this, [this](GatewayClient::Status status) {
+        m_profilesPage.setOnline(status == GatewayClient::Status::Connected);
         // The connection's history for Diagnostics (HQ's spec 3x-diagnostics §2.2).
         switch (status) {
         case GatewayClient::Status::SigningIn:
@@ -703,55 +716,94 @@ void Backend::setBusy(bool busy) {
     }
 }
 
+// The bots profiles.list names, with their names and descriptions kept; `chosen` is the active one.
+QList<BotModel::Bot> Backend::rosterFrom(const QJsonObject &list, QJsonObject *chosen) {
+    const QString active = list.value("active").toString();
+    m_botNames.clear();
+    m_botDescriptions.clear();
+    QList<BotModel::Bot> bots;
+    for (const QJsonValue &value : list.value("profiles").toArray()) {
+        const QJsonObject profile = value.toObject();
+        const QString name = profile.value("name").toString();
+        if (name.isEmpty())
+            continue;
+        const QJsonObject uiMeta = profile.value("ui_meta").toObject();
+        const QJsonObject meta = uiMeta.value("hermes-bots").toObject();
+        m_botDescriptions.insert(name, profile.value("description").toString());
+        // HQ's name rule (spec 02 §6.1): its title, its display name, "Hermes" for the default, else the name in
+        // words.
+        QString shown = meta.value("title").toString().trimmed();
+        if (shown.isEmpty())
+            shown = meta.value("display_name").toString(profile.value("display_name").toString()).trimmed();
+        if (shown.isEmpty() && name == QLatin1String("default"))
+            shown = QStringLiteral("Hermes");
+        if (shown.isEmpty()) {
+            QStringList words = QString(name).replace(QLatin1Char('_'), QLatin1Char('-')).split(QLatin1Char('-'), Qt::SkipEmptyParts);
+            for (QString &word : words)
+                word[0] = word[0].toUpper();
+            shown = words.join(QLatin1Char(' '));
+        }
+        m_botNames.insert(name, shown);
+        // Its row says what its own chat said last, else what it's for (spec 02 §6.2-§6.4).
+        const QJsonObject canonical = profile.value("canonical_session").toObject();
+        const QString preview = canonical.value("preview").toString().trimmed();
+        QString line = preview.isEmpty() ? QString() : Sessions::cleanSnippet(preview, 80).remove(QLatin1String(">>>")).remove(QLatin1String("<<<"));
+        if (line.isEmpty())
+            line = meta.value("description").toString(profile.value("description").toString()).trimmed();
+        if (line.isEmpty())
+            line = tr("No messages yet");
+        BotModel::Bot entry{name, shown, canonical.value("id").toString(), line, Heads::forProfile(name, uiMeta), meta};
+        const bool said = canonical.value("message_count").isDouble() ? canonical.value("message_count").toInt() > 0 : !preview.isEmpty();
+        entry.lastActive = said ? canonical.value("last_active").toDouble() : 0;
+        if (entry.lastActive <= 0)
+            entry.lastActive = meta.value("created").toDouble() / 1000;
+        bots.append(entry);
+        if (chosen->isEmpty() || name == active || profile.value("is_active").toBool())
+            *chosen = profile;
+    }
+    return bots;
+}
+
+// The roster read again (a bot renamed or deleted on Bot Profiles); the chat in the window follows its bot.
+void Backend::refreshBots(const QString &renamedFrom, const QString &renamedTo) {
+    if (m_client.status() != GatewayClient::Status::Connected)
+        return;
+    m_client.call(QStringLiteral("profiles.list"), {}, [this, renamedFrom, renamedTo](const QJsonValue &result, const QJsonObject &error) {
+        if (!error.isEmpty())
+            return;
+        QJsonObject chosen;
+        const QList<BotModel::Bot> bots = rosterFrom(result.toObject(), &chosen);
+        m_botModel.set(bots);
+        m_profilesPage.setNames(m_botNames);
+        if (!renamedFrom.isEmpty() && m_profile == renamedFrom && m_botModel.find(renamedTo))
+            m_profile = renamedTo;
+        if (!m_botModel.find(m_profile)) {
+            // The bot in the window is gone: its default takes its place.
+            const QString fallback = m_botModel.find(QStringLiteral("default")) ? QStringLiteral("default") : chosen.value("name").toString();
+            if (!fallback.isEmpty()) {
+                m_storedId.clear();
+                m_profile = fallback;
+                m_botChatId = m_botModel.find(fallback) ? m_botModel.find(fallback)->chatId : QString();
+                m_botName = m_botNames.value(fallback, fallback);
+                emit botChanged();
+                resumeChat(m_botChatId, ++m_openGeneration);
+                emit chatChanged();
+            }
+        } else {
+            m_botName = m_botNames.value(m_profile, m_profile);
+            emit botChanged();
+        }
+        showBots();
+        loadSessions();
+    });
+}
+
 void Backend::onReady() {
     m_client.call(QStringLiteral("profiles.list"), {}, [this](const QJsonValue &result, const QJsonObject &error) {
         if (!error.isEmpty())
             return;
-        const QJsonObject list = result.toObject();
-        const QString active = list.value("active").toString();
         QJsonObject chosen;
-        m_botNames.clear();
-        m_botDescriptions.clear();
-        QList<BotModel::Bot> bots;
-        for (const QJsonValue &value : list.value("profiles").toArray()) {
-            const QJsonObject profile = value.toObject();
-            const QString name = profile.value("name").toString();
-            if (name.isEmpty())
-                continue;
-            const QJsonObject uiMeta = profile.value("ui_meta").toObject();
-            const QJsonObject meta = uiMeta.value("hermes-bots").toObject();
-            m_botDescriptions.insert(name, profile.value("description").toString());
-            // HQ's name rule (spec 02 §6.1): its title, its display name, "Hermes" for the default, else the name in
-            // words.
-            QString shown = meta.value("title").toString().trimmed();
-            if (shown.isEmpty())
-                shown = meta.value("display_name").toString(profile.value("display_name").toString()).trimmed();
-            if (shown.isEmpty() && name == QLatin1String("default"))
-                shown = QStringLiteral("Hermes");
-            if (shown.isEmpty()) {
-                QStringList words = QString(name).replace(QLatin1Char('_'), QLatin1Char('-')).split(QLatin1Char('-'), Qt::SkipEmptyParts);
-                for (QString &word : words)
-                    word[0] = word[0].toUpper();
-                shown = words.join(QLatin1Char(' '));
-            }
-            m_botNames.insert(name, shown);
-            // Its row says what its own chat said last, else what it's for (spec 02 §6.2-§6.4).
-            const QJsonObject canonical = profile.value("canonical_session").toObject();
-            const QString preview = canonical.value("preview").toString().trimmed();
-            QString line = preview.isEmpty() ? QString() : Sessions::cleanSnippet(preview, 80).remove(QLatin1String(">>>")).remove(QLatin1String("<<<"));
-            if (line.isEmpty())
-                line = meta.value("description").toString(profile.value("description").toString()).trimmed();
-            if (line.isEmpty())
-                line = tr("No messages yet");
-            BotModel::Bot entry{name, shown, canonical.value("id").toString(), line, Heads::forProfile(name, uiMeta), meta};
-            const bool said = canonical.value("message_count").isDouble() ? canonical.value("message_count").toInt() > 0 : !preview.isEmpty();
-            entry.lastActive = said ? canonical.value("last_active").toDouble() : 0;
-            if (entry.lastActive <= 0)
-                entry.lastActive = meta.value("created").toDouble() / 1000;
-            bots.append(entry);
-            if (chosen.isEmpty() || name == active || profile.value("is_active").toBool())
-                chosen = profile;
-        }
+        const QList<BotModel::Bot> bots = rosterFrom(result.toObject(), &chosen);
         m_botModel.set(bots);
         m_groups.connectionReady();
         m_jobs.connectionReady();
@@ -761,6 +813,10 @@ void Backend::onReady() {
                              : QDir(m_cachePath + QStringLiteral("/../pages/")).absoluteFilePath(QString::fromLatin1(
                                    QCryptographicHash::hash(m_config.name.toUtf8(), QCryptographicHash::Sha1).toHex().left(16))));
         m_artifacts.connectionReady();
+        // Instructions drafts that were never saved, kept the same way.
+        m_profilesPage.setStore(m_cachePath.isEmpty() || m_config.name.isEmpty() ? QString()
+                                : QDir(m_cachePath + QStringLiteral("/../pages/")).absoluteFilePath(QString::fromLatin1(
+                                      QCryptographicHash::hash(m_config.name.toUtf8(), QCryptographicHash::Sha1).toHex().left(16))));
         // The folders chosen in Files and Review, kept the same way.
         m_workspace.setStore(m_cachePath.isEmpty() || m_config.name.isEmpty() ? QString()
                              : QDir(m_cachePath + QStringLiteral("/../pages/")).absoluteFilePath(QString::fromLatin1(
@@ -4881,6 +4937,7 @@ QList<Palette::Entry> Backend::paletteEntries() const {
                 {"command center", "system", "status", "maintenance", "logs", "doctor", "backup", "audit"}});
     out.append({"goto", "settings", "usage", {}, tr("Usage"), underSettings, QStringLiteral("📊"), {"tokens", "cost", "analytics"}});
     out.append({"goto", "settings", "spawn", {}, tr("Spawn Tree"), underSettings, QStringLiteral("🌳"), {"subagents", "delegation", "children"}});
+    out.append({"goto", "settings", "profiles", {}, tr("Bot Profiles"), underSettings, QStringLiteral("👤"), {"soul", "instructions", "rename", "delete bot"}});
     out.append({"goto", "settings", "webhooks", {}, tr("Webhooks"), underSettings, QStringLiteral("🪝"), {"hooks", "triggers"}});
     out.append({"goto", "settings", "messaging", {}, tr("Messaging"), underSettings, QStringLiteral("💬"),
                 {"telegram", "slack", "discord", "whatsapp", "pairing", "platforms"}});

@@ -542,6 +542,30 @@ The fake gateway has a small made-up folder, /home/hermes/projects/site, with tw
 8. Open src/app.py: the diff, added lines green, removed ones red. Nothing on either page changes anything on the gateway.
 9. On your own gateway, Files shows the folder of the chat you were last in (or Hermes' default), and Review its uncommitted changes.
 
+## O33: Bot Profiles (Phase 4)
+
+Give the fake gateway a second bot first:
+
+```bash
+curl -s -X POST http://127.0.0.1:9400/__fixture/bots -d '{"writer": {"ui_meta": {"hermes-bots": {"title": "Writer"}}}}'
+```
+
+1. In Settings, press Bot Profiles ›. The header says Bot Profiles: Hermes first ("default · … · 3 skills"), then Writer, and "2 profiles" under them. Type "writ" in Search Profiles: only Writer.
+2. Open Hermes: Bot ID, Default Model, Provider, Skills Installed and Folder, with Copy beside the folder. No Rename Bot or Delete Bot; it says "The default profile can’t be renamed or deleted."
+3. Press Instructions ›: "You are Hermes, a helpful assistant." in a monospaced font, read-only. Press Edit: the way back turns into Cancel, and Save stays grey until you type. Type a word, press Cancel: "Discard Changes?" Press Keep Editing, then Save: "Saving…", then "Instructions Saved", and back to reading.
+4. Press Edit, type a word and wait two seconds, then quit Lookout. Open it again and go back to Hermes' Instructions: "Restore Unsaved Changes?" Restore brings your words back.
+5. While editing, change the file behind Lookout's back:
+
+   ```bash
+   curl -s -X POST http://127.0.0.1:9400/__fixture/soul-edit -d '{"profile": "default", "content": "Changed elsewhere."}'
+   ```
+
+   Press Save: "Instructions Changed on Your Gateway". Use Their Version shows "Changed elsewhere."
+6. Make saves fail with `curl -s -X POST http://127.0.0.1:9400/__fixture/profiles -d '{"soul": true}'`, edit and Save: "Couldn’t Save Instructions" with the reason and Try Again, and your text stays. Send the same with `false`, press Try Again: saved.
+7. Back on Writer's page, press Rename Bot…: type "Bad Name" and it turns red with Rename off; type "editor" and Rename. The page now says Bot ID editor, and the bot is still called Writer in the bots list.
+8. Press Delete Bot…: "Delete “Writer”?" with "Writer’s memory, skills, settings and chats are deleted from your gateway. This can’t be undone." Delete Bot: it's gone from the list and from the bots, and if its chat was open, Hermes' takes its place.
+9. On your own gateway, Bot Profiles lists your bots with their models; open a bot's Instructions to read its SOUL.md, and change nothing you want to keep.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

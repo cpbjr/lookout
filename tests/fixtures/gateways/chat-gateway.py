@@ -25,6 +25,10 @@ talks to anything but the client on 127.0.0.1.
   "read the terminal" and "set me up" send terminal.read and setup_choose, and the state keeps the errors they get
   "use tools" thinks, says a word, runs two commands and reads a file, edits one with a diff, updates its to-do list,
       then replies; the stored rows hold the same turn: reasoning, tool_calls, the tool rows, the reply
+  GET /api/profiles, GET/PUT /api/profiles/<name>/soul, PATCH/DELETE /api/profiles/<name>
+                                         Bot Profiles, with each SOUL.md kept here; POST /__fixture/soul-edit
+                                         {"profile", "content"} changes one elsewhere, /__fixture/profiles {"soul": true}
+                                         refuses saves
   GET /api/config                        the display section: show_reasoning (POST /__fixture/display changes it)
   "slow reply" streams a long reply over about 4 seconds, for sends while a reply runs (HQ's spec 3x-composer)
   session.redirect {session_id,text,profile} puts words into the running turn: "redirected" (the reply goes on
@@ -86,6 +90,7 @@ import base64
 import hashlib
 import importlib.util
 import json
+import re
 import os
 import pathlib
 import secrets
@@ -108,7 +113,7 @@ LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
          'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'mutates': [], 'model_options': [],
-         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'graph_reads': [], 'node_reads': [], 'foreign': [], 'workspace': [], 'workspace_writes': 0,
+         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'profile_writes': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'graph_reads': [], 'node_reads': [], 'foreign': [], 'workspace': [], 'workspace_writes': 0,
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
          'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': []}
 QUEUE = {}       # request_id -> entry
@@ -127,6 +132,10 @@ CHATS = {STORED: {'runtime': SESSION, 'profile': 'default', 'title': 'Bot Chat',
 CHAT_SEQ = [0]
 DEFAULT_META = {'hermes-bots': {'display_name': 'Hermes'}}   # the default bot's ui_meta
 BOTS = {}        # more bots, by profile name: their ui_meta and description (POST /__fixture/bots)
+# Bot Profiles (spec 3x-morepages §10): each profile's SOUL.md with a revision, and a switch to refuse a save.
+SOULS = {'default': {'content': 'You are Hermes, a helpful assistant.\n', 'rev': 1}}
+PROFILE_FAIL = {'soul': False}
+PROFILE_NAME = re.compile(r'^[a-z0-9][a-z0-9_-]*$')
 # Hermes 0.22.3's revision fence on session edits, off unless POST /__fixture/fence turns it on: every PATCH and
 # DELETE then needs the revision GET …/mutation-snapshot gave, and a fresh request id. "conflict" refuses the next
 # fenced edit once with revision_conflict, as if another app changed the chat first.
@@ -807,6 +816,76 @@ def find_job(job_id, profile):
     return None
 
 
+def profile_names():
+    return ['default'] + sorted(({chat['profile'] for chat in CHATS.values()} | set(BOTS)) - {'default', '__fail_configure'})
+
+
+def profile_path(name):
+    return '/home/hermes/.hermes' if name == 'default' else f'/home/hermes/.hermes/profiles/{name}'
+
+
+def profiles_rest(verb, path, body):
+    """GET /api/profiles, GET/PUT /api/profiles/<name>/soul, PATCH and DELETE /api/profiles/<name>."""
+    rest = path[len('/api/profiles'):].strip('/')
+    if verb == 'GET' and not rest:
+        rows = []
+        for name in profile_names():
+            meta = DEFAULT_META if name == 'default' else BOTS.get(name, {}).get('ui_meta', {})
+            title = (meta.get('hermes-bots') or {}).get('title')
+            row = {'name': name, 'path': profile_path(name), 'is_default': name == 'default', 'model': 'fixture-model',
+                   'provider': 'anthropic', 'has_env': True, 'skill_count': 3 if name == 'default' else 1}
+            if title:
+                row['bot_title'] = title
+            rows.append(row)
+        return 200, {'profiles': rows}
+    parts = rest.split('/')
+    name = unquote(parts[0])
+    if name not in profile_names():
+        return 404, {'detail': f"Profile '{name}' not found"}
+    if len(parts) == 2 and parts[1] == 'soul':
+        if verb == 'GET':
+            soul = SOULS.get(name)
+            return 200, {'content': soul['content'] if soul else '', 'exists': soul is not None}
+        if verb == 'PUT':
+            STATE['profile_writes'].append({'verb': 'PUT', 'name': name, 'body': body})
+            if PROFILE_FAIL['soul']:
+                return 500, {'detail': 'SOUL.md is read-only on this computer'}
+            soul = SOULS.setdefault(name, {'content': '', 'rev': 0})
+            soul['content'] = body.get('content', '')
+            soul['rev'] += 1
+            return 200, {'ok': True}
+    if len(parts) == 1 and verb == 'PATCH':
+        STATE['profile_writes'].append({'verb': 'PATCH', 'name': name, 'body': body})
+        new = body.get('new_name') or ''
+        if name == 'default':
+            return 400, {'detail': 'The default profile cannot be renamed.'}
+        if not PROFILE_NAME.match(new):
+            return 422, {'detail': 'Invalid profile name'}
+        if new in profile_names():
+            return 409, {'detail': f"Profile '{new}' already exists"}
+        BOTS[new] = BOTS.pop(name, {'ui_meta': {}})
+        for chat in CHATS.values():
+            if chat['profile'] == name:
+                chat['profile'] = new
+        if name in SOULS:
+            SOULS[new] = SOULS.pop(name)
+        return 200, {'ok': True, 'name': new, 'path': profile_path(new)}
+    if len(parts) == 1 and verb == 'DELETE':
+        STATE['profile_writes'].append({'verb': 'DELETE', 'name': name, 'body': None})
+        if name == 'default':
+            return 400, {'detail': 'The default profile cannot be deleted.'}
+        BOTS.pop(name, None)
+        for stored in [k for k, chat in CHATS.items() if chat['profile'] == name]:
+            del CHATS[stored]
+        SOULS.pop(name, None)
+        return 200, {'ok': True, 'path': profile_path(name)}
+    return 404, {'detail': 'Not found'}
+
+
+def is_profiles_path(path):
+    return path == '/api/profiles' or (path.startswith('/api/profiles/') and not path.startswith('/api/profiles/sessions'))
+
+
 def cron_rest(verb, path, query, body=None):
     profile = query.get('profile') or 'default'
     with LOCK:
@@ -1186,6 +1265,8 @@ def rpc(sock, method, params):
             if name == 'default' or name in BOTS:
                 raise RpcError(4062, f"Profile '{name}' already exists")
             BOTS[name] = {'description': params.get('description', ''), 'ui_meta': {}}
+            if params.get('soul'):
+                SOULS[name] = {'content': params['soul'], 'rev': 1}
         return {'ok': True, 'name': name, 'path': f'/home/hermes/.hermes/profiles/{name}', 'soul_written': True,
                 'model_set': False, 'mirrored': {}}
     if method == 'setup.runtime_check':
@@ -1801,6 +1882,8 @@ def handler(gateway):
 
         def do_PATCH(self):
             path = self.path.split('?')[0]
+            if is_profiles_path(path):
+                return self.profiles('PATCH', path, self.body_json())
             if path.startswith('/api/plugins/kanban/'):
                 return self.kanban('PATCH', path, self.body_json())
             if not path.startswith('/api/sessions/'):
@@ -1832,6 +1915,9 @@ def handler(gateway):
 
         def do_DELETE(self):
             path = self.path.split('?')[0]
+            if is_profiles_path(path):
+                self.rfile.read(int(self.headers.get('Content-Length') or 0))
+                return self.profiles('DELETE', path)
             if path.startswith('/api/webhooks/'):
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})
@@ -1877,6 +1963,13 @@ def handler(gateway):
                     del FILES[name]
             return self.reply(200, {'ok': True, 'deleted': len(gone)})
 
+        def profiles(self, verb, path, body=None):
+            if not self.session():
+                return self.reply(401, {'detail': 'unauthorized'})
+            with LOCK:
+                status, answer = profiles_rest(verb, path, body or {})
+            return self.reply(status, answer)
+
         def cron(self, verb, path, body=None):
             if not self.session():
                 return self.reply(401, {'detail': 'unauthorized'})
@@ -1893,6 +1986,8 @@ def handler(gateway):
 
         def do_PUT(self):
             path = self.path.split('?')[0]
+            if is_profiles_path(path):
+                return self.profiles('PUT', path, self.body_json())
             if path.startswith('/api/messaging/platforms/'):
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})
@@ -2150,6 +2245,17 @@ def handler(gateway):
                 with LOCK:
                     THREAD.update(self.body_json())
                     return self.reply(200, dict(THREAD))
+            if path == '/__fixture/soul-edit':
+                body = self.body_json()
+                with LOCK:
+                    soul = SOULS.setdefault(body.get('profile') or 'default', {'content': '', 'rev': 0})
+                    soul['content'] = body.get('content', '')
+                    soul['rev'] += 1
+                    return self.reply(200, {'ok': True})
+            if path == '/__fixture/profiles':
+                with LOCK:
+                    PROFILE_FAIL.update(self.body_json())
+                    return self.reply(200, dict(PROFILE_FAIL))
             if path == '/__fixture/bots':
                 with LOCK:
                     BOTS.update(self.body_json())
@@ -2257,6 +2363,8 @@ def handler(gateway):
 
         def do_GET(self):
             path = self.path.split('?')[0]
+            if is_profiles_path(path):
+                return self.profiles('GET', path)
             if path.startswith('/api/cron/'):
                 return self.cron('GET', path)
             if path.startswith('/api/plugins/kanban/'):
