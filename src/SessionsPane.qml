@@ -14,6 +14,13 @@ Rectangle {
     property bool showHiddenBots: false
     // Which side of the switch shows: "chats" or "projects".
     property string side: "chats"
+    // The open project's Default Bot, or empty when New chat should ask (see ProjectList::resolvedDefaultBot).
+    property string hereDefaultBot: {
+        backend.projects.settingsRevision
+        backend.bots.count
+        backend.projects.selected
+        return backend.projects.resolvedDefaultBot(backend.projects.selected)
+    }
     function showSide(key) {
         side = key
         // Chats lists every chat; a project opened on the Projects side stays for when it comes back.
@@ -95,6 +102,13 @@ Rectangle {
                 onClicked: chatsMenu.popup(this, 0, height)
                 Menu {
                     id: chatsMenu
+                    MenuItem {
+                        objectName: "groupByProject"
+                        text: qsTr("Group by project")
+                        checkable: true
+                        checked: backend.groupByProject
+                        onTriggered: backend.groupByProject = checked
+                    }
                     MenuItem {
                         objectName: "showArchived"
                         text: qsTr("Show archived chats")
@@ -660,18 +674,25 @@ Rectangle {
                 font.bold: true
                 elide: Text.ElideRight
             }
-            // A new chat here, with whichever bot you pick.
+            // A new chat here, with the project's Default Bot at once, or whichever bot you pick when it asks.
             Button {
                 objectName: "newChatHere"
                 flat: true
                 focusPolicy: Qt.NoFocus
                 font.capitalization: Font.MixedCase
-                text: qsTr("New chat") + " ▾"
+                text: pane.hereDefaultBot.length > 0 ? qsTr("New chat") : qsTr("New chat") + " ▾"
                 enabled: backend.status === "connected" && backend.projects.selected.length > 0 && backend.canStartHere()
                 ToolTip.visible: hovered
                 ToolTip.text: backend.projects.selectedRoot.length > 0 ? qsTr("A new chat in %1").arg(backend.projects.selectedRoot)
                                                                        : qsTr("A new chat in no project")
-                onClicked: hereMenu.popup(this, 0, height)
+                onClicked: {
+                    if (pane.hereDefaultBot.length > 0) {
+                        if (backend.newChatHere(pane.hereDefaultBot))
+                            pane.opened()
+                    } else {
+                        hereMenu.popup(this, 0, height)
+                    }
+                }
                 Menu {
                     id: hereMenu
                     objectName: "newChatHereMenu"
@@ -687,6 +708,99 @@ Rectangle {
                         }
                         onObjectAdded: (index, object) => hereMenu.insertItem(index, object)
                         onObjectRemoved: (index, object) => hereMenu.removeItem(object)
+                    }
+                }
+            }
+            // The open project's choices: settings, its Sort and its Default Bot (HQ's spec 3x-sessions §3.4).
+            Button {
+                objectName: "projectMoreButton"
+                flat: true
+                focusPolicy: Qt.NoFocus
+                text: "⋯"
+                Accessible.name: qsTr("Project actions")
+                onClicked: projectMenu.popup(this, 0, height)
+                Menu {
+                    id: projectMenu
+                    objectName: "projectMenu"
+                    MenuItem {
+                        objectName: "projectSettingsOpen"
+                        text: qsTr("Project Settings…")
+                        onTriggered: projectSettingsDialog.ask(backend.projects.selected)
+                    }
+                    Menu {
+                        id: projectSortMenu
+                        objectName: "projectSortMenu"
+                        title: qsTr("Sort")
+                        visible: backend.projects.selected !== "home"
+                        enabled: visible
+                        MenuItem {
+                            objectName: "projectSortDate"
+                            text: qsTr("By Date")
+                            checkable: true
+                            checked: {
+                                backend.projects.settingsRevision
+                                return backend.projects.sort(backend.projects.selected) !== "newest"
+                            }
+                            onTriggered: {
+                                backend.projects.setSort(backend.projects.selected, "date")
+                                checked = Qt.binding(() => {
+                                    backend.projects.settingsRevision
+                                    return backend.projects.sort(backend.projects.selected) !== "newest"
+                                })
+                            }
+                        }
+                        MenuItem {
+                            objectName: "projectSortNewest"
+                            text: qsTr("Newest")
+                            checkable: true
+                            checked: {
+                                backend.projects.settingsRevision
+                                return backend.projects.sort(backend.projects.selected) === "newest"
+                            }
+                            onTriggered: {
+                                backend.projects.setSort(backend.projects.selected, "newest")
+                                checked = Qt.binding(() => {
+                                    backend.projects.settingsRevision
+                                    return backend.projects.sort(backend.projects.selected) === "newest"
+                                })
+                            }
+                        }
+                    }
+                    Menu {
+                        id: projectDefaultBotMenu
+                        objectName: "projectDefaultBotMenu"
+                        title: qsTr("Default Bot")
+                        visible: backend.projects.selected !== "home"
+                        enabled: visible
+                        Instantiator {
+                            model: {
+                                backend.projects.settingsRevision
+                                backend.bots.count
+                                return backend.projects.botChoices()
+                            }
+                            delegate: MenuItem {
+                                required property var modelData
+                                required property int index
+                                objectName: "projectDefaultBot-" + index
+                                text: modelData.name
+                                checkable: true
+                                checked: {
+                                    backend.projects.settingsRevision
+                                    const chosen = backend.projects.defaultBot(backend.projects.selected)
+                                    return modelData.profile === "ask" ? chosen === "ask" : chosen === modelData.profile
+                                }
+                                onTriggered: {
+                                    backend.projects.setDefaultBot(backend.projects.selected, modelData.profile)
+                                    checked = Qt.binding(() => {
+                                        backend.projects.settingsRevision
+                                        const chosen = backend.projects.defaultBot(backend.projects.selected)
+                                        return modelData.profile === "ask" ? chosen === "ask" : chosen === modelData.profile
+                                    })
+                                }
+                            }
+                            onObjectAdded: (index, object) => projectDefaultBotMenu.insertItem(index, object)
+                            onObjectRemoved: (index, object) => projectDefaultBotMenu.removeItem(object)
+                        }
                     }
                 }
             }
@@ -731,6 +845,9 @@ Rectangle {
             section.delegate: Label {
                 required property string section
                 width: ListView.view.width
+                // A flat run (a project's Sort: Newest) has no heading.
+                visible: section.length > 0
+                height: visible ? implicitHeight : 0
                 topPadding: 12
                 bottomPadding: 4
                 text: section
@@ -824,7 +941,10 @@ Rectangle {
                 }
                 MenuItem {
                     objectName: "sessionPin"
-                    text: rowMenu.row && rowMenu.row.pinned ? qsTr("Unpin") : qsTr("Pin")
+                    text: rowMenu.row && rowMenu.row.pinned
+                          ? qsTr("Unpin")
+                          : (backend.projects.selected.length > 0 && backend.projects.pinsLocal(backend.projects.selected)
+                             ? qsTr("Pin in Project") : qsTr("Pin"))
                     enabled: rowMenu.row !== null && !rowMenu.row.archived
                     onTriggered: backend.setSessionPinned(rowMenu.row.profile, rowMenu.row.sessionId, !rowMenu.row.pinned)
                 }
@@ -985,6 +1105,164 @@ Rectangle {
                     text: backend.projects.creating ? qsTr("Creating…") : qsTr("Create")
                     enabled: projectName.text.trim().length > 0 && !backend.projects.creating
                     onClicked: backend.projects.create(projectDialog.profile, projectName.text, projectFolder.text, projectDialog.chatId)
+                }
+            }
+        }
+    }
+    // A project's own choices (HQ's spec 3x-sessions §3.4): kept as you press, no Save.
+    Dialog {
+        id: projectSettingsDialog
+        objectName: "projectSettingsDialog"
+        width: 420
+        property string key: ""
+        function ask(key) {
+            projectSettingsDialog.key = key
+            open()
+        }
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        title: qsTr("Project Settings")
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        contentItem: ColumnLayout {
+            spacing: 8
+            Label {
+                objectName: "projectSettingsName"
+                font.bold: true
+                text: backend.projects.selectedLabel
+            }
+            Label {
+                objectName: "projectSettingsRoot"
+                visible: backend.projects.selectedRoot.length > 0
+                color: theme.colors.muted
+                font.pixelSize: 12
+                text: backend.projects.selectedRoot
+            }
+            Label { text: qsTr("Chats"); font.bold: true; Layout.topMargin: 6 }
+            CheckBox {
+                objectName: "projectSettingPinsLocal"
+                text: qsTr("Pins Stay in Project")
+                checked: {
+                    backend.projects.settingsRevision
+                    return backend.projects.pinsLocal(projectSettingsDialog.key)
+                }
+                onToggled: {
+                    const want = checked
+                    backend.projects.setPinsLocal(projectSettingsDialog.key, want)
+                    checked = Qt.binding(() => {
+                        backend.projects.settingsRevision
+                        return backend.projects.pinsLocal(projectSettingsDialog.key)
+                    })
+                }
+            }
+            Label {
+                Layout.preferredWidth: 360
+                wrapMode: Text.Wrap
+                color: theme.colors.muted
+                font.pixelSize: 12
+                text: qsTr("Pinning a chat on this page pins it here only.")
+            }
+            CheckBox {
+                objectName: "projectSettingKeepChats"
+                visible: projectSettingsDialog.key !== "home"
+                text: qsTr("Keep Chats in This Project")
+                checked: {
+                    backend.projects.settingsRevision
+                    return backend.projects.keepChats(projectSettingsDialog.key)
+                }
+                onToggled: {
+                    const want = checked
+                    backend.projects.setKeepChats(projectSettingsDialog.key, want)
+                    checked = Qt.binding(() => {
+                        backend.projects.settingsRevision
+                        return backend.projects.keepChats(projectSettingsDialog.key)
+                    })
+                }
+            }
+            Label {
+                visible: projectSettingsDialog.key !== "home"
+                Layout.preferredWidth: 360
+                wrapMode: Text.Wrap
+                color: theme.colors.muted
+                font.pixelSize: 12
+                text: qsTr("Its chats leave the Chats list. They still show here.")
+            }
+            RowLayout {
+                visible: projectSettingsDialog.key !== "home"
+                spacing: 8
+                Label { text: qsTr("Sort") }
+                ComboBox {
+                    objectName: "projectSettingSort"
+                    Layout.fillWidth: true
+                    textRole: "label"
+                    valueRole: "key"
+                    model: [{ key: "date", label: qsTr("By Date") }, { key: "newest", label: qsTr("Newest") }]
+                    currentIndex: {
+                        backend.projects.settingsRevision
+                        return backend.projects.sort(projectSettingsDialog.key) === "newest" ? 1 : 0
+                    }
+                    onActivated: (index) => {
+                        backend.projects.setSort(projectSettingsDialog.key, index === 1 ? "newest" : "date")
+                        currentIndex = Qt.binding(() => {
+                            backend.projects.settingsRevision
+                            return backend.projects.sort(projectSettingsDialog.key) === "newest" ? 1 : 0
+                        })
+                    }
+                }
+            }
+            Label {
+                visible: projectSettingsDialog.key !== "home"
+                text: qsTr("Default Bot")
+                font.bold: true
+                Layout.topMargin: 6
+            }
+            Flow {
+                visible: projectSettingsDialog.key !== "home"
+                Layout.fillWidth: true
+                spacing: 6
+                Repeater {
+                    model: {
+                        backend.projects.settingsRevision
+                        backend.bots.count
+                        return backend.projects.botChoices()
+                    }
+                    delegate: Button {
+                        required property var modelData
+                        required property int index
+                        objectName: "projectSettingBot-" + index
+                        flat: true
+                        checkable: true
+                        font.capitalization: Font.MixedCase
+                        text: modelData.name
+                        checked: {
+                            backend.projects.settingsRevision
+                            const chosen = backend.projects.defaultBot(projectSettingsDialog.key)
+                            return modelData.profile === "ask" ? chosen === "ask" : chosen === modelData.profile
+                        }
+                        onClicked: {
+                            backend.projects.setDefaultBot(projectSettingsDialog.key, modelData.profile)
+                            checked = Qt.binding(() => {
+                                backend.projects.settingsRevision
+                                const chosen = backend.projects.defaultBot(projectSettingsDialog.key)
+                                return modelData.profile === "ask" ? chosen === "ask" : chosen === modelData.profile
+                            })
+                        }
+                    }
+                }
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                Layout.topMargin: 8
+                Button {
+                    objectName: "projectSettingsClose"
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Close")
+                    onClicked: projectSettingsDialog.close()
                 }
             }
         }

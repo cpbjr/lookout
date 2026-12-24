@@ -71,8 +71,11 @@ public:
     int count() const { return int(m_rows.size()); }
 
     // Pinned first, then by date group, newest first, then archived ones; hits after them under "In What Was Said".
+    // `groupOf` (chat key -> project label) groups by project instead of by date, in `groupOrder`; `flat` puts the
+    // dated chats in one untitled run newest first.
     void set(const QList<Sessions::Row> &rows, const QHash<QString, QString> &botNames, const QString &current,
-             const QDateTime &now = QDateTime::currentDateTime());
+             const QDateTime &now = QDateTime::currentDateTime(),
+             const QHash<QString, QString> &groupOf = {}, const QStringList &groupOrder = {}, bool flat = false);
     const QList<Sessions::Row> &rows() const { return m_rows; }
     void setCurrent(const QString &current);
     // Its dot off, in place, so the list doesn't move under the pointer.

@@ -238,6 +238,8 @@ class Backend : public QObject {
     Q_PROPERTY(QString sessionQuery READ sessionQuery NOTIFY sessionsChanged)
     // Archived chats are listed too, under their own heading.
     Q_PROPERTY(bool showArchived READ showArchived WRITE setShowArchived NOTIFY sessionsChanged)
+    // Every chat, grouped under its project (Home last) instead of by date.
+    Q_PROPERTY(bool groupByProject READ groupByProject WRITE setGroupByProject NOTIFY sessionsChanged)
     // The chat in the window: its name, unless it's the bot's own chat.
     Q_PROPERTY(QString chatTitle READ chatTitle NOTIFY chatChanged)
     Q_PROPERTY(bool onBotChat READ onBotChat NOTIFY chatChanged)
@@ -432,6 +434,8 @@ public:
     Q_INVOKABLE bool branchFrom(int key);
     bool showArchived() const { return m_showArchived; }
     void setShowArchived(bool show);
+    bool groupByProject() const { return m_groupByProject; }
+    void setGroupByProject(bool group);
     SessionModel *sessions() { return &m_sessionModel; }
     bool sessionsLoading() const { return m_sessionsLoading; }
     QString sessionsError() const { return m_sessionsError; }
@@ -671,6 +675,7 @@ private:
     QueueModel m_queue;
     ReadAloud m_reader;
     QString m_settingsPath;
+    bool m_readingSettings = false;
     QString m_sendMode = QStringLiteral("auto");
     // The chat that was open on each gateway, {profile, stored id}, so a restart comes back to it.
     QHash<QString, QStringList> m_rememberedChats;
@@ -793,6 +798,9 @@ private:
     QList<Sessions::Row> projectRows() const;
     bool startChat(const QString &profile, const QString &cwd);
     void showSessions();
+    // Sets the session list from what is already loaded: projects, sort, pins and kept chats applied.
+    void paintSessions();
+    bool m_groupByProject = false;
     void leaveChat();
     void resumeChat(const QString &stored, int generation);
     QString m_uploadRoot;

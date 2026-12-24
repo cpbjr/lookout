@@ -445,9 +445,17 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         emit sessionsChanged();
     });
     connect(&m_projects, &ProjectList::changed, this, [this] {
-        if (!m_projects.selected().isEmpty() && m_sessionQuery.isEmpty())
-            m_sessionModel.set(projectRows(), m_botNames, onBotChat() ? QString() : m_storedId);
+        if (m_sessionQuery.isEmpty() && (!m_projects.selected().isEmpty() || m_groupByProject || m_projects.anyKeepChats()))
+            paintSessions();
     });
+    connect(&m_projects, &ProjectList::settingsChanged, this, [this] {
+        if (m_readingSettings)
+            return;
+        writeSettings();
+        showSessions();
+        emit sessionsChanged();
+    });
+    connect(this, &Backend::gatewayChanged, this, [this] { m_projects.setScope(m_config.name); });
     connect(&m_projects, &ProjectList::moved, this, [this](const QString &profile, const QString &id, const QString &cwd) {
         for (QList<Sessions::Row> *list : {&m_sessionRows, &m_archivedRows})
             for (Sessions::Row &row : *list)
@@ -2623,6 +2631,17 @@ void Backend::readSettings() {
         m_sendMode = mode;
         emit sendModeChanged();
     }
+    const bool grouped = settings.value("group_by_project").toBool();
+    const bool groupingMoved = grouped != m_groupByProject;
+    m_groupByProject = grouped;
+    m_readingSettings = true;
+    m_projects.setSaved(settings.value("projects").toObject());
+    m_readingSettings = false;
+    if (groupingMoved) {
+        emit sessionsChanged();
+        if (m_client.status() == GatewayClient::Status::Connected)
+            showSessions();
+    }
     const QJsonObject remembered = settings.value("open_chats").toObject();
     m_rememberedChats.clear();
     for (auto it = remembered.begin(); it != remembered.end(); ++it) {
@@ -2671,6 +2690,12 @@ void Backend::writeSettings() {
             chats.insert(it.key(), QJsonArray{it.value().value(0), it.value().value(1)});
         settings.insert("open_chats", chats);
     }
+    const QJsonObject projects = m_projects.saved();
+    if (projects.isEmpty())
+        settings.remove("projects");
+    else
+        settings.insert("projects", projects);
+    settings.insert("group_by_project", m_groupByProject);
     QDir().mkpath(QFileInfo(m_settingsPath).absolutePath());
     QSaveFile file(m_settingsPath);
     if (!file.open(QIODevice::WriteOnly))
@@ -3661,7 +3686,6 @@ QList<Sessions::Row> Backend::projectRows() const {
 }
 
 void Backend::showSessions() {
-    const QString current = onBotChat() ? QString() : m_storedId;
     // Each listed chat's bot is asked for its projects (at most once a minute), and each project counts its chats.
     {
         QStringList profiles = m_botNames.keys();
@@ -3671,9 +3695,73 @@ void Backend::showSessions() {
         m_projects.setRows(m_sessionRows + m_archivedRows);
         m_projects.load(profiles);
     }
-    const QList<Sessions::Row> listed = projectRows();
+    paintSessions();
+}
+
+void Backend::paintSessions() {
+    const QString current = onBotChat() ? QString() : m_storedId;
+    const QString selected = m_projects.selected();
+    QList<Sessions::Row> listed = projectRows();
+    // A project's own pins show on its page only.
+    if (!selected.isEmpty())
+        for (Sessions::Row &row : listed)
+            if (m_projects.isProjectPinned(selected, row.profile, row.id))
+                row.pinned = true;
     if (m_sessionQuery.isEmpty()) {
-        m_sessionModel.set(listed, m_botNames, current);
+        QHash<QString, QString> groupOf;
+        QStringList groupOrder;
+        bool flat = false;
+        if (selected.isEmpty()) {
+            // Chats a project keeps stay off the Chats side; its own page and search still show them.
+            listed.erase(std::remove_if(listed.begin(), listed.end(), [this](const Sessions::Row &row) {
+                return m_projects.keepChatOf(row.profile, row.id);
+            }), listed.end());
+            if (m_groupByProject) {
+                const QString home = tr("Home");
+                // One group per project folder. Where two would read the same (two folders of one name, or a
+                // project called Home), each such project's heading adds its folder.
+                QHash<QString, QString> keyOfChat;
+                QHash<QString, QSet<QString>> keysByLabel;
+                for (const Sessions::Row &row : std::as_const(listed)) {
+                    if (row.archived || row.hit)
+                        continue;
+                    const QString key = m_projects.keyOf(row);
+                    keyOfChat.insert(row.profile + '\n' + row.id, key);
+                    keysByLabel[key == Projects::HomeKey ? home : m_projects.labelOf(key)].insert(key);
+                }
+                QHash<QString, QString> headingOf;
+                for (auto it = keysByLabel.cbegin(); it != keysByLabel.cend(); ++it)
+                    for (const QString &key : it.value()) {
+                        QString heading = it.key();
+                        if (key != Projects::HomeKey && (it.value().size() > 1 || it.key() == home)) {
+                            const Projects::Project *project = m_projects.find(key);
+                            const QString folder = project && !project->root.isEmpty() ? project->root : key;
+                            heading = tr("%1 · %2").arg(it.key(), folder);
+                        }
+                        headingOf.insert(key, heading);
+                    }
+                QHash<QString, double> newestAt;
+                for (const Sessions::Row &row : std::as_const(listed)) {
+                    const QString chat = row.profile + '\n' + row.id;
+                    if (!keyOfChat.contains(chat))
+                        continue;
+                    const QString label = headingOf.value(keyOfChat.value(chat));
+                    groupOf.insert(chat, label);
+                    newestAt[label] = qMax(newestAt.value(label, 0), row.lastActive);
+                }
+                groupOrder = newestAt.keys();
+                std::sort(groupOrder.begin(), groupOrder.end(), [&](const QString &a, const QString &b) {
+                    if ((a == home) != (b == home))
+                        return b == home;
+                    if (newestAt.value(a) != newestAt.value(b))
+                        return newestAt.value(a) > newestAt.value(b);
+                    return Projects::lessByLabel(a, b);
+                });
+            }
+        } else if (selected != Projects::HomeKey && m_projects.sort(selected) == QLatin1String("newest")) {
+            flat = true;
+        }
+        m_sessionModel.set(listed, m_botNames, current, QDateTime::currentDateTime(), groupOf, groupOrder, flat);
         return;
     }
     // What's listed first, as you type; then what was said, from the gateway.
@@ -3838,7 +3926,12 @@ bool Backend::canStartHere() const {
 
 bool Backend::newChatHere(const QString &profile) {
     const QString key = m_projects.selected();
-    const QString bot = profile.isEmpty() ? m_profile : profile;
+    QString bot = profile;
+    // The project's Default Bot starts it when a bot isn't named; several bots with none chosen keep the caller's.
+    if (bot.isEmpty()) {
+        const QString preferred = m_projects.resolvedDefaultBot(key);
+        bot = preferred.isEmpty() ? m_profile : preferred;
+    }
     if (key == Projects::HomeKey)
         return startChat(bot, {});
     const Projects::Project *project = m_projects.find(key);
@@ -3911,6 +4004,15 @@ void Backend::setShowArchived(bool show) {
     emit sessionsChanged();
     if (show)
         loadArchived();
+}
+
+void Backend::setGroupByProject(bool group) {
+    if (group == m_groupByProject)
+        return;
+    m_groupByProject = group;
+    writeSettings();
+    showSessions();
+    emit sessionsChanged();
 }
 
 void Backend::loadArchived() {
@@ -4006,16 +4108,40 @@ void Backend::sessionWrite(const QByteArray &method, const QString &profile, con
 }
 
 void Backend::setSessionPinned(const QString &profile, const QString &id, bool pinned) {
-    if (!editRow(profile, id, [pinned](Sessions::Row &row) { row.pinned = pinned; }))
+    const QString key = m_projects.selected();
+    // Pins Stay in Project: pinning on this page pins it here only, with no write to the gateway.
+    if (pinned && !key.isEmpty() && m_projects.pinsLocal(key)) {
+        m_projects.setProjectPinned(key, profile, id, true);
         return;
-    showSessions();
-    sessionWrite("PATCH", profile, id, {{"pinned", pinned}}, [this, profile, id, pinned](bool ok, const QString &error) {
-        if (ok)
+    }
+    // Unpinning on a project's page takes off its project pin, and a pin everywhere too when it has one.
+    bool projectPinned = false;
+    if (!pinned && !key.isEmpty()) {
+        projectPinned = m_projects.isProjectPinned(key, profile, id);
+        if (projectPinned)
+            m_projects.setProjectPinned(key, profile, id, false);
+    }
+    bool hasGlobal = false;
+    for (const Sessions::Row &row : std::as_const(m_sessionRows) + m_archivedRows)
+        if (row.profile == profile && row.id == id)
+            hasGlobal = row.pinned;
+    if (hasGlobal != pinned) {
+        if (!editRow(profile, id, [pinned](Sessions::Row &row) { row.pinned = pinned; }))
             return;
-        editRow(profile, id, [pinned](Sessions::Row &row) { row.pinned = !pinned; });
         showSessions();
-        emit notice((pinned ? tr("Couldn't pin the chat. %1") : tr("Couldn't unpin the chat. %1")).arg(error));
-    });
+        sessionWrite("PATCH", profile, id, {{"pinned", pinned}},
+                     [this, profile, id, pinned, key, projectPinned](bool ok, const QString &error) {
+            if (ok)
+                return;
+            editRow(profile, id, [pinned](Sessions::Row &row) { row.pinned = !pinned; });
+            if (projectPinned)
+                m_projects.setProjectPinned(key, profile, id, true);
+            showSessions();
+            emit notice((pinned ? tr("Couldn't pin the chat. %1") : tr("Couldn't unpin the chat. %1")).arg(error));
+        });
+    } else if (projectPinned) {
+        showSessions();
+    }
 }
 
 void Backend::setSessionUnread(const QString &profile, const QString &id, bool unread) {

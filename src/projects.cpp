@@ -159,6 +159,224 @@ void ProjectList::reset() {
     rebuild();
 }
 
+// ---- A project's own choices (kept in settings.json per gateway name)
+
+void ProjectList::setSaved(const QJsonObject &byGateway) {
+    m_saved = byGateway;
+    reloadScope();
+}
+
+void ProjectList::setScope(const QString &gateway) {
+    if (gateway == m_scope)
+        return;
+    m_scope = gateway;
+    reloadScope();
+}
+
+void ProjectList::reloadScope() {
+    m_prefs.clear();
+    const QJsonObject byProject = m_saved.value(m_scope).toObject();
+    for (auto it = byProject.begin(); it != byProject.end(); ++it) {
+        const QJsonObject o = it.value().toObject();
+        Projects::Prefs p;
+        p.pinsLocal = o.value("pinsLocal").toBool();
+        p.keepChats = o.value("keepChats").toBool();
+        p.sort = o.value("sort").toString() == QLatin1String("newest") ? QStringLiteral("newest") : QStringLiteral("date");
+        p.defaultBot = o.value("defaultBot").toString();
+        const QJsonObject pins = o.value("pins").toObject();
+        for (auto pin = pins.begin(); pin != pins.end(); ++pin) {
+            QSet<QString> ids;
+            for (const QJsonValue &id : pin.value().toArray())
+                if (!id.toString().isEmpty())
+                    ids.insert(id.toString());
+            if (!ids.isEmpty())
+                p.pins.insert(pin.key(), ids);
+        }
+        m_prefs.insert(it.key(), p);
+    }
+    ++m_settingsRevision;
+    emit settingsChanged();
+    emit changed();
+}
+
+void ProjectList::syncSaved() {
+    if (m_scope.isEmpty())
+        return;
+    QJsonObject byProject;
+    for (auto it = m_prefs.cbegin(); it != m_prefs.cend(); ++it) {
+        const Projects::Prefs &p = it.value();
+        QJsonObject o;
+        if (p.pinsLocal)
+            o.insert("pinsLocal", true);
+        if (p.keepChats)
+            o.insert("keepChats", true);
+        if (p.sort == QLatin1String("newest"))
+            o.insert("sort", QStringLiteral("newest"));
+        if (!p.defaultBot.isEmpty())
+            o.insert("defaultBot", p.defaultBot);
+        if (!p.pins.isEmpty()) {
+            QJsonObject pins;
+            for (auto pin = p.pins.cbegin(); pin != p.pins.cend(); ++pin) {
+                if (pin.value().isEmpty())
+                    continue;
+                QStringList ids(pin.value().cbegin(), pin.value().cend());
+                ids.sort();
+                pins.insert(pin.key(), QJsonArray::fromStringList(ids));
+            }
+            if (!pins.isEmpty())
+                o.insert("pins", pins);
+        }
+        if (!o.isEmpty())
+            byProject.insert(it.key(), o);
+    }
+    if (byProject.isEmpty())
+        m_saved.remove(m_scope);
+    else
+        m_saved.insert(m_scope, byProject);
+}
+
+void ProjectList::storePrefs(const QString &key, const Projects::Prefs &prefs) {
+    m_prefs.insert(key, prefs);
+    syncSaved();
+    ++m_settingsRevision;
+    emit settingsChanged();
+    emit changed();
+}
+
+bool ProjectList::pinsLocal(const QString &key) const {
+    return m_prefs.value(key).pinsLocal;
+}
+
+bool ProjectList::keepChats(const QString &key) const {
+    return m_prefs.value(key).keepChats;
+}
+
+QString ProjectList::sort(const QString &key) const {
+    return m_prefs.value(key).sort == QLatin1String("newest") ? QStringLiteral("newest") : QStringLiteral("date");
+}
+
+QString ProjectList::defaultBot(const QString &key) const {
+    return m_prefs.value(key).defaultBot;
+}
+
+void ProjectList::setPinsLocal(const QString &key, bool on) {
+    if (key.isEmpty())
+        return;
+    Projects::Prefs p = m_prefs.value(key);
+    if (p.pinsLocal == on)
+        return;
+    p.pinsLocal = on;
+    storePrefs(key, p);
+}
+
+void ProjectList::setKeepChats(const QString &key, bool on) {
+    if (key.isEmpty() || key == Projects::HomeKey)
+        return;
+    Projects::Prefs p = m_prefs.value(key);
+    if (p.keepChats == on)
+        return;
+    p.keepChats = on;
+    storePrefs(key, p);
+}
+
+void ProjectList::setSort(const QString &key, const QString &sort) {
+    if (key.isEmpty() || key == Projects::HomeKey)
+        return;
+    const QString chosen = sort == QLatin1String("newest") ? QStringLiteral("newest") : QStringLiteral("date");
+    Projects::Prefs p = m_prefs.value(key);
+    if (p.sort == chosen)
+        return;
+    p.sort = chosen;
+    storePrefs(key, p);
+}
+
+void ProjectList::setDefaultBot(const QString &key, const QString &profile) {
+    if (key.isEmpty() || key == Projects::HomeKey)
+        return;
+    if (profile != QLatin1String("ask") && !m_bots->find(profile))
+        return;
+    Projects::Prefs p = m_prefs.value(key);
+    if (p.defaultBot == profile)
+        return;
+    p.defaultBot = profile;
+    storePrefs(key, p);
+}
+
+QString ProjectList::resolvedDefaultBot(const QString &key) const {
+    if (key.isEmpty() || key == Projects::HomeKey)
+        return {};
+    const QString stored = m_prefs.value(key).defaultBot;
+    if (stored == QLatin1String("ask"))
+        return {};
+    QStringList visible;
+    for (const BotModel::Bot &bot : m_bots->bots())
+        if (!bot.hidden())
+            visible << bot.profile;
+    if (!stored.isEmpty() && visible.contains(stored))
+        return stored;
+    // A project with one bot has nothing to ask; several bots keep the chooser.
+    return visible.size() == 1 ? visible.first() : QString();
+}
+
+QVariantList ProjectList::botChoices() const {
+    QVariantList out;
+    for (const BotModel::Bot &bot : m_bots->bots()) {
+        if (bot.hidden())
+            continue;
+        out << QVariantMap{{"profile", bot.profile}, {"name", bot.name.isEmpty() ? bot.profile : bot.name}};
+    }
+    out << QVariantMap{{"profile", QStringLiteral("ask")}, {"name", tr("Ask Every Time")}};
+    return out;
+}
+
+bool ProjectList::isProjectPinned(const QString &key, const QString &profile, const QString &id) const {
+    return m_prefs.value(key).pins.value(profile).contains(id);
+}
+
+void ProjectList::setProjectPinned(const QString &key, const QString &profile, const QString &id, bool pinned) {
+    if (key.isEmpty() || id.isEmpty())
+        return;
+    Projects::Prefs p = m_prefs.value(key);
+    QSet<QString> ids = p.pins.value(profile);
+    if (ids.contains(id) == pinned)
+        return;
+    if (pinned)
+        ids.insert(id);
+    else
+        ids.remove(id);
+    if (ids.isEmpty())
+        p.pins.remove(profile);
+    else
+        p.pins.insert(profile, ids);
+    storePrefs(key, p);
+}
+
+bool ProjectList::keepChatOf(const QString &profile, const QString &id) const {
+    const Sessions::Row *r = row(profile, id);
+    if (!r)
+        return false;
+    const QString key = keyOf(*r);
+    return key != Projects::HomeKey && keepChats(key);
+}
+
+bool ProjectList::anyKeepChats() const {
+    for (const Projects::Prefs &p : m_prefs)
+        if (p.keepChats)
+            return true;
+    return false;
+}
+
+QString ProjectList::labelOf(const QString &key) const {
+    if (key == Projects::HomeKey)
+        return tr("Home");
+    for (const ProjectModel::Row &r : m_model.rows())
+        if (r.key == key)
+            return r.label;
+    if (const Projects::Project *p = find(key))
+        return p->label;
+    return key;
+}
+
 void ProjectList::load(const QStringList &profiles, bool force) {
     if (m_client->status() != GatewayClient::Status::Connected)
         return;

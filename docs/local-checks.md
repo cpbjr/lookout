@@ -374,6 +374,12 @@ Then restart Lookout, or sign in again.
 9. Press + again, type "Again" and "/home/hermes/docs" and press Create. It stays open and says that folder already belongs to a project. Press Cancel.
 10. Right-click a chat, choose Move to project, then New project…. Make one: once it's made, Lookout asks whether to move the chat into it.
 11. On your own gateway, your bots' projects show, each with every bot's chats in it, and moving a chat moves it there in Hermes Desktop too.
+12. Open Site on the Projects side. Press ⋯ beside New chat: Sort has By Date ticked, and Default Bot lists Hermes, Research and Ask Every Time. Press Project Settings…: a window titled Project Settings shows Site, Pins Stay in Project, Keep Chats in This Project, Sort and Default Bot.
+13. Turn on Pins Stay in Project and close the settings. Right-click Fix the header and choose Pin in Project: it moves under Pinned with 📌. Press ‹, then Chats: Fix the header is not pinned there. Open Site again: it is still pinned. Turn Pins Stay in Project off and press Unpin: it leaves Pinned, and nothing is sent to the gateway.
+14. In Project Settings (or ⋯ › Default Bot) pick Research for the Site project and close it: New chat no longer has ▾. Press it: a new chat with Research opens in /home/hermes/site. Pick Ask Every Time: New chat ▾ lists the bots again.
+15. Choose ⋯ › Sort › Newest: Site's chats are one list, newest first, with no date headings. Choose Sort › By Date: the date headings are back.
+16. Turn on Keep Chats in This Project and press ‹, then Chats: Site's chats are gone from the list. Search for Fix the header and the chat still shows. Clear the search; Home still has Plan the trip. Turn Keep Chats in This Project off.
+17. On the Chats side, press ⋯ beside New chat and tick Group by project: chats are grouped under Site and any other project, with Home last. Quit and reopen Lookout: Group by project and the project's choices, sort and pins are still set.
 
 ## O21: capabilities (Phase 4)
 
