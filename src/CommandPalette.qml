@@ -64,6 +64,7 @@ Popup {
             else if (r.id === "new-bot") backend.settings.askNewBot()
             else if (r.id === "new-task") backend.kanban.askNewTask()
             else if (r.id === "switch-gateway") switchGateway()
+            else if (r.id === "update-hermes") { backend.settings.open("status"); backend.openUpdate() }
         }
     }
 

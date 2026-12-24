@@ -25,6 +25,9 @@ talks to anything but the client on 127.0.0.1.
   "read the terminal" and "set me up" send terminal.read and setup_choose, and the state keeps the errors they get
   "use tools" thinks, says a word, runs two commands and reads a file, edits one with a diff, updates its to-do list,
       then replies; the stored rows hold the same turn: reasoning, tool_calls, the tool rows, the reply
+  GET /api/hermes/update/check, POST /api/hermes/update/channel {"channel"}, POST /api/hermes/update
+                                         the Update Hermes sheet; POST /__fixture/update {"can_apply", "method",
+                                         "selectable", "channel", "bump"} changes how Hermes is installed here
   GET /api/profiles, GET/PUT /api/profiles/<name>/soul, PATCH/DELETE /api/profiles/<name>
                                          Bot Profiles, with each SOUL.md kept here; POST /__fixture/soul-edit
                                          {"profile", "content"} changes one elsewhere, /__fixture/profiles {"soul": true}
@@ -113,7 +116,7 @@ LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
          'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'mutates': [], 'model_options': [],
-         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'profile_writes': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'graph_reads': [], 'node_reads': [], 'foreign': [], 'workspace': [], 'workspace_writes': 0,
+         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'update_channels': [], 'profile_writes': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'graph_reads': [], 'node_reads': [], 'foreign': [], 'workspace': [], 'workspace_writes': 0,
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
          'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': []}
 QUEUE = {}       # request_id -> entry
@@ -165,6 +168,25 @@ LOG_LINES = ['2026-12-20 09:15:00,101 INFO gateway.run: started',
 # Actions on the gateway's computer, by name: when each started, how long it runs, its lines and exit code.
 ACTIONS = {}
 UPDATED = [False]
+# The Update Hermes sheet: how Hermes is installed here, its update channel, and whether an update changes the version.
+UPDATE = {'channel': 'stable', 'selectable': True, 'can_apply': True, 'method': 'git', 'bump': True}
+UPDATE_COMMITS = [{'sha': '2bd378e1', 'summary': 'Gateways drain before an update and say who they are waiting on', 'author': 'hermes'},
+                  {'sha': '91a0c2f4', 'summary': 'Update receipts name the version installed', 'author': 'hermes'},
+                  {'sha': 'e8de2c17', 'summary': 'Faster session lists on large profiles', 'author': 'hermes'}]
+
+
+def update_check():
+    behind = 0 if UPDATED[0] else (5 if UPDATE['channel'] == 'canary' else 3)
+    commits = [] if behind == 0 else UPDATE_COMMITS + ([{'sha': 'c0ffee12', 'summary': 'Canary: a new model picker', 'author': 'hermes'},
+                                                        {'sha': 'c0ffee13', 'summary': 'Canary: faster startup', 'author': 'hermes'}]
+                                                       if UPDATE['channel'] == 'canary' else [])
+    check = {'behind': behind, 'update_available': behind > 0, 'can_apply': UPDATE['can_apply'],
+             'current_version': '0.23.0' if UPDATED[0] and UPDATE['bump'] else '0.22.3', 'install_method': UPDATE['method'],
+             'channel': UPDATE['channel'], 'channel_selectable': UPDATE['selectable'], 'commits': commits}
+    if not UPDATE['can_apply']:
+        check['update_command'] = 'docker pull nousresearch/hermes-agent:latest'
+        check['message'] = 'Hermes runs in Docker here.'
+    return check
 # Spawn Tree: what delegation.status answers, by profile (POST /__fixture/delegation).
 DELEGATION = {}
 # Webhooks: the receiver and its subscriptions (POST /__fixture/webhooks), and what was written to them.
@@ -2154,11 +2176,33 @@ def handler(gateway):
                                                               (0.8, '✓ Gateway restarted')])
                         threading.Timer(0.3, drop_sockets).start()
                         return self.reply(200, {'ok': True, 'name': 'gateway-restart'})
+                    if not UPDATE['can_apply']:
+                        return self.reply(200, {'ok': False, 'error': 'docker_update_unsupported', 'message': 'Hermes runs in Docker here.',
+                                                'update_command': 'docker pull nousresearch/hermes-agent:latest'})
                     def updated():
                         UPDATED[0] = True
-                    begin_action('hermes-update', 0.8, [(0, '⚕ Updating Hermes Agent…'), (0.4, '→ Installing dependencies…'),
-                                                        (0.8, '✓ Hermes updated')], then=updated)
+                    done = '✓ Update complete! (v0.22.3 → v0.23.0)' if UPDATE['bump'] else '✓ Hermes updated'
+                    begin_action('hermes-update', 1.2, [(0, '⚕ Updating Hermes Agent…'),
+                                                        (0.1, '⏳ Waiting up to 1905s for in-flight turns on ai.hermes.gateway, ai.hermes.gateway-research to finish before the update...'),
+                                                        (0.4, '⏸ Paused gateway'), (0.5, '→ Installing dependencies…'),
+                                                        (0.8, 'Restarting gateway'), (1.2, done)], then=updated)
                     return self.reply(200, {'ok': True, 'name': 'hermes-update'})
+            if path == '/api/hermes/update/channel':
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                body = self.body_json()
+                with LOCK:
+                    STATE['update_channels'].append(body)
+                    if not UPDATE['selectable']:
+                        return self.reply(409, {'detail': 'This install can’t switch update channels.'})
+                    if body.get('channel') not in ('stable', 'canary', 'main'):
+                        return self.reply(422, {'detail': 'Unknown channel'})
+                    UPDATE['channel'] = body['channel']
+                    return self.reply(200, update_check())
+            if path == '/__fixture/update':
+                with LOCK:
+                    UPDATE.update(self.body_json())
+                    return self.reply(200, dict(UPDATE))
             if path.startswith('/api/cron/jobs'):
                 return self.cron('POST', path, self.body_json())
             if path.startswith('/api/plugins/kanban/'):
@@ -2378,7 +2422,7 @@ def handler(gateway):
                 return self.reply(200, {'version': '1.0.0', 'release_date': '2026.12.01', 'auth_required': True,
                                         'auth_providers': ['basic', 'nous'], 'auth_flows': ['cookie', 'native_pkce']})
             if path == '/api/status':
-                return self.reply(200, {'version': 'v0.22.3+fixture', 'release_date': '2026.12.01', 'auth_required': True,
+                return self.reply(200, {'version': 'v0.23.0' if UPDATED[0] and UPDATE['bump'] else 'v0.22.3+fixture', 'release_date': '2026.12.01', 'auth_required': True,
                                         'auth_providers': ['basic'], 'auth_flows': ['cookie'], 'gateway_running': True,
                                         'gateway_state': 'running', 'active_sessions': 2,
                                         'gateway_platforms': {'telegram': {'state': 'connected'},
@@ -2452,8 +2496,8 @@ def handler(gateway):
                     return self.reply(401, {'detail': 'unauthorized'})
                 query = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
                 if path == '/api/hermes/update/check':
-                    behind = 0 if UPDATED[0] else 3
-                    return self.reply(200, {'behind': behind, 'update_available': behind > 0, 'can_apply': True})
+                    with LOCK:
+                        return self.reply(200, update_check())
                 if path == '/api/logs':
                     with LOCK:
                         STATE['log_reads'].append(query)

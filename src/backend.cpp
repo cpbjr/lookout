@@ -335,6 +335,12 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     m_spawn.setClient(&m_client);
     m_webhooks.setClient(&m_client);
     m_profilesPage.setClient(&m_client);
+    m_updateSheet.setClient(&m_client);
+    // An update that ended: the status page and the version read again.
+    connect(&m_updateSheet, &UpdateSheet::finished, this, [this] {
+        m_status.refresh();
+        loadVersion();
+    });
     connect(&m_profilesPage, &ProfilesPage::notice, this, &Backend::notice);
     connect(&m_profilesPage, &ProfilesPage::failed, this, [this](const QString &title, const QString &reason) {
         emit notice(Diagnostics::failed(reason.isEmpty() ? title : tr("%1: %2").arg(title, reason)));
@@ -4978,7 +4984,7 @@ QList<Palette::Entry> Backend::paletteEntries() const {
         // "Hermes 1.2.3", as Status & Maintenance says it, once read.
         const QString version = m_status.version().startsWith(QLatin1String("Hermes")) ? m_status.version() : QString();
         out.append({"actions", "settings", "status", {}, tr("Restart Gateway"), version, QStringLiteral("↻"), {"reboot", "reload"}});
-        out.append({"actions", "settings", "status", {}, tr("Update Hermes"), version, QStringLiteral("⬆"), {"upgrade", "version"}});
+        out.append({"actions", "action", "update-hermes", {}, tr("Update Hermes"), version, QStringLiteral("⬆"), {"upgrade", "version", "channel"}});
     }
     if (gateways().size() > 1)
         out.append({"actions", "action", "switch-gateway", {}, tr("Switch Gateway"), {}, QStringLiteral("⇄"), {"server", "change"}});

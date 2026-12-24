@@ -311,6 +311,8 @@ ApplicationWindow {
         sequence: "Ctrl+K"
         onActivated: palette.visible ? palette.close() : palette.open()
     }
+    UpdateDialog {}
+
     CommandPalette {
         id: palette
         onSearchSaid: (text) => {

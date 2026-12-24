@@ -57,6 +57,7 @@
 #include "importsessions.h"
 #include "workspace.h"
 #include "profilespage.h"
+#include "hermesupdate.h"
 #include "heads.h"
 #include "headprovider.h"
 #include "mediaprovider.h"
@@ -6557,6 +6558,181 @@ private slots:
         QVERIFY(page.chosenFor("default").isEmpty());
     }
 
+    void hermesUpdateIsHQs() {
+        using namespace HermesUpdate;
+        // The check, as older and newer gateways answer it.
+        QCOMPARE(words(check(QJsonObject{{"behind", 0}, {"update_available", false}})), QString("Up to Date"));
+        QCOMPARE(words(check(QJsonObject{{"behind", 1}})), QString("1 Update Available"));
+        QCOMPARE(words(check(QJsonObject{{"behind", 3}})), QString("3 Updates Available"));
+        QCOMPARE(words(check(QJsonObject{{"behind", -1}, {"update_available", true}})), QString("Update Available"));
+        QCOMPARE(words(check(QJsonObject{})), QString("Couldn’t Check"));
+        QVERIFY(couldNotCheck(check(QJsonObject{})));
+        const Check c = check(QJsonObject{{"behind", 2}, {"can_apply", true}, {"current_version", "0.22.5"}, {"channel", "canary"},
+                                          {"channel_selectable", true},
+                                          {"commits", QJsonArray{QJsonObject{{"sha", "abc1234"}, {"summary", " Faster lists "}}, QJsonObject{{"sha", "x"}}}}});
+        QVERIFY(c.updateAvailable && c.canApply && c.channelSelectable);
+        QCOMPARE(c.commits.size(), 1);
+        QCOMPARE(c.commits.first().summary, QString("Faster lists"));
+        QCOMPARE(channelTitle(c.channel), QString("Canary"));
+        QCOMPARE(methodWords("docker"), QString("Hermes runs in a Docker container here"));
+        QCOMPARE(methodWords("git"), QString());
+
+        // The update's own lines say where it is.
+        QCOMPARE(profileOf("ai.hermes.gateway"), QString("default"));
+        QCOMPARE(profileOf("ai.hermes.gateway-finance.service"), QString("finance"));
+        QCOMPARE(profileOf("gateway PID 4012"), QString());
+        QStringList lines{"⚕ Updating Hermes Agent…",
+                          "⏳ Waiting up to 1905s for in-flight turns on ai.hermes.gateway, ai.hermes.gateway-finance to finish before the update..."};
+        Drain d = drain(lines);
+        QVERIFY(d.found && !d.over);
+        QCOMPARE(d.profiles, (QStringList{"default", "finance"}));
+        QCOMPARE(d.budget, 1905);
+        QCOMPARE(stage(lines), Draining);
+        lines << "  still draining — 1875s left";
+        QCOMPARE(drain(lines).left, 1875);
+        lines << "⏸ Paused gateway" << "→ Installing dependencies…";
+        QVERIFY(drain(lines).over);
+        QCOMPARE(stage(lines), Installing);
+        lines << "Restarting gateway" << "✓ Update complete! (v0.22.3 → v0.23.0)";
+        QCOMPARE(stage(lines), Restarting);
+        QString from, to;
+        QVERIFY(completed(lines, &from, &to));
+        QCOMPARE(from, QString("0.22.3"));
+        QCOMPARE(to, QString("0.23.0"));
+        QCOMPARE(failure({"=== hermes-update ===", "✗ Restoring local changes hit conflicts", "done"}), QString("Restoring local changes hit conflicts"));
+
+        // Steps from status reads; a gap after the install began means the restart happened.
+        Progress p;
+        p.read(QJsonObject{{"running", true}, {"lines", QJsonArray{"⏸ Paused gateway\n", "→ Installing dependencies…\n"}}});
+        QCOMPARE(p.state("check"), QString("done"));
+        QCOMPARE(p.state("drain"), QString("skipped"));
+        QCOMPARE(p.state("install"), QString("active"));
+        p.unanswered();
+        p.read(QJsonObject{{"running", true}});
+        QCOMPARE(p.state("install"), QString("done"));
+        QCOMPARE(p.state("restart"), QString("active"));
+        p.read(QJsonObject{{"running", false}, {"exit_code", 0}});
+        QVERIFY(p.finished && p.succeeded());
+        QCOMPARE(p.state("restart"), QString("done"));
+        QCOMPARE(p.state("confirm"), QString("active"));
+        // A failed run stays on the step it stopped on.
+        Progress bad;
+        bad.read(QJsonObject{{"running", false}, {"exit_code", 1}, {"lines", QJsonArray{"→ Installing dependencies…", "✗ pip failed"}}});
+        QCOMPARE(bad.state("install"), QString("failed"));
+        QCOMPARE(bad.state("restart"), QString("waiting"));
+
+        // Ends that are true: updated only when the version changed.
+        QCOMPARE(gatewayEnd(p, "0.22.3", "v0.23.0").kind, QString("updated"));
+        QCOMPARE(gatewayEnd(p, "0.22.3", "0.22.3").kind, QString("unchanged"));
+        QCOMPARE(gatewayEnd(p, "0.22.3", "").kind, QString("unconfirmed"));
+        QCOMPARE(gatewayEnd(bad, "0.22.3", "0.22.3").reason, QString("pip failed"));
+        QVERIFY(!stopsReading(5, p));
+        QVERIFY(stopsReading(3, bad));
+        QVERIFY(versionsMatch("v0.22.5", "Hermes 0.22.5"));
+        QCOMPARE(list({"Finance", "Gym", "Home"}), QString("Finance, Gym and Home"));
+        QCOMPARE(minutes(0), QString("under a minute"));
+        QCOMPARE(minutes(1905), QString("32 min"));
+        QCOMPARE(minutes(3900), QString("1 hr 5 min"));
+        QCOMPARE(versions("v0.22.5", "0.23.0"), QString("0.22.5 → 0.23.0"));
+        QCOMPARE(versions("", "0.23.0"), QString("→ 0.23.0"));
+    }
+
+    void updateSheetChecksAsksAndFollowsTheUpdate() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/bots", {{"research", QJsonObject{{"ui_meta", QJsonObject{{"hermes-bots", QJsonObject{{"title", "Research"}}}}}}}});
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        UpdateSheet *sheet = backend.updateSheet();
+        sheet->setPollInterval(50);
+        sheet->setVersionInterval(50);
+
+        // It checks, says what it updates and from where, and asks.
+        backend.openUpdate();
+        QVERIFY(sheet->isOpen());
+        QCOMPARE(sheet->phase(), QString("checking"));
+        QTRY_COMPARE_WITH_TIMEOUT(sheet->phase(), QString("asking"), 5000);
+        QCOMPARE(sheet->headline(), QString("Update Hermes on Test gateway"));
+        QCOMPARE(sheet->versions(), QString("0.22.3"));
+        QCOMPARE(sheet->notes().size(), 3);
+        QCOMPARE(sheet->notes().first().toMap().value("summary").toString(), QString("Gateways drain before an update and say who they are waiting on"));
+        QCOMPARE(sheet->channel(), QString("Stable"));
+        QVERIFY(sheet->canSelectChannel());
+        QCOMPARE(sheet->steps().at(0).toMap().value("state").toString(), QString("done"));
+        QCOMPARE(sheet->steps().at(1).toMap().value("state").toString(), QString("waiting"));
+
+        // Another channel: its own update, read back.
+        sheet->selectChannel("canary");
+        QTRY_COMPARE_WITH_TIMEOUT(sheet->channel(), QString("Canary"), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(sheet->phase(), QString("asking"), 5000);
+        QCOMPARE(sheet->notes().size(), 5);
+        QCOMPARE(gateway.state().value("update_channels").toArray().first().toObject().value("channel").toString(), QString("canary"));
+
+        // Hiding while it asks starts again next time; Update follows it to the end.
+        sheet->close();
+        QVERIFY(!sheet->isOpen());
+        backend.openUpdate();
+        QTRY_COMPARE_WITH_TIMEOUT(sheet->phase(), QString("asking"), 5000);
+        sheet->confirm();
+        QCOMPARE(sheet->phase(), QString("working"));
+        QSet<QString> seen;
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            for (const QVariant &step : sheet->steps())
+                if (step.toMap().value("state").toString() == "active")
+                    seen.insert(step.toMap().value("id").toString() + ":" + step.toMap().value("detail").toString());
+            return sheet->phase() == "ended";
+        }(), 10000);
+        QVERIFY(std::any_of(seen.begin(), seen.end(), [](const QString &s) { return s.startsWith("drain:Finishing replies on Hermes and Research"); }));
+        QCOMPARE(sheet->endKind(), QString("updated"));
+        QCOMPARE(sheet->headline(), QString("Updated to 0.23.0"));
+        QCOMPARE(sheet->versions(), QString("0.22.3 → 0.23.0"));
+        QCOMPARE(sheet->output().last(), QString("✓ Update complete! (v0.22.3 → v0.23.0)"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.hermesVersion(), QString("0.23.0"), 5000);
+        sheet->close();
+
+        // Now it's up to date: nothing to ask.
+        backend.openUpdate();
+        QTRY_COMPARE_WITH_TIMEOUT(sheet->phase(), QString("ended"), 5000);
+        QCOMPARE(sheet->endKind(), QString("upToDate"));
+        QCOMPARE(sheet->headline(), QString("Hermes Is Up to Date"));
+        sheet->close();
+    }
+
+    void updateSheetSaysWhenHermesCantUpdateItself() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/update", {{"can_apply", false}, {"method", "docker"}, {"selectable", false}});
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        UpdateSheet *sheet = backend.updateSheet();
+        backend.openUpdate();
+        QTRY_COMPARE_WITH_TIMEOUT(sheet->phase(), QString("ended"), 5000);
+        QCOMPARE(sheet->endKind(), QString("cantUpdate"));
+        QCOMPARE(sheet->headline(), QString("Test gateway Can’t Update Itself"));
+        QCOMPARE(sheet->line(), QString("Hermes runs in a Docker container here. Run this on Test gateway to update it:"));
+        QCOMPARE(sheet->command(), QString("docker pull nousresearch/hermes-agent:latest"));
+        QVERIFY(!sheet->canSelectChannel());
+        sheet->close();
+        // Refused when started (a check that said it could): the same words.
+        gateway.post("/__fixture/update", {{"can_apply", true}});
+        sheet->setPollInterval(50);
+        backend.openUpdate();
+        QTRY_COMPARE_WITH_TIMEOUT(sheet->phase(), QString("asking"), 5000);
+        gateway.post("/__fixture/update", {{"can_apply", false}});
+        sheet->confirm();
+        QTRY_COMPARE_WITH_TIMEOUT(sheet->phase(), QString("ended"), 5000);
+        QCOMPARE(sheet->endKind(), QString("cantUpdate"));
+        QCOMPARE(sheet->command(), QString("docker pull nousresearch/hermes-agent:latest"));
+    }
+
     void profilesAreHQs() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
@@ -6725,6 +6901,57 @@ private slots:
         QVERIFY(profiles->openRow().isEmpty());
         QTRY_VERIFY_WITH_TIMEOUT(!backend.bots()->find("editor"), 5000);
         QTRY_COMPARE_WITH_TIMEOUT(backend.botProfile(), QString("default"), 5000);
+    }
+
+    void windowShowsTheUpdateSheet() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.updateSheet()->setPollInterval(50);
+        backend.updateSheet()->setVersionInterval(50);
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+
+        backend.settings()->open("status");
+        QTRY_VERIFY(item(window->contentItem(), "statusAction-update"));
+        QTRY_VERIFY(item(window->contentItem(), "statusAction-update")->property("enabled").toBool());
+        QMetaObject::invokeMethod(item(window->contentItem(), "statusAction-update"), "clicked");
+        auto *sheet = window->findChild<QObject *>("updateSheet");
+        QTRY_VERIFY(sheet->property("opened").toBool());
+        auto *content = qvariant_cast<QQuickItem *>(sheet->property("contentItem"));
+        const auto find = [&](const char *name) { return item(content, name); };
+        QTRY_COMPARE_WITH_TIMEOUT(find("updateHeadline")->property("text").toString(), QString("Update Hermes on Test gateway"), 5000);
+        QTRY_VERIFY(find("updateNote-0"));
+        QCOMPARE(find("updateNote-0")->property("text").toString(), QString("•  Gateways drain before an update and say who they are waiting on"));
+        QVERIFY(find("updateChannel")->isVisible());
+        QVERIFY(find("updateGo")->isVisible());
+        QMetaObject::invokeMethod(find("updateGo"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(find("updateHeadline")->property("text").toString(), QString("Updated to 0.23.0"), 10000);
+        QCOMPARE(find("updateVersions")->property("text").toString(), QString("0.22.3 → 0.23.0"));
+        QCOMPARE(find("updateClose")->property("text").toString(), QString("Done"));
+        QMetaObject::invokeMethod(find("updateClose"), "clicked");
+        QTRY_VERIFY(!sheet->property("visible").toBool());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
     void windowShowsBotProfiles() {

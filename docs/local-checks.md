@@ -566,6 +566,18 @@ curl -s -X POST http://127.0.0.1:9400/__fixture/bots -d '{"writer": {"ui_meta": 
 8. Press Delete Bot…: "Delete “Writer”?" with "Writer’s memory, skills, settings and chats are deleted from your gateway. This can’t be undone." Delete Bot: it's gone from the list and from the bots, and if its chat was open, Hermes' takes its place.
 9. On your own gateway, Bot Profiles lists your bots with their models; open a bot's Instructions to read its SOUL.md, and change nothing you want to keep.
 
+## O34: The Update Hermes sheet (Phase 4)
+
+Restart the fake gateway first, so it hasn't been updated yet.
+
+1. In Settings, press Status & Maintenance ›, then Update Hermes…. A sheet opens on "Checking Fixture…", then "Update Hermes on Fixture" with 0.22.3, a line saying bots finish their replies first, What's New with three items, Update Channel: Stable, and the steps Check (ticked), Wait for Bots, Install, Restart and Confirm.
+2. Change the channel to Canary: What's New now has five items. Press Not Now, then Update Hermes… again: it checks again.
+3. Press Update. The steps tick off: Wait for Bots says "Finishing replies on Hermes and research · up to 32 min", then Install, Restart and Confirm. It ends on "Updated to 0.23.0" with "0.22.3 → 0.23.0". Press Done. Status & Maintenance now says Up to Date and the version 0.23.0.
+4. Press Update Hermes… again: "Hermes Is Up to Date".
+5. Restart the fake gateway and make it a Docker install: `curl -s -X POST http://127.0.0.1:9400/__fixture/update -d '{"can_apply": false, "method": "docker", "selectable": false}'`. Update Hermes… says "Fixture Can’t Update Itself", that Hermes runs in a Docker container here, and the command to run, with Copy Command. No channel to choose.
+6. Ctrl+K, type "update": Update Hermes opens Status & Maintenance with the sheet.
+7. On your own gateway, Update Hermes… shows what your Hermes would update to and what's new, and asks before anything changes. Only press Update if you mean to.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

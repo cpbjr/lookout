@@ -153,7 +153,7 @@ Item {
             Repeater {
                 model: [
                     {kind: "restart", title: qsTr("Restart Gateway"), detail: qsTr("Bots stop for a moment while it restarts.")},
-                    {kind: "update", title: qsTr("Update Hermes"), detail: qsTr("On your gateway computer. Hermes restarts when it finishes.")},
+                    {kind: "update", title: qsTr("Update Hermes…"), detail: qsTr("On your gateway computer. Hermes restarts when it finishes.")},
                     {kind: "doctor", title: qsTr("Run Doctor"), detail: qsTr("Health-check the install, config, and providers")},
                     {kind: "audit", title: qsTr("Security Audit"), detail: qsTr("Scan config and skills for risky settings")},
                     {kind: "backup", title: qsTr("Create Backup"), detail: qsTr("Zip config, memories, skills, and sessions on your gateway computer")}
@@ -170,9 +170,9 @@ Item {
                         text: modelData.title
                         Layout.preferredWidth: 180
                         enabled: !page.status.actionBusy && backend.status === "connected"
-                                 && (modelData.kind !== "update" || page.status.canUpdate)
-                        onClicked: modelData.kind === "restart" || modelData.kind === "update"
-                                   ? confirm.ask(modelData.kind) : page.status.run(modelData.kind)
+                        // Update Hermes opens its sheet, which checks, shows what's new and asks first.
+                        onClicked: modelData.kind === "update" ? backend.openUpdate()
+                                   : modelData.kind === "restart" ? confirm.ask(modelData.kind) : page.status.run(modelData.kind)
                     }
                     Label {
                         Layout.fillWidth: true
