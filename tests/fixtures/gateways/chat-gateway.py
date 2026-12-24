@@ -138,6 +138,7 @@ BOTS = {}        # more bots, by profile name: their ui_meta and description (PO
 # Bot Profiles (spec 3x-morepages §10): each profile's SOUL.md with a revision, and a switch to refuse a save.
 SOULS = {'default': {'content': 'You are Hermes, a helpful assistant.\n', 'rev': 1}}
 PROFILE_FAIL = {'soul': False}
+DELETED_PROFILES = set()   # deleted here: gone from every list, even if a late chat still names it
 PROFILE_NAME = re.compile(r'^[a-z0-9][a-z0-9_-]*$')
 # Hermes 0.22.3's revision fence on session edits, off unless POST /__fixture/fence turns it on: every PATCH and
 # DELETE then needs the revision GET …/mutation-snapshot gave, and a fresh request id. "conflict" refuses the next
@@ -839,7 +840,7 @@ def find_job(job_id, profile):
 
 
 def profile_names():
-    return ['default'] + sorted(({chat['profile'] for chat in CHATS.values()} | set(BOTS)) - {'default', '__fail_configure'})
+    return ['default'] + sorted(({chat['profile'] for chat in CHATS.values()} | set(BOTS)) - {'default', '__fail_configure'} - DELETED_PROFILES)
 
 
 def profile_path(name):
@@ -886,6 +887,8 @@ def profiles_rest(verb, path, body):
         if new in profile_names():
             return 409, {'detail': f"Profile '{new}' already exists"}
         BOTS[new] = BOTS.pop(name, {'ui_meta': {}})
+        DELETED_PROFILES.discard(new)
+        DELETED_PROFILES.add(name)
         for chat in CHATS.values():
             if chat['profile'] == name:
                 chat['profile'] = new
@@ -897,6 +900,7 @@ def profiles_rest(verb, path, body):
         if name == 'default':
             return 400, {'detail': 'The default profile cannot be deleted.'}
         BOTS.pop(name, None)
+        DELETED_PROFILES.add(name)
         for stored in [k for k, chat in CHATS.items() if chat['profile'] == name]:
             del CHATS[stored]
         SOULS.pop(name, None)
@@ -1257,7 +1261,7 @@ def rpc(sock, method, params):
                                                    'ui_meta': DEFAULT_META, 'description': DEFAULT_PROFILE['description']}]
                 + [dict({'name': name, 'is_active': False, 'model': 'fixture-model',
                          'ui_meta': {'hermes-bots': {'display_name': name.title()}}}, **BOTS.get(name, {}))
-                   for name in sorted(({chat['profile'] for chat in CHATS.values()} | set(BOTS)) - {'default', '__fail_configure'})]}
+                   for name in sorted(({chat['profile'] for chat in CHATS.values()} | set(BOTS)) - {'default', '__fail_configure'} - DELETED_PROFILES)]}
     if method == 'profiles.configure':
         if set(params) - {'name', 'ui_meta', 'ui_meta_expected_revisions', 'description'} or not params.get('name'):
             raise RpcError(4063, 'name required')
@@ -1287,6 +1291,7 @@ def rpc(sock, method, params):
             if name == 'default' or name in BOTS:
                 raise RpcError(4062, f"Profile '{name}' already exists")
             BOTS[name] = {'description': params.get('description', ''), 'ui_meta': {}}
+            DELETED_PROFILES.discard(name)
             if params.get('soul'):
                 SOULS[name] = {'content': params['soul'], 'rev': 1}
         return {'ok': True, 'name': name, 'path': f'/home/hermes/.hermes/profiles/{name}', 'soul_written': True,
@@ -2302,7 +2307,9 @@ def handler(gateway):
                     return self.reply(200, dict(PROFILE_FAIL))
             if path == '/__fixture/bots':
                 with LOCK:
-                    BOTS.update(self.body_json())
+                    body = self.body_json()
+                    DELETED_PROFILES.difference_update(body)
+                    BOTS.update(body)
                     return self.reply(200, {'bots': sorted(BOTS)})
             if path == '/__fixture/groups':
                 body = self.body_json()
