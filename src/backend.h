@@ -27,6 +27,7 @@
 #include "webhooks.h"
 #include "profilespage.h"
 #include "hermesupdate.h"
+#include "providers.h"
 #include "messaging.h"
 #include "palette.h"
 #include "starmap.h"
@@ -223,6 +224,7 @@ class Backend : public QObject {
     Q_PROPERTY(WebhooksPage *webhooks READ webhooks CONSTANT)
     Q_PROPERTY(ProfilesPage *profiles READ profilesPage CONSTANT)
     Q_PROPERTY(UpdateSheet *updateSheet READ updateSheet CONSTANT)
+    Q_PROPERTY(ProvidersPage *providers READ providersPage CONSTANT)
     Q_PROPERTY(MessagingPage *messaging READ messaging CONSTANT)
     // Ctrl+K: chats, pages, bots, settings and actions in one search.
     Q_PROPERTY(PalettePage *palette READ palette CONSTANT)
@@ -397,6 +399,7 @@ public:
     WebhooksPage *webhooks() { return &m_webhooks; }
     ProfilesPage *profilesPage() { return &m_profilesPage; }
     UpdateSheet *updateSheet() { return &m_updateSheet; }
+    ProvidersPage *providersPage() { return &m_providersPage; }
     // Update Hermes on the gateway in use: the sheet checks first and asks before anything changes.
     Q_INVOKABLE void openUpdate() {
         m_updateSheet.setNames(m_botNames);
@@ -769,6 +772,7 @@ private:
     WebhooksPage m_webhooks;
     ProfilesPage m_profilesPage;
     UpdateSheet m_updateSheet;
+    ProvidersPage m_providersPage;
     MessagingPage m_messaging;
     PalettePage m_palette;
     StarMapPage m_starMap;

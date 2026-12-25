@@ -58,6 +58,7 @@
 #include "workspace.h"
 #include "profilespage.h"
 #include "hermesupdate.h"
+#include "providers.h"
 #include "heads.h"
 #include "headprovider.h"
 #include "mediaprovider.h"
@@ -6556,6 +6557,229 @@ private slots:
         page.setStore(dir.path());
         QCOMPARE(page.chosenFor("writer"), QString("/home/w"));
         QVERIFY(page.chosenFor("default").isEmpty());
+    }
+
+    void providersAreHQs() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        using namespace Providers;
+        QCOMPARE(groupName("ANTHROPIC_API_KEY"), QString("Anthropic"));
+        QCOMPARE(groupName("KIMI_CN_API_KEY"), QString("Kimi (China)")); // the longest prefix wins
+        QCOMPARE(groupName("SOMETHING_ELSE"), QString("Other"));
+        const QList<Key> envKeys = keys(QJsonObject{
+            {"ANTHROPIC_API_KEY", QJsonObject{{"category", "provider"}, {"is_set", true}, {"provider", "anthropic"}}},
+            {"DEEPSEEK_API_KEY", QJsonObject{{"category", "provider"}, {"is_set", false}}},
+            {"FIRECRAWL_API_KEY", QJsonObject{{"category", "tool"}, {"is_set", true}}}});
+        const QList<Account> signIns = accounts(QJsonObject{{"providers", QJsonArray{
+            QJsonObject{{"id", "nous"}, {"name", "Nous Portal"}, {"logged_in", true}, {"disconnectable", true}, {"account", "Free"}},
+            QJsonObject{{"id", "claude-code"}, {"name", "Claude Code"}, {"logged_in", true}},
+            QJsonObject{{"id", "qwen"}, {"logged_in", false}}}}});
+        const QList<Endpoint> own = endpoints(QJsonObject{{"endpoints", QJsonArray{
+            QJsonObject{{"id", "box"}, {"name", "Box"}, {"base_url", "http://10.0.0.2:8000/v1"}, {"model", "m1"}, {"models", QJsonArray{"m2"}}},
+            QJsonObject{{"id", "direct"}, {"base_url", "http://x/v1"}, {"source", "direct-config"}}}}});
+        const QList<CatalogRow> cat = catalog(QJsonObject{{"providers", QJsonArray{
+            QJsonObject{{"slug", "anthropic"}, {"name", "Anthropic"}, {"models", QJsonArray{"claude-sonnet-5", "claude-haiku-4-5"}}},
+            QJsonObject{{"slug", "openai-codex"}, {"name", "ChatGPT Subscription"}, {"models", QJsonArray{"gpt-5.5"}}},
+            QJsonObject{{"slug", "broke"}, {"models", QJsonArray{"x"}}, {"authenticated", false}}}}});
+        const QList<Provider> rows = merge(own, envKeys, signIns, cat, {{"anthropic", "Claude API"}});
+        QStringList ids;
+        for (const Provider &p : rows)
+            ids << p.id;
+        // One row each, by the name shown: your own, a key, the sign-ins, and what the catalog lists by itself.
+        QCOMPARE(ids, (QStringList{"custom:box", "openai-codex", "anthropic", "claude-code", "custom:direct", "nous"}));
+        const Provider &box = rows.at(0);
+        QCOMPARE(box.sourceLine(), QString("Your own · 10.0.0.2:8000"));
+        QCOMPARE(models(box, cat), (QStringList{"m1", "m2"}));
+        QCOMPARE(box.removal(), QString("endpoint"));
+        QString why;
+        QVERIFY(rows.at(4).removal(&why).isEmpty()); // the default model's own address
+        QVERIFY(why.startsWith("This is the default model’s own address"));
+        const Provider &anthropic = rows.at(2);
+        QCOMPARE(anthropic.sourceLine(), QString("Built into Hermes · Key saved"));
+        QCOMPARE(anthropic.removal(), QString("keys"));
+        QCOMPARE(count(int(models(anthropic, cat).size())), QString("2 models"));
+        QCOMPARE(rows.at(5).sourceLine(), QString("Signed in · Free"));
+        QCOMPARE(rows.at(5).removal(), QString("signOut"));
+        QVERIFY(rows.at(3).removal(&why).isEmpty()); // another app's sign-in
+        QVERIFY(rows.at(1).listedOnly());
+        QVERIFY(rows.at(1).removal().isEmpty());
+        QCOMPARE(count(0), QString("No models"));
+        QCOMPARE(count(1), QString("1 model"));
+        QCOMPARE(removeMessage(anthropic, "Claude API"),
+                 QString("Claude API’s key is removed from your gateway. Bots that use it stop working until you add it again."));
+    }
+
+    void providersAreListedSwitchedRenamedAddedAndRemoved() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.setSettingsPath(dir.path() + "/settings.json");
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        ProvidersPage *providers = backend.providersPage();
+        const auto rows = [&] {
+            QStringList out;
+            for (const QVariant &row : providers->rows())
+                out << row.toMap().value("name").toString() + " | " + row.toMap().value("count").toString() + " · " + row.toMap().value("source").toString();
+            return out;
+        };
+        const auto writes = [&gateway] { return gateway.state().value("env_writes").toArray(); };
+        backend.settings()->open("providers");
+        QTRY_VERIFY_WITH_TIMEOUT(providers->loaded(), 5000);
+        QCOMPARE(rows(), (QStringList{"Anthropic | 1 model · Built into Hermes · Key saved",
+                                      "ChatGPT or Codex Subscription | No models · Signed in · Pro plan",
+                                      "Home Server | 2 models · Your own · 192.168.1.5:8080"}));
+        QCOMPARE(providers->addable().size(), 2);
+        QCOMPARE(providers->addable().at(0).toMap().value("name").toString(), QString("DeepSeek"));
+        QCOMPARE(providers->addable().at(1).toMap().value("key").toString(), QString("OPENROUTER_API_KEY"));
+
+        QVERIFY(providers->rows().at(1).toMap().value("warn").toString().isEmpty());
+
+        // A sign-in Hermes says has gone stale: why, the command to sign in again, and Check Again.
+        gateway.post("/__fixture/auth-health", {{"openai-codex", QJsonObject{{"status", "stale"}, {"renews", false}}}});
+        providers->load();
+        QTRY_VERIFY_WITH_TIMEOUT(!providers->rows().at(1).toMap().value("warn").toString().isEmpty(), 5000);
+        QCOMPARE(providers->rows().at(1).toMap().value("warn").toString(),
+                 QString("Hermes’ sign-in to ChatGPT or Codex Subscription has expired: The refresh token was revoked. To sign in again, run this on your gateway:"));
+        QCOMPARE(providers->rows().at(1).toMap().value("cli").toString(), QString("hermes auth add openai-codex"));
+        providers->recheck("openai-codex");
+        QTRY_VERIFY_WITH_TIMEOUT(providers->rechecking().isEmpty(), 5000);
+        QVERIFY(!providers->rows().at(1).toMap().value("warn").toString().isEmpty()); // still stale
+        gateway.post("/__fixture/auth-health", {{"openai-codex", QJsonObject{{"renews", true}}}});
+        QSignalSpy notices(&backend, &Backend::notice);
+        providers->recheck("openai-codex");
+        QTRY_VERIFY_WITH_TIMEOUT(providers->rows().at(1).toMap().value("warn").toString().isEmpty(), 5000);
+        QCOMPARE(notices.last().at(0).toString(), QString("ChatGPT or Codex Subscription is signed in again"));
+
+        // Off: out of the model menus, and kept across a restart.
+        backend.loadModels(true);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.modelsLoading() && !backend.models().isEmpty(), 5000);
+        const auto slugs = [&] {
+            QStringList out;
+            for (const QVariant &p : backend.models())
+                out << p.toMap().value("slug").toString();
+            return out;
+        };
+        QVERIFY(slugs().contains("openai-codex"));
+        providers->setOn("openai-codex", false);
+        QCOMPARE(providers->onOff(), QString("2 on · 1 off"));
+        QCOMPARE(providers->rows().at(1).toMap().value("count").toString(), QString("Off"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.modelsLoading() && !slugs().contains("openai-codex"), 5000);
+        // Renamed here: the model menus use the new name.
+        providers->rename("anthropic", "Claude API");
+        // The list sorts by the name shown, so it moves after the subscription.
+        QCOMPARE(providers->rows().at(1).toMap().value("id").toString(), QString("anthropic"));
+        QCOMPARE(providers->rows().at(1).toMap().value("name").toString(), QString("Claude API"));
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            for (const QVariant &p : backend.models())
+                if (p.toMap().value("slug").toString() == "anthropic")
+                    return p.toMap().value("name").toString() == "Claude API";
+            return false;
+        }(), 5000);
+        const QJsonObject kept = QJsonDocument::fromJson([&] { QFile f(dir.path() + "/settings.json"); f.open(QIODevice::ReadOnly); return f.readAll(); }())
+                                     .object().value("providers").toObject().value("Test gateway").toObject();
+        QCOMPARE(kept.value("off").toArray(), QJsonArray{"openai-codex"});
+        QCOMPARE(kept.value("names").toObject().value("anthropic").toString(), QString("Claude API"));
+
+        // Add Provider: the key goes to the gateway, and the provider joins the list.
+        QSignalSpy added(providers, &ProvidersPage::added);
+        providers->addKey("OPENROUTER_API_KEY", "  sk-or-123456789  ");
+        QTRY_COMPARE_WITH_TIMEOUT(added.size(), 1, 5000);
+        QCOMPARE(writes().last().toObject().value("verb").toString(), QString("PUT"));
+        QTRY_VERIFY_WITH_TIMEOUT(rows().contains("OpenRouter | No models · Built into Hermes · Key saved"), 5000);
+        QCOMPARE(providers->addable().size(), 1);
+
+        // Remove: a key, a sign-in, an endpoint.
+        QCOMPARE(providers->removeMessage("openrouter"),
+                 QString("OpenRouter’s key is removed from your gateway. Bots that use it stop working until you add it again."));
+        providers->remove("openrouter");
+        QTRY_VERIFY_WITH_TIMEOUT(!rows().join("\n").contains("OpenRouter"), 5000);
+        providers->remove("openai-codex");
+        QTRY_VERIFY_WITH_TIMEOUT(!rows().join("\n").contains("ChatGPT"), 5000);
+        providers->remove("custom:home-server");
+        QTRY_VERIFY_WITH_TIMEOUT(!rows().join("\n").contains("Home Server"), 5000);
+        QStringList verbs;
+        for (const QJsonValue &w : writes())
+            verbs << w.toObject().value("verb").toString() + ":" + w.toObject().value("key").toString();
+        QCOMPARE(verbs, (QStringList{"PUT:OPENROUTER_API_KEY", "DELETE:OPENROUTER_API_KEY", "SIGNOUT:openai-codex", "DELETE_ENDPOINT:home-server"}));
+        // A key value never reaches the settings file.
+        QFile f(dir.path() + "/settings.json");
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QVERIFY(!f.readAll().contains("sk-or"));
+    }
+
+    void windowShowsProviders() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+
+        QMetaObject::invokeMethod(item(window->contentItem(), "settingsPlace"), "clicked");
+        QTRY_VERIFY(item(window->contentItem(), "settingsProviders")->property("enabled").toBool());
+        QMetaObject::invokeMethod(item(window->contentItem(), "settingsProviders"), "clicked");
+        auto *view = item(window->contentItem(), "providersView");
+        QTRY_VERIFY(view->isVisible());
+        QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Providers"));
+        QTRY_VERIFY_WITH_TIMEOUT(item(view, "providerRow-2"), 5000);
+        QCOMPARE(item(item(view, "providerRow-0"), "providerName")->property("text").toString(), QString("Anthropic"));
+        // Your own endpoint keeps the name it has on the gateway.
+        QVERIFY(!item(view, "providerRenameButton-2")->isVisible());
+        QVERIFY(item(view, "providerRenameButton-0")->isVisible());
+
+        // The switch turns one off.
+        QMetaObject::invokeMethod(item(view, "providerSwitch-1"), "toggle");
+        QMetaObject::invokeMethod(item(view, "providerSwitch-1"), "toggled");
+        QTRY_VERIFY(backend.providersPage()->isOff("openai-codex"));
+        QTRY_COMPARE(item(view, "providersOnOff")->property("text").toString(), QString("2 on · 1 off"));
+
+        // Remove asks first, in words that say what goes.
+        QMetaObject::invokeMethod(item(view, "providerRemoveButton-0"), "clicked");
+        auto *ask = window->findChild<QObject *>("providerRemove");
+        QTRY_VERIFY(ask->property("opened").toBool());
+        QCOMPARE(ask->property("title").toString(), QString("Remove Anthropic?"));
+        auto *askContent = qvariant_cast<QQuickItem *>(ask->property("contentItem"));
+        QCOMPARE(askContent->findChild<QObject *>("providerRemoveMessage")->property("text").toString(),
+                 QString("Anthropic’s key is removed from your gateway. Bots that use it stop working until you add it again."));
+        QMetaObject::invokeMethod(ask, "reject");
+        QTRY_VERIFY(!ask->property("visible").toBool());
+
+        // Add Provider: a key, then Add.
+        QMetaObject::invokeMethod(item(view, "providerAddButton"), "clicked");
+        auto *add = window->findChild<QObject *>("providerAdd");
+        QTRY_VERIFY(add->property("opened").toBool());
+        auto *addContent = qvariant_cast<QQuickItem *>(add->property("contentItem"));
+        QVERIFY(!addContent->findChild<QObject *>("providerAddGo")->property("enabled").toBool());
+        addContent->findChild<QObject *>("providerAddKey")->setProperty("text", "sk-deep-0000");
+        QTRY_VERIFY(addContent->findChild<QObject *>("providerAddGo")->property("enabled").toBool());
+        QMetaObject::invokeMethod(addContent->findChild<QObject *>("providerAddGo"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(!add->property("visible").toBool(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(item(view, "providerRow-3"), 5000);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
     void hermesUpdateIsHQs() {

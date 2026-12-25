@@ -247,6 +247,10 @@ Item {
         anchors.fill: parent
         visible: backend.settings.section === "profiles"
     }
+    ProvidersView {
+        anchors.fill: parent
+        visible: backend.settings.section === "providers"
+    }
     MessagingView {
         anchors.fill: parent
         visible: backend.settings.section === "messaging"
@@ -320,6 +324,14 @@ Item {
                 Layout.leftMargin: 8
                 Layout.rightMargin: 8
                 spacing: 2
+                Button {
+                    objectName: "settingsProviders"
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Providers") + "  ›"
+                    enabled: backend.status === "connected"
+                    onClicked: backend.settings.open("providers")
+                }
                 Button {
                     objectName: "settingsProfiles"
                     flat: true

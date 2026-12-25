@@ -335,6 +335,17 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     m_spawn.setClient(&m_client);
     m_webhooks.setClient(&m_client);
     m_profilesPage.setClient(&m_client);
+    m_providersPage.setClient(&m_client);
+    connect(&m_providersPage, &ProvidersPage::notice, this, &Backend::notice);
+    connect(&m_providersPage, &ProvidersPage::failed, this, [this](const QString &title, const QString &reason) {
+        emit notice(Diagnostics::failed(reason.isEmpty() ? title : tr("%1: %2").arg(title, reason)));
+    });
+    connect(&m_providersPage, &ProvidersPage::settingsChanged, this, [this] {
+        if (!m_readingSettings)
+            writeSettings();
+    });
+    // A provider turned off, renamed, added or removed: the model menus read again.
+    connect(&m_providersPage, &ProvidersPage::catalogChanged, this, [this] { loadModels(true); });
     m_updateSheet.setClient(&m_client);
     // An update that ended: the status page and the version read again.
     connect(&m_updateSheet, &UpdateSheet::finished, this, [this] {
@@ -408,6 +419,8 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_usage.load(m_usage.days());
         if (m_settings.section() == QLatin1String("webhooks"))
             m_webhooks.load();
+        if (m_settings.section() == QLatin1String("providers"))
+            m_providersPage.load();
         if (m_settings.section() == QLatin1String("profiles")) {
             m_profilesPage.closeProfile();
             m_profilesPage.setNames(m_botNames);
@@ -473,7 +486,10 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         showSessions();
         emit sessionsChanged();
     });
-    connect(this, &Backend::gatewayChanged, this, [this] { m_projects.setScope(m_config.name); });
+    connect(this, &Backend::gatewayChanged, this, [this] {
+        m_projects.setScope(m_config.name);
+        m_providersPage.setScope(m_config.name);
+    });
     connect(&m_projects, &ProjectList::moved, this, [this](const QString &profile, const QString &id, const QString &cwd) {
         for (QList<Sessions::Row> *list : {&m_sessionRows, &m_archivedRows})
             for (Sessions::Row &row : *list)
@@ -2698,6 +2714,7 @@ void Backend::readSettings() {
     m_groupByProject = grouped;
     m_readingSettings = true;
     m_projects.setSaved(settings.value("projects").toObject());
+    m_providersPage.setSaved(settings.value("providers").toObject());
     m_readingSettings = false;
     if (groupingMoved) {
         emit sessionsChanged();
@@ -2752,6 +2769,11 @@ void Backend::writeSettings() {
             chats.insert(it.key(), QJsonArray{it.value().value(0), it.value().value(1)});
         settings.insert("open_chats", chats);
     }
+    const QJsonObject providers = m_providersPage.saved();
+    if (providers.isEmpty())
+        settings.remove("providers");
+    else
+        settings.insert("providers", providers);
     const QJsonObject projects = m_projects.saved();
     if (projects.isEmpty())
         settings.remove("projects");
@@ -3104,6 +3126,9 @@ void Backend::loadModels(bool refresh) {
         for (const QJsonValue &value : answer.value("providers").toArray()) {
             const QJsonObject provider = value.toObject();
             const QString slug = provider.value("slug").toString();
+            // Turned off in Settings › Providers: in no model menu.
+            if (m_providersPage.isOff(slug))
+                continue;
             const QJsonObject capabilities = provider.value("capabilities").toObject();
             QVariantList models;
             QSet<QString> seen; // a second row with the same id or name is a twin
@@ -3122,7 +3147,8 @@ void Backend::loadModels(bool refresh) {
             QStringList aliases;
             for (const QJsonValue &alias : provider.value("aliases").toArray())
                 aliases << alias.toString();
-            providers.append(QVariantMap{{"slug", slug}, {"name", ModelNames::plainProviderName(provider.value("name").toString(slug))},
+            const QString own = m_providersPage.nameOf(slug);
+            providers.append(QVariantMap{{"slug", slug}, {"name", own.isEmpty() ? ModelNames::plainProviderName(provider.value("name").toString(slug)) : own},
                                          {"aliases", aliases}, {"models", models}});
         }
         m_catalog = providers;
@@ -4944,6 +4970,7 @@ QList<Palette::Entry> Backend::paletteEntries() const {
     out.append({"goto", "settings", "usage", {}, tr("Usage"), underSettings, QStringLiteral("📊"), {"tokens", "cost", "analytics"}});
     out.append({"goto", "settings", "spawn", {}, tr("Spawn Tree"), underSettings, QStringLiteral("🌳"), {"subagents", "delegation", "children"}});
     out.append({"goto", "settings", "profiles", {}, tr("Bot Profiles"), underSettings, QStringLiteral("👤"), {"soul", "instructions", "rename", "delete bot"}});
+    out.append({"goto", "settings", "providers", {}, tr("Providers"), underSettings, QStringLiteral("🔑"), {"api key", "models", "sign in", "openrouter", "anthropic"}});
     out.append({"goto", "settings", "webhooks", {}, tr("Webhooks"), underSettings, QStringLiteral("🪝"), {"hooks", "triggers"}});
     out.append({"goto", "settings", "messaging", {}, tr("Messaging"), underSettings, QStringLiteral("💬"),
                 {"telegram", "slack", "discord", "whatsapp", "pairing", "platforms"}});

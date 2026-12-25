@@ -1,0 +1,339 @@
+// Lookout: HQ for Hermes agents, as a native Omarchy app.
+// Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+// Settings › Providers (HQ's provider manager): the providers you have, each with its switch (off: in no model menu),
+// Rename and Remove, and Add Provider for a built-in provider's key.
+Item {
+    id: page
+    objectName: "providersView"
+    readonly property var providers: backend.providers
+
+    Dialog {
+        id: renameDialog
+        objectName: "providerRename"
+        property string providerId: ""
+        function ask(id, name) {
+            providerId = id
+            renameField.text = name
+            open()
+        }
+        onOpened: {
+            renameField.forceActiveFocus()
+            renameField.selectAll()
+        }
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: 400
+        modal: true
+        title: qsTr("Rename Provider")
+        background: Rectangle { color: theme.background; border.color: theme.colors.selection; radius: theme.radius }
+        contentItem: ColumnLayout {
+            spacing: 8
+            TextField {
+                id: renameField
+                objectName: "providerRenameField"
+                Layout.fillWidth: true
+                selectByMouse: true
+                onAccepted: renameGo.clicked()
+            }
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: theme.colors.muted
+                font.pixelSize: 12
+                text: qsTr("The name in Lookout’s model menus. Leave it empty for the one Hermes uses.")
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                Button { flat: true; font.capitalization: Font.MixedCase; text: qsTr("Cancel"); onClicked: renameDialog.close() }
+                Button {
+                    id: renameGo
+                    objectName: "providerRenameGo"
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Rename")
+                    onClicked: {
+                        renameDialog.close()
+                        page.providers.rename(renameDialog.providerId, renameField.text)
+                    }
+                }
+            }
+        }
+    }
+
+    // Remove asks first: bots that use it stop working.
+    Dialog {
+        id: removeDialog
+        objectName: "providerRemove"
+        property string providerId: ""
+        property string name: ""
+        function ask(id, name) {
+            providerId = id
+            removeDialog.name = name
+            open()
+        }
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: 420
+        modal: true
+        title: qsTr("Remove %1?").arg(name)
+        background: Rectangle { color: theme.background; border.color: theme.colors.selection; radius: theme.radius }
+        contentItem: ColumnLayout {
+            spacing: 12
+            Label {
+                objectName: "providerRemoveMessage"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: removeDialog.providerId.length > 0 ? page.providers.removeMessage(removeDialog.providerId) : ""
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                Button { flat: true; font.capitalization: Font.MixedCase; text: qsTr("Cancel"); onClicked: removeDialog.close() }
+                Button {
+                    objectName: "providerRemoveYes"
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Remove")
+                    palette.buttonText: theme.colors.red
+                    onClicked: {
+                        removeDialog.close()
+                        page.providers.remove(removeDialog.providerId)
+                    }
+                }
+            }
+        }
+    }
+
+    // Add Provider: a built-in provider's key, typed once and saved on the gateway.
+    Dialog {
+        id: addDialog
+        objectName: "providerAdd"
+        readonly property var choice: page.providers.addable.length > 0 ? page.providers.addable[Math.max(0, addChoice.currentIndex)] : null
+        function ask() {
+            addChoice.currentIndex = 0
+            addKey.text = ""
+            open()
+        }
+        onOpened: addKey.forceActiveFocus()
+        Connections {
+            target: page.providers
+            function onAdded() { addDialog.close() }
+        }
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: 440
+        modal: true
+        title: qsTr("Add Provider")
+        background: Rectangle { color: theme.background; border.color: theme.colors.selection; radius: theme.radius }
+        contentItem: ColumnLayout {
+            spacing: 8
+            Label {
+                visible: page.providers.addable.length === 0
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: qsTr("Every provider built into Hermes already has a key.")
+            }
+            ComboBox {
+                id: addChoice
+                objectName: "providerAddChoice"
+                visible: page.providers.addable.length > 0
+                Layout.fillWidth: true
+                model: page.providers.addable.map(p => p.name)
+            }
+            Label {
+                visible: addDialog.choice !== null && addDialog.choice.description.length > 0
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: theme.colors.muted
+                text: addDialog.choice ? addDialog.choice.description : ""
+            }
+            TextField {
+                id: addKey
+                objectName: "providerAddKey"
+                visible: page.providers.addable.length > 0
+                Layout.fillWidth: true
+                echoMode: TextInput.Password
+                placeholderText: addDialog.choice ? addDialog.choice.key : ""
+                selectByMouse: true
+                onAccepted: if (addGo.enabled) addGo.clicked()
+            }
+            Label {
+                visible: page.providers.addable.length > 0
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: theme.colors.muted
+                font.pixelSize: 12
+                text: qsTr("The key is saved on your gateway. Lookout doesn’t keep it.")
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Button {
+                    objectName: "providerGetKey"
+                    visible: addDialog.choice !== null && addDialog.choice.url.startsWith("https://")
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Get a Key")
+                    onClicked: Qt.openUrlExternally(addDialog.choice.url)
+                }
+                Item { Layout.fillWidth: true }
+                Button { flat: true; font.capitalization: Font.MixedCase; text: qsTr("Cancel"); onClicked: addDialog.close() }
+                Button {
+                    id: addGo
+                    objectName: "providerAddGo"
+                    visible: page.providers.addable.length > 0
+                    font.capitalization: Font.MixedCase
+                    text: page.providers.busy ? qsTr("Adding…") : qsTr("Add")
+                    enabled: addKey.text.trim().length > 0 && !page.providers.busy && backend.status === "connected"
+                    onClicked: page.providers.addKey(addDialog.choice.key, addKey.text)
+                }
+            }
+        }
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 4
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.leftMargin: 8
+            Layout.rightMargin: 16
+            Layout.topMargin: 8
+            Button {
+                objectName: "providersBack"
+                flat: true
+                font.capitalization: Font.MixedCase
+                text: "‹  " + qsTr("Settings")
+                onClicked: backend.settings.back()
+            }
+            Item { Layout.fillWidth: true }
+            Button {
+                objectName: "providerAddButton"
+                flat: true
+                font.capitalization: Font.MixedCase
+                text: "+  " + qsTr("Add Provider")
+                enabled: page.providers.loaded && backend.status === "connected"
+                onClicked: addDialog.ask()
+            }
+        }
+        Label {
+            objectName: "providersError"
+            visible: page.providers.error.length > 0
+            Layout.leftMargin: 16
+            Layout.rightMargin: 16
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            color: theme.colors.red
+            text: qsTr("Couldn’t Load Providers") + "\n" + page.providers.error
+        }
+        Label {
+            visible: !page.providers.loaded
+            Layout.leftMargin: 16
+            text: qsTr("Loading providers…")
+            color: theme.colors.muted
+        }
+        ListView {
+            objectName: "providersList"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            model: page.providers.rows
+            delegate: RowLayout {
+                required property var modelData
+                required property int index
+                objectName: "providerRow-" + index
+                width: ListView.view.width - 24
+                x: 16
+                height: implicitHeight + 16
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 0
+                    Label { objectName: "providerName"; text: modelData.name; font.bold: true; opacity: modelData.off ? 0.6 : 1 }
+                    // Its sign-in went stale: why, and what to run to sign in again.
+                    Label {
+                        objectName: "providerWarn"
+                        visible: modelData.warn.length > 0
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        font.pixelSize: 12
+                        color: theme.colors.orange
+                        text: modelData.warn
+                    }
+                    RowLayout {
+                        visible: modelData.cli.length > 0
+                        Label { objectName: "providerCli"; text: modelData.cli; font.family: "monospace"; font.pixelSize: 12 }
+                        Button {
+                            objectName: "providerCopyCli"
+                            flat: true
+                            font.capitalization: Font.MixedCase
+                            text: qsTr("Copy")
+                            onClicked: page.providers.copy(modelData.cli)
+                        }
+                        Button {
+                            objectName: "providerRecheck"
+                            flat: true
+                            font.capitalization: Font.MixedCase
+                            text: page.providers.rechecking === modelData.id ? qsTr("Checking…") : qsTr("Check Again")
+                            enabled: page.providers.rechecking.length === 0 && backend.status === "connected"
+                            onClicked: page.providers.recheck(modelData.id)
+                        }
+                    }
+                    Label {
+                        objectName: "providerLine"
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        font.pixelSize: 12
+                        color: modelData.none ? theme.colors.orange : theme.colors.muted
+                        text: modelData.count + " · " + modelData.source
+                    }
+                }
+                Button {
+                    objectName: "providerRenameButton-" + index
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Rename")
+                    // Your own endpoint goes by the name it has on the gateway.
+                    visible: !modelData.own
+                    onClicked: renameDialog.ask(modelData.id, modelData.name)
+                }
+                Button {
+                    objectName: "providerRemoveButton-" + index
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Remove")
+                    enabled: modelData.removable && !page.providers.busy && backend.status === "connected"
+                    onClicked: removeDialog.ask(modelData.id, modelData.name)
+                }
+                Switch {
+                    objectName: "providerSwitch-" + index
+                    checked: !modelData.off
+                    onToggled: {
+                        const wanted = checked
+                        checked = Qt.binding(() => !modelData.off)
+                        page.providers.setOn(modelData.id, wanted)
+                    }
+                }
+            }
+            footer: Label {
+                objectName: "providersOnOff"
+                visible: text.length > 0
+                width: ListView.view.width
+                horizontalAlignment: Text.AlignHCenter
+                topPadding: 12
+                text: page.providers.onOff
+                color: theme.colors.muted
+                font.pixelSize: 12
+            }
+        }
+        Label {
+            Layout.leftMargin: 16
+            Layout.rightMargin: 16
+            Layout.bottomMargin: 12
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            color: theme.colors.muted
+            font.pixelSize: 12
+            text: qsTr("A provider that’s off is in no model menu here. Renaming changes only the name Lookout shows.")
+        }
+    }
+}

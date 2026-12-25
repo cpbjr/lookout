@@ -7,7 +7,7 @@ Lookout rebuilds the original native HQ app from [hermes-hq-app](https://github.
 | Source | Revision | Date | Notes |
 |---|---|---|---|
 | Native HQ (repository root: `docs/spec`, `HermesKit`, `App`, `windows`) | `83273eb88c52e84c0de11e681126796bf1a56a96` | Dec 14, 2026 | The specs and code every Lookout page is ported from. |
-| Upstream head, last checked | `f05c3a30706bb30123080c4f0019c3e98987a138` | Dec 24, 2026 | 30 more HQ 2 commits since `335ece1`: under `v2/`, plus its README, readme pictures and leak check. Nothing in the native app's specs or code. Its copy of Hermes' gateway contract is unchanged since `9e46b1f`. |
+| Upstream head, last checked | `1b928fad2b2613fbdbcbf84840a89e42503a4d34` | Dec 25, 2026 | 40 more HQ 2 commits since `f05c3a3`, all under `v2/`; nothing in the native app's specs or code. HQ 2 moved to Hermes 1.1.0, and its copy of the gateway contract grew: `provider.auth.status`, `provider.auth.refresh` and the `provider.auth.changed` event (a sign-in's health), which Providers now reads; layout hints in the day's report, `expected_created_at` on goal edits, `usage_pending` on provider rows. |
 | Hermes gateway contract (as vendored in `v2/vendor/hermes`) | Hermes Agent `0d1146454c1f98757ec420f14ab480c29dc8367e` | | Every JSON-RPC method Lookout calls is in it. |
 
 ## HQ 2

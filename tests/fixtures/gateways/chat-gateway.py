@@ -25,6 +25,10 @@ talks to anything but the client on 127.0.0.1.
   "read the terminal" and "set me up" send terminal.read and setup_choose, and the state keeps the errors they get
   "use tools" thinks, says a word, runs two commands and reads a file, edits one with a diff, updates its to-do list,
       then replies; the stored rows hold the same turn: reasoning, tool_calls, the tool rows, the reply
+  GET/PUT/DELETE /api/env, GET /api/providers/oauth, DELETE /api/providers/oauth/<id>,
+  GET /api/providers/custom-endpoints, DELETE /api/providers/custom-endpoints/<id>
+                                         Settings › Providers: an Anthropic key, a signed-in subscription and one
+                                         endpoint of your own
   GET /api/hermes/update/check, POST /api/hermes/update/channel {"channel"}, POST /api/hermes/update
                                          the Update Hermes sheet; POST /__fixture/update {"can_apply", "method",
                                          "selectable", "channel", "bump"} changes how Hermes is installed here
@@ -116,7 +120,7 @@ LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
          'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'mutates': [], 'model_options': [],
-         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'update_channels': [], 'profile_writes': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'graph_reads': [], 'node_reads': [], 'foreign': [], 'workspace': [], 'workspace_writes': 0,
+         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'env_writes': [], 'auth_checks': [], 'update_channels': [], 'profile_writes': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'graph_reads': [], 'node_reads': [], 'foreign': [], 'workspace': [], 'workspace_writes': 0,
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
          'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': []}
 QUEUE = {}       # request_id -> entry
@@ -338,6 +342,71 @@ CATALOG = [   # model.options' providers, as HQ's menus fixture has them
     {'slug': 'openai-codex', 'name': 'ChatGPT or Codex Subscription (Experimental)', 'aliases': ['codex'],
      'models': ['gpt-5.5', 'gpt-5.5-fast', 'gpt-5.5-mini'],
      'capabilities': {'gpt-5.5': {'fast': False, 'reasoning': True, 'can_disable_reasoning': False}}}]   # set by /__fixture/speak: what POST /api/audio/speak answers instead of a clip
+
+
+# Settings › Providers: the gateway's keys, the accounts it's signed in to, and your own endpoints.
+ENV = {'ANTHROPIC_API_KEY': {'description': 'Anthropic API key', 'category': 'provider', 'is_password': True, 'is_set': True,
+                             'redacted_value': 'sk-a…1234', 'provider': 'anthropic', 'provider_label': 'Anthropic', 'provider_primary': True,
+                             'url': 'https://console.anthropic.com/settings/keys'},
+       'OPENROUTER_API_KEY': {'description': 'OpenRouter API key', 'category': 'provider', 'is_password': True, 'is_set': False,
+                              'provider': 'openrouter', 'provider_label': 'OpenRouter', 'provider_primary': True,
+                              'url': 'https://openrouter.ai/keys'},
+       'DEEPSEEK_API_KEY': {'description': 'DeepSeek API key', 'category': 'provider', 'is_password': True, 'is_set': False,
+                            'provider': 'deepseek', 'provider_label': 'DeepSeek', 'provider_primary': True},
+       'FIRECRAWL_API_KEY': {'description': 'Firecrawl for web tools', 'category': 'tool', 'is_password': True, 'is_set': False}}
+OAUTH = [{'id': 'openai-codex', 'name': 'ChatGPT or Codex Subscription', 'logged_in': True, 'account': 'Pro plan',
+          'disconnectable': True, 'flow': 'device_code'},
+         {'id': 'nous', 'name': 'Nous Portal', 'logged_in': False, 'flow': 'device_code'}]
+AUTH_HEALTH = {'openai-codex': {'status': 'healthy', 'renews': True}}   # provider.auth.status; POST /__fixture/auth-health
+ENDPOINTS = [{'id': 'home-server', 'name': 'Home Server', 'base_url': 'http://192.168.1.5:8080/v1', 'model': 'llama-3',
+              'models': ['llama-3', 'qwen-2.5'], 'has_api_key': False, 'is_current': False, 'source': 'providers'}]
+
+
+def providers_rest(verb, path, body):
+    """/api/env, /api/providers/oauth and /api/providers/custom-endpoints, as Settings › Providers uses them."""
+    if path == '/api/env':
+        if verb == 'GET':
+            return 200, {key: dict(row, is_set=row['is_set']) for key, row in ENV.items()}
+        key = (body or {}).get('key') or ''
+        if key not in ENV:
+            return 404, {'detail': f'Unknown key: {key}'}
+        STATE['env_writes'].append({'verb': verb, 'key': key, 'set': bool((body or {}).get('value'))})
+        if verb == 'PUT':
+            value = (body or {}).get('value') or ''
+            if not value:
+                return 422, {'detail': 'A value is required'}
+            ENV[key]['is_set'] = True
+            ENV[key]['redacted_value'] = value[:4] + '…' + value[-4:]
+            return 200, {'ok': True}
+        if verb == 'DELETE':
+            ENV[key]['is_set'] = False
+            ENV[key].pop('redacted_value', None)
+            return 200, {'ok': True}
+    if path == '/api/providers/oauth' and verb == 'GET':
+        return 200, {'providers': OAUTH}
+    if path.startswith('/api/providers/oauth/') and verb == 'DELETE':
+        ident = unquote(path[len('/api/providers/oauth/'):])
+        for row in OAUTH:
+            if row['id'] == ident:
+                STATE['env_writes'].append({'verb': 'SIGNOUT', 'key': ident})
+                row['logged_in'] = False
+                return 200, {'ok': True, 'provider': ident}
+        return 404, {'detail': 'Unknown provider'}
+    if path == '/api/providers/custom-endpoints' and verb == 'GET':
+        return 200, {'endpoints': ENDPOINTS, 'current': {'provider': 'anthropic', 'model': 'claude-sonnet-5'}}
+    if path.startswith('/api/providers/custom-endpoints/') and verb == 'DELETE':
+        ident = unquote(path[len('/api/providers/custom-endpoints/'):])
+        before = len(ENDPOINTS)
+        ENDPOINTS[:] = [row for row in ENDPOINTS if row['id'] != ident]
+        if len(ENDPOINTS) == before:
+            return 404, {'detail': 'Unknown endpoint'}
+        STATE['env_writes'].append({'verb': 'DELETE_ENDPOINT', 'key': ident})
+        return 200, {'ok': True}
+    return 404, {'detail': 'Not found'}
+
+
+def is_providers_path(path):
+    return path == '/api/env' or path.startswith('/api/providers/oauth') or path.startswith('/api/providers/custom-endpoints')
 
 
 class RpcError(Exception):
@@ -1253,6 +1322,26 @@ def rpc(sock, method, params):
         return {'server_requests': ['approval'], 'declines_not_shown': True}
     if method == 'gateway.ping':
         return {'ok': True}
+    if method in ('provider.auth.status', 'provider.auth.refresh'):
+        if set(params) - {'provider', 'profile'}:
+            raise RpcError(4000, f'invalid params for {method}')
+        with LOCK:
+            STATE['auth_checks'].append(method)
+            def health(ident):
+                h = AUTH_HEALTH[ident]
+                row = {'provider': ident, 'provider_label': 'ChatGPT or Codex Subscription', 'status': h['status'],
+                       'cli_command': 'hermes auth add openai-codex', 'checked_at': time.time()}
+                if h['status'] == 'stale':
+                    row['reason'] = 'The refresh token was revoked.'
+                return row
+            if method == 'provider.auth.status':
+                return {'providers': [health(ident) for ident in AUTH_HEALTH]}
+            ident = params.get('provider') or ''
+            if ident not in AUTH_HEALTH:
+                raise RpcError(4040, f'unknown provider {ident}')
+            if AUTH_HEALTH[ident].get('renews'):
+                AUTH_HEALTH[ident]['status'] = 'healthy'
+            return {'health': health(ident)}
     if method == 'profiles.list':
         session = {'id': BOT_CHAT, 'title': 'Hermes', 'profile': 'default', 'message_count': 0,
                    'started_at': 1797508800, 'last_active': 1797508800}
@@ -1911,6 +2000,8 @@ def handler(gateway):
             path = self.path.split('?')[0]
             if is_profiles_path(path):
                 return self.profiles('PATCH', path, self.body_json())
+            if is_providers_path(path):
+                return self.providers('PATCH', path, self.body_json())
             if path.startswith('/api/plugins/kanban/'):
                 return self.kanban('PATCH', path, self.body_json())
             if not path.startswith('/api/sessions/'):
@@ -1945,6 +2036,8 @@ def handler(gateway):
             if is_profiles_path(path):
                 self.rfile.read(int(self.headers.get('Content-Length') or 0))
                 return self.profiles('DELETE', path)
+            if is_providers_path(path):
+                return self.providers('DELETE', path, self.body_json() if int(self.headers.get('Content-Length') or 0) else {})
             if path.startswith('/api/webhooks/'):
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})
@@ -1990,6 +2083,13 @@ def handler(gateway):
                     del FILES[name]
             return self.reply(200, {'ok': True, 'deleted': len(gone)})
 
+        def providers(self, verb, path, body=None):
+            if not self.session():
+                return self.reply(401, {'detail': 'unauthorized'})
+            with LOCK:
+                status, answer = providers_rest(verb, path, body or {})
+            return self.reply(status, answer)
+
         def profiles(self, verb, path, body=None):
             if not self.session():
                 return self.reply(401, {'detail': 'unauthorized'})
@@ -2015,6 +2115,8 @@ def handler(gateway):
             path = self.path.split('?')[0]
             if is_profiles_path(path):
                 return self.profiles('PUT', path, self.body_json())
+            if is_providers_path(path):
+                return self.providers('PUT', path, self.body_json())
             if path.startswith('/api/messaging/platforms/'):
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})
@@ -2204,6 +2306,11 @@ def handler(gateway):
                         return self.reply(422, {'detail': 'Unknown channel'})
                     UPDATE['channel'] = body['channel']
                     return self.reply(200, update_check())
+            if path == '/__fixture/auth-health':
+                with LOCK:
+                    for ident, state in self.body_json().items():
+                        AUTH_HEALTH.setdefault(ident, {'status': 'healthy', 'renews': True}).update(state)
+                    return self.reply(200, AUTH_HEALTH)
             if path == '/__fixture/update':
                 with LOCK:
                     UPDATE.update(self.body_json())
@@ -2416,6 +2523,8 @@ def handler(gateway):
             path = self.path.split('?')[0]
             if is_profiles_path(path):
                 return self.profiles('GET', path)
+            if is_providers_path(path):
+                return self.providers('GET', path)
             if path.startswith('/api/cron/'):
                 return self.cron('GET', path)
             if path.startswith('/api/plugins/kanban/'):

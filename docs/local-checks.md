@@ -578,6 +578,19 @@ Restart the fake gateway first, so it hasn't been updated yet.
 6. Ctrl+K, type "update": Update Hermes opens Status & Maintenance with the sheet.
 7. On your own gateway, Update Hermes… shows what your Hermes would update to and what's new, and asks before anything changes. Only press Update if you mean to.
 
+## O35: Providers (Phase 4)
+
+Restart the fake gateway first. It has an Anthropic key saved, a ChatGPT subscription signed in, your own endpoint Home Server, and no keys for OpenRouter or DeepSeek.
+
+1. In Settings, press Providers ›. The header says Providers: Anthropic ("1 model · Built into Hermes · Key saved"), ChatGPT or Codex Subscription ("No models · Signed in · Pro plan", in orange) and Home Server ("2 models · Your own · 192.168.1.5:8080"), each with its switch on.
+2. Turn ChatGPT or Codex Subscription off: its line says Off, and "2 on · 1 off" shows under the list. Open a chat's model menu: no ChatGPT models. Turn it back on and they return.
+3. Press Rename on Anthropic, type "Claude API" and Rename: the list and the model menu say Claude API. Rename it to nothing and it's Anthropic again. Home Server has no Rename: it keeps the name it has on the gateway.
+4. Press + Add Provider: DeepSeek and OpenRouter to choose from. Pick OpenRouter; the key field hides what you type, Add stays off until you type, and Get a Key opens OpenRouter's page. Type anything and Add: "Added OpenRouter", and it joins the list. Quit Lookout and look in ~/.config/lookout/settings.json: no key is in it.
+5. Press Remove on OpenRouter: "Remove OpenRouter?" says its key is removed from your gateway and bots that use it stop working. Remove: it's gone. Remove the subscription (Hermes signs out of it) and Home Server (deleted) the same way.
+6. Quit and open Lookout again: what you turned off and renamed is still so.
+7. Make the subscription's sign-in go stale: `curl -s -X POST http://127.0.0.1:9400/__fixture/auth-health -d '{"openai-codex": {"status": "stale", "renews": false}}'`, then go back to Settings and open Providers again (do this before step 5 removes it, or restart the fake gateway first). Its row says in orange that Hermes' sign-in has expired and why, with the command `hermes auth add openai-codex`, Copy and Check Again. Check Again leaves it stale. Send the same with `{"renews": true}` and press Check Again: "ChatGPT or Codex Subscription is signed in again" and the orange line goes.
+8. On your own gateway, Providers lists what your Hermes has. Remove nothing you still use.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.
