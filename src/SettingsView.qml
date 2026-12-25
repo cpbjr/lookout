@@ -251,6 +251,10 @@ Item {
         anchors.fill: parent
         visible: backend.settings.section === "providers"
     }
+    DelegationView {
+        anchors.fill: parent
+        visible: backend.settings.section === "subagents"
+    }
     MessagingView {
         anchors.fill: parent
         visible: backend.settings.section === "messaging"
@@ -331,6 +335,14 @@ Item {
                     text: qsTr("Providers") + "  ›"
                     enabled: backend.status === "connected"
                     onClicked: backend.settings.open("providers")
+                }
+                Button {
+                    objectName: "settingsSubagents"
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Subagents") + "  ›"
+                    enabled: backend.status === "connected"
+                    onClicked: backend.settings.open("subagents")
                 }
                 Button {
                     objectName: "settingsProfiles"

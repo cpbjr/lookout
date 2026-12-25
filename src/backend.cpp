@@ -346,6 +346,18 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     });
     // A provider turned off, renamed, added or removed: the model menus read again.
     connect(&m_providersPage, &ProvidersPage::catalogChanged, this, [this] { loadModels(true); });
+    // Settings › Subagents: the open bot's delegation routing, with the catalog's names in each route.
+    m_delegation.setClient(&m_client);
+    connect(&m_delegation, &DelegationPage::notice, this, &Backend::notice);
+    connect(&m_delegation, &DelegationPage::failed, this, [this](const QString &title, const QString &reason) {
+        emit notice(Diagnostics::failed(reason.isEmpty() ? title : tr("%1: %2").arg(title, reason)));
+    });
+    connect(this, &Backend::modelsChanged, this, [this] { m_delegation.setCatalog(m_catalog); });
+    connect(this, &Backend::botChanged, this, [this] {
+        m_delegation.setProfile(m_profile, botName());
+        if (m_settings.section() == QLatin1String("subagents"))
+            m_delegation.load();
+    });
     m_updateSheet.setClient(&m_client);
     // An update that ended: the status page and the version read again.
     connect(&m_updateSheet, &UpdateSheet::finished, this, [this] {
@@ -421,6 +433,10 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_webhooks.load();
         if (m_settings.section() == QLatin1String("providers"))
             m_providersPage.load();
+        if (m_settings.section() == QLatin1String("subagents")) {
+            m_delegation.setProfile(m_profile, botName());
+            m_delegation.load();
+        }
         if (m_settings.section() == QLatin1String("profiles")) {
             m_profilesPage.closeProfile();
             m_profilesPage.setNames(m_botNames);
@@ -4970,6 +4986,7 @@ QList<Palette::Entry> Backend::paletteEntries() const {
     out.append({"goto", "settings", "usage", {}, tr("Usage"), underSettings, QStringLiteral("📊"), {"tokens", "cost", "analytics"}});
     out.append({"goto", "settings", "spawn", {}, tr("Spawn Tree"), underSettings, QStringLiteral("🌳"), {"subagents", "delegation", "children"}});
     out.append({"goto", "settings", "profiles", {}, tr("Bot Profiles"), underSettings, QStringLiteral("👤"), {"soul", "instructions", "rename", "delete bot"}});
+    out.append({"goto", "settings", "subagents", {}, tr("Subagents"), underSettings, QStringLiteral("🧭"), {"delegation", "routes", "model routes", "profile routes"}});
     out.append({"goto", "settings", "providers", {}, tr("Providers"), underSettings, QStringLiteral("🔑"), {"api key", "models", "sign in", "openrouter", "anthropic"}});
     out.append({"goto", "settings", "webhooks", {}, tr("Webhooks"), underSettings, QStringLiteral("🪝"), {"hooks", "triggers"}});
     out.append({"goto", "settings", "messaging", {}, tr("Messaging"), underSettings, QStringLiteral("💬"),

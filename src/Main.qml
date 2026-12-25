@@ -635,7 +635,7 @@ ApplicationWindow {
                 }
                 Label {
                     objectName: "botName"
-                    text: win.settingsOpen ? ({"diagnostics": qsTr("Diagnostics"), "status": qsTr("Status & Maintenance"), "usage": qsTr("Usage"), "spawn": qsTr("Spawn Tree"), "profiles": qsTr("Bot Profiles"), "providers": qsTr("Providers"), "webhooks": qsTr("Webhooks"), "messaging": qsTr("Messaging"), "starmap": qsTr("Star Map"), "import": qsTr("Import Sessions"), "files": qsTr("Files"), "review": qsTr("Review")}[backend.settings.section] || qsTr("Settings")) : win.capabilitiesOpen ? qsTr("Capabilities") : win.artifactsOpen ? qsTr("Artifacts") : win.kanbanOpen ? qsTr("Kanban") : win.jobsOpen ? qsTr("Jobs") : win.roomOpen ? backend.groups.openName : backend.botName.length > 0 ? backend.botName : "Lookout"
+                    text: win.settingsOpen ? ({"diagnostics": qsTr("Diagnostics"), "status": qsTr("Status & Maintenance"), "usage": qsTr("Usage"), "spawn": qsTr("Spawn Tree"), "profiles": qsTr("Bot Profiles"), "providers": qsTr("Providers"), "subagents": qsTr("Subagents"), "webhooks": qsTr("Webhooks"), "messaging": qsTr("Messaging"), "starmap": qsTr("Star Map"), "import": qsTr("Import Sessions"), "files": qsTr("Files"), "review": qsTr("Review")}[backend.settings.section] || qsTr("Settings")) : win.capabilitiesOpen ? qsTr("Capabilities") : win.artifactsOpen ? qsTr("Artifacts") : win.kanbanOpen ? qsTr("Kanban") : win.jobsOpen ? qsTr("Jobs") : win.roomOpen ? backend.groups.openName : backend.botName.length > 0 ? backend.botName : "Lookout"
                     font.pixelSize: 20
                     font.bold: true
                 }

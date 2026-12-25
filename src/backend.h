@@ -28,6 +28,7 @@
 #include "profilespage.h"
 #include "hermesupdate.h"
 #include "providers.h"
+#include "delegation.h"
 #include "messaging.h"
 #include "palette.h"
 #include "starmap.h"
@@ -225,6 +226,7 @@ class Backend : public QObject {
     Q_PROPERTY(ProfilesPage *profiles READ profilesPage CONSTANT)
     Q_PROPERTY(UpdateSheet *updateSheet READ updateSheet CONSTANT)
     Q_PROPERTY(ProvidersPage *providers READ providersPage CONSTANT)
+    Q_PROPERTY(DelegationPage *delegation READ delegationPage CONSTANT)
     Q_PROPERTY(MessagingPage *messaging READ messaging CONSTANT)
     // Ctrl+K: chats, pages, bots, settings and actions in one search.
     Q_PROPERTY(PalettePage *palette READ palette CONSTANT)
@@ -400,6 +402,7 @@ public:
     ProfilesPage *profilesPage() { return &m_profilesPage; }
     UpdateSheet *updateSheet() { return &m_updateSheet; }
     ProvidersPage *providersPage() { return &m_providersPage; }
+    DelegationPage *delegationPage() { return &m_delegation; }
     // Update Hermes on the gateway in use: the sheet checks first and asks before anything changes.
     Q_INVOKABLE void openUpdate() {
         m_updateSheet.setNames(m_botNames);
@@ -773,6 +776,7 @@ private:
     ProfilesPage m_profilesPage;
     UpdateSheet m_updateSheet;
     ProvidersPage m_providersPage;
+    DelegationPage m_delegation;
     MessagingPage m_messaging;
     PalettePage m_palette;
     StarMapPage m_starMap;

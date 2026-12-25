@@ -591,6 +591,19 @@ Restart the fake gateway first. It has an Anthropic key saved, a ChatGPT subscri
 7. Make the subscription's sign-in go stale: `curl -s -X POST http://127.0.0.1:9400/__fixture/auth-health -d '{"openai-codex": {"status": "stale", "renews": false}}'`, then go back to Settings and open Providers again (do this before step 5 removes it, or restart the fake gateway first). Its row says in orange that Hermes' sign-in has expired and why, with the command `hermes auth add openai-codex`, Copy and Check Again. Check Again leaves it stale. Send the same with `{"renews": true}` and press Check Again: "ChatGPT or Codex Subscription is signed in again" and the orange line goes.
 8. On your own gateway, Providers lists what your Hermes has. Remove nothing you still use.
 
+## O36: Subagents (Phase 4)
+
+Restart the fake gateway first. Its main bot has two model routes, fast (the default) and deep, and uses Default.
+
+1. In Settings, press Subagents ›. The header says Subagents. Under Delegation Backend, Default is picked, and Model routes and Profile routes can be picked too. The line under them names the bot and says a change applies to new chats.
+2. Pick Model routes: "Subagents use Model routes from their next chat." Model Routes shows fast (· Default, "Anthropic · Haiku 4.5") and deep ("Anthropic · Sonnet 5 · High · +1 fallback").
+3. Press + Add Model Route and Save with nothing filled in: each field says what it needs, and nothing is saved. Fill in cheap, a description, ChatGPT or Codex Subscription and gpt-5.5-mini, tick No fallback and Save: "Added cheap", and it's last in the list with "No fallback".
+4. Press Edit on deep: its fields are filled in and "Keeps its 1 fallback." shows. Rename it think, set Speed to Fast and Save: the row says think with Fast. Press Make Default on think: fast loses "· Default" and think gets it. Press ↑ on cheap twice: it's first.
+5. Press Delete on think: "Delete think?" says it's your default route. Delete: it's gone, and no route is the default.
+6. Pick Profile routes: every Hermes profile is listed with a box. Tick default, press Describe, type when to pick it and Save: the line shows it. Make Default, then untick it: it's no longer the default.
+7. Unload the plugin: `curl -s -X POST http://127.0.0.1:9400/__fixture/routing -d '{"plugin": false}'`, then press Check Again. An orange note says the saved backend can't run, Model routes and Profile routes say they need the Advanced Delegation plugin, and the command to install it shows with Copy. Press Switch to Default: the note goes.
+8. On your own gateway, open Subagents for a bot. Change nothing there you rely on.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

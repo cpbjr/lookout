@@ -6782,6 +6782,250 @@ private slots:
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
+    void delegationIsHQs() {
+        using namespace Delegation;
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        QCOMPARE(normalized("  Model_Map "), QString("model_map"));
+        QCOMPARE(normalized(""), QString("default"));
+        QCOMPARE(title("profile_routes"), QString("Profile routes"));
+        QCOMPARE(title("swarm", "Swarm"), QString("Swarm"));
+        QCOMPARE(title("my_plugin"), QString("My plugin"));
+        QCOMPARE(effortLabel("xhigh"), QString("Extra high"));
+        QCOMPARE(effortLabel(""), QString("Subagent default"));
+        QCOMPARE(tierLabel("ultrafast"), QString("Ultrafast"));
+
+        const Routing r = read(QJsonObject{
+            {"configured", "Model_Map"},
+            {"backends", QJsonArray{QJsonObject{{"name", "default"}}, QJsonObject{{"name", "model_map"}, {"available", true}},
+                                    QJsonObject{{"name", "swarm"}, {"label", "Swarm"}, {"builtin", false}}}},
+            {"model_map", QJsonObject{{"options", QJsonArray{QJsonObject{{"name", "fast"}, {"model", "m"}}, QJsonObject{{"description", "no name"}}}},
+                                      {"default", "gone"}}},
+            {"profile_routes", QJsonObject{{"profiles", QJsonArray{QJsonObject{{"name", "coder"}}}}, {"default", "coder"}}},
+            {"profiles", QJsonArray{"default", "coder", "coder"}}});
+        QCOMPARE(r.configured, QString("model_map"));
+        QCOMPARE(r.routes.size(), 1);
+        QVERIFY(r.defaultRoute.isEmpty()); // a default that names no route is none
+        QCOMPARE(r.defaultProfile, QString("coder"));
+        QCOMPARE(r.profiles, (QStringList{"default", "coder"}));
+        QCOMPARE(modes(r), (QStringList{"default", "model_map", "profile_routes", "swarm"}));
+
+        // The row's line, as HQ writes it.
+        const auto provider = [](const QString &slug) { return slug == "anthropic" ? QString("Anthropic") : slug; };
+        const auto model = [](const QString &, const QString &m) { return m == "claude-sonnet-5" ? QString("Claude Sonnet 5") : m; };
+        QCOMPARE(summary(QJsonObject{{"provider", "anthropic"}, {"model", "claude-sonnet-5"}, {"reasoning_effort", "high"}, {"service_tier", "fast"},
+                                     {"fallback_providers", QJsonArray{QJsonObject{{"model", "x"}}}}}, provider, model),
+                 QString("Anthropic · Claude Sonnet 5 · High · Fast · +1 fallback"));
+        QCOMPARE(summary(QJsonObject{{"base_url", "http://10.0.0.2:8080/v1"}, {"model", "qwen"}, {"fallback_providers", QJsonArray{}}}, provider, model),
+                 QString("10.0.0.2 · qwen · No fallback"));
+
+        // What a route needs before it's saved.
+        QVariantMap draft{{"name", "deep thought"}, {"description", " "}, {"provider", ""}, {"model", ""}};
+        QHash<QString, QString> found = problems(draft, {});
+        QCOMPARE(found.value("name"), QString("Route names can’t contain spaces."));
+        QVERIFY(found.contains("description") && found.contains("provider") && found.contains("model"));
+        draft = {{"name", "Fast"}, {"description", "Quick"}, {"provider", "anthropic"}, {"model", "m"}};
+        QCOMPARE(problems(draft, {"fast"}).value("name"), QString("Another route already uses that name."));
+        QVERIFY(problems(draft, {"deep"}).isEmpty());
+
+        // Editing keeps what Lookout doesn't show, and names the route it was so Hermes keeps its key.
+        const QJsonObject before{{"name", "deep"}, {"model", "old"}, {"api_key", "sk-d…9876"}, {"request_overrides", QJsonObject{{"t", 1}}},
+                                 {"reasoning_effort", "high"}, {"fallback_providers", QJsonArray{QJsonObject{{"model", "x"}}}}};
+        const QJsonObject after = apply(before, {{"name", "think"}, {"description", "Hard work"}, {"provider", "anthropic"}, {"model", "new"},
+                                                 {"effort", ""}, {"tier", "fast"}, {"noFallbacks", true}});
+        QCOMPARE(after.value("original_name").toString(), QString("deep"));
+        QCOMPARE(after.value("name").toString(), QString("think"));
+        QCOMPARE(after.value("api_key").toString(), QString("sk-d…9876"));
+        QVERIFY(after.contains("request_overrides"));
+        QVERIFY(!after.contains("reasoning_effort"));
+        QCOMPARE(after.value("service_tier").toString(), QString("fast"));
+        QCOMPARE(after.value("fallback_providers").toArray().size(), 1); // its fallbacks stay
+        const QJsonObject fresh = apply({}, {{"name", "fast"}, {"description", "d"}, {"provider", "p"}, {"model", "m"}, {"noFallbacks", true}});
+        QVERIFY(!fresh.contains("original_name"));
+        QCOMPARE(fresh.value("fallback_providers").toArray(), QJsonArray());
+        QVERIFY(modelMap({fresh}, "").value("default").isNull());
+    }
+
+    void subagentRoutesAreSwitchedEditedAndSaved() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.setSettingsPath(dir.path() + "/settings.json");
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        backend.loadModels(true);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.modelsLoading() && !backend.models().isEmpty(), 5000);
+        DelegationPage *d = backend.delegationPage();
+        const auto writes = [&gateway] { return gateway.state().value("delegation_writes").toArray(); };
+        const auto names = [&] {
+            QStringList out;
+            for (const QVariant &row : d->routes())
+                out << row.toMap().value("name").toString() + (row.toMap().value("isDefault").toBool() ? "*" : "");
+            return out;
+        };
+        backend.settings()->open("subagents");
+        QTRY_VERIFY_WITH_TIMEOUT(d->loaded(), 5000);
+        QCOMPARE(d->mode(), QString("default"));
+        QVERIFY(!d->pluginMissing());
+        QCOMPARE(d->modes().size(), 3);
+        QCOMPARE(names(), (QStringList{"fast*", "deep"}));
+        QCOMPARE(d->routes().at(1).toMap().value("summary").toString(), QString("Anthropic · Sonnet 5 · High · +1 fallback"));
+
+        // Model routes, for this bot.
+        QSignalSpy notices(&backend, &Backend::notice);
+        d->selectMode("model_map");
+        QTRY_COMPARE_WITH_TIMEOUT(d->mode(), QString("model_map"), 5000);
+        QCOMPARE(writes().last().toObject().value("body").toObject().value("backend").toString(), QString("model_map"));
+        QCOMPARE(writes().last().toObject().value("profile").toString(), QString("default"));
+        QTRY_VERIFY(!notices.isEmpty());
+        QCOMPARE(notices.last().at(0).toString(), QString("Subagents use Model routes from their next chat."));
+
+        // A new route, checked first.
+        QVariantMap draft = d->draft("");
+        QVERIFY(!d->check("", draft).isEmpty());
+        QVERIFY(!d->saveRoute("", draft));
+        draft = {{"name", "cheap"}, {"description", "Bulk summaries"}, {"provider", "openai-codex"}, {"model", "gpt-5.5-mini"},
+                 {"effort", "low"}, {"tier", ""}, {"noFallbacks", true}};
+        QVERIFY(d->saveRoute("", draft));
+        QTRY_COMPARE_WITH_TIMEOUT(names(), (QStringList{"fast*", "deep", "cheap"}), 5000);
+        QJsonObject sent = writes().last().toObject().value("body").toObject();
+        QCOMPARE(sent.value("default").toString(), QString("fast"));
+        QJsonArray options = sent.value("options").toArray();
+        QCOMPARE(options.at(0).toObject().value("original_name").toString(), QString("fast"));
+        QVERIFY(!options.at(2).toObject().contains("original_name"));
+        QCOMPARE(options.at(2).toObject().value("fallback_providers").toArray(), QJsonArray());
+
+        // Renaming the default carries it along; the stored key and the keys Lookout doesn't show stay.
+        draft = d->draft("deep");
+        QCOMPARE(draft.value("effort").toString(), QString("high"));
+        QCOMPARE(draft.value("fallbacks").toInt(), 1);
+        d->makeDefaultRoute("deep");
+        QTRY_COMPARE_WITH_TIMEOUT(names(), (QStringList{"fast", "deep*", "cheap"}), 5000);
+        draft.insert("name", "think");
+        draft.insert("tier", "fast");
+        QVERIFY(d->saveRoute("deep", draft));
+        QTRY_COMPARE_WITH_TIMEOUT(names(), (QStringList{"fast", "think*", "cheap"}), 5000);
+        const QJsonObject routing = gateway.post("/__fixture/routing").value("state").toObject().value("default").toObject();
+        const QJsonObject think = routing.value("model_map").toObject().value("options").toArray().at(1).toObject();
+        QCOMPARE(think.value("api_key").toString(), QString("sk-d…9876"));
+        QVERIFY(think.contains("request_overrides"));
+        QCOMPARE(think.value("service_tier").toString(), QString("fast"));
+
+        // Move, then delete the default: no default left.
+        d->moveRoute("cheap", -2);
+        QTRY_COMPARE_WITH_TIMEOUT(names(), (QStringList{"cheap", "fast", "think*"}), 5000);
+        QCOMPARE(d->removeRouteMessage("think"), QString("This is your default route. Subagents that don’t pick one will use your main model."));
+        d->removeRoute("think");
+        QTRY_COMPARE_WITH_TIMEOUT(names(), (QStringList{"cheap", "fast"}), 5000);
+
+        // Profile routes: tick a profile, describe it, make it the default; unticking the default clears it.
+        d->selectMode("profile_routes");
+        QTRY_COMPARE_WITH_TIMEOUT(d->mode(), QString("profile_routes"), 5000);
+        QVERIFY(d->profiles().size() >= 1);
+        d->allowProfile("default", true);
+        QTRY_VERIFY_WITH_TIMEOUT(d->profiles().at(0).toMap().value("allowed").toBool(), 5000);
+        d->describeProfile("default", "  Anything general  ");
+        QTRY_COMPARE_WITH_TIMEOUT(d->profiles().at(0).toMap().value("description").toString(), QString("Anything general"), 5000);
+        d->makeDefaultProfile("default");
+        QTRY_COMPARE_WITH_TIMEOUT(d->defaultProfile(), QString("default"), 5000);
+        d->allowProfile("default", false);
+        QTRY_VERIFY_WITH_TIMEOUT(!d->profiles().at(0).toMap().value("allowed").toBool(), 5000);
+        QVERIFY(d->defaultProfile().isEmpty());
+
+        // Without the plugin: its modes can't be picked, and the saved one is blocked until you switch back.
+        gateway.post("/__fixture/routing", {{"plugin", false}});
+        d->load();
+        QTRY_VERIFY_WITH_TIMEOUT(d->pluginMissing(), 5000);
+        QVERIFY(!d->blocked().isEmpty());
+        QVERIFY(!d->modes().at(1).toMap().value("available").toBool());
+        QCOMPARE(d->modes().at(1).toMap().value("reason").toString(), QString("Needs the Advanced Delegation plugin."));
+        d->selectMode("model_map");
+        QTRY_VERIFY_WITH_TIMEOUT(notices.last().at(0).toString().contains("Install and enable advanced-delegation first."), 5000);
+        d->selectMode("default");
+        QTRY_COMPARE_WITH_TIMEOUT(d->mode(), QString("default"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(d->blocked().isEmpty(), 5000);
+    }
+
+    void windowShowsSubagents() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        gateway.post("/__fixture/routing", {{"backends", QJsonObject{{"default", "model_map"}}}});
+
+        QMetaObject::invokeMethod(item(window->contentItem(), "settingsPlace"), "clicked");
+        QTRY_VERIFY(item(window->contentItem(), "settingsSubagents")->property("enabled").toBool());
+        QMetaObject::invokeMethod(item(window->contentItem(), "settingsSubagents"), "clicked");
+        auto *view = item(window->contentItem(), "delegationView");
+        QTRY_VERIFY(view->isVisible());
+        QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Subagents"));
+        QTRY_VERIFY_WITH_TIMEOUT(item(view, "routeRow-1"), 5000);
+        QVERIFY(item(view, "modelRoutes")->isVisible());
+        QVERIFY(!item(view, "profileRoutes")->isVisible());
+        QVERIFY(item(view, "delegationModeButton-model_map")->property("checked").toBool());
+        QCOMPARE(item(item(view, "routeRow-0"), "routeTitle")->property("text").toString(), QString("fast  ·  Default"));
+
+        // Edit opens with the route's fields; a cleared description is caught before anything is sent.
+        QMetaObject::invokeMethod(item(view, "routeEdit-1"), "clicked");
+        auto *editor = window->findChild<QObject *>("routeEditor");
+        QTRY_VERIFY(editor->property("opened").toBool());
+        QCOMPARE(editor->property("title").toString(), QString("Edit Route"));
+        auto *content = qvariant_cast<QQuickItem *>(editor->property("contentItem"));
+        QCOMPARE(content->findChild<QObject *>("routeName")->property("text").toString(), QString("deep"));
+        QCOMPARE(content->findChild<QObject *>("routeModel")->property("editText").toString(), QString("claude-sonnet-5"));
+        QCOMPARE(content->findChild<QObject *>("routeKept")->property("text").toString(), QString("Keeps its 1 fallback."));
+        content->findChild<QObject *>("routeDescription")->setProperty("text", "");
+        const int before = gateway.state().value("delegation_writes").toArray().size();
+        QMetaObject::invokeMethod(content->findChild<QObject *>("routeSave"), "clicked");
+        QTRY_VERIFY(content->findChild<QObject *>("routeDescriptionProblem")->property("visible").toBool());
+        QVERIFY(editor->property("opened").toBool());
+        content->findChild<QObject *>("routeDescription")->setProperty("text", "Long plans");
+        QMetaObject::invokeMethod(content->findChild<QObject *>("routeSave"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(!editor->property("visible").toBool(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(item(item(view, "routeRow-1"), "routeLine")->property("text").toString(), QString("Long plans"), 5000);
+        QCOMPARE(gateway.state().value("delegation_writes").toArray().size(), before + 1);
+
+        // Delete asks first.
+        QMetaObject::invokeMethod(item(view, "routeDeleteButton-1"), "clicked");
+        auto *ask = window->findChild<QObject *>("routeDelete");
+        QTRY_VERIFY(ask->property("opened").toBool());
+        QCOMPARE(ask->property("title").toString(), QString("Delete deep?"));
+        QMetaObject::invokeMethod(ask, "reject");
+        QTRY_VERIFY(!ask->property("visible").toBool());
+
+        // Profile routes.
+        QMetaObject::invokeMethod(item(view, "delegationModeButton-profile_routes"), "toggle");
+        QMetaObject::invokeMethod(item(view, "delegationModeButton-profile_routes"), "toggled");
+        QTRY_VERIFY_WITH_TIMEOUT(item(view, "profileRoutes")->isVisible(), 5000);
+        QTRY_VERIFY(item(view, "profileRouteRow-0"));
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
     void hermesUpdateIsHQs() {
         using namespace HermesUpdate;
         // The check, as older and newer gateways answer it.

@@ -120,7 +120,7 @@ LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
          'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'mutates': [], 'model_options': [],
-         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'env_writes': [], 'auth_checks': [], 'update_channels': [], 'profile_writes': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'graph_reads': [], 'node_reads': [], 'foreign': [], 'workspace': [], 'workspace_writes': 0,
+         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'env_writes': [], 'delegation_writes': [], 'auth_checks': [], 'update_channels': [], 'profile_writes': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'graph_reads': [], 'node_reads': [], 'foreign': [], 'workspace': [], 'workspace_writes': 0,
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
          'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': []}
 QUEUE = {}       # request_id -> entry
@@ -403,6 +403,86 @@ def providers_rest(verb, path, body):
         STATE['env_writes'].append({'verb': 'DELETE_ENDPOINT', 'key': ident})
         return 200, {'ok': True}
     return 404, {'detail': 'Not found'}
+
+
+# Settings › Subagents: each profile's delegation backend and the Advanced Delegation plugin's routes.
+ROUTING = {}                # profile → {'backend', 'model_map', 'profile_routes'}
+DELEGATION_PLUGIN = {'loaded': True}   # POST /__fixture/routing {plugin: false} unloads it
+
+
+def delegation_of(profile):
+    return ROUTING.setdefault(profile, {
+        'backend': 'default',
+        'model_map': {'options': [
+            {'name': 'fast', 'description': 'Quick lookups and small edits', 'provider': 'anthropic', 'model': 'claude-haiku-4-5'},
+            {'name': 'deep', 'description': 'Hard reasoning and long plans', 'provider': 'anthropic', 'model': 'claude-sonnet-5',
+             'reasoning_effort': 'high', 'api_key': 'sk-d…9876', 'request_overrides': {'temperature': 0.2},
+             'fallback_providers': [{'provider': 'openai-codex', 'model': 'gpt-5.5'}]}],
+            'default': 'fast'},
+        'profile_routes': {'profiles': [], 'default': None}})
+
+
+def delegation_routing(profile):
+    state = delegation_of(profile)
+    loaded = DELEGATION_PLUGIN['loaded']
+    why = '' if loaded else 'The advanced-delegation plugin is not enabled.'
+    backends = [{'name': 'default', 'label': 'Default', 'description': '', 'available': True, 'builtin': True},
+                {'name': 'model_map', 'label': 'Model routes', 'available': loaded, 'reason': why, 'builtin': False},
+                {'name': 'profile_routes', 'label': 'Profile routes', 'available': loaded, 'reason': why, 'builtin': False}]
+    blocked = None
+    if state['backend'] != 'default' and not loaded:
+        blocked = f"Delegation backend '{state['backend']}' is not registered."
+    return {'configured': state['backend'], 'blocked_reason': blocked, 'backends': backends,
+            'model_map': state['model_map'], 'profile_routes': state['profile_routes'], 'profiles': profile_names()}
+
+
+def delegation_rest(verb, path, profile, body):
+    state = delegation_of(profile)
+    if path == '/api/delegation/routing' and verb == 'GET':
+        return 200, delegation_routing(profile)
+    if verb != 'PUT':
+        return 404, {'detail': 'Not found'}
+    STATE['delegation_writes'].append({'path': path, 'profile': profile, 'body': body})
+    if path == '/api/delegation/backend':
+        backend = (body.get('backend') or '').strip().lower() or 'default'
+        if backend not in ('default', 'model_map', 'profile_routes'):
+            return 400, {'detail': f'Unknown delegation backend: {backend}'}
+        if backend != 'default' and not DELEGATION_PLUGIN['loaded']:
+            return 200, {'ok': False, 'error': 'Install and enable advanced-delegation first.'}
+        state['backend'] = backend
+        return 200, {'ok': True, 'backend': backend}
+    if path == '/api/delegation/backends/model_map':
+        stored = {row['name']: row for row in state['model_map']['options']}
+        options, seen = [], set()
+        for row in body.get('options') or []:
+            name = (row.get('name') or '').strip()
+            if not name or ' ' in name or name in seen:
+                return 400, {'detail': f'Bad route name: {name!r}'}
+            seen.add(name)
+            row = dict(row)
+            old = stored.get(row.pop('original_name', None) or name)
+            if old and '…' in (row.get('api_key') or '') and old.get('api_key'):
+                row['api_key'] = old['api_key']   # a preview comes back: keep the key
+            options.append(row)
+        default = body.get('default')
+        state['model_map'] = {'options': options, 'default': default if default in seen else None}
+        return 200, {'ok': True, 'model_map': state['model_map']}
+    if path == '/api/delegation/backends/profile_routes':
+        known = set(profile_names())
+        rows = []
+        for row in body.get('profiles') or []:
+            if row.get('name') not in known:
+                return 400, {'detail': f"Unknown profile: {row.get('name')}"}
+            rows.append({k: v for k, v in row.items() if k in ('name', 'description')})
+        names = {row['name'] for row in rows}
+        default = body.get('default')
+        state['profile_routes'] = {'profiles': rows, 'default': default if default in names else None}
+        return 200, {'ok': True, 'profile_routes': state['profile_routes']}
+    return 404, {'detail': 'Not found'}
+
+
+def is_delegation_path(path):
+    return path.startswith('/api/delegation/')
 
 
 def is_providers_path(path):
@@ -2083,6 +2163,14 @@ def handler(gateway):
                     del FILES[name]
             return self.reply(200, {'ok': True, 'deleted': len(gone)})
 
+        def delegation(self, verb, path, body=None):
+            if not self.session():
+                return self.reply(401, {'detail': 'unauthorized'})
+            profile = parse_qs(urlsplit(self.path).query).get('profile', ['default'])[0]
+            with LOCK:
+                status, answer = delegation_rest(verb, path, profile, body or {})
+            return self.reply(status, answer)
+
         def providers(self, verb, path, body=None):
             if not self.session():
                 return self.reply(401, {'detail': 'unauthorized'})
@@ -2117,6 +2205,8 @@ def handler(gateway):
                 return self.profiles('PUT', path, self.body_json())
             if is_providers_path(path):
                 return self.providers('PUT', path, self.body_json())
+            if is_delegation_path(path):
+                return self.delegation('PUT', path, self.body_json())
             if path.startswith('/api/messaging/platforms/'):
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})
@@ -2306,6 +2396,14 @@ def handler(gateway):
                         return self.reply(422, {'detail': 'Unknown channel'})
                     UPDATE['channel'] = body['channel']
                     return self.reply(200, update_check())
+            if path == '/__fixture/routing':
+                with LOCK:
+                    body = self.body_json()
+                    if 'plugin' in body:
+                        DELEGATION_PLUGIN['loaded'] = bool(body['plugin'])
+                    for profile, backend in (body.get('backends') or {}).items():
+                        delegation_of(profile)['backend'] = backend
+                    return self.reply(200, {'ok': True, 'state': ROUTING})
             if path == '/__fixture/auth-health':
                 with LOCK:
                     for ident, state in self.body_json().items():
@@ -2525,6 +2623,8 @@ def handler(gateway):
                 return self.profiles('GET', path)
             if is_providers_path(path):
                 return self.providers('GET', path)
+            if is_delegation_path(path):
+                return self.delegation('GET', path)
             if path.startswith('/api/cron/'):
                 return self.cron('GET', path)
             if path.startswith('/api/plugins/kanban/'):

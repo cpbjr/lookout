@@ -22,6 +22,7 @@
         <file alias="ProfilesView.qml">ProfilesView.qml</file>
         <file alias="UpdateDialog.qml">UpdateDialog.qml</file>
         <file alias="ProvidersView.qml">ProvidersView.qml</file>
+        <file alias="DelegationView.qml">DelegationView.qml</file>
         <file alias="MessagingView.qml">MessagingView.qml</file>
         <file alias="CommandPalette.qml">CommandPalette.qml</file>
         <file alias="StarMapView.qml">StarMapView.qml</file>
