@@ -185,6 +185,8 @@ class Backend : public QObject {
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     // Signed in, with the chat open, so a message can go.
     Q_PROPERTY(bool ready READ ready NOTIFY readyChanged)
+    // A Cron Inbox run still running opens view-only until it finishes.
+    Q_PROPERTY(QString chatViewOnlyReason READ chatViewOnlyReason NOTIFY chatViewOnlyChanged)
     Q_PROPERTY(QObject *messages READ messages CONSTANT)
     Q_PROPERTY(QObject *approvals READ approvals CONSTANT)
     // Questions and prompts for a password, a key, a login or a code (HQ's spec 1x-questions).
@@ -297,6 +299,7 @@ public:
     bool ready() const {
         return m_client.status() == GatewayClient::Status::Connected && !m_sessionId.isEmpty() && m_historyRead;
     }
+    QString chatViewOnlyReason() const;
     MessageModel *messages() { return &m_messages; }
     ApprovalModel *approvals() { return &m_approvals; }
     PromptModel *prompts() { return &m_prompts; }
@@ -616,6 +619,7 @@ signals:
     void threadsChanged();
     void busyChanged();
     void readyChanged();
+    void chatViewOnlyChanged();
     void versionChanged();
     void botWritingChanged();
     // An Edit Bot save or a New Bot landed, or didn't: the form closes on the first and stays on the second.
@@ -803,6 +807,7 @@ private:
     bool m_reactionsMissing = false;
     // The model, and a switch of it on its way (its session.info echoes are ignored meanwhile).
     void applyInfo(const QJsonObject &info);
+    void maybeUnlockInboxChat();
     void setModelState(const QString &model, const QString &provider);
     // Reads the session's revision and execution generation out of a reply that carries them.
     void adoptFences(const QJsonObject &from);
@@ -819,6 +824,10 @@ private:
     QString m_reasoning;
     bool m_fast = false;
     bool m_switching = false;
+    // A chat opened from a running Cron Inbox item stays view-only until it finishes (Hermes v0.23.6).
+    bool m_inboxRunningChat = false;
+    bool m_inboxResumeIdle = false;
+    QString m_inboxLockId;
     // The session's fences, as the gateway last told us: a model pick is fenced at its revision, so a
     // pick made against a stale one is refused rather than applied to the wrong state.
     int m_revision = 0;

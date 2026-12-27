@@ -40,6 +40,7 @@
 #include "find.h"
 #include "groups.h"
 #include "jobs.h"
+#include "croninbox.h"
 #include "kanban.h"
 #include "artifacts.h"
 #include "artifactspage.h"
@@ -1955,6 +1956,8 @@ private slots:
         QCOMPARE(delivers("local"), QString("Run History Only"));
         QCOMPARE(delivers("local,telegram"), QString("Telegram"));
         QCOMPARE(delivers(""), QString("Run History Only"));
+        QCOMPARE(delivers("inbox"), QString("Inbox"));
+        QCOMPARE(delivers("local,inbox"), QString("Inbox"));
         QCOMPARE(delivers("homeassistant"), QString("Home Assistant"));
         QCOMPARE(delivers("my_bridge"), QString("My Bridge"));
         job.deliver = "local";
@@ -1962,6 +1965,8 @@ private slots:
         QCOMPARE(Jobs::runNowCopy(job).second, QString("Its result is kept in its Run History. Its schedule does not change."));
         job.deliver = "origin";
         QCOMPARE(Jobs::runNowCopy(job).second, QString("It delivers to Alex Rivera on Telegram. Its schedule does not change."));
+        job.deliver = "inbox";
+        QCOMPARE(Jobs::runNowCopy(job).second, QString("It delivers to Inbox. Its schedule does not change."));
 
         // Titles, states and sections.
         QCOMPARE(Jobs::humanTitle("alex-midday-filtered-alert"), QString("Alex midday filtered alert"));
@@ -2053,9 +2058,12 @@ private slots:
         // New Job: where it can go and which models, then Create.
         jobs->beginNew();
         QVERIFY(jobs->editor().value("open").toBool());
-        QTRY_COMPARE_WITH_TIMEOUT(jobs->editor().value("targets").toList().size(), 3, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(jobs->editor().value("targets").toList().size(), 4, 5000);
         QCOMPARE(jobs->editor().value("targets").toList().at(0).toMap().value("name").toString(), QString("Run History Only"));
         QVERIFY(!jobs->editor().value("targets").toList().at(2).toMap().value("homeSet").toBool());
+        QCOMPARE(jobs->editor().value("targets").toList().at(3).toMap().value("id").toString(), QString("inbox"));
+        QCOMPARE(jobs->editor().value("targets").toList().at(3).toMap().value("name").toString(), QString("Inbox"));
+        QVERIFY(jobs->editor().value("targets").toList().at(3).toMap().value("homeSet").toBool()); // no home channel needed
         QTRY_COMPARE_WITH_TIMEOUT(jobs->editor().value("models").toList().size(), 2, 5000);
         QCOMPARE(jobs->editor().value("models").toList().at(0).toMap().value("label").toString(), QString("Default (global model)"));
         QVariantMap form = jobs->editor().value("form").toMap();
@@ -2235,6 +2243,264 @@ private slots:
         gateway.post("/__fixture/jobs", {{"jobs", QJsonArray{}}}); // nothing new: just to be sure the change event comes
         jobs->changed();
         QTRY_COMPARE_WITH_TIMEOUT(jobs->total(), 4, 6000);
+    }
+
+    void cronInboxReadsAndWritesAsHQDoes() {
+        using namespace CronInbox;
+        QVERIFY(!itemFromJson(QJsonObject{{"session_id", "  "}}).valid());
+        QVERIFY(!itemFromJson(QJsonObject{}).valid());
+        const Item fallback = itemFromJson(QJsonObject{{"session_id", " s1 "}, {"job_id", "j1"}, {"delivered_at", 1760000000.0},
+                                                       {"preview", "Summary"}, {"unread", true}, {"running", true}}, " all ");
+        QCOMPARE(fallback.sessionId, QString("s1"));
+        QCOMPARE(fallback.jobName, QString("j1"));
+        QCOMPARE(fallback.profile, QString("default"));
+        QCOMPARE(fallback.deliveredAt, 1760000000.0);
+        QCOMPARE(fallback.preview, QString("Summary"));
+        QVERIFY(fallback.unread && fallback.running);
+        const Item unnamed = itemFromJson(QJsonObject{{"session_id", "s2"}});
+        QCOMPARE(unnamed.jobName, QString("Scheduled Run"));
+        QCOMPARE(unnamed.profile, QString("default"));
+        const Item named = itemFromJson(QJsonObject{{"session_id", "s3"}, {"job_name", "  Digest  "}}, " research ");
+        QCOMPARE(named.jobName, QString("Digest"));
+        QCOMPARE(named.profile, QString("research"));
+
+        const Page page = pageFromJson(QJsonObject{
+            {"items", QJsonArray{QJsonObject{{"session_id", "a"}, {"unread", true}},
+                                 QJsonObject{{"session_id", ""}},
+                                 QJsonObject{{"session_id", "b"}, {"unread", true}}}}});
+        QCOMPARE(page.items.size(), 2);
+        QCOMPARE(page.unreadCount, 2);
+        const Page reported = pageFromJson(QJsonObject{{"items", QJsonArray{QJsonObject{{"session_id", "a"}, {"unread", true}}}},
+                                                       {"unread_count", 9}});
+        QCOMPARE(reported.unreadCount, 9);
+        const Page clamped = pageFromJson(QJsonObject{{"items", QJsonArray{}}, {"unread_count", -3}});
+        QCOMPARE(clamped.unreadCount, 0);
+
+        const double t = 1760000000.0;
+        const auto at = [t](double plusSecs) { return qint64((t + plusSecs) * 1000); };
+        QCOMPARE(relativeTime(0, at(0)), QString());
+        QCOMPARE(relativeTime(t, at(30)), QString("just now"));
+        QCOMPARE(relativeTime(t, at(5 * 60)), QString("5 min ago"));
+        QCOMPARE(relativeTime(t, at(3 * 3600)), QString("3h ago"));
+        QCOMPARE(relativeTime(t, at(2 * 86400)), QString("2d ago"));
+        QCOMPARE(relativeTime(t, at(20 * 86400)),
+                 QLocale().toString(QDateTime::fromSecsSinceEpoch(qint64(t)).date(), QStringLiteral("MMM d")));
+
+        QCOMPARE(viewOnlyReason("cron_inbox", true),
+                 QString("Scheduled job is still running — you can reply here once it finishes."));
+        QVERIFY(viewOnlyReason("cron_inbox", false).isEmpty());
+        QVERIFY(viewOnlyReason("cron", true).isEmpty());
+        QVERIFY(viewOnlyReason(QString(), true).isEmpty());
+    }
+
+    void cronInboxListsMarksAndOpensAsHQDoes() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const qint64 now = QDateTime::currentSecsSinceEpoch();
+        const auto message = [](const QString &role, const QString &content) {
+            return QJsonObject{{"role", role}, {"content", content}};
+        };
+        gateway.post("/__fixture/chats", {
+            {"inbox-s1", QJsonObject{{"profile", "default"}, {"title", "Morning digest"}, {"hidden", true},
+                                     {"started", now - 3600}, {"last_active", now - 60},
+                                     {"messages", QJsonArray{message("user", "Summarize mail"), message("assistant", "Inbox sorted")}}}},
+            {"inbox-s2", QJsonObject{{"profile", "default"}, {"title", "Running digest"}, {"hidden", true},
+                                     {"started", now - 100}, {"last_active", now - 10},
+                                     {"messages", QJsonArray{message("user", "Check mail"), message("assistant", "Working…")}}}},
+            {"inbox-s3", QJsonObject{{"profile", "default"}, {"title", "Nightly"}, {"hidden", true},
+                                     {"started", now - 500}, {"last_active", now - 20},
+                                     {"messages", QJsonArray{message("user", "Nightly task"), message("assistant", "Nightly done")}}}}});
+        const auto row = [&](const QString &id, const QString &job, const QString &name, double at, const QString &preview,
+                             bool unread, bool running) {
+            return QJsonObject{{"session_id", id}, {"job_id", job}, {"job_name", name}, {"delivered_at", at},
+                               {"preview", preview}, {"unread", unread}, {"running", running}, {"profile", "default"}};
+        };
+        gateway.post("/__fixture/inbox", {
+            {"items", QJsonArray{row("inbox-s1", "j1", "Morning digest", double(now - 120), "Inbox sorted", true, false),
+                                 row("inbox-s2", "j2", "Running digest", double(now - 30), "Working…", false, true),
+                                 row("inbox-s3", "j3", "Nightly", double(now - 500), "Nightly done", true, false)}},
+            {"running", QJsonArray{"inbox-s2"}}});
+        Backend backend;
+        auto *jobs = backend.jobs();
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        jobs->show();
+        QTRY_VERIFY_WITH_TIMEOUT(jobs->inboxSupported(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(jobs->inboxItems().size(), 3, 5000);
+        QCOMPARE(jobs->inboxUnread(), 2);
+        const QVariantMap first = jobs->inboxItems().at(0).toMap();
+        QCOMPARE(first.value("sessionId").toString(), QString("inbox-s1"));
+        QCOMPARE(first.value("jobName").toString(), QString("Morning digest"));
+        QCOMPARE(first.value("preview").toString(), QString("Inbox sorted"));
+        QCOMPARE(first.value("profile").toString(), QString("default"));
+        QVERIFY(!first.value("time").toString().isEmpty());
+        QVERIFY(jobs->inboxItems().at(1).toMap().value("running").toBool());
+
+        // Optimistic mark-read stays pinned across a stale list page while inbox.read is in flight.
+        gateway.post("/__fixture/inbox", {{"read_delay", 0.3}});
+        jobs->setInboxItemRead("inbox-s1", true);
+        QCOMPARE(jobs->inboxUnread(), 1);
+        QVERIFY(!jobs->inboxItems().at(0).toMap().value("unread").toBool());
+        jobs->refreshInbox();
+        QTRY_VERIFY_WITH_TIMEOUT(!jobs->inboxLoading(), 5000);
+        QCOMPARE(jobs->inboxUnread(), 1);
+        QVERIFY(!jobs->inboxItems().at(0).toMap().value("unread").toBool());
+        QTest::qWait(450);
+        QCOMPARE(jobs->inboxUnread(), 1);
+        QVERIFY(!jobs->inboxItems().at(0).toMap().value("unread").toBool());
+
+        // A refused inbox.read rolls the optimistic change back.
+        gateway.post("/__fixture/inbox", {{"read_delay", 0.0}, {"read_fail_ids", QJsonArray{"inbox-s3"}}});
+        jobs->setInboxItemRead("inbox-s3", true);
+        QCOMPARE(jobs->inboxUnread(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(jobs->inboxUnread(), 1, 5000);
+        QVERIFY(jobs->inboxItems().at(2).toMap().value("unread").toBool());
+
+        // Marking unread writes read=false and counts again.
+        gateway.post("/__fixture/inbox", {{"read_fail_ids", QJsonArray{}}});
+        jobs->setInboxItemRead("inbox-s1", false);
+        QCOMPARE(jobs->inboxUnread(), 2);
+        QTRY_VERIFY_WITH_TIMEOUT(jobs->inboxItems().at(0).toMap().value("unread").toBool(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            for (const QJsonValue &v : gateway.state().value("inbox_calls").toArray()) {
+                const QJsonObject call = v.toObject();
+                if (call.value("method").toString() == "inbox.read"
+                    && call.value("params").toObject().value("session_id").toString() == "inbox-s1"
+                    && !call.value("params").toObject().value("read").toBool(true))
+                    return true;
+            }
+            return false;
+        }(), 5000);
+
+        // Opening an unread finished item marks it read and opens its chat under the job's name.
+        jobs->openInboxItem("inbox-s3");
+        QTRY_COMPARE_WITH_TIMEOUT(jobs->inboxUnread(), 1, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 5000);
+        QCOMPARE(backend.chatTitle(), QString("Nightly"));
+        QVERIFY(backend.chatViewOnlyReason().isEmpty());
+        QVERIFY(backend.send("Follow up")); // finished runs can be replied to
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+
+        // A still-running item opens view-only and unlocks in place once it finishes.
+        jobs->openInboxItem("inbox-s2");
+        QTRY_COMPARE_WITH_TIMEOUT(backend.chatTitle(), QString("Running digest"), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.chatViewOnlyReason(),
+                                  QString("Scheduled job is still running — you can reply here once it finishes."), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready(), 5000);
+        QVERIFY(backend.messages()->count() > 0); // the run's stored history is still shown
+        QVERIFY(!backend.send("Are you there?"));
+        gateway.post("/__fixture/inbox", {{"finish", "inbox-s2"}});
+        QTRY_VERIFY_WITH_TIMEOUT(backend.chatViewOnlyReason().isEmpty(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && backend.ready(), 5000);
+        QVERIFY(backend.send("Carry on"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+    }
+
+    void cronInboxHiddenOnOlderGateway() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/inbox", {
+            {"unsupported", true},
+            {"items", QJsonArray{QJsonObject{{"session_id", "s1"}, {"job_name", "Digest"}, {"unread", true}}}}});
+        Backend backend;
+        auto *jobs = backend.jobs();
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        int changes = 0;
+        connect(jobs, &JobsPage::inboxChanged, this, [&] { ++changes; });
+        jobs->show();
+        QTRY_VERIFY_WITH_TIMEOUT(changes >= 2, 5000);
+        QVERIFY(!jobs->inboxSupported());
+        QVERIFY(jobs->inboxItems().isEmpty());
+        QCOMPARE(jobs->inboxUnread(), 0);
+        QVERIFY(jobs->inboxError().isEmpty());
+    }
+
+    void windowShowsCronInbox() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const qint64 now = QDateTime::currentSecsSinceEpoch();
+        const auto message = [](const QString &role, const QString &content) {
+            return QJsonObject{{"role", role}, {"content", content}};
+        };
+        gateway.post("/__fixture/chats", {
+            {"inbox-s1", QJsonObject{{"profile", "default"}, {"title", "Morning digest"}, {"hidden", true},
+                                     {"started", now - 3600}, {"last_active", now - 60},
+                                     {"messages", QJsonArray{message("user", "Summarize mail"), message("assistant", "Inbox sorted")}}}},
+            {"inbox-s2", QJsonObject{{"profile", "default"}, {"title", "Running digest"}, {"hidden", true},
+                                     {"started", now - 100}, {"last_active", now - 10},
+                                     {"messages", QJsonArray{message("user", "Check mail"), message("assistant", "Working…")}}}}});
+        gateway.post("/__fixture/inbox", {
+            {"items", QJsonArray{
+                 QJsonObject{{"session_id", "inbox-s1"}, {"job_id", "j1"}, {"job_name", "Morning digest"},
+                             {"delivered_at", double(now - 120)}, {"preview", "Inbox sorted"}, {"unread", true},
+                             {"running", false}, {"profile", "default"}},
+                 QJsonObject{{"session_id", "inbox-s2"}, {"job_id", "j2"}, {"job_name", "Running digest"},
+                             {"delivered_at", double(now - 30)}, {"preview", "Working…"}, {"unread", false},
+                             {"running", true}, {"profile", "default"}}}},
+            {"running", QJsonArray{"inbox-s2"}}});
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+
+        QMetaObject::invokeMethod(item(window->contentItem(), "jobsPlace"), "clicked");
+        auto *jobsView = item(window->contentItem(), "jobsView");
+        QTRY_VERIFY(jobsView->isVisible());
+        auto *inboxButton = item(window->contentItem(), "jobsInboxButton");
+        QTRY_VERIFY_WITH_TIMEOUT(inboxButton && inboxButton->isVisible(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(inboxButton->property("text").toString(), QString("Inbox · 1"), 5000);
+        QMetaObject::invokeMethod(inboxButton, "clicked");
+        auto *inboxView = item(window->contentItem(), "cronInboxView");
+        QTRY_VERIFY_WITH_TIMEOUT(inboxView && inboxView->isVisible(), 5000);
+        QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Inbox"));
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "inboxRow-inbox-s1"), 5000);
+        QTRY_VERIFY(item(window->contentItem(), "inboxRow-inbox-s2"));
+
+        // The Unread filter keeps only unread deliveries.
+        QMetaObject::invokeMethod(item(window->contentItem(), "inboxFilter-unread"), "clicked");
+        QTRY_VERIFY(!item(window->contentItem(), "inboxRow-inbox-s2"));
+        QVERIFY(item(window->contentItem(), "inboxRow-inbox-s1"));
+        QMetaObject::invokeMethod(item(window->contentItem(), "inboxFilter-all"), "clicked");
+        QTRY_VERIFY(item(window->contentItem(), "inboxRow-inbox-s2"));
+
+        // A running run opens view-only; once it finishes the composer unlocks in place.
+        QMetaObject::invokeMethod(item(window->contentItem(), "inboxRow-inbox-s2"), "clicked");
+        QTRY_VERIFY(!jobsView->isVisible());
+        QTRY_VERIFY(item(window->contentItem(), "chat")->isVisible());
+        auto *composer = item(window->contentItem(), "composer");
+        QTRY_VERIFY_WITH_TIMEOUT(composer->property("readOnly").toBool(), 5000);
+        QCOMPARE(composer->property("placeholderText").toString(),
+                 QString("Scheduled job is still running — you can reply here once it finishes."));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.chatTitle(), QString("Running digest"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && backend.messages()->count() > 0, 5000);
+        QTest::qWait(150);
+        QVERIFY(composer->property("readOnly").toBool());
+        QVERIFY(!backend.chatViewOnlyReason().isEmpty());
+        gateway.post("/__fixture/inbox", {{"finish", "inbox-s2"}});
+        QTRY_VERIFY_WITH_TIMEOUT(!composer->property("readOnly").toBool(), 5000);
+        QCOMPARE(composer->property("placeholderText").toString(), QString("Message"));
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
     }
 
     void groupChatsReadAsHQReadsThem() {

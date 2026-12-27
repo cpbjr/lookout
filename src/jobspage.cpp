@@ -165,6 +165,7 @@ void JobsPage::show() {
         emit shownChanged();
     }
     refresh();
+    refreshInbox();
 }
 
 void JobsPage::hide() {
@@ -174,6 +175,10 @@ void JobsPage::hide() {
     m_minute.stop();
     m_backstop.stop();
     m_soon.stop();
+    if (m_inboxShown) {
+        m_inboxShown = false;
+        emit inboxChanged();
+    }
     emit shownChanged();
 }
 
@@ -187,14 +192,17 @@ void JobsPage::changed() {
 }
 
 void JobsPage::connectionReady() {
-    if (m_shown)
+    if (m_shown) {
         refresh();
-    else
+        refreshInbox();
+    } else {
         m_dirty = true;
+    }
 }
 
 void JobsPage::reset() {
     ++m_generation;
+    ++m_inboxGeneration;
     m_jobs.clear();
     m_busy.clear();
     m_open.clear();
@@ -202,9 +210,18 @@ void JobsPage::reset() {
     m_loading = false;
     m_dirty = true;
     m_runs.set({});
+    m_inbox.clear();
+    m_inboxSupported = false;
+    m_inboxShown = false;
+    m_inboxLoading = false;
+    m_inboxError.clear();
+    m_inboxFilter = QStringLiteral("all");
+    m_inboxUnread = 0;
+    m_pendingReads.clear();
     redraw();
     emit stateChanged();
     emit detailChanged();
+    emit inboxChanged();
 }
 
 void JobsPage::refresh() {
@@ -608,9 +625,12 @@ void JobsPage::loadEditorChoices(const QString &profile) {
                 const QString id = o.value("id").toString();
                 if (id.isEmpty())
                     continue;
+                const bool inbox = id == QLatin1String("inbox");
                 targets.append(QVariantMap{{"id", id},
-                                           {"name", id == "local" ? tr("Run History Only") : o.value("name").toString(id)},
-                                           {"homeSet", o.value("home_target_set").toBool(true)},
+                                           {"name", id == "local" ? tr("Run History Only")
+                                                    : inbox ? tr("Inbox") : o.value("name").toString(id)},
+                                           // Inbox needs no home channel (Hermes v0.23.6).
+                                           {"homeSet", inbox || o.value("home_target_set").toBool(true)},
                                            {"homeVar", o.value("home_env_var").toString()}});
             }
         if (targets.isEmpty())
@@ -725,4 +745,160 @@ void JobsPage::save(const QVariantMap &form) {
         m_client->send("PUT", path(*job), query, body, done);
     else
         m_client->post(QStringLiteral("/api/cron/jobs"), query, body, done);
+}
+
+// ---- Cron Inbox (Hermes v0.23.6): scheduled job runs filed by deliver=inbox.
+
+QVariantList JobsPage::inboxItems() const {
+    const qint64 nowMs = m_now().toMSecsSinceEpoch();
+    QVariantList out;
+    for (const CronInbox::Item &item : m_inbox) {
+        out.append(QVariantMap{{"sessionId", item.sessionId},
+                               {"jobId", item.jobId},
+                               {"jobName", item.jobName},
+                               {"deliveredAt", item.deliveredAt},
+                               {"preview", item.preview},
+                               {"unread", item.unread},
+                               {"running", item.running},
+                               {"profile", item.profile},
+                               {"time", CronInbox::relativeTime(item.deliveredAt, nowMs)}});
+    }
+    return out;
+}
+
+void JobsPage::setInboxFilter(const QString &filter) {
+    const QString chosen = filter == QLatin1String("unread") ? QStringLiteral("unread") : QStringLiteral("all");
+    if (chosen == m_inboxFilter)
+        return;
+    m_inboxFilter = chosen;
+    emit inboxChanged();
+}
+
+void JobsPage::openInbox() {
+    if (!m_inboxShown) {
+        m_inboxShown = true;
+        emit inboxChanged();
+    }
+    refreshInbox();
+}
+
+void JobsPage::closeInbox() {
+    if (!m_inboxShown)
+        return;
+    m_inboxShown = false;
+    emit inboxChanged();
+}
+
+void JobsPage::refreshInbox() {
+    if (m_client->status() != GatewayClient::Status::Connected)
+        return;
+    m_inboxLoading = true;
+    const int generation = ++m_inboxGeneration;
+    emit inboxChanged();
+    QJsonObject params{{"limit", 200}};
+    m_client->call(QStringLiteral("inbox.list"), params, [this, generation](const QJsonValue &result, const QJsonObject &error) {
+        if (generation != m_inboxGeneration)
+            return;
+        m_inboxLoading = false;
+        if (!error.isEmpty()) {
+            if (error.value("code").toInt() == -32601) {
+                // An older gateway has no inbox: hide it with no error.
+                m_inboxSupported = false;
+                m_inbox.clear();
+                m_inboxUnread = 0;
+                m_inboxError.clear();
+            } else {
+                const QString why = error.value("message").toString();
+                m_inboxError = why.isEmpty() ? tr("The gateway couldn’t load the inbox.") : why;
+            }
+            emit inboxChanged();
+            return;
+        }
+        m_inboxSupported = true;
+        m_inboxError.clear();
+        applyInboxPage(CronInbox::pageFromJson(result.toObject()));
+        emit inboxChanged();
+    }, 10000);
+}
+
+void JobsPage::applyInboxPage(const CronInbox::Page &page) {
+    QList<CronInbox::Item> merged = page.items;
+    int delta = 0;
+    for (CronInbox::Item &item : merged) {
+        const auto pending = m_pendingReads.constFind(item.sessionId);
+        if (pending != m_pendingReads.cend() && item.unread != pending->unread) {
+            delta += pending->unread ? 1 : -1;
+            item.unread = pending->unread;
+        }
+    }
+    m_inbox = merged;
+    m_inboxUnread = qMax(0, page.unreadCount + delta);
+}
+
+void JobsPage::applyInboxUnread(const QString &sessionId, bool unread) {
+    for (CronInbox::Item &item : m_inbox) {
+        if (item.sessionId != sessionId)
+            continue;
+        if (item.unread == unread)
+            return;
+        const bool was = item.unread;
+        item.unread = unread;
+        m_inboxUnread = qMax(0, m_inboxUnread + (unread ? 1 : -1));
+        Q_UNUSED(was);
+        return;
+    }
+}
+
+void JobsPage::setInboxItemRead(const QString &sessionId, bool read) {
+    if (sessionId.isEmpty())
+        return;
+    const bool targetUnread = !read;
+    CronInbox::Item *found = nullptr;
+    for (CronInbox::Item &item : m_inbox)
+        if (item.sessionId == sessionId) {
+            found = &item;
+            break;
+        }
+    const bool hadPrior = found != nullptr;
+    const bool priorUnread = hadPrior ? found->unread : false;
+    const QString profile = hadPrior ? found->profile : QStringLiteral("default");
+    const int token = ++m_nextReadToken;
+    m_pendingReads.insert(sessionId, {targetUnread, token});
+    applyInboxUnread(sessionId, targetUnread);
+    emit inboxChanged();
+
+    QJsonObject params{{"session_id", sessionId}, {"read", read}};
+    if (!profile.isEmpty() && profile != QLatin1String("all"))
+        params.insert("profile", profile);
+    m_client->call(QStringLiteral("inbox.read"), params, [this, sessionId, read, targetUnread, token, hadPrior, priorUnread](const QJsonValue &result, const QJsonObject &error) {
+        const auto pending = m_pendingReads.constFind(sessionId);
+        if (pending == m_pendingReads.cend() || pending->token != token)
+            return;
+        m_pendingReads.remove(sessionId);
+        if (!error.isEmpty()) {
+            if (hadPrior)
+                applyInboxUnread(sessionId, priorUnread);
+            emit inboxChanged();
+            return;
+        }
+        const QJsonObject answer = result.toObject();
+        applyInboxUnread(answer.value("session_id").toString(sessionId),
+                         answer.contains("unread") ? answer.value("unread").toBool(!read) : targetUnread);
+        emit inboxChanged();
+    }, 10000);
+}
+
+void JobsPage::openInboxItem(const QString &sessionId) {
+    const CronInbox::Item *found = nullptr;
+    for (const CronInbox::Item &item : m_inbox)
+        if (item.sessionId == sessionId) {
+            found = &item;
+            break;
+        }
+    if (!found)
+        return;
+    const CronInbox::Item item = *found;
+    if (item.unread)
+        setInboxItemRead(sessionId, true);
+    emit openInboxChat(item.profile, item.sessionId, item.jobName, item.running);
 }
