@@ -120,7 +120,7 @@ LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
          'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'mutates': [], 'model_options': [],
-         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'env_writes': [], 'delegation_writes': [], 'vault_calls': [], 'vault_secrets': [], 'auth_checks': [], 'update_channels': [], 'profile_writes': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'graph_reads': [], 'node_reads': [], 'foreign': [], 'workspace': [], 'workspace_writes': 0,
+         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'env_writes': [], 'delegation_writes': [], 'vault_calls': [], 'vault_secrets': [], 'config_issue_reads': [], 'auth_checks': [], 'update_channels': [], 'profile_writes': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'graph_reads': [], 'node_reads': [], 'foreign': [], 'workspace': [], 'workspace_writes': 0,
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
          'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': [],
          'process_reads': 0, 'process_params': [], 'compresses': [], 'side_tasks': []}
@@ -534,6 +534,10 @@ def vault_rpc(method, params):
         source['unlocked'] = False
         return {'locked': True}
     raise RpcError(-32601, f'unknown method {method}')
+
+
+# Status & Maintenance: config.yaml's startup issues, by profile (POST /__fixture/config-issues {profile: [...]}).
+CONFIG_ISSUES = {}
 
 
 def is_delegation_path(path):
@@ -2487,6 +2491,11 @@ def handler(gateway):
                         return self.reply(422, {'detail': 'Unknown channel'})
                     UPDATE['channel'] = body['channel']
                     return self.reply(200, update_check())
+            if path == '/__fixture/config-issues':
+                with LOCK:
+                    CONFIG_ISSUES.clear()
+                    CONFIG_ISSUES.update(self.body_json())
+                    return self.reply(200, {'ok': True})
             if path == '/__fixture/routing':
                 with LOCK:
                     body = self.body_json()
@@ -2738,6 +2747,15 @@ def handler(gateway):
                 return self.providers('GET', path)
             if is_delegation_path(path):
                 return self.delegation('GET', path)
+            if path == '/api/config/issues':
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                profile = parse_qs(urlsplit(self.path).query).get('profile', ['default'])[0]
+                with LOCK:
+                    STATE['config_issue_reads'].append(profile)
+                    if 'none' in CONFIG_ISSUES:
+                        return self.reply(404, {'detail': 'Not Found'})
+                    return self.reply(200, {'issues': CONFIG_ISSUES.get(profile, [])})
             if path.startswith('/api/cron/'):
                 return self.cron('GET', path)
             if path.startswith('/api/plugins/kanban/'):
