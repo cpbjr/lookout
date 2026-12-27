@@ -65,9 +65,9 @@ class MessageModel : public QAbstractListModel {
 
 public:
     enum Role { KindRole = Qt::UserRole + 1, TextRole, StreamingRole, MarkdownRole, PartsRole, KeyRole, RowIdRole, ReactionsRole,
-                AttachmentsRole };
+                AttachmentsRole, SideBodyRole, SideOpenRole, SideMarkdownRole };
     struct Message {
-        QString kind; // "user", "assistant", "notice" or "error"
+        QString kind; // "user", "assistant", "notice", "error", "slash", "btw" or "background"
         QString text;
         bool streaming = false;
         QJsonArray steps = {}; // an assistant turn's tool calls and thoughts (steps.h)
@@ -76,6 +76,9 @@ public:
         QJsonArray reactions = {}; // tapbacks, [{emoji, author, at}] (transcript.h)
         // Photos and files: [{kind, name, path (on the gateway), local (this computer's copy, if any)}].
         QJsonArray attachments = {};
+        // A side task's answer (/btw, /bg): its words as Markdown, and whether it lands open.
+        QString sideBody;
+        bool sideOpen = false;
     };
 
     using QAbstractListModel::QAbstractListModel;
@@ -100,6 +103,7 @@ public:
     int rowOfKey(int key) const;
     void setRowId(int row, qint64 rowId);
     void setReactions(int row, const QJsonArray &reactions);
+    void setSide(int row, const QString &body, bool open);
     // Everything from `row` on goes, as a rewind removes it.
     void truncate(int row);
 
@@ -544,6 +548,8 @@ public:
     // Where Lookout's own settings are (settings.json beside gateways.json). Off until set; main.cpp sets it.
     static QString settingsPath();
     void setSettingsPath(const QString &path);
+    // For tests: how long /compress waits before saying the gateway didn't answer.
+    void setCompressTimeout(int ms) { m_compressTimeoutMs = ms; }
 
 signals:
     void statusChanged();
@@ -577,6 +583,8 @@ signals:
     void favoriteModelsChanged();
     // The gateway wants a yes before switching to this model, with its words for why.
     void modelNeedsConfirming(const QString &id, const QString &provider, const QString &message);
+    // /resume with no words asks for the chats list.
+    void chatListRequested();
 
 private:
     bool answer(int number, const QString &choice);
@@ -857,6 +865,33 @@ private:
     void resumeChat(const QString &stored, int generation);
     QString m_uploadRoot;
     QString m_uploadingId;
+    // Side tasks started with /btw and /bg, waiting for btw.complete or background.complete.
+    struct SideTask {
+        QString kind;    // "btw" or "background"
+        QString shown;   // the question or prompt
+        QString chatKey; // the chat that asked
+        int key = 0;     // its start row
+    };
+    QHash<QString, SideTask> m_sideTasks;
+    struct SideResult {
+        QString kind;
+        QString title;
+        QString body;
+        bool open = false;
+    };
+    QHash<QString, QList<SideResult>> m_sideResults; // results for a chat not open now
+    QString sideChatKey() const;
+    void onSideComplete(const QString &type, const QJsonObject &payload);
+    void appendSideResult(const SideResult &result);
+    QString m_resumeWords; // /resume <words> waiting for the session list
+    QString m_resumePrefix;
+    void finishResume();
+    void runGatewaySlash(const QString &name, const QString &arg, const QString &command, bool shown);
+    void runBranchSlash(const QString &name, const QString &title, bool shown);
+    void runCompressSlash(const QString &name, const QString &topic, bool shown);
+    void runSideSlash(const QString &name, const QString &kind, const QString &text, bool shown);
+    QSet<QString> m_compressing;
+    int m_compressTimeoutMs = 660000;
     bool m_rootRetried = false;
     QCache<QString, QByteArray> m_media{64 * 1024 * 1024};
     // A message with attachments on its way: each attached in turn, then the prompt.

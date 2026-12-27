@@ -123,7 +123,7 @@ STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'his
          'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'env_writes': [], 'delegation_writes': [], 'vault_calls': [], 'vault_secrets': [], 'auth_checks': [], 'update_channels': [], 'profile_writes': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'graph_reads': [], 'node_reads': [], 'foreign': [], 'workspace': [], 'workspace_writes': 0,
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
          'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': [],
-         'process_reads': 0, 'process_params': []}
+         'process_reads': 0, 'process_params': [], 'compresses': [], 'side_tasks': []}
 QUEUE = {}       # request_id -> entry
 ASKS = {}        # srq id -> Ask, the questions and prompts still waiting
 DISPLAY = {'show_reasoning': True, 'tool_progress': 'all'}   # GET /api/config's display section
@@ -133,6 +133,7 @@ NOUS = {'on': False, 'ttl': 300, 'deny': False, 'codes': {}, 'access': {}, 'refr
         'exchanges': 0, 'refreshes': 0, 'revoked': 0, 'bearer_reads': 0, 'user': 'user_lookout'}
 HISTORY = []     # the open chat's stored rows, as the gateway's database keeps them
 PROCESSES = []   # the open chat's background processes, as process.list reports them (POST /__fixture/process)
+COMPRESS = {'mode': 'ok'}   # POST /__fixture/compress: /compress answers old, error, pending, noop, aborted or ok
 BOT_CHAT = STORED   # the bot's own chat: hidden from Sessions, named by profiles.list
 # Every chat the gateway keeps, by stored id. One is open at a time (session.resume or session.create switches),
 # and HISTORY, SESSION and STORED are that one's. Seeded by POST /__fixture/chats.
@@ -1763,6 +1764,32 @@ def rpc(sock, method, params):
             STATE['process_reads'] += 1
             STATE['process_params'].append(dict(params))
             return {'processes': list(PROCESSES)}
+    if method == 'session.compress':
+        if set(params) - {'session_id', 'profile', 'focus_topic'} or not params.get('session_id'):
+            raise RpcError(4000, 'invalid params for session.compress')
+        with LOCK:
+            STATE['compresses'].append(dict(params))
+        mode = COMPRESS['mode']
+        if mode == 'old':
+            raise RpcError(-32601, 'Method not found: session.compress')
+        if mode == 'error':
+            raise RpcError(5000, 'compress failed')
+        if mode == 'pending':
+            return {'status': 'pending', 'message': 'still compressing'}
+        if mode == 'noop':
+            return {'status': 'compressed', 'removed': 0, 'summary': {'headline': 'Nothing to compress.', 'noop': True}}
+        if mode == 'aborted':
+            return {'status': 'aborted', 'summary': {'headline': 'Compression was stopped.', 'aborted': True}}
+        return {'status': 'compressed', 'removed': 12,
+                'summary': {'headline': 'Compressed 12 messages', 'token_line': '48.2k → 9.1k tokens', 'note': '',
+                            'aborted': False, 'noop': False}}
+    if method in ('prompt.btw', 'prompt.background'):
+        if set(params) - {'session_id', 'text', 'profile'} or not params.get('session_id') or not isinstance(params.get('text'), str) or not params.get('text'):
+            raise RpcError(4000, f'invalid params for {method}')
+        with LOCK:
+            STATE['side_tasks'].append({'method': method, 'params': dict(params)})
+            task_id = f'side-{len(STATE["side_tasks"])}'
+        return {'task_id': task_id}
     if method == 'slash.exec':
         if set(params) - {'session_id', 'command', 'profile', 'ask_owner', 'attachments'} or not params.get('command'):
             raise RpcError(4000, 'invalid params for slash.exec')
@@ -2533,6 +2560,10 @@ def handler(gateway):
                            'params': {'type': body.get('type', ''), 'session_id': body.get('session_id', ''),
                                       'payload': body.get('payload', {})}})
                 return self.reply(200, {'ok': True})
+            if path == '/__fixture/compress':
+                with LOCK:
+                    COMPRESS.update(self.body_json())
+                    return self.reply(200, dict(COMPRESS))
             if path == '/__fixture/display':
                 body = self.rfile.read(int(self.headers.get('Content-Length') or 0))
                 with LOCK:
