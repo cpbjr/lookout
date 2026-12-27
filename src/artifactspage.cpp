@@ -640,6 +640,16 @@ QVariantMap ArtifactsPage::imageInfo(const QString &key) const {
     return {};
 }
 
+QString ArtifactsPage::imageNeighbor(const QString &key, int step) const {
+    const QList<ArtifactModel::Row> &rows = m_images.rows();
+    for (int i = 0; i < rows.size(); ++i)
+        if (rows.at(i).key == key) {
+            const int at = i + step;
+            return at >= 0 && at < rows.size() ? rows.at(at).key : QString();
+        }
+    return {};
+}
+
 QString ArtifactsPage::valueOf(const QString &key) const {
     const Artifacts::Record *r = record(key);
     return r ? r->value : QString();

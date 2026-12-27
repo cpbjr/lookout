@@ -124,6 +124,8 @@ public:
     // The path or address, for Copy Path and Copy Link.
     // A picture as its tile shows it: {label, subtitle, source, failed}.
     Q_INVOKABLE QVariantMap imageInfo(const QString &key) const;
+    // The picture `step` places before or after this one under the current filter; empty at either end.
+    Q_INVOKABLE QString imageNeighbor(const QString &key, int step) const;
     Q_INVOKABLE QString valueOf(const QString &key) const;
     Q_INVOKABLE QString copyWord(const QString &key) const;
     // Remove: gone from Artifacts in every chat that names it, kept per gateway; nothing on the gateway changes.

@@ -3719,6 +3719,83 @@ private slots:
                                                                           "Open", true));
     }
 
+    void backgroundTasksAndCreditsNotify() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        QTemporaryDir dir;
+        QDir().mkpath(dir.path() + "/calls");
+        const QString fake = dir.path() + "/notify";
+        write(fake, "#!/bin/bash\nn=$(ls '" + dir.path().toUtf8() + "/calls' | wc -l)\nprintf '%s\\n' \"$@\" > '"
+                        + dir.path().toUtf8() + "/calls/'$n\necho $((n + 100))\n");
+        QFile::setPermissions(fake, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        const auto call = [&](int n) {
+            QFile file(dir.path() + "/calls/" + QString::number(n));
+            return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()) : QString();
+        };
+        const auto calls = [&] { return int(QDir(dir.path() + "/calls").entryList(QDir::Files).size()); };
+        QList<uint> closed;
+        Notifier notifier("/usr/bin/lookout");
+        notifier.setProgram(fake);
+        notifier.setCloser([&](uint id) { closed << id; });
+        gateway.post("/__fixture/process", {{"processes", QJsonArray{
+            QJsonObject{{"session_id", "proc_1"}, {"command", "npm test\n"}, {"status", "running"}}}}});
+        Backend backend(nullptr, &notifier);
+        backend.setProcessPollInterval(40);
+        backend.setAttentive(false);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready(), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(gateway.state().value("process_reads").toInt() >= 1, 5000);
+
+        // Running → exited: the finished background task notifies while you're away.
+        gateway.post("/__fixture/process", {{"processes", QJsonArray{
+            QJsonObject{{"session_id", "proc_1"}, {"command", "npm test\n"}, {"status", "exited"}, {"exit_code", 1},
+                        {"output_tail", "line one\n2 failed\n"}}}}});
+        QTRY_COMPARE_WITH_TIMEOUT(calls(), 1, 5000);
+        QCOMPARE(call(0), (QStringList{"-p"} + Notifier::messageArguments("/usr/bin/lookout", "Background task failed",
+                                                                            "npm test (exit 1)\nline one\n2 failed",
+                                                                            "Open", true))
+                              .join('\n') + '\n');
+        QTest::qWait(300);
+        backend.setAttentive(true);
+        QCOMPARE(closed, QList<uint>{100});
+
+        // Credits while the window is in front: the notice banner, once per id.
+        QSignalSpy notices(&backend, &Backend::notice);
+        backend.setAttentive(true);
+        const QJsonObject show{{"type", "notification.show"},
+                               {"payload", QJsonObject{{"key", "credits.depleted"}, {"id", "n1"}, {"level", "warn"},
+                                                       {"text", "You’re out of credits."}}}};
+        gateway.post("/__fixture/emit", show);
+        QTRY_COMPARE(notices.count(), 1);
+        QCOMPARE(notices.last().first().toString(), QString("You’re out of credits."));
+        gateway.post("/__fixture/emit", show);
+        QTest::qWait(120);
+        QCOMPARE(notices.count(), 1);
+        gateway.post("/__fixture/emit", {{"type", "notification.show"},
+                                         {"payload", QJsonObject{{"key", "credits.depleted"}, {"id", "n2"},
+                                                                 {"level", "warn"}, {"text", "Still out of credits."}}}});
+        QTRY_COMPARE(notices.count(), 2);
+
+        // Away from the window: an OS alert, one for a repeated id, and notification.clear takes it away.
+        backend.setAttentive(false);
+        gateway.post("/__fixture/emit", {{"type", "notification.show"},
+                                         {"payload", QJsonObject{{"key", "credits.depleted"}, {"id", "n3"},
+                                                                 {"level", "warn"}, {"text", "Add more credits."}}}});
+        QTRY_COMPARE_WITH_TIMEOUT(calls(), 2, 5000);
+        QCOMPARE(call(1), (QStringList{"-p"} + Notifier::messageArguments("/usr/bin/lookout", "Credits", "Add more credits.",
+                                                                            "Open", true))
+                              .join('\n') + '\n');
+        gateway.post("/__fixture/emit", {{"type", "notification.show"},
+                                         {"payload", QJsonObject{{"key", "credits.depleted"}, {"id", "n3"},
+                                                                 {"level", "warn"}, {"text", "Add more credits."}}}});
+        QTest::qWait(120);
+        QCOMPARE(calls(), 2);
+        QTest::qWait(300);
+        gateway.post("/__fixture/emit", {{"type", "notification.clear"},
+                                         {"payload", QJsonObject{{"key", "credits.depleted"}}}});
+        QTRY_COMPARE(closed, QList<uint>({100, 101}));
+    }
+
     void aReplyCanBeCopiedFromTheChat() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
@@ -6298,6 +6375,22 @@ private slots:
         QCOMPARE(ring({10}).first(), QPointF());
     }
 
+    void starMapKeepsItsMode() {
+        QTemporaryDir dir;
+        const QString settings = dir.path() + "/settings.json";
+        Backend backend;
+        backend.setSettingsPath(settings);
+        QCOMPARE(backend.starMap()->mode(), QString("map"));
+        backend.starMap()->setMode("list");
+        Backend again;
+        again.setSettingsPath(settings);
+        QCOMPARE(again.starMap()->mode(), QString("list"));
+        again.starMap()->setMode("map");
+        Backend third;
+        third.setSettingsPath(settings);
+        QCOMPARE(third.starMap()->mode(), QString("map"));
+    }
+
     void windowShowsStarMap() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
@@ -7812,6 +7905,94 @@ private slots:
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
+    void sessionBotChipsFilterChats() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double now = QDateTime::currentSecsSinceEpoch();
+        const auto chat = [&](const QString &title, double ago, const QString &profile = {}) {
+            QJsonObject spec{{"title", title}, {"last_active", now - ago},
+                             {"messages", QJsonArray{QJsonObject{{"role", "user"}, {"content", "hello"}}}}};
+            if (!profile.isEmpty())
+                spec.insert("profile", profile);
+            return spec;
+        };
+        gateway.post("/__fixture/bots", {{"research", QJsonObject{}}});
+        gateway.post("/__fixture/chats", {
+            {"c-default", chat("Default chat", 60)},
+            {"c-default-2", chat("Another default chat", 120)},
+            {"c-research", chat("Research chat", 180, "research")}});
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.bots()->count(), 2, 5000);
+        QTRY_COMPARE(backend.sessions()->count(), 3);
+
+        backend.setSessionBotFilter("research");
+        QCOMPARE(backend.sessionBotFilter(), QString("research"));
+        QTRY_COMPARE(backend.sessions()->count(), 1);
+        QCOMPARE(backend.sessions()->rows().first().id, QString("c-research"));
+        QCOMPARE(backend.sessions()->rows().first().profile, QString("research"));
+        const int created = gateway.state().value("created").toArray().size();
+        QVERIFY(backend.newChat());
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("created").toArray().size(), created + 1, 5000);
+        QCOMPARE(gateway.state().value("created").toArray().last().toObject().value("profile").toString(),
+                 QString("research"));
+        backend.setSessionBotFilter("");
+        QTRY_COMPARE(backend.sessions()->count(), 3);
+        backend.setSessionBotFilter("ghost");
+        QCOMPARE(backend.sessionBotFilter(), QString());
+        QTRY_COMPARE(backend.sessions()->count(), 3);
+    }
+
+    void windowShowsBotChips() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double now = QDateTime::currentSecsSinceEpoch();
+        gateway.post("/__fixture/bots", {{"research", QJsonObject{}}});
+        gateway.post("/__fixture/chats", {
+            {"c-default", QJsonObject{{"title", "Default chat"}, {"last_active", now - 60},
+                                      {"messages", QJsonArray{QJsonObject{{"role", "user"}, {"content", "hello"}}}}}},
+            {"c-research", QJsonObject{{"title", "Research chat"}, {"profile", "research"}, {"last_active", now - 120},
+                                       {"messages", QJsonArray{QJsonObject{{"role", "user"}, {"content", "hello"}}}}}}});
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.bots()->count(), 2, 5000);
+        QTRY_COMPARE(backend.sessions()->count(), 2);
+
+        QTRY_VERIFY(item(window->contentItem(), "sessionBotChips") && item(window->contentItem(), "sessionBotChips")->isVisible());
+        auto *research = item(window->contentItem(), "sessionBotChip-research");
+        QTRY_VERIFY(research && research->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(research, "clicked"));
+        QTRY_COMPARE(backend.sessionBotFilter(), QString("research"));
+        QTRY_COMPARE(backend.sessions()->count(), 1);
+        QCOMPARE(backend.sessions()->rows().first().id, QString("c-research"));
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "sessionBotChipAll"), "clicked"));
+        QTRY_COMPARE(backend.sessionBotFilter(), QString());
+        QTRY_COMPARE(backend.sessions()->count(), 2);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
     void projectsAreFoundAsHQFindsThem() {
         using Projects::Project;
         const QList<Project> projects{Project{"p1", "Site", "/home/h/site", "default"},
@@ -8780,6 +8961,31 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!page->loading(), 5000);
         QCOMPARE(gateway.state().value("oldest_reads").toArray().size(), reads);
         QCOMPARE(page->total(), 4);
+    }
+
+    void artifactsImagesPage() {
+        QTemporaryDir dir;
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double now = QDateTime::currentSecsSinceEpoch();
+        gateway.post("/__fixture/chats", {
+            {"s-report", QJsonObject{{"title", "Two charts"}, {"last_active", now - 60}, {"messages", QJsonArray{
+                QJsonObject{{"role", "assistant"}, {"content", "First: MEDIA:/home/u/out/one.png and second: MEDIA:/home/u/out/two.png"}}}}}}});
+        gateway.post("/__fixture/files", {{"seed", QJsonObject{
+            {"/home/u/out/one.png", QString::fromLatin1(QByteArray("ONEDATA").toBase64())},
+            {"/home/u/out/two.png", QString::fromLatin1(QByteArray("TWODATA").toBase64())}}}});
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        ArtifactsPage *page = backend.artifacts();
+        page->show();
+        QTRY_COMPARE_WITH_TIMEOUT(page->images()->count(), 2, 10000);
+        const QString first = page->images()->rows().at(0).key;
+        const QString second = page->images()->rows().at(1).key;
+        QCOMPARE(page->imageNeighbor(first, 1), second);
+        QCOMPARE(page->imageNeighbor(first, -1), QString());
+        QCOMPARE(page->imageNeighbor(second, -1), first);
+        QCOMPARE(page->imageNeighbor(second, 1), QString());
     }
 
     void windowShowsTheArtifactsPage() {
