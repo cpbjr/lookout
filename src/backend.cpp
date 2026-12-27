@@ -353,10 +353,16 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         emit notice(Diagnostics::failed(reason.isEmpty() ? title : tr("%1: %2").arg(title, reason)));
     });
     connect(this, &Backend::modelsChanged, this, [this] { m_delegation.setCatalog(m_catalog); });
+    // Settings › Passwords: the open bot's vault and password managers.
+    m_passwords.setClient(&m_client);
+    connect(&m_passwords, &PasswordsPage::notice, this, &Backend::notice);
     connect(this, &Backend::botChanged, this, [this] {
         m_delegation.setProfile(m_profile, botName());
         if (m_settings.section() == QLatin1String("subagents"))
             m_delegation.load();
+        m_passwords.setProfile(m_profile);
+        if (m_settings.section() == QLatin1String("passwords"))
+            m_passwords.load();
     });
     m_updateSheet.setClient(&m_client);
     // An update that ended: the status page and the version read again.
@@ -436,6 +442,10 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         if (m_settings.section() == QLatin1String("subagents")) {
             m_delegation.setProfile(m_profile, botName());
             m_delegation.load();
+        }
+        if (m_settings.section() == QLatin1String("passwords")) {
+            m_passwords.setProfile(m_profile);
+            m_passwords.load();
         }
         if (m_settings.section() == QLatin1String("profiles")) {
             m_profilesPage.closeProfile();
@@ -4986,6 +4996,7 @@ QList<Palette::Entry> Backend::paletteEntries() const {
     out.append({"goto", "settings", "usage", {}, tr("Usage"), underSettings, QStringLiteral("📊"), {"tokens", "cost", "analytics"}});
     out.append({"goto", "settings", "spawn", {}, tr("Spawn Tree"), underSettings, QStringLiteral("🌳"), {"subagents", "delegation", "children"}});
     out.append({"goto", "settings", "profiles", {}, tr("Bot Profiles"), underSettings, QStringLiteral("👤"), {"soul", "instructions", "rename", "delete bot"}});
+    out.append({"goto", "settings", "passwords", {}, tr("Passwords"), underSettings, QStringLiteral("🔒"), {"vault", "logins", "cards", "addresses", "password manager", "bitwarden"}});
     out.append({"goto", "settings", "subagents", {}, tr("Subagents"), underSettings, QStringLiteral("🧭"), {"delegation", "routes", "model routes", "profile routes"}});
     out.append({"goto", "settings", "providers", {}, tr("Providers"), underSettings, QStringLiteral("🔑"), {"api key", "models", "sign in", "openrouter", "anthropic"}});
     out.append({"goto", "settings", "webhooks", {}, tr("Webhooks"), underSettings, QStringLiteral("🪝"), {"hooks", "triggers"}});

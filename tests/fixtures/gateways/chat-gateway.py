@@ -120,7 +120,7 @@ LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
          'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'mutates': [], 'model_options': [],
-         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'env_writes': [], 'delegation_writes': [], 'auth_checks': [], 'update_channels': [], 'profile_writes': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'graph_reads': [], 'node_reads': [], 'foreign': [], 'workspace': [], 'workspace_writes': 0,
+         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'env_writes': [], 'delegation_writes': [], 'vault_calls': [], 'vault_secrets': [], 'auth_checks': [], 'update_channels': [], 'profile_writes': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'graph_reads': [], 'node_reads': [], 'foreign': [], 'workspace': [], 'workspace_writes': 0,
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
          'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': []}
 QUEUE = {}       # request_id -> entry
@@ -479,6 +479,58 @@ def delegation_rest(verb, path, profile, body):
         state['profile_routes'] = {'profiles': rows, 'default': default if default in names else None}
         return 200, {'ok': True, 'profile_routes': state['profile_routes']}
     return 404, {'detail': 'Not found'}
+
+
+# Settings › Passwords: the vault's items (metadata only) and the password managers.
+VAULT = [{'id': 'v1', 'kind': 'login', 'label': 'My Bank', 'origin': 'https://bank.example', 'identifier': 'ana@example.com',
+          'identifier_type': 'email', 'backend': 'local', 'revision': 1},
+         {'id': 'v2', 'kind': 'address', 'label': 'Home', 'origin': 'https://shop.example', 'backend': 'local', 'revision': 1}]
+VAULT_SOURCES = [{'name': 'local', 'display_name': 'Hermes vault', 'enabled': True, 'needs_unlock': False, 'unlocked': True, 'installed': True},
+                 {'name': 'bitwarden', 'display_name': 'Bitwarden', 'enabled': True, 'needs_unlock': True, 'unlocked': False, 'installed': True}]
+VAULT_MASTER = 'open sesame'
+
+
+def vault_rpc(method, params):
+    """vault.* as Settings › Passwords uses them. A secret is checked, then dropped: only metadata is kept."""
+    STATE['vault_calls'].append({'method': method, 'params': {k: ('<secret>' if k in ('secret', 'password') else v) for k, v in params.items()}})
+    if method == 'vault.list':
+        return {'items': VAULT}
+    if method == 'vault.sources':
+        return {'sources': VAULT_SOURCES}
+    if method == 'vault.add':
+        kind, secret = params.get('kind'), params.get('secret') or {}
+        if kind not in ('login', 'payment', 'address'):
+            raise RpcError(4002, 'kind must be login, payment or address')
+        if kind == 'login' and not secret.get('password'):
+            raise RpcError(4002, 'a login needs a password')
+        ident = f'v{len(VAULT) + 10}'
+        row = {'id': ident, 'kind': kind, 'label': params.get('label') or ident, 'origin': params.get('origin'), 'backend': 'local', 'revision': 1}
+        if kind == 'login':
+            row['identifier'] = secret.get('identifier')
+        VAULT.append(row)
+        STATE['vault_secrets'].append(sorted(secret))
+        return {'id': ident}
+    if method == 'vault.remove':
+        before = len(VAULT)
+        VAULT[:] = [row for row in VAULT if row['id'] != params.get('id')]
+        return {'removed': len(VAULT) != before}
+    source = next((s for s in VAULT_SOURCES if s['name'] == params.get('name')), None)
+    if source is None:
+        raise RpcError(4004, f"no password manager named {params.get('name')}")
+    if method == 'vault.source.set':
+        source['enabled'] = bool(params.get('enabled'))
+        if not source['enabled']:
+            source['unlocked'] = False
+        return {'name': source['name'], 'enabled': source['enabled']}
+    if method == 'vault.unlock':
+        if params.get('password') != VAULT_MASTER:
+            raise RpcError(4003, 'Bitwarden refused that master password.')
+        source['unlocked'] = True
+        return {'name': source['name'], 'unlocked': True}
+    if method == 'vault.lock':
+        source['unlocked'] = False
+        return {'locked': True}
+    raise RpcError(-32601, f'unknown method {method}')
 
 
 def is_delegation_path(path):
@@ -1748,6 +1800,9 @@ def rpc(sock, method, params):
                  for c, d in [p for _, rows in SLASH_CATEGORIES for p in rows] + list(SLASH_SKILLS.items())
                  if c[1:].startswith(query)]
         return {'items': items}
+    if method.startswith('vault.'):
+        with LOCK:
+            return vault_rpc(method, params)
     if method == 'delegation.status':
         if set(params) - {'profile'}:
             raise RpcError(4000, 'invalid params for delegation.status: Extra inputs are not permitted')

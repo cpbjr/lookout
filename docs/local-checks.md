@@ -604,6 +604,17 @@ Restart the fake gateway first. Its main bot has two model routes, fast (the def
 7. Unload the plugin: `curl -s -X POST http://127.0.0.1:9400/__fixture/routing -d '{"plugin": false}'`, then press Check Again. An orange note says the saved backend can't run, Model routes and Profile routes say they need the Advanced Delegation plugin, and the command to install it shows with Copy. Press Switch to Default: the note goes.
 8. On your own gateway, open Subagents for a bot. Change nothing there you rely on.
 
+## O37: Passwords (Phase 4)
+
+Restart the fake gateway first. Its vault holds a login, My Bank, and an address, Home, and it has a Bitwarden that's on but locked. Its master password is `open sesame`.
+
+1. In Settings, press Passwords ›. The header says Passwords. Under Logins, Cards & Addresses: Logins with My Bank ("ana@example.com · bank.example") and Addresses with Home. Password Managers lists Bitwarden in orange, "On, but locked". Keys says Provider keys "1 set" and Tool keys "None set"; Providers › opens Providers.
+2. Press + Add to Vault. Leave the login fields empty and Save: "A login needs an email or username and a password." Type a website without https:// and Save: it asks for the address starting with https://. Fill in a name, https://mail.example, a username and a password, and Save: "Added … to the vault", and it's under Logins. The password field hides what you type.
+3. Add a Card with a number, 04/29 and a security code: it's listed under Cards with no number shown. Quit Lookout and look in ~/.config/lookout/settings.json: no card number or password is in it.
+4. Press Unlock… on Bitwarden and type a wrong password: Bitwarden refuses it and says so. Type `open sesame`: "Bitwarden is unlocked." and its line says Unlocked. Press Lock: it's locked again. Turn its switch off: "Off: bots don’t fill logins from it."
+5. Press Delete on Home: "Delete Home?" says bots can't fill it any more. Delete: it's gone.
+6. On your own gateway, open Passwords. Delete nothing you use.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

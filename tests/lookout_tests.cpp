@@ -7026,6 +7026,190 @@ private slots:
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
+    void passwordsAreHQs() {
+        using namespace Passwords;
+        const QList<Item> list = items(QJsonObject{{"items", QJsonArray{
+            QJsonObject{{"id", "a"}, {"kind", "login"}, {"label", "Bank"}, {"origin", "https://bank.example/login"}, {"identifier", "ana@example.com"}},
+            QJsonObject{{"label", "no id"}}, QJsonObject{{"id", "b"}}}}});
+        QCOMPARE(list.size(), 2);
+        QCOMPARE(itemLine(list.at(0)), QString("ana@example.com · bank.example"));
+        QCOMPARE(list.at(1).kind, QString("login"));
+        QCOMPARE(list.at(1).label, QString("b"));
+        // Only the managers that need unlocking get a row.
+        const QList<Source> managers = sources(QJsonObject{{"sources", QJsonArray{
+            QJsonObject{{"name", "local"}, {"needs_unlock", false}},
+            QJsonObject{{"name", "bitwarden"}, {"display_name", "Bitwarden"}, {"needs_unlock", true}, {"enabled", true}, {"installed", true}}}}});
+        QCOMPARE(managers.size(), 1);
+        QCOMPARE(sourceLine(managers.at(0)), QString("On, but locked: unlock it so bots can fill logins."));
+        Source off = managers.at(0);
+        off.installed = false;
+        QCOMPARE(sourceLine(off), QString("Not installed on your gateway"));
+        QVERIFY(validOrigin("https://bank.example"));
+        QVERIFY(!validOrigin("https://"));
+        QVERIFY(!validOrigin("bank.example"));
+        QVERIFY(!validOrigin("ftp://bank.example"));
+
+        QString problem;
+        QVERIFY(secret("login", {{"identifier", "ana"}}, &problem).isEmpty());
+        QCOMPARE(problem, QString("A login needs an email or username and a password."));
+        problem.clear();
+        QJsonObject login = secret("login", {{"identifier", " ana@example.com "}, {"password", " pw "}}, &problem);
+        QVERIFY(problem.isEmpty());
+        QCOMPARE(login.value("identifier_type").toString(), QString("email"));
+        QCOMPARE(login.value("password").toString(), QString(" pw ")); // a password is sent as typed
+        QCOMPARE(secret("login", {{"identifier", "ana"}, {"password", "x"}}, &problem).value("identifier_type").toString(), QString("username"));
+        const QJsonObject card = secret("payment", {{"cardNumber", "4242 4242-4242 4242"}, {"expiry", "04 / 29"}, {"cvc", "123"}}, &problem);
+        QCOMPARE(card.value("card_number").toString(), QString("4242424242424242"));
+        QCOMPARE(card.value("exp_month").toString(), QString("04"));
+        QCOMPARE(card.value("exp_year").toString(), QString("29"));
+        QVERIFY(secret("payment", {{"cardNumber", "4242"}, {"expiry", "0429"}}, &problem).isEmpty());
+        QVERIFY(secret("address", {{"city", "Boise"}}, &problem).isEmpty());
+        QCOMPARE(problem, QString("An address needs its street."));
+    }
+
+    void vaultIsListedAddedRemovedAndUnlocked() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.setSettingsPath(dir.path() + "/settings.json");
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        PasswordsPage *p = backend.passwordsPage();
+        const auto labels = [&] {
+            QStringList out;
+            for (const QVariant &group : p->groups())
+                for (const QVariant &item : group.toMap().value("items").toList())
+                    out << group.toMap().value("title").toString() + ": " + item.toMap().value("label").toString();
+            return out;
+        };
+        backend.settings()->open("passwords");
+        QTRY_VERIFY_WITH_TIMEOUT(p->loaded(), 5000);
+        QVERIFY(p->error().isEmpty());
+        QCOMPARE(labels(), (QStringList{"Logins: My Bank", "Addresses: Home"}));
+        QCOMPARE(p->managers().size(), 1);
+        QCOMPARE(p->providerKeys(), QString("1 set"));
+        QCOMPARE(p->toolKeys(), QString("None set"));
+
+        // Add checks first; what it sends is the secret, which the gateway keeps and Lookout doesn't.
+        QCOMPARE(p->add("login", "", "https://x.example", {}), QString("Give it a name."));
+        QCOMPARE(p->add("login", "Shop", "x.example", {}), QString("Type the website’s address, starting with https://."));
+        QSignalSpy added(p, &PasswordsPage::added);
+        QCOMPARE(p->add("payment", " Visa ", "https://shop.example", {{"cardNumber", "4242 4242 4242 4242"}, {"expiry", "04/29"}, {"cvc", "123"}}), QString());
+        QTRY_COMPARE_WITH_TIMEOUT(added.size(), 1, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(labels(), (QStringList{"Logins: My Bank", "Cards: Visa", "Addresses: Home"}), 5000);
+        QCOMPARE(gateway.state().value("vault_secrets").toArray().last().toArray().size(), 6);
+        // A refusal says why.
+        QCOMPARE(p->add("login", "Mail", "https://mail.example", {{"identifier", "ana"}, {"password", "x"}}), QString());
+        QTRY_COMPARE_WITH_TIMEOUT(added.size(), 2, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(labels().contains("Logins: Mail"), 5000);
+
+        QCOMPARE(p->labelOf("v1"), QString("My Bank"));
+        p->remove("v1");
+        QTRY_VERIFY_WITH_TIMEOUT(!labels().contains("Logins: My Bank"), 5000);
+
+        // A password manager: a wrong master password is refused, the right one unlocks it, and Lock locks it again.
+        p->unlock("bitwarden", "wrong");
+        QTRY_COMPARE_WITH_TIMEOUT(p->failure(), QString("Bitwarden refused that master password."), 5000);
+        QSignalSpy unlocked(p, &PasswordsPage::unlocked);
+        p->unlock("bitwarden", "open sesame");
+        QTRY_COMPARE_WITH_TIMEOUT(unlocked.size(), 1, 5000);
+        QVERIFY(p->failure().isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(p->managers().at(0).toMap().value("unlocked").toBool(), 5000);
+        QCOMPARE(p->managers().at(0).toMap().value("line").toString(), QString("On: bots fill logins from it. Unlocked."));
+        p->lock("bitwarden");
+        QTRY_VERIFY_WITH_TIMEOUT(!p->managers().at(0).toMap().value("unlocked").toBool(), 5000);
+        p->setManagerOn("bitwarden", false);
+        QTRY_COMPARE_WITH_TIMEOUT(p->managers().at(0).toMap().value("line").toString(), QString("Off: bots don’t fill logins from it."), 5000);
+        // The gateway was never sent a profile for the main bot, and no secret reached the settings file.
+        for (const QJsonValue &call : gateway.state().value("vault_calls").toArray())
+            QVERIFY(!call.toObject().value("params").toObject().contains("profile"));
+        QFile f(dir.path() + "/settings.json");
+        if (f.open(QIODevice::ReadOnly)) {
+            const QByteArray kept = f.readAll();
+            QVERIFY(!kept.contains("4242") && !kept.contains("open sesame"));
+        }
+    }
+
+    void windowShowsPasswords() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+
+        QMetaObject::invokeMethod(item(window->contentItem(), "settingsPlace"), "clicked");
+        QTRY_VERIFY(item(window->contentItem(), "settingsPasswords")->property("enabled").toBool());
+        QMetaObject::invokeMethod(item(window->contentItem(), "settingsPasswords"), "clicked");
+        auto *view = item(window->contentItem(), "passwordsView");
+        QTRY_VERIFY(view->isVisible());
+        QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Passwords"));
+        QTRY_VERIFY_WITH_TIMEOUT(item(view, "vaultItem-v1"), 5000);
+        QCOMPARE(item(item(view, "vaultItem-v1"), "vaultItemLine")->property("text").toString(), QString("ana@example.com · bank.example"));
+        QVERIFY(item(view, "vaultManager-bitwarden"));
+        QCOMPARE(item(view, "vaultProviderKeys")->property("text").toString(), QString("1 set"));
+
+        // Add to Vault: a login with nothing typed says what's missing; filled in, it's saved and the fields are cleared.
+        QMetaObject::invokeMethod(item(view, "vaultAddButton"), "clicked");
+        auto *add = window->findChild<QObject *>("vaultAdd");
+        QTRY_VERIFY(add->property("opened").toBool());
+        auto *content = qvariant_cast<QQuickItem *>(add->property("contentItem"));
+        content->findChild<QObject *>("vaultAddLabel")->setProperty("text", "Mail");
+        content->findChild<QObject *>("vaultAddOrigin")->setProperty("text", "https://mail.example");
+        QMetaObject::invokeMethod(content->findChild<QObject *>("vaultAddSave"), "clicked");
+        QTRY_COMPARE(content->findChild<QObject *>("vaultAddProblem")->property("text").toString(),
+                     QString("A login needs an email or username and a password."));
+        content->findChild<QObject *>("vaultAddIdentifier")->setProperty("text", "ana");
+        content->findChild<QObject *>("vaultAddPassword")->setProperty("text", "hunter2");
+        QMetaObject::invokeMethod(content->findChild<QObject *>("vaultAddSave"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(!add->property("visible").toBool(), 5000);
+        QCOMPARE(content->findChild<QObject *>("vaultAddPassword")->property("text").toString(), QString());
+        QTRY_VERIFY_WITH_TIMEOUT(item(view, "vaultGroup-login"), 5000);
+
+        // Unlock asks for the master password and forgets it.
+        QMetaObject::invokeMethod(item(view, "vaultManagerUnlock-bitwarden"), "clicked");
+        auto *unlock = window->findChild<QObject *>("vaultUnlock");
+        QTRY_VERIFY(unlock->property("opened").toBool());
+        QCOMPARE(unlock->property("title").toString(), QString("Unlock Bitwarden"));
+        auto *unlockContent = qvariant_cast<QQuickItem *>(unlock->property("contentItem"));
+        unlockContent->findChild<QObject *>("vaultUnlockField")->setProperty("text", "open sesame");
+        QMetaObject::invokeMethod(unlockContent->findChild<QObject *>("vaultUnlockGo"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(!unlock->property("visible").toBool(), 5000);
+        QCOMPARE(unlockContent->findChild<QObject *>("vaultUnlockField")->property("text").toString(), QString());
+        QTRY_COMPARE_WITH_TIMEOUT(item(view, "vaultManagerUnlock-bitwarden")->property("text").toString(), QString("Lock"), 5000);
+
+        // Delete asks first.
+        QMetaObject::invokeMethod(item(view, "vaultDelete-v2"), "clicked");
+        auto *ask = window->findChild<QObject *>("vaultRemove");
+        QTRY_VERIFY(ask->property("opened").toBool());
+        QCOMPARE(ask->property("title").toString(), QString("Delete Home?"));
+        QMetaObject::invokeMethod(ask, "reject");
+        QTRY_VERIFY(!ask->property("visible").toBool());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
     void hermesUpdateIsHQs() {
         using namespace HermesUpdate;
         // The check, as older and newer gateways answer it.
