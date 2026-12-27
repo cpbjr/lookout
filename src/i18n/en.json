@@ -1149,6 +1149,10 @@
     "one": "Show %n Completed",
     "other": "Show %n Completed"
   },
+  "Show %n more": {
+    "one": "Show %n more",
+    "other": "Show %n more"
+  },
   "Show All %n Images": {
     "one": "Show %n Image",
     "other": "Show All %n Images"
@@ -1158,6 +1162,7 @@
   "Show archived chats": "Show archived chats",
   "Show in Chat": "Show in Chat",
   "Show in list": "Show in list",
+  "Show less": "Show less",
   "Show or hide the shortcuts": "Show or hide the shortcuts",
   "Show or hide your chats": "Show or hide your chats",
   "Show or hide your chats (Ctrl+B)": "Show or hide your chats (Ctrl+B)",

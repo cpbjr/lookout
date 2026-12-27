@@ -8401,23 +8401,37 @@ private slots:
             QVERIFY(!at(i, SessionModel::MoreRole).toBool());
         }
         QVERIFY(at(5, SessionModel::MoreRole).toBool());
-        QCOMPARE(at(5, SessionModel::TitleRole).toString(), QString("Show More"));
+        QCOMPARE(at(5, SessionModel::TitleRole).toString(), QString("Show 2 more"));
+        QCOMPARE(at(5, SessionModel::MoreCountRole).toInt(), 2);
         QCOMPARE(at(5, SessionModel::IdRole).toString(), QString());
         QCOMPARE(at(6, SessionModel::IdRole).toString(), QString("c-d1"));
 
         // Show More expands one group; a project's own page still lists every chat.
         backend.showMoreInGroup("Site");
-        QTRY_COMPARE(list->count(), 10);
-        for (int i = 0; i < 10; ++i)
-            QVERIFY(!at(i, SessionModel::MoreRole).toBool());
-        for (int i = 0; i < 7; ++i)
+        QTRY_COMPARE(list->count(), 11);
+        for (int i = 0; i < 7; ++i) {
             QCOMPARE(at(i, SessionModel::IdRole).toString(), QString("c-s%1").arg(i + 1));
+            QVERIFY(!at(i, SessionModel::MoreRole).toBool());
+        }
+        // Opened, the group ends in Show less; the other groups are under five and have neither.
+        QVERIFY(at(7, SessionModel::MoreRole).toBool());
+        QCOMPARE(at(7, SessionModel::TitleRole).toString(), QString("Show less"));
+        QCOMPARE(at(7, SessionModel::MoreCountRole).toInt(), 0);
+        QCOMPARE(at(7, SessionModel::SectionRole).toString(), QString("Site"));
+        for (int i = 8; i < 11; ++i)
+            QVERIFY(!at(i, SessionModel::MoreRole).toBool());
         backend.projects()->select(site);
         QTRY_COMPARE(list->count(), 7);
         for (int i = 0; i < 7; ++i)
             QVERIFY(!at(i, SessionModel::MoreRole).toBool());
         backend.projects()->clearSelection();
-        QTRY_COMPARE(list->count(), 10);
+        QTRY_COMPARE(list->count(), 11);
+        // Show less closes it to its five newest again.
+        backend.showLessInGroup("Site");
+        QTRY_COMPARE(list->count(), 9);
+        QCOMPARE(at(5, SessionModel::TitleRole).toString(), QString("Show 2 more"));
+        backend.showMoreInGroup("Site");
+        QTRY_COMPARE(list->count(), 11);
 
         // Turning Group By Project off and on caps it again.
         backend.setGroupByProject(false);
@@ -8808,9 +8822,15 @@ private slots:
         QTRY_VERIFY((more = item(window->contentItem(), "sessionShowMore-5")));
         QTRY_VERIFY(more->isVisible());
         QVERIFY(QMetaObject::invokeMethod(more, "clicked"));
-        QTRY_COMPARE(backend.sessions()->count(), 7);
+        // Opened: every chat, then Show less, which closes it again.
+        QTRY_COMPARE(backend.sessions()->count(), 8);
         QTRY_VERIFY(!item(window->contentItem(), "sessionShowMore-5"));
         QTRY_VERIFY(item(window->contentItem(), "sessionRow-6"));
+        QQuickItem *less = nullptr;
+        QTRY_VERIFY((less = item(window->contentItem(), "sessionShowMore-7")));
+        QVERIFY(QMetaObject::invokeMethod(less, "clicked"));
+        QTRY_COMPARE(backend.sessions()->count(), 6);
+        QTRY_VERIFY(item(window->contentItem(), "sessionShowMore-5"));
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 

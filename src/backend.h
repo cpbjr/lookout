@@ -454,8 +454,9 @@ public:
     Q_INVOKABLE void renameSession(const QString &profile, const QString &id, const QString &title);
     Q_INVOKABLE void setSessionArchived(const QString &profile, const QString &id, bool archived);
     Q_INVOKABLE void deleteSession(const QString &profile, const QString &id);
-    // Group By Project caps each group at five chats with a Show More row; this expands one group.
+    // Group By Project caps each group at five chats with "Show N more"; this opens one group, and Show Less closes it.
     Q_INVOKABLE void showMoreInGroup(const QString &group);
+    Q_INVOKABLE void showLessInGroup(const QString &group);
     // Branch in New Chat: a new chat holding this one up to the message, opened.
     Q_INVOKABLE bool canBranch(int key) const;
     Q_INVOKABLE bool branchFrom(int key);

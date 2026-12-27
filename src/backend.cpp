@@ -4299,6 +4299,11 @@ void Backend::showMoreInGroup(const QString &group) {
     paintSessions();
 }
 
+void Backend::showLessInGroup(const QString &group) {
+    if (m_expandedGroups.remove(group))
+        paintSessions();
+}
+
 void Backend::loadArchived() {
     if (m_client.status() != GatewayClient::Status::Connected)
         return;

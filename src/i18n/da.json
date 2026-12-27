@@ -1149,6 +1149,10 @@
     "one": "Vis %n afsluttet",
     "other": "Vis %n afsluttede"
   },
+  "Show %n more": {
+    "one": "Vis %n mere",
+    "other": "Vis %n mere"
+  },
   "Show All %n Images": {
     "one": "Vis %n billede",
     "other": "Vis alle %n billeder"
@@ -1158,6 +1162,7 @@
   "Show archived chats": "Vis arkiverede chats",
   "Show in Chat": "Vis i chat",
   "Show in list": "Vis i listen",
+  "Show less": "Vis mindre",
   "Show or hide the shortcuts": "Vis eller skjul genvejene",
   "Show or hide your chats": "Vis eller skjul dine chats",
   "Show or hide your chats (Ctrl+B)": "Vis eller skjul dine chats (Ctrl+B)",
