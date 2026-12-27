@@ -548,7 +548,7 @@ void GatewayClient::send(const QJsonObject &frame) {
     m_socket.sendTextMessage(QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact)));
 }
 
-int GatewayClient::call(const QString &method, const QJsonObject &params, Callback callback) {
+int GatewayClient::call(const QString &method, const QJsonObject &params, Callback callback, int timeoutMs) {
     if (m_socket.state() != QAbstractSocket::ConnectedState) {
         if (callback)
             callback(QJsonValue(), QJsonObject{{"code", -1}, {"message", "not connected"}});
@@ -557,6 +557,18 @@ int GatewayClient::call(const QString &method, const QJsonObject &params, Callba
     const int id = m_nextId++;
     if (callback)
         m_pending.insert(id, std::move(callback));
+    if (timeoutMs > 0) {
+        auto *timer = new QTimer(this);
+        timer->setSingleShot(true);
+        m_deadlines.insert(id, timer);
+        connect(timer, &QTimer::timeout, this, [this, id] {
+            if (QTimer *deadline = m_deadlines.take(id))
+                deadline->deleteLater();
+            if (const Callback callback = m_pending.take(id))
+                callback(QJsonValue(), QJsonObject{{"code", -2}, {"message", "timed out"}});
+        });
+        timer->start(timeoutMs);
+    }
     send(QJsonObject{{"jsonrpc", "2.0"}, {"id", id}, {"method", method}, {"params", params}});
     return id;
 }
@@ -574,6 +586,11 @@ void GatewayClient::respondError(const QJsonValue &id, int code, const QString &
 }
 
 void GatewayClient::failPending(const QString &message) {
+    for (QTimer *deadline : std::exchange(m_deadlines, {}))
+        if (deadline) {
+            deadline->stop();
+            deadline->deleteLater();
+        }
     const auto pending = std::exchange(m_pending, {});
     for (const Callback &callback : pending)
         callback(QJsonValue(), QJsonObject{{"code", -1}, {"message", message}});
@@ -621,6 +638,10 @@ void GatewayClient::handleText(const QString &text) {
     const QJsonValue id = frame.value("id");
     if (!id.isDouble())
         return;
+    if (QTimer *deadline = m_deadlines.take(id.toInt())) {
+        deadline->stop();
+        deadline->deleteLater();
+    }
     const Callback callback = m_pending.take(id.toInt());
     if (callback)
         callback(frame.value("result"), frame.value("error").toObject());

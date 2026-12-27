@@ -85,6 +85,9 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const {
         }
         return out;
     }
+    case SideBodyRole: return message.sideBody;
+    case SideOpenRole: return message.sideOpen;
+    case SideMarkdownRole: return Transcript::prepareMarkdown(message.sideBody);
     case MarkdownRole: return message.kind == QLatin1String("assistant") ? Transcript::prepareMarkdown(message.text) : message.text;
     case PartsRole: {
         if (message.steps.isEmpty())
@@ -102,7 +105,8 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const {
 QHash<int, QByteArray> MessageModel::roleNames() const {
     return {{KindRole, "kind"}, {TextRole, "text"}, {StreamingRole, "streaming"}, {MarkdownRole, "markdown"},
             {PartsRole, "parts"}, {KeyRole, "key"}, {RowIdRole, "rowId"}, {ReactionsRole, "reactions"},
-            {AttachmentsRole, "attachments"}};
+            {AttachmentsRole, "attachments"}, {SideBodyRole, "sideBody"}, {SideOpenRole, "sideOpen"},
+            {SideMarkdownRole, "sideMarkdown"}};
 }
 
 MessageModel::Message MessageModel::keyed(Message message) {
@@ -146,6 +150,14 @@ void MessageModel::setReactions(int row, const QJsonArray &reactions) {
         return;
     m_messages[row].reactions = reactions;
     emit dataChanged(index(row), index(row), {ReactionsRole});
+}
+
+void MessageModel::setSide(int row, const QString &body, bool open) {
+    if (row < 0 || row >= m_messages.size() || (m_messages.at(row).sideBody == body && m_messages.at(row).sideOpen == open))
+        return;
+    m_messages[row].sideBody = body;
+    m_messages[row].sideOpen = open;
+    emit dataChanged(index(row), index(row), {SideBodyRole, SideOpenRole, SideMarkdownRole});
 }
 
 void MessageModel::truncate(int row) {
@@ -982,6 +994,11 @@ void Backend::readHistory() {
             m_messages.reset(messages);
             m_historyEntries = int(messages.size());
             m_liveRows = 0;
+            if (m_sideResults.contains(sideChatKey())) {
+                const QList<SideResult> pending = m_sideResults.take(sideChatKey());
+                for (const SideResult &result : pending)
+                    appendSideResult(result);
+            }
             // A full page means the gateway may hold more before it.
             m_hasOlder = page.value("pagination").toObject().value("returned").toInt(int(m_rows.size())) >= 24;
             emit olderChanged();
@@ -1191,6 +1208,12 @@ void Backend::runSlash(const QString &command, bool shown) {
         m_messages.append({QStringLiteral("error"), tr("Type a command after the slash."), false});
         return;
     }
+    const auto say = [this, shown](const QString &name, const QString &text) {
+        if (text.isEmpty())
+            return;
+        m_messages.append(MessageModel::Message{QStringLiteral("slash"), shown ? QStringLiteral("/") + name + u'\n' + text : text, false});
+        saveCache();
+    };
     // /new is the app's own: a fresh chat with this bot.
     if (name == QLatin1String("new") || name == QLatin1String("reset") || name == QLatin1String("clear")) {
         if (!newChat())
@@ -1199,6 +1222,69 @@ void Backend::runSlash(const QString &command, bool shown) {
             emit prefill(arg);
         return;
     }
+    if (name == QLatin1String("profile")) {
+        if (arg.isEmpty())
+            say(name, tr("This chat is with %1.").arg(botName().trimmed().isEmpty() ? QStringLiteral("Hermes") : botName().trimmed()));
+        else
+            say(name, tr("To talk to another bot, pick it from Bots."));
+        return;
+    }
+    if (name == QLatin1String("skin")) {
+        say(name, tr("Lookout follows your Omarchy theme."));
+        return;
+    }
+    if (name == QLatin1String("wake")) {
+        say(name, tr("The wake word isn’t available in Lookout yet."));
+        return;
+    }
+    if (name == QLatin1String("voice")) {
+        say(name, tr("Voice conversations aren’t available in Lookout yet."));
+        return;
+    }
+    if (name == QLatin1String("browser")) {
+        say(name, tr("/browser manages a Chromium-family browser on the gateway host — only available when connected to a local gateway."));
+        return;
+    }
+    static const QSet<QString> unavailable{QStringLiteral("journey"), QStringLiteral("learning"), QStringLiteral("memory-graph"),
+                                            QStringLiteral("pet"), QStringLiteral("hatch"), QStringLiteral("generate-pet"),
+                                            QStringLiteral("battery"), QStringLiteral("palette")};
+    if (unavailable.contains(name)) {
+        say(name, tr("/%1 isn’t available in Lookout yet.").arg(name));
+        return;
+    }
+    if (name == QLatin1String("resume") || name == QLatin1String("sessions") || name == QLatin1String("switch")) {
+        if (arg.isEmpty()) {
+            emit chatListRequested();
+            return;
+        }
+        m_resumeWords = arg;
+        m_resumePrefix = shown ? QStringLiteral("/") + name + u'\n' : QString();
+        if (m_sessionRows.isEmpty() && !m_sessionsLoading)
+            loadSessions();
+        else if (!m_sessionsLoading)
+            finishResume();
+        return;
+    }
+    if (name == QLatin1String("branch") || name == QLatin1String("fork")) {
+        runBranchSlash(name, arg, shown);
+        return;
+    }
+    if (name == QLatin1String("compress") || name == QLatin1String("compact")) {
+        runCompressSlash(name, arg, shown);
+        return;
+    }
+    if (name == QLatin1String("btw")) {
+        runSideSlash(name, QStringLiteral("btw"), arg, shown);
+        return;
+    }
+    if (name == QLatin1String("bg") || name == QLatin1String("background")) {
+        runSideSlash(name, QStringLiteral("background"), arg, shown);
+        return;
+    }
+    runGatewaySlash(name, arg, command, shown);
+}
+
+void Backend::runGatewaySlash(const QString &name, const QString &arg, const QString &command, bool shown) {
     const QString title = QStringLiteral("/") + name;
     m_messages.append({QStringLiteral("slash"), shown ? title + QStringLiteral("\n") + tr("Running…") : tr("Running…"), false});
     const int key = m_messages.at(m_messages.count() - 1).key;
@@ -1262,17 +1348,343 @@ void Backend::runSlash(const QString &command, bool shown) {
         }
         // Skills, sends and aliases can need command.dispatch; slash.exec's error is kept for the answer.
         const QString execError = error.value("message").toString();
+        const bool execMissing = error.value("code").toInt() == -32601;
         m_client.call(QStringLiteral("command.dispatch"),
                       QJsonObject{{"name", name}, {"arg", arg}, {"session_id", m_sessionId}, {"profile", m_profile}},
-                      [name, execError, finish, directive](const QJsonValue &result, const QJsonObject &error) {
+                      [name, execError, execMissing, finish, directive](const QJsonValue &result, const QJsonObject &error) {
             if (error.isEmpty() && result.toObject().value("type").isString()) {
                 directive(result.toObject());
+                return;
+            }
+            if (name == QLatin1String("handoff")
+                && (execMissing || error.value("code").toInt() == -32601
+                    || execError.contains(QLatin1String("unknown command"), Qt::CaseInsensitive)
+                    || error.value("message").toString().contains(QLatin1String("not a command"), Qt::CaseInsensitive))) {
+                finish(Diagnostics::failed(tr("/handoff isn’t available on this gateway.")));
                 return;
             }
             const QString reason = error.isEmpty() ? tr("the gateway’s answer couldn’t be read") : execError.isEmpty() ? error.value("message").toString() : execError;
             finish(Diagnostics::failed(tr("Couldn’t run /%1: %2").arg(name, reason)));
         });
     });
+}
+
+void Backend::runBranchSlash(const QString &name, const QString &title, bool shown) {
+    const QString profile = m_profile;
+    const QString session = m_sessionId;
+    const auto start = [this, name, title, shown, profile, session](int count) {
+        if (count <= 0) {
+            m_messages.append(MessageModel::Message{QStringLiteral("slash"),
+                                                    shown ? QStringLiteral("/") + name + u'\n'
+                                                           + Diagnostics::failed(tr("Couldn't branch the chat. %1").arg(tr("This chat has no messages yet.")))
+                                                          : Diagnostics::failed(tr("Couldn't branch the chat. %1").arg(tr("This chat has no messages yet."))),
+                                                    false});
+            saveCache();
+            return;
+        }
+        m_messages.append(MessageModel::Message{QStringLiteral("slash"),
+                                                shown ? QStringLiteral("/") + name + u'\n' + tr("Running…") : tr("Running…"), false});
+        const int key = m_messages.at(m_messages.count() - 1).key;
+        saveCache();
+        QJsonObject params{{"session_id", session}, {"count", count}, {"profile", profile}};
+        if (!title.trimmed().isEmpty())
+            params.insert("title", title.trimmed());
+        m_client.call(QStringLiteral("session.branch"), params,
+                      [this, key, name, shown, profile](const QJsonValue &result, const QJsonObject &error) {
+            const int row = m_messages.rowOfKey(key);
+            const QJsonObject made = result.toObject();
+            const QString stored = made.value("stored_session_id").toString(made.value("session_id").toString());
+            if (!error.isEmpty() || stored.isEmpty()) {
+                const int code = error.value("code").toInt();
+                const QString reason = code == -32601 ? tr("Your gateway can't branch chats.") : error.value("message").toString();
+                const QString text = Diagnostics::failed(tr("Couldn't branch the chat. %1").arg(reason));
+                if (row >= 0) {
+                    m_messages.update(row, shown ? QStringLiteral("/") + name + u'\n' + text : text, false);
+                    saveCache();
+                }
+                return;
+            }
+            const QString done = tr("Branched to a new chat.");
+            if (row >= 0) {
+                m_messages.update(row, shown ? QStringLiteral("/") + name + u'\n' + done : done, false);
+                saveCache();
+            }
+            openChat(profile, stored);
+            loadSessions();
+        });
+    };
+    if (!m_hasOlder) {
+        int count = 0;
+        for (const MessageModel::Message &message : m_messages.all())
+            if ((message.kind == QLatin1String("user") || message.kind == QLatin1String("assistant")) && !message.text.trimmed().isEmpty())
+                ++count;
+        start(count);
+        return;
+    }
+    // Older messages aren't on screen, so count the stored chat's words.
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), profile);
+    query.addQueryItem(QStringLiteral("limit"), QStringLiteral("500"));
+    query.addQueryItem(QStringLiteral("offset"), QStringLiteral("0"));
+    query.addQueryItem(QStringLiteral("include_compacted"), QStringLiteral("true"));
+    const QString path = QStringLiteral("/api/sessions/%1/messages").arg(QString::fromUtf8(QUrl::toPercentEncoding(m_storedId)));
+    m_client.get(path, query, [this, start, name, shown](int status, const QByteArray &body) {
+        if (status != 200) {
+            const QString text = Diagnostics::failed(tr("Couldn't branch the chat. %1").arg(tr("The chat's messages couldn't be read.")));
+            m_messages.append(MessageModel::Message{QStringLiteral("slash"),
+                                                    shown ? QStringLiteral("/") + name + u'\n' + text : text, false});
+            saveCache();
+            return;
+        }
+        int count = 0;
+        for (const Transcript::Entry &entry : Transcript::fromRows(QJsonDocument::fromJson(body).object().value("messages").toArray()))
+            if ((entry.kind == QLatin1String("user") || entry.kind == QLatin1String("assistant")) && !entry.text.trimmed().isEmpty())
+                ++count;
+        start(count);
+    });
+}
+
+void Backend::runCompressSlash(const QString &name, const QString &topic, bool shown) {
+    if (m_busy) {
+        const QString wait = tr("Wait for this reply to finish, then compress.");
+        m_messages.append(MessageModel::Message{QStringLiteral("slash"), shown ? QStringLiteral("/") + name + u'\n' + wait : wait, false});
+        saveCache();
+        return;
+    }
+    if (m_compressing.contains(m_sessionId))
+        return;
+    m_compressing.insert(m_sessionId);
+    const QString running = topic.isEmpty() ? tr("Compressing context…") : tr("Compressing context for: %1…").arg(topic);
+    m_messages.append(MessageModel::Message{QStringLiteral("slash"), shown ? QStringLiteral("/") + name + u'\n' + running : running, false});
+    const int key = m_messages.at(m_messages.count() - 1).key;
+    saveCache();
+    QJsonObject params{{"session_id", m_sessionId}, {"profile", m_profile}};
+    if (!topic.isEmpty())
+        params.insert("focus_topic", topic);
+    const QString session = m_sessionId;
+    m_client.call(QStringLiteral("session.compress"), params,
+                  [this, key, name, topic, shown, session](const QJsonValue &result, const QJsonObject &error) {
+        m_compressing.remove(session);
+        const int row = m_messages.rowOfKey(key);
+        const auto finish = [&](const QString &output) {
+            if (row < 0)
+                return;
+            if (output.isEmpty()) {
+                m_messages.remove(row);
+                return;
+            }
+            m_messages.update(row, shown ? QStringLiteral("/") + name + u'\n' + output : output, false);
+            saveCache();
+        };
+        if (!error.isEmpty()) {
+            const int code = error.value("code").toInt();
+            if (code == -32601) {
+                if (row >= 0)
+                    m_messages.remove(row);
+                runGatewaySlash(name, topic, QStringLiteral("/") + name + (topic.isEmpty() ? QString() : u' ' + topic), shown);
+                return;
+            }
+            if (code == 4009) {
+                finish(tr("Wait for this reply to finish, then compress."));
+                return;
+            }
+            if (code == -2) {
+                finish(Diagnostics::failed(tr("Couldn’t compress: your gateway didn’t answer in time.")));
+                return;
+            }
+            QString message = error.value("message").toString().simplified();
+            if (message.size() > 160)
+                message = message.left(159) + QChar(0x2026);
+            finish(Diagnostics::failed(tr("Couldn’t compress: %1").arg(message)));
+            return;
+        }
+        const QJsonObject answer = result.toObject();
+        const QString status = answer.value("status").toString();
+        if (status == QLatin1String("pending")) {
+            finish(tr("Compression is still running in the background."));
+            return;
+        }
+        if (status == QLatin1String("preview")) {
+            QStringList lines;
+            for (const QJsonValue &value : answer.value("lines").toArray())
+                if (value.isString())
+                    lines << value.toString();
+            finish(lines.join(QLatin1Char('\n')));
+            return;
+        }
+        if (answer.value("lock_held").toBool()) {
+            const QString stated = answer.value("message").toString().trimmed();
+            finish(stated.isEmpty() ? tr("Another compression is already running for this chat.") : stated);
+            return;
+        }
+        const QJsonObject summary = answer.value("summary").toObject();
+        const QString headline = summary.value("headline").toString().trimmed();
+        if (status == QLatin1String("aborted") || summary.value("aborted").toBool()) {
+            finish(headline.isEmpty() ? tr("Compression was stopped.") : headline);
+            return;
+        }
+        const int removed = answer.value("removed").toInt();
+        if (summary.value("noop").toBool() || (headline.isEmpty() && removed == 0)) {
+            finish(headline.isEmpty() ? tr("Nothing to compress.") : headline);
+            return;
+        }
+        if (!headline.isEmpty()) {
+            QStringList lines{headline};
+            const QString tokens = summary.value("token_line").toString().trimmed();
+            const QString note = summary.value("note").toString().trimmed();
+            if (!tokens.isEmpty())
+                lines << tokens;
+            if (!note.isEmpty())
+                lines << note;
+            finish(lines.join(QLatin1Char('\n')));
+            return;
+        }
+        const QString hostOutput = answer.value("host_ack").toObject().value("output").toString().trimmed();
+        if (!hostOutput.isEmpty()) {
+            finish(hostOutput);
+            return;
+        }
+        if (removed > 0) {
+            finish(removed == 1 ? tr("Compressed 1 message.") : tr("Compressed %1 messages.").arg(removed));
+            return;
+        }
+        finish(tr("Nothing to compress."));
+    }, m_compressTimeoutMs);
+}
+
+void Backend::runSideSlash(const QString &name, const QString &kind, const QString &text, bool shown) {
+    if (text.trimmed().isEmpty()) {
+        const QString usage = kind == QLatin1String("btw")
+            ? tr("Type a question after /btw. It's answered from this chat so far, without interrupting it.")
+            : tr("Type a task after /bg. It runs in a separate session, and the result shows here when it's done.");
+        m_messages.append(MessageModel::Message{QStringLiteral("slash"), shown ? QStringLiteral("/") + name + u'\n' + usage : usage, false});
+        saveCache();
+        return;
+    }
+    const QString start = kind == QLatin1String("btw") ? tr("Asking on the side… the answer will show here.")
+                                                       : tr("Started in the background. Keep chatting; the result will show here when it's done.");
+    m_messages.append(MessageModel::Message{QStringLiteral("slash"), shown ? QStringLiteral("/") + name + u'\n' + start : start, false});
+    const int key = m_messages.at(m_messages.count() - 1).key;
+    saveCache();
+    const QString chat = sideChatKey();
+    m_client.call(kind == QLatin1String("btw") ? QStringLiteral("prompt.btw") : QStringLiteral("prompt.background"),
+                  QJsonObject{{"session_id", m_sessionId}, {"text", text}, {"profile", m_profile}},
+                  [this, key, name, kind, text, shown, chat](const QJsonValue &result, const QJsonObject &error) {
+        const int row = m_messages.rowOfKey(key);
+        const auto finish = [&](const QString &output) {
+            if (row < 0)
+                return;
+            if (output.isEmpty()) {
+                m_messages.remove(row);
+                return;
+            }
+            m_messages.update(row, shown ? QStringLiteral("/") + name + u'\n' + output : output, false);
+            saveCache();
+        };
+        if (!error.isEmpty()) {
+            if (error.value("code").toInt() == -32601) {
+                if (row >= 0)
+                    m_messages.remove(row);
+                runGatewaySlash(name, text, QStringLiteral("/") + name + u' ' + text, shown);
+                return;
+            }
+            const QString message = error.value("message").toString();
+            finish(Diagnostics::failed(kind == QLatin1String("btw") ? tr("Couldn’t ask: %1").arg(message)
+                                                                   : tr("Couldn't start the background task: %1").arg(message)));
+            return;
+        }
+        const QString taskId = result.toObject().value("task_id").toString();
+        if (taskId.isEmpty()) {
+            finish(Diagnostics::failed(kind == QLatin1String("btw") ? tr("Couldn’t ask: the gateway sent no task id.")
+                                                                   : tr("Couldn't start the background task: the gateway sent no task id.")));
+            return;
+        }
+        m_sideTasks.insert(taskId, SideTask{kind, text, chat, key});
+    });
+}
+
+QString Backend::sideChatKey() const {
+    return m_profile + u'\n' + (m_storedId.isEmpty() ? m_sessionId : m_storedId);
+}
+
+void Backend::appendSideResult(const SideResult &result) {
+    MessageModel::Message message{result.kind, result.title, false};
+    message.sideBody = result.body;
+    message.sideOpen = result.open;
+    m_messages.append(message);
+}
+
+void Backend::onSideComplete(const QString &type, const QJsonObject &payload) {
+    Q_UNUSED(type);
+    const QString taskId = payload.value("task_id").toString();
+    auto found = m_sideTasks.find(taskId);
+    if (found == m_sideTasks.end())
+        return;
+    const SideTask task = *found;
+    m_sideTasks.erase(found);
+    const QString raw = payload.value("text").toString();
+    const bool failed = raw.startsWith(QLatin1String("error:"));
+    const QString text = failed ? raw.mid(6).trimmed() : raw.trimmed();
+    const QString question = payload.value("question").toString().trimmed();
+    const QString shown = question.isEmpty() ? task.shown : question;
+    SideResult result;
+    result.kind = task.kind;
+    result.open = task.kind == QLatin1String("btw");
+    if (task.kind == QLatin1String("btw"))
+        result.title = failed ? tr("Couldn’t answer: %1").arg(shown) : tr("By the way: %1").arg(shown);
+    else
+        result.title = failed ? tr("Background task failed: %1").arg(shown) : tr("Background task finished: %1").arg(shown);
+    result.body = failed ? text : (text.isEmpty() ? tr("No answer came back.") : raw.trimmed());
+    if (task.chatKey == sideChatKey()) {
+        const int row = m_messages.rowOfKey(task.key);
+        if (row >= 0)
+            m_messages.remove(row);
+        appendSideResult(result);
+        saveCache();
+    } else {
+        m_sideResults[task.chatKey].append(result);
+    }
+}
+
+void Backend::finishResume() {
+    if (m_resumeWords.isEmpty())
+        return;
+    const QString words = m_resumeWords;
+    const QString prefix = m_resumePrefix;
+    m_resumeWords.clear();
+    m_resumePrefix.clear();
+    const QString needle = words.toLower();
+    const QString profile = m_profile.isEmpty() ? QStringLiteral("default") : m_profile;
+    QList<const Sessions::Row *> rows;
+    for (const Sessions::Row &row : std::as_const(m_sessionRows)) {
+        const QString owner = row.profile.isEmpty() ? QStringLiteral("default") : row.profile;
+        if (owner == profile)
+            rows << &row;
+    }
+    const Sessions::Row *hit = nullptr;
+    for (const Sessions::Row *row : std::as_const(rows))
+        if (row->id.compare(needle, Qt::CaseInsensitive) == 0) {
+            hit = row;
+            break;
+        }
+    if (!hit)
+        for (const Sessions::Row *row : std::as_const(rows))
+            if (row->title.contains(words, Qt::CaseInsensitive)) {
+                hit = row;
+                break;
+            }
+    if (!hit)
+        for (const Sessions::Row *row : std::as_const(rows))
+            if (row->preview.contains(words, Qt::CaseInsensitive)) {
+                hit = row;
+                break;
+            }
+    if (hit) {
+        openChat(hit->profile.isEmpty() ? profile : hit->profile, hit->id);
+        return;
+    }
+    m_messages.append(MessageModel::Message{QStringLiteral("slash"), prefix + tr("No chat matches “%1”.").arg(words), false});
+    saveCache();
 }
 
 void Backend::sendFromCommand(const QString &message, const QString &display) {
@@ -1451,6 +1863,10 @@ void Backend::onEvent(const QString &type, const QString &sessionId, const QJson
     }
     if (type == QLatin1String("groups.changed")) {
         m_groups.changed(payload); // a group chat moved
+        return;
+    }
+    if (type == QLatin1String("btw.complete") || type == QLatin1String("background.complete")) {
+        onSideComplete(type, payload);
         return;
     }
     if (!sessionId.isEmpty() && sessionId != m_sessionId && threadEvent(type, sessionId, payload))
@@ -2450,9 +2866,13 @@ void Backend::paintCache() {
         const QString text = entry.value("text").toString();
         const QJsonArray steps = entry.value("steps").toArray();
         const QJsonArray attachments = entry.value("attachments").toArray();
-        if (!kind.isEmpty() && (!text.isEmpty() || !steps.isEmpty() || !attachments.isEmpty()))
-            m_messages.append(MessageModel::Message{kind, text, false, steps, entry.value("row").toInteger(), 0,
-                                                    Transcript::reactions(entry), attachments});
+        if (!kind.isEmpty() && (!text.isEmpty() || !steps.isEmpty() || !attachments.isEmpty())) {
+            MessageModel::Message message{kind, text, false, steps, entry.value("row").toInteger(), 0,
+                                          Transcript::reactions(entry), attachments};
+            message.sideBody = entry.value("sideBody").toString();
+            message.sideOpen = entry.value("sideOpen").toBool();
+            m_messages.append(message);
+        }
     }
     // Messages that were waiting come back paused: nothing goes out that nobody just asked for.
     if (m_queue.isEmpty())
@@ -2489,6 +2909,10 @@ void Backend::saveCache() {
         }
         if (!attachments.isEmpty())
             entry.insert("attachments", attachments);
+        if (!m_messages.at(row).sideBody.isEmpty()) {
+            entry.insert("sideBody", m_messages.at(row).sideBody);
+            entry.insert("sideOpen", m_messages.at(row).sideOpen);
+        }
         // A turn's steps are kept without their outputs, which the gateway still has.
         QJsonArray steps;
         for (const QJsonValue &step : m_messages.at(row).steps)
@@ -3902,6 +4326,8 @@ void Backend::loadSessions() {
         }
         showSessions();
         emit sessionsChanged();
+        if (!m_resumeWords.isEmpty())
+            finishResume();
         if (m_showArchived)
             loadArchived();
     };
