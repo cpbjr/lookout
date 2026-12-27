@@ -5963,12 +5963,99 @@ private slots:
         log.reset();
     }
 
+    void diagnosticsCountCrashesHangsAndDoctor() {
+        QTemporaryDir dir;
+        Diagnostics::Stability &stability = Diagnostics::Stability::instance();
+        stability.reset();
+        const QString path = dir.path() + "/diagnostics/stability.json";
+        stability.setStore(path, "1.0");
+        QCOMPARE(stability.count("caughtCrashes"), 0);
+        stability.record("mainHangs");
+        stability.record("mainHangs");
+        stability.recordStretch(2.5);
+        stability.recordStretch(1.0);
+        QCOMPARE(stability.count("mainHangs"), 2);
+        QVERIFY(stability.lastAt("mainHangs").isValid());
+        QCOMPARE(stability.longestSeconds(), 2.5);
+
+        // Kept across launches; a crash marker left by a fatal signal counts once and goes.
+        stability.reset();
+        QVERIFY(QDir().mkpath(dir.path() + "/diagnostics"));
+        QFile marker(dir.path() + "/diagnostics/crash.marker");
+        QVERIFY(marker.open(QIODevice::WriteOnly));
+        marker.write("crash\n");
+        marker.close();
+        stability.setStore(path, "1.0");
+        QCOMPARE(stability.count("caughtCrashes"), 1);
+        QCOMPARE(stability.count("mainHangs"), 2);
+        QCOMPARE(stability.longestSeconds(), 2.5);
+        QVERIFY(!QFileInfo::exists(marker.fileName()));
+        QVERIFY(stability.installCrashHandler());
+        // Another version drops them.
+        stability.reset();
+        stability.setStore(path, "1.1");
+        QCOMPARE(stability.count("mainHangs"), 0);
+        QCOMPARE(stability.longestSeconds(), 0);
+
+        // The watchdog counts a stall and how long it lasted.
+        stability.reset();
+        stability.setStore(path, "1.0");
+        Diagnostics::Watchdog watchdog;
+        watchdog.setThresholds(20, 120);
+        watchdog.start();
+        QTest::qWait(60);
+        QThread::msleep(400);
+        QTRY_VERIFY_WITH_TIMEOUT(stability.count("mainHangs") >= 1, 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(stability.longestSeconds() >= 0.12, 3000);
+        watchdog.stop();
+        QCoreApplication::processEvents();
+        stability.reset();
+
+        // `lookout doctor`: checks in words, a report under them, and a fail when a gateway needs a sign-in.
+        Diagnostics::DoctorFacts facts;
+        facts.version = "0.1.0";
+        facts.configPath = "/home/me/.config/lookout/gateways.json";
+        facts.gatewayCount = 1;
+        facts.settingsPath = "/home/me/.config/lookout/settings.json";
+        facts.cacheDir = "/home/me/.local/share/lookout";
+        facts.gateways.append({"Home", "https://gw.example", "password", true, {}});
+        facts.running = true;
+        facts.activeGateway = "Home";
+        facts.status = "connected";
+        facts.mainHangs = 2;
+        facts.longestSeconds = 2.5;
+        QList<Diagnostics::Check> checks = Diagnostics::doctorChecks(facts);
+        QVERIFY(Diagnostics::doctorOk(checks));
+        QString text = Diagnostics::doctorReport(checks, "Lookout diagnostics\n...");
+        QVERIFY(text.startsWith("Lookout doctor\n✓ Lookout 0.1.0\n"));
+        QVERIFY(text.contains("✓ Gateways file /home/me/.config/lookout/gateways.json: 1 saved"));
+        QVERIFY(text.contains("✓ Gateway Home (https://gw.example): password in the keyring"));
+        QVERIFY(text.contains("✓ Lookout is running"));
+        QVERIFY(text.contains("✓ Active gateway Home: connected"));
+        QVERIFY(text.contains("✓ Stability this build: 0 caught crashes, 2 hangs, longest pause 2.5 s"));
+        QVERIFY(text.contains("\nLookout diagnostics\n"));
+
+        facts.gateways.first().hasSecret = false;
+        facts.running = false;
+        checks = Diagnostics::doctorChecks(facts);
+        QVERIFY(!Diagnostics::doctorOk(checks));
+        text = Diagnostics::doctorReport(checks, {});
+        QVERIFY(text.contains("✗ Gateway Home (https://gw.example): no password in the keyring — sign in again with lookout sign-in Home"));
+        QVERIFY(text.contains("! Lookout isn't running — start it with systemctl --user start lookout"));
+        QVERIFY(!text.contains("Active gateway"));
+        facts.gateways.first().secretError = "keyring is locked";
+        checks = Diagnostics::doctorChecks(facts);
+        QVERIFY(Diagnostics::doctorReport(checks, {}).contains("✗ Gateway Home (https://gw.example): the keyring says keyring is locked"));
+        stability.reset();
+    }
+
     void windowShowsDiagnostics() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
         QCoreApplication::installTranslator(&translator);
         Theme theme(dir.path());
         Diagnostics::Log::instance().reset();
+        Diagnostics::Stability::instance().reset();
         Gateway gateway;
         QVERIFY(gateway.running());
         Backend backend;
@@ -6006,6 +6093,22 @@ private slots:
         QCOMPARE(rows.at(3).toMap().value("value").toString(), QString("Connected"));
         QCOMPARE(rows.at(4).toMap().value("value").toString(), QString("1"));
         QTRY_VERIFY(backend.diagnosticsSections().at(2).rows.size() >= 2); // the window and the first connection
+        const QList<Diagnostics::Section> all = backend.diagnosticsSections();
+        QCOMPARE(all.at(3).title, QString("Stability, this build"));
+        QCOMPARE(all.at(3).rows.at(0).label, QString("Crashes caught by Lookout"));
+        QCOMPARE(all.at(3).rows.at(0).value, QString("0"));
+        // A hang recorded now shows in the page and the copied report.
+        Diagnostics::Stability::instance().record("mainHangs");
+        QTRY_VERIFY(backend.diagnostics()->sections().at(3).toMap().value("rows").toList().size() >= 2);
+        const QVariantMap hung = backend.diagnostics()->sections().at(3).toMap().value("rows").toList().at(1).toMap();
+        QCOMPARE(hung.value("label").toString(), QString("Lookout stopped responding"));
+        QVERIFY(hung.value("value").toString().startsWith("1 · last "));
+        // The running app answers `lookout doctor` with its report and stability counts.
+        const QJsonObject doc = backend.control({{"command", "doctor"}});
+        QVERIFY(doc.value("ok").toBool());
+        QVERIFY(doc.value("report").toString().contains("Stability, this build"));
+        QCOMPARE(doc.value("mainHangs").toInt(), 1);
+        QCOMPARE(doc.value("status").toString(), QString("connected"));
         QTRY_VERIFY(item(view, "diagnosticsError-0"));
         QCOMPARE(item(view, "diagnosticsErrorText")->property("text").toString(), QString("Couldn't open Notes. password=[redacted]"));
         QVERIFY(!item(view, "diagnosticsNoErrors")->isVisible());
@@ -6026,6 +6129,7 @@ private slots:
         QVERIFY(item(window->contentItem(), "gatewayCard")->isVisible());
         QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Settings"));
         Diagnostics::Log::instance().reset();
+        Diagnostics::Stability::instance().reset();
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 

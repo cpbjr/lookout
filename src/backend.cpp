@@ -2717,6 +2717,15 @@ QJsonObject Backend::control(const QJsonObject &request) {
         return {{"ok", true}, {"status", status()}, {"gateway", m_config.name}, {"approvals", waiting},
                 {"prompts", prompts}, {"error", m_client.lastError()}};
     }
+    if (command == QLatin1String("doctor")) {
+        // `lookout doctor`: the running app's own Diagnostics report, redacted and with the live gateway state.
+        const Diagnostics::Stability &stability = Diagnostics::Stability::instance();
+        return {{"ok", true}, {"report", m_diagnostics.report()}, {"status", status()}, {"gateway", m_config.name},
+                {"error", m_client.lastError()},
+                {"caughtCrashes", stability.count(QStringLiteral("caughtCrashes"))},
+                {"mainHangs", stability.count(QStringLiteral("mainHangs"))},
+                {"longestSeconds", stability.longestSeconds()}};
+    }
     return {{"ok", false}, {"error", QStringLiteral("unknown command")}};
 }
 
@@ -5646,10 +5655,13 @@ QVariantMap Backend::botDetails(const QString &profile) const {
 
 void Backend::setCachePath(const QString &path) {
     m_cachePath = path;
-    // The errors kept across launches sit beside the transcripts (HQ's spec 3x-diagnostics §3).
-    if (!path.isEmpty())
+    // The errors and stability counts kept across launches sit beside the transcripts (HQ's spec 3x-diagnostics §3).
+    if (!path.isEmpty()) {
         Diagnostics::Log::instance().setStore(QDir::cleanPath(path + QStringLiteral("/../diagnostics/errors.json")),
                                               QCoreApplication::applicationVersion());
+        Diagnostics::Stability::instance().setStore(QDir::cleanPath(path + QStringLiteral("/../diagnostics/stability.json")),
+                                                    QCoreApplication::applicationVersion());
+    }
 }
 
 QList<Diagnostics::Section> Backend::diagnosticsSections() const {
@@ -5701,6 +5713,29 @@ QList<Diagnostics::Section> Backend::diagnosticsSections() const {
     if (startup.rows.isEmpty())
         startup.rows.append(Row{tr("Startup"), tr("Not recorded"), {}});
     sections.append(startup);
+
+    // Stability, this build (HQ's spec 3x-diagnostics §2.4): what Lookout caught itself.
+    const Diagnostics::Stability &stabilityCounts = Diagnostics::Stability::instance();
+    const auto counted = [&](const QString &name, const QDateTime &last) {
+        const int n = stabilityCounts.count(name);
+        QString value = QString::number(n);
+        if (n > 0 && last.isValid())
+            value += QStringLiteral(" · ") + tr("last %1").arg(QLocale().toString(last.toLocalTime(), QLocale::ShortFormat));
+        return value;
+    };
+    Diagnostics::Section stability{tr("Stability, this build"), {}, {}, {}, {}};
+    stability.rows.append(Row{tr("Crashes caught by Lookout"),
+                              counted(QStringLiteral("caughtCrashes"), stabilityCounts.lastAt(QStringLiteral("caughtCrashes"))),
+                              QStringLiteral("caughtCrashes")});
+    if (stabilityCounts.count(QStringLiteral("mainHangs")) > 0)
+        stability.rows.append(Row{tr("Lookout stopped responding"),
+                                  counted(QStringLiteral("mainHangs"), stabilityCounts.lastAt(QStringLiteral("mainHangs"))),
+                                  QStringLiteral("mainHangs")});
+    if (stabilityCounts.longestSeconds() > 0)
+        stability.rows.append(Row{tr("Longest unresponsive stretch"),
+                                  tr("%1 s").arg(QString::number(stabilityCounts.longestSeconds(), 'f', 1)),
+                                  QStringLiteral("mainHangLongestSeconds")});
+    sections.append(stability);
     return sections;
 }
 

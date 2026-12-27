@@ -28,6 +28,7 @@ lookout sign-in Work                                            # sign in again 
 lookout                                                         # the window
 lookout --background                                            # no window; approvals come as notifications
 lookout status
+lookout doctor           # checks the install, keyring and gateway, with the diagnostics report
 lookout approve 1        # or: lookout deny 1
 lookout gateways         # with more than one saved: * marks the one in use
 lookout use Work         # move to another; Ctrl+G or the name in the header does the same in the window
