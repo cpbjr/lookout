@@ -174,6 +174,87 @@ Item {
             clip: true
             model: jobs.jobs
             ScrollBar.vertical: ScrollBar {}
+            // Jobs exist but none match and no blueprint does: the empty page with the ways to make one.
+            header: ColumnLayout {
+                objectName: "jobsNoJobsHeader"
+                width: jobList.width
+                visible: jobList.count === 0 && !jobs.loading && jobs.error.length === 0
+                         && jobs.search.length === 0 && jobs.blueprints.length > 0
+                spacing: 8
+                Label {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 32
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    font.bold: true
+                    text: qsTr("No Jobs")
+                }
+                Label {
+                    objectName: "jobsEmptyWithBlueprints"
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    color: theme.colors.muted
+                    text: qsTr("Jobs run a prompt on a schedule. Press + to make one, or start from a blueprint below.")
+                }
+            }
+            // Blueprints: job templates that open New Job with their own fields (HQ's spec 3x-jobs §6.6).
+            footer: ColumnLayout {
+                objectName: "jobsBlueprints"
+                width: jobList.width
+                visible: jobs.blueprints.length > 0
+                spacing: 0
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 12
+                    Layout.leftMargin: 12
+                    Layout.rightMargin: 12
+                    Label { Layout.fillWidth: true; text: qsTr("Blueprints"); font.bold: true; color: theme.colors.muted }
+                    Label { text: jobs.blueprints.length; color: theme.colors.muted }
+                }
+                Repeater {
+                    model: jobs.blueprints
+                    delegate: ItemDelegate {
+                        required property var modelData
+                        required property int index
+                        objectName: "blueprintRow-" + index
+                        width: jobList.width
+                        topPadding: 12
+                        bottomPadding: 12
+                        onClicked: jobs.beginNew("", modelData.key)
+                        contentItem: RowLayout {
+                            spacing: 8
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Label {
+                                    objectName: "blueprintTitle-" + index
+                                    Layout.fillWidth: true
+                                    text: modelData.title
+                                    font.pixelSize: 15
+                                    wrapMode: Text.Wrap
+                                    maximumLineCount: 2
+                                    elide: Text.ElideRight
+                                }
+                                Label {
+                                    objectName: "blueprintDescription-" + index
+                                    Layout.fillWidth: true
+                                    text: modelData.description
+                                    visible: text.length > 0
+                                    color: theme.colors.muted
+                                    font.pixelSize: 12
+                                    wrapMode: Text.Wrap
+                                    maximumLineCount: 2
+                                    elide: Text.ElideRight
+                                }
+                            }
+                            Label { text: "›"; color: theme.colors.muted }
+                        }
+                    }
+                }
+            }
             delegate: Column {
                 id: entry
                 required property int index
@@ -265,6 +346,7 @@ Item {
                 anchors.centerIn: parent
                 width: parent.width * 0.7
                 visible: jobList.count === 0 && !jobs.loading
+                         && (jobs.error.length > 0 || jobs.search.length > 0 || jobs.blueprints.length === 0)
                 spacing: 8
                 Label {
                     objectName: "jobsEmpty"

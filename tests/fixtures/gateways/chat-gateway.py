@@ -1137,6 +1137,47 @@ def kanban_rest(verb, path, query, body=None, fields=None):
 JOBS = {}        # "<profile>|<id>" -> job record (with its runs under "_runs")
 CRON = {'trigger_delay': 0.05, 'trigger_status': None}
 
+# Job templates for "Start from" (HQ's spec 3x-jobs §6.6): six of the real catalog's entries, so time, enum,
+# weekdays, text and example-default slots all occur. POST /__fixture/jobs sets "blueprints" (a list, or
+# "blueprints_off": true for none) and "blueprint_422" (the refusal text the next instantiate returns).
+DEFAULT_BLUEPRINTS = [
+    {'key': 'morning-brief', 'title': 'Morning brief', 'description': 'A short brief of your day, sent when you ask.',
+     'category': 'daily', 'fields': [
+         {'name': 'time', 'type': 'time', 'label': 'What time?', 'default': '08:00',
+          'help': '24h local time, e.g. 08:00'},
+         {'name': 'deliver', 'type': 'enum', 'label': 'Where to deliver?', 'default': 'origin',
+          'options': ['origin', 'local', 'telegram']}]},
+    {'key': 'custom-reminder', 'title': 'Custom reminder', 'description': 'Remind yourself about anything.',
+     'category': 'daily', 'fields': [
+         {'name': 'time', 'type': 'time', 'label': 'What time?', 'default': '09:00'},
+         {'name': 'message', 'type': 'text', 'label': 'What should it say?', 'help': 'The reminder text'}]},
+    {'key': 'habit-checkin', 'title': 'Habit check-in', 'description': 'A regular check-in on a habit.',
+     'category': 'health', 'fields': [
+         {'name': 'recurrence', 'type': 'weekdays', 'label': 'How often?', 'default': 'everyday',
+          'options': ['everyday', 'weekdays', 'weekends']},
+         {'name': 'time', 'type': 'time', 'label': 'What time?', 'default': '08:00'}]},
+    {'key': 'hydration-move', 'title': 'Hydration & movement', 'description': 'Reminders to drink water and move.',
+     'category': 'health', 'fields': [
+         {'name': 'interval_min', 'type': 'enum', 'label': 'How often?', 'default': '30', 'options': ['30', '60']}]},
+    {'key': 'learn-daily', 'title': 'Daily learning', 'description': 'A short daily lesson.', 'category': 'learning',
+     'fields': [
+         {'name': 'topic', 'type': 'text', 'label': 'What topic?', 'default': 'a book or a course, whichever you prefer',
+          'help': 'Pick something you want to learn'}]},
+    {'key': 'weekly-review', 'title': 'Weekly review', 'description': 'Review your week every week.',
+     'category': 'weekly', 'fields': [
+         {'name': 'day', 'type': 'weekdays', 'label': 'Which day?', 'default': 'sunday',
+          'options': ['sunday', 'monday', 'friday']},
+         {'name': 'deliver', 'type': 'enum', 'label': 'Where to deliver?', 'default': 'local',
+          'options': ['local', 'telegram']}]},
+]
+
+def cron_blueprints():
+    if CRON.get('blueprints_off'):
+        return []
+    if CRON.get('blueprints') is not None:
+        return list(CRON['blueprints'])
+    return [dict(bp) for bp in DEFAULT_BLUEPRINTS]
+
 # Cron Inbox (Hermes v0.23.6): POST /__fixture/inbox seeds items and modes; inbox.list/inbox.read answer from here.
 INBOX = {'items': [], 'unsupported': False, 'list_fail': False, 'read_fail': False, 'read_fail_ids': [],
          'list_delay': 0.0, 'read_delay': 0.0, 'unread_count': None, 'running': []}
@@ -1239,6 +1280,37 @@ def cron_rest(verb, path, query, body=None):
                                  {'id': 'telegram', 'name': 'Telegram', 'home_target_set': True, 'home_env_var': None},
                                  {'id': 'slack', 'name': 'Slack', 'home_target_set': False, 'home_env_var': 'SLACK_HOME_CHANNEL'},
                                  {'id': 'inbox', 'name': 'Inbox', 'home_target_set': False, 'home_env_var': None}]}
+    if verb == 'GET' and path == '/api/cron/blueprints':
+        return 200, {'blueprints': cron_blueprints()}
+    if verb == 'POST' and path == '/api/cron/blueprints/instantiate':
+        body = body or {}
+        key = body.get('blueprint') or ''
+        blueprint = next((bp for bp in cron_blueprints() if bp.get('key') == key), None)
+        if blueprint is None:
+            return 404, {'detail': 'Unknown blueprint: %s' % key}
+        if CRON.get('blueprint_422'):
+            return 422, {'detail': CRON['blueprint_422']}
+        values = body.get('values') or {}
+        for field in blueprint.get('fields', []):
+            value = str(values.get(field.get('name')) or '').strip()
+            if not field.get('optional') and not value:
+                return 422, {'detail': 'missing required value: %s (%s)' % (field.get('name'), field.get('label') or field.get('name'))}
+            if field.get('type') == 'time' and value and not re.match(r'^([01]?\d|2[0-3]):[0-5]\d$', value):
+                return 422, {'detail': "invalid time '%s' — use HH:MM (24h)" % value}
+        time_value = str(values.get('time') or '09:00')
+        hour, minute = (time_value.split(':') + ['0'])[:2]
+        expr = '%d %d * * *' % (int(minute), int(hour))
+        with LOCK:
+            ROOM_SEQ[0] += 1
+            job = {'id': 'new%d' % ROOM_SEQ[0], 'name': blueprint.get('title') or key,
+                   'prompt': '%s from blueprint: %s' % (blueprint.get('title') or key, values),
+                   'enabled': True, 'state': 'scheduled',
+                   'schedule': {'kind': 'cron', 'expr': expr, 'display': expr}, 'schedule_display': expr,
+                   'deliver': str(values.get('deliver') or 'local'), 'profile': profile, '_runs': []}
+            JOBS[profile + '|' + job['id']] = job
+            answer = job_public(job)
+        cron_changed()
+        return 200, answer
     if verb == 'POST' and path == '/api/cron/jobs':
         body = body or {}
         if not body.get('prompt') or not body.get('schedule'):
@@ -2684,7 +2756,7 @@ def handler(gateway):
                 with LOCK:
                     UPDATE.update(self.body_json())
                     return self.reply(200, dict(UPDATE))
-            if path.startswith('/api/cron/jobs'):
+            if path.startswith('/api/cron/'):
                 return self.cron('POST', path, self.body_json())
             if path.startswith('/api/plugins/kanban/') and path.endswith('/attachments'):
                 if not self.session():

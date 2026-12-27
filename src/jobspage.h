@@ -90,6 +90,8 @@ class JobsPage : public QObject {
     Q_PROPERTY(bool loading READ loading NOTIFY stateChanged)
     Q_PROPERTY(QString error READ error NOTIFY stateChanged)
     Q_PROPERTY(int total READ total NOTIFY stateChanged)
+    // Job templates for the Blueprints section and the editor's Start from (HQ's spec 3x-jobs §6.6).
+    Q_PROPERTY(QVariantList blueprints READ blueprints NOTIFY stateChanged)
     Q_PROPERTY(QString search READ search WRITE setSearch NOTIFY stateChanged)
     Q_PROPERTY(bool showCompleted READ showCompleted WRITE setShowCompleted NOTIFY stateChanged)
     Q_PROPERTY(int completedCount READ completedCount NOTIFY stateChanged)
@@ -116,6 +118,7 @@ public:
     bool loading() const { return m_loading; }
     QString error() const { return m_error; }
     int total() const { return int(m_jobs.size()); }
+    QVariantList blueprints() const;
     QString search() const { return m_search; }
     void setSearch(const QString &search);
     bool showCompleted() const { return m_showCompleted; }
@@ -148,8 +151,8 @@ public:
     Q_INVOKABLE bool isPaused(const QString &key) const;
     // A run of the open job: its chat opens.
     Q_INVOKABLE void openRun(int row);
-    // New Job for a bot (the default one when empty), and Edit Job for one that exists.
-    Q_INVOKABLE void beginNew(const QString &profile = {});
+    // New Job for a bot (the default one when empty), optionally from a blueprint, and Edit Job for one that exists.
+    Q_INVOKABLE void beginNew(const QString &profile = {}, const QString &blueprintKey = {});
     Q_INVOKABLE void beginEdit(const QString &key);
     Q_INVOKABLE void endEdit();
     // Create or Save: {name, prompt, kind, hour, minute, days, dayOfMonth, custom, deliver: [ids], model, provider}.
@@ -192,6 +195,11 @@ private:
     void setBusy(const QString &key, bool busy);
     QString path(const Jobs::Job &job, const QString &action = {}) const;
     void loadEditorChoices(const QString &profile);
+    void loadPageBlueprints();
+    void loadEditorBlueprints(const QString &profile);
+    QVariantMap serializedBlueprint(const Jobs::Blueprint &blueprint) const;
+    QVariantList serializedBlueprints(const QList<Jobs::Blueprint> &list) const;
+    void saveBlueprint(const QString &key, const QVariantMap &slotValues);
     void setEditor(const QString &key, const QVariant &value);
     static QString reason(int status, const QByteArray &body);
     void applyInboxPage(const CronInbox::Page &page);
@@ -201,6 +209,8 @@ private:
     JobListModel m_list;
     RunModel m_runs;
     QList<Jobs::Job> m_jobs;
+    QList<Jobs::Blueprint> m_blueprints;       // the Blueprints section, read for the default bot
+    QList<Jobs::Blueprint> m_editorBlueprints; // the blueprints New Job offers for the chosen bot
     QSet<QString> m_busy;
     QString m_search;
     QString m_open;
