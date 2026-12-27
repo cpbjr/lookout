@@ -970,6 +970,7 @@ Rectangle {
                 required property bool hit
                 required property bool archived
                 required property bool more
+                required property int moreCount
                 required property string section
                 objectName: row.more ? "sessionShowMore-" + index : "sessionRow-" + index
                 width: ListView.view.width
@@ -989,7 +990,11 @@ Rectangle {
                 }
                 function open() {
                     if (row.more) {
-                        backend.showMoreInGroup(section)
+                        // "Show N more" opens the project's group; "Show less" closes it again.
+                        if (row.moreCount === 0)
+                            backend.showLessInGroup(section)
+                        else
+                            backend.showMoreInGroup(section)
                         return
                     }
                     // The list may be read again as the chat opens, and this row with it.
@@ -1037,7 +1042,7 @@ Rectangle {
                     Label {
                         Layout.fillWidth: true
                         visible: row.more
-                        text: qsTr("Show More")
+                        text: row.title
                         color: theme.accent
                         font.pixelSize: 12
                         font.bold: true

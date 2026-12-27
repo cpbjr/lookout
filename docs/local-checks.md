@@ -385,7 +385,7 @@ Then restart Lookout, or sign in again.
 15. Choose ⋯ › Sort › Newest: Site's chats are one list, newest first, with no date headings. Choose Sort › By Date: the date headings are back.
 16. Turn on Keep Chats in This Project and press ‹, then Chats: Site's chats are gone from the list. Search for Fix the header and the chat still shows. Clear the search; Home still has Plan the trip. Turn Keep Chats in This Project off.
 17. On the Chats side, press ⋯ beside New chat and tick Group by project: chats are grouped under Site and any other project, with Home last. Quit and reopen Lookout: Group by project and the project's choices, sort and pins are still set.
-18. With more than five chats in one project, Group by project shows the first five and a Show More row under that heading. Press Show More: the rest of that project's chats show. Turn Group by project off and on: the cap is back.
+18. With more than five chats in one project, Group by project shows the first five and a row under that heading that says how many more, such as "Show 2 more". Press it: the rest of that project's chats show, then "Show less". Press Show less: it's back to five. Turn Group by project off and on: the cap is back.
 
 ## O21: capabilities (Phase 4)
 
@@ -468,10 +468,14 @@ The fake gateway lists a few commands (/new, /retry, /compress, /status, /reason
 5. Clear the field and type `/st`, press Down, then Enter: /status is sent at once, and the field is empty.
 6. Type `/zzz`: "No matches." Press Esc: the list closes and what you typed stays. Typing `hello /st` opens nothing.
 7. Click a row instead of using the keys: it does the same as Enter.
-8. Send `/compress the plan`. Nothing goes to the bot: a boxed row in the chat reads "/compress" and "Compressed 12 messages into 3 (focus: the plan)" in a fixed-width font. `/status` answers with the session and model the same way.
+8. Send `/compress the plan`. Nothing goes to the bot: a boxed row reads "/compress", "Compressed 12 messages" and "48.2k → 9.1k tokens" in a fixed-width font. `/status` answers with the session and model the same way. Send `/compress` during a reply: it says "Wait for this reply to finish, then compress."
 9. Send `/release-notes v2`. Your bubble reads "/release-notes v2" and the bot answers it, as a skill does.
 10. Send `/nope`: a row says "Couldn’t run /nope: unknown command: /nope". Send `/new`: a new chat with the same bot opens.
 11. On your own gateway, type `/`: your Hermes' own commands and skills are listed. Send `/compress` in a long chat: the row says what Hermes compressed, and the chat carries on from there.
+12. On the fake gateway, send `/profile`: "This chat is with Hermes."; `/profile research`: "To talk to another bot, pick it from Bots."; `/skin`, `/wake`, `/voice`, `/browser`, `/pet`: each answers its own line in a boxed row, with no gateway call.
+13. Send `/btw what's the port?` while a reply runs: the row says "Asking on the side… the answer will show here." and the reply keeps streaming. Run `curl -s -X POST http://127.0.0.1:9400/__fixture/emit -d '{"type": "btw.complete", "payload": {"task_id": "side-1", "text": "**8080**.", "question": "what's the port?"}}'`: the start row becomes "By the way: what's the port?" opened on the Markdown answer. Do the same with `/bg run the tests` and `background.complete` (`side-2`, text `Built.`): its row lands closed as "Background task finished: run the tests".
+14. Send `/resume`: the sidebar opens with Search chats focused. Send `/resume zebra` with a chat named Zebra: that chat opens. Send `/resume qqqq`: "No chat matches “qqqq”.".
+15. In a chat with messages, send `/branch fix`: a copy opens with "fix" as its title (or "(branch)"), and going back to the old chat shows "Branched to a new chat.".
 
 ## O27: webhooks (Phase 4)
 

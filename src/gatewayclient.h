@@ -71,7 +71,8 @@ public:
     int epoch() const { return m_epoch; }
 
     // Returns the request id, or -1 when not connected (the callback then runs at once with an error).
-    int call(const QString &method, const QJsonObject &params, Callback callback = {});
+    // A timeoutMs above 0 answers with code -2, "timed out", if no answer comes in time.
+    int call(const QString &method, const QJsonObject &params, Callback callback = {}, int timeoutMs = 0);
     // False, with nothing sent, while no socket is up.
     bool respond(const QJsonValue &id, const QJsonObject &result);
     // A REST read on the signed-in session, such as a chat's stored messages. The callback gets the
@@ -156,5 +157,6 @@ private:
     int m_nextId = 1;
     int m_epoch = 0;
     QHash<int, Callback> m_pending;
+    QHash<int, QTimer *> m_deadlines;
     QSet<QString> m_serverMethods;
 };

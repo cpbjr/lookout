@@ -5321,15 +5321,15 @@ private slots:
 
         QMetaObject::invokeMethod(item(window->contentItem(), "capabilitiesPlace"), "clicked");
         QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "capabilityRow-0"), 5000);
-        auto *notice = item(window->contentItem(), "pageNotice");
+        QPointer<QQuickItem> notice = item(window->contentItem(), "pageNotice");
         QVERIFY(notice);
         QVERIFY(!notice->isVisible());
 
         // The page takes the chat's place; its refusal notice has to show over the page, not only in the chat.
-        auto *toggle = item(window->contentItem(), "capabilitySwitch-1");
-        QVERIFY(toggle->property("checked").toBool());
-        QMetaObject::invokeMethod(toggle, "toggle");
-        QMetaObject::invokeMethod(toggle, "toggled");
+        // The rows can be made again while the page settles, so the switch is looked up just before each use.
+        QTRY_VERIFY(item(window->contentItem(), "capabilitySwitch-1") && item(window->contentItem(), "capabilitySwitch-1")->property("checked").toBool());
+        QMetaObject::invokeMethod(item(window->contentItem(), "capabilitySwitch-1"), "toggle");
+        QMetaObject::invokeMethod(item(window->contentItem(), "capabilitySwitch-1"), "toggled");
         QTRY_VERIFY_WITH_TIMEOUT(notice->isVisible(), 5000);
         QVERIFY2(notice->property("text").toString().contains("Couldn’t Change blender"),
                  qPrintable(notice->property("text").toString()));
@@ -6072,13 +6072,13 @@ private slots:
         auto *messages = backend.messages();
         const int before = messages->count();
 
-        // Its answer is a row of its own; nothing goes to the bot.
+        // /compress goes to session.compress, not slash.exec; its summary is a row of its own.
         QVERIFY(backend.send("/compress the plan"));
-        QTRY_COMPARE_WITH_TIMEOUT(messages->at(before).text, QString("/compress\nCompressed 12 messages into 3 (focus: the plan)"), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(messages->at(before).text, QString("/compress\nCompressed 12 messages\n48.2k → 9.1k tokens"), 5000);
         QCOMPARE(messages->at(before).kind, QString("slash"));
-        const QJsonObject exec = gateway.state().value("slash_execs").toArray().last().toObject();
-        QCOMPARE(exec.value("command").toString(), QString("compress the plan"));
-        QVERIFY(exec.value("ask_owner").toString().startsWith("slash:"));
+        const QJsonObject compress = gateway.state().value("compresses").toArray().last().toObject();
+        QCOMPARE(compress.value("focus_topic").toString(), QString("the plan"));
+        QVERIFY(gateway.state().value("slash_execs").toArray().isEmpty());
         QCOMPARE(gateway.state().value("prompts").toArray().size(), 0);
         QVERIFY(!backend.busy());
 
@@ -6109,6 +6109,254 @@ private slots:
         // Queue still holds a command as words.
         QVERIFY(backend.send("/status", "queue"));
         QTRY_VERIFY_WITH_TIMEOUT(gateway.state().value("prompts").toArray().last().toObject().value("text").toString() == "/status", 5000);
+    }
+
+    void localSlashCommandsAnswerLikeHQs() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double now = double(QDateTime::currentSecsSinceEpoch());
+        gateway.post("/__fixture/chats", {
+            {"alpha", QJsonObject{{"title", "Plain plans"}, {"last_active", now - 120},
+                                   {"messages", QJsonArray{QJsonObject{{"role", "user"}, {"content", "start"}},
+                                                           QJsonObject{{"role", "assistant"}, {"content", "ready"}}}}}},
+            {"beta", QJsonObject{{"title", "Zebra plans"}, {"last_active", now - 60},
+                                  {"messages", QJsonArray{QJsonObject{{"role", "user"}, {"content", "stripes"}},
+                                                          QJsonObject{{"role", "assistant"}, {"content", "ok"}}}}}}});
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto *messages = backend.messages();
+        auto *list = backend.sessions();
+        QTRY_COMPARE_WITH_TIMEOUT(list->count(), 2, 5000);
+
+        // Locally answered commands write their rows and call no gateway command.
+        const auto answered = [&](const QString &typed, const QString &output) {
+            QVERIFY2(backend.send(typed), qPrintable(typed));
+            QCOMPARE(messages->at(messages->count() - 1).kind, QString("slash"));
+            QCOMPARE(messages->at(messages->count() - 1).text, typed.section(' ', 0, 0) + "\n" + output);
+        };
+        answered("/profile", QString("This chat is with Hermes."));
+        answered("/profile research", QString("To talk to another bot, pick it from Bots."));
+        answered("/skin", QString("Lookout follows your Omarchy theme."));
+        answered("/wake", QString("The wake word isn’t available in Lookout yet."));
+        answered("/voice", QString("Voice conversations aren’t available in Lookout yet."));
+        answered("/browser", QString("/browser manages a Chromium-family browser on the gateway host — only available when connected to a local gateway."));
+        answered("/pet", QString("/pet isn’t available in Lookout yet."));
+        answered("/battery", QString("/battery isn’t available in Lookout yet."));
+        answered("/journey", QString("/journey isn’t available in Lookout yet."));
+        QVERIFY(gateway.state().value("slash_execs").toArray().isEmpty());
+        QVERIFY(gateway.state().value("dispatches").toArray().isEmpty());
+
+        // /handoff goes through the gateway; an old one that doesn't know it says so.
+        QVERIFY(backend.send("/handoff telegram"));
+        QTRY_VERIFY2_WITH_TIMEOUT(messages->at(messages->count() - 1).text.endsWith("/handoff isn’t available on this gateway."),
+                                  qPrintable(messages->at(messages->count() - 1).text), 5000);
+
+        // /resume with no words asks for the chats list; with words it opens the match, or says none matched.
+        QSignalSpy chatsAsked(&backend, &Backend::chatListRequested);
+        const int before = messages->count();
+        QVERIFY(backend.send("/resume"));
+        QTRY_COMPARE(chatsAsked.count(), 1);
+        QCOMPARE(messages->count(), before);
+        QVERIFY(backend.send("/resume zebra"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.chatId(), QString("beta"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready(), 5000);
+        QCOMPARE(backend.chatTitle(), QString("Zebra plans"));
+        QVERIFY(backend.send("/resume alpha"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.chatId(), QString("alpha"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready(), 5000);
+        QVERIFY(backend.send("/resume qqqq"));
+        QTRY_VERIFY_WITH_TIMEOUT(messages->at(messages->count() - 1).text.endsWith("No chat matches “qqqq”."), 5000);
+        QCOMPARE(messages->at(messages->count() - 1).kind, QString("slash"));
+    }
+
+    void branchAndCompressSlashCommands() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double now = double(QDateTime::currentSecsSinceEpoch());
+        gateway.post("/__fixture/chats", {
+            {"trip", QJsonObject{{"title", "Trip to Lisbon"}, {"last_active", now - 60},
+                                  {"messages", QJsonArray{QJsonObject{{"role", "user"}, {"content", "Plan Lisbon"}},
+                                                          QJsonObject{{"role", "assistant"}, {"content", "Three days."}}}}}}});
+        Backend backend;
+        backend.setCompressTimeout(200);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto *messages = backend.messages();
+        auto *list = backend.sessions();
+        QTRY_COMPARE_WITH_TIMEOUT(list->count(), 1, 5000);
+
+        // /branch with nothing said can't branch; in a chat it branches every word and opens the copy.
+        QVERIFY(backend.send("/branch"));
+        QCOMPARE(messages->at(messages->count() - 1).kind, QString("slash"));
+        QVERIFY(messages->at(messages->count() - 1).text.contains("Couldn't branch the chat."));
+        QVERIFY(gateway.state().value("branches").toArray().isEmpty());
+        QVERIFY(backend.openChat("default", "trip"));
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 5000);
+        QVERIFY(backend.send("/branch fix"));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("branches").toArray().size(), 1, 5000);
+        const QJsonObject branch = gateway.state().value("branches").toArray().first().toObject();
+        QCOMPARE(branch.value("count").toInt(), 2);
+        const QString made = branch.value("stored").toString();
+        QTRY_COMPARE_WITH_TIMEOUT(backend.chatId(), made, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready(), 5000);
+
+        // /compress: session.compress with and without a topic, and each answer shape.
+        const auto compress = [&](const QString &typed, const QString &expected, const QString &mode = QString()) {
+            if (!mode.isEmpty())
+                gateway.post("/__fixture/compress", {{"mode", mode}});
+            QVERIFY2(backend.send(typed), qPrintable(typed));
+            QTRY_VERIFY_WITH_TIMEOUT(messages->at(messages->count() - 1).text == typed.section(' ', 0, 0) + "\n" + expected, 5000);
+            QCOMPARE(messages->at(messages->count() - 1).kind, QString("slash"));
+        };
+        compress("/compress", QString("Compressed 12 messages\n48.2k → 9.1k tokens"));
+        compress("/compact the login bug", QString("Compressed 12 messages\n48.2k → 9.1k tokens"));
+        QCOMPARE(gateway.state().value("compresses").toArray().last().toObject().value("focus_topic").toString(),
+                 QString("the login bug"));
+        compress("/compress", QString("Compression is still running in the background."), QString("pending"));
+        compress("/compress", QString("Nothing to compress."), QString("noop"));
+        compress("/compress", QString("Compression was stopped."), QString("aborted"));
+        compress("/compress", QString("Couldn’t compress: compress failed"), QString("error"));
+        gateway.post("/__fixture/compress", {{"mode", "old"}});
+        QVERIFY(backend.send("/compress login"));
+        QTRY_VERIFY_WITH_TIMEOUT(messages->at(messages->count() - 1).text
+                                 == QString("/compress\nCompressed 12 messages into 3 (focus: login)"), 5000);
+        QCOMPARE(gateway.state().value("slash_execs").toArray().last().toObject().value("command").toString(),
+                 QString("compress login"));
+        gateway.post("/__fixture/compress", {{"mode", "ok"}});
+
+        // During a reply: wait, with no RPC sent.
+        const int sends = gateway.state().value("compresses").toArray().size();
+        QVERIFY(backend.send("slow reply"));
+        QTRY_VERIFY_WITH_TIMEOUT(backend.busy(), 3000);
+        QVERIFY(backend.send("/compress"));
+        QTRY_VERIFY_WITH_TIMEOUT(messages->at(messages->count() - 1).text.endsWith("Wait for this reply to finish, then compress."), 3000);
+        QCOMPARE(gateway.state().value("compresses").toArray().size(), sends);
+        QVERIFY(backend.stop());
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+    }
+
+    void sideTasksShowTheirAnswers() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto *messages = backend.messages();
+
+        // Both ask for what they need when typed bare.
+        QVERIFY(backend.send("/btw"));
+        QTRY_VERIFY_WITH_TIMEOUT(messages->at(messages->count() - 1).text
+                                 == QString("/btw\nType a question after /btw. It's answered from this chat so far, without interrupting it."), 5000);
+        QVERIFY(backend.send("/bg"));
+        QTRY_VERIFY_WITH_TIMEOUT(messages->at(messages->count() - 1).text
+                                 == QString("/bg\nType a task after /bg. It runs in a separate session, and the result shows here when it's done."), 5000);
+
+        // /btw starts beside the turn, then lands opened as a one-line row whose answer is Markdown.
+        QVERIFY(backend.send("/btw what's the port?"));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("side_tasks").toArray().size(), 1, 5000);
+        QJsonObject call = gateway.state().value("side_tasks").toArray().last().toObject();
+        QCOMPARE(call.value("method").toString(), QString("prompt.btw"));
+        QCOMPARE(call.value("params").toObject().value("text").toString(), QString("what's the port?"));
+        QTRY_VERIFY_WITH_TIMEOUT(messages->at(messages->count() - 1).text == QString("/btw\nAsking on the side… the answer will show here."), 5000);
+        gateway.post("/__fixture/emit", {{"type", "btw.complete"},
+                                         {"payload", QJsonObject{{"task_id", "side-1"}, {"text", "It's **8080**."},
+                                                                 {"question", "what's the port?"}}}});
+        QTRY_COMPARE_WITH_TIMEOUT(messages->at(messages->count() - 1).kind, QString("btw"), 5000);
+        QModelIndex side = messages->index(messages->count() - 1);
+        QCOMPARE(messages->data(side, MessageModel::TextRole).toString(), QString("By the way: what's the port?"));
+        QCOMPARE(messages->data(side, MessageModel::SideBodyRole).toString(), QString("It's **8080**."));
+        QCOMPARE(messages->data(side, MessageModel::SideOpenRole).toBool(), true);
+        QVERIFY(messages->data(side, MessageModel::SideMarkdownRole).toString().contains("**8080**"));
+        // The start row went when the result landed.
+        int asking = 0;
+        for (const MessageModel::Message &message : messages->all())
+            asking += message.text.contains("Asking on the side") ? 1 : 0;
+        QCOMPARE(asking, 0);
+
+        // /bg: failed and finished results land closed, and an empty answer says so.
+        QVERIFY(backend.send("/bg run the tests"));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("side_tasks").toArray().size(), 2, 5000);
+        QCOMPARE(gateway.state().value("side_tasks").toArray().last().toObject().value("method").toString(),
+                 QString("prompt.background"));
+        gateway.post("/__fixture/emit", {{"type", "background.complete"},
+                                         {"payload", QJsonObject{{"task_id", "side-2"}, {"text", "error: npm not found"}}}});
+        QTRY_COMPARE_WITH_TIMEOUT(messages->at(messages->count() - 1).kind, QString("background"), 5000);
+        side = messages->index(messages->count() - 1);
+        QCOMPARE(messages->data(side, MessageModel::TextRole).toString(), QString("Background task failed: run the tests"));
+        QCOMPARE(messages->data(side, MessageModel::SideBodyRole).toString(), QString("npm not found"));
+        QCOMPARE(messages->data(side, MessageModel::SideOpenRole).toBool(), false);
+        QVERIFY(backend.send("/bg build"));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("side_tasks").toArray().size(), 3, 5000);
+        gateway.post("/__fixture/emit", {{"type", "background.complete"},
+                                         {"payload", QJsonObject{{"task_id", "side-3"}, {"text", "Built."}}}});
+        QTRY_COMPARE_WITH_TIMEOUT(messages->at(messages->count() - 1).text, QString("Background task finished: build"), 5000);
+        QCOMPARE(messages->data(messages->index(messages->count() - 1), MessageModel::SideBodyRole).toString(),
+                 QString("Built."));
+        QVERIFY(backend.send("/btw anything"));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("side_tasks").toArray().size(), 4, 5000);
+        gateway.post("/__fixture/emit", {{"type", "btw.complete"},
+                                         {"payload", QJsonObject{{"task_id", "side-4"}, {"text", "   "}}}});
+        QTRY_VERIFY_WITH_TIMEOUT(messages->at(messages->count() - 1).kind == "btw"
+                                 && messages->data(messages->index(messages->count() - 1), MessageModel::SideBodyRole).toString()
+                                        == QString("No answer came back."), 5000);
+    }
+
+    void windowShowsSideResultRows() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+
+        QVERIFY(backend.send("/btw what's the port?"));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("side_tasks").toArray().size(), 1, 5000);
+        gateway.post("/__fixture/emit", {{"type", "btw.complete"},
+                                         {"payload", QJsonObject{{"task_id", "side-1"}, {"text", "It's **8080**."},
+                                                                 {"question", "what's the port?"}}}});
+        QTRY_VERIFY_WITH_TIMEOUT(backend.messages()->at(backend.messages()->count() - 1).kind == "btw", 5000);
+        QQuickItem *side = nullptr;
+        QTRY_VERIFY((side = item(window->contentItem(), "side-0")) && side->isVisible());
+        auto *header = item(window->contentItem(), "sideHeader-0");
+        auto *body = item(window->contentItem(), "sideBody-0");
+        QVERIFY(header && body);
+        QTRY_VERIFY(body->isVisible()); // /btw lands open
+        QMetaObject::invokeMethod(header, "clicked");
+        QTRY_VERIFY(!body->isVisible());
+
+        QVERIFY(backend.send("/bg build"));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("side_tasks").toArray().size(), 2, 5000);
+        gateway.post("/__fixture/emit", {{"type", "background.complete"},
+                                         {"payload", QJsonObject{{"task_id", "side-2"}, {"text", "Built."}}}});
+        QTRY_VERIFY_WITH_TIMEOUT(backend.messages()->at(backend.messages()->count() - 1).kind == "background", 5000);
+        auto *bgBody = (QQuickItem *)nullptr;
+        auto *bgHeader = (QQuickItem *)nullptr;
+        QTRY_VERIFY((bgBody = item(window->contentItem(), "sideBody-1"))
+                    && (bgHeader = item(window->contentItem(), "sideHeader-1")));
+        QTRY_VERIFY(!bgBody->isVisible()); // /bg lands closed
+        QMetaObject::invokeMethod(bgHeader, "clicked");
+        QTRY_VERIFY(bgBody->isVisible());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
     }
 
     void windowShowsTheSlashMenu() {
@@ -8623,23 +8871,37 @@ private slots:
             QVERIFY(!at(i, SessionModel::MoreRole).toBool());
         }
         QVERIFY(at(5, SessionModel::MoreRole).toBool());
-        QCOMPARE(at(5, SessionModel::TitleRole).toString(), QString("Show More"));
+        QCOMPARE(at(5, SessionModel::TitleRole).toString(), QString("Show 2 more"));
+        QCOMPARE(at(5, SessionModel::MoreCountRole).toInt(), 2);
         QCOMPARE(at(5, SessionModel::IdRole).toString(), QString());
         QCOMPARE(at(6, SessionModel::IdRole).toString(), QString("c-d1"));
 
         // Show More expands one group; a project's own page still lists every chat.
         backend.showMoreInGroup("Site");
-        QTRY_COMPARE(list->count(), 10);
-        for (int i = 0; i < 10; ++i)
-            QVERIFY(!at(i, SessionModel::MoreRole).toBool());
-        for (int i = 0; i < 7; ++i)
+        QTRY_COMPARE(list->count(), 11);
+        for (int i = 0; i < 7; ++i) {
             QCOMPARE(at(i, SessionModel::IdRole).toString(), QString("c-s%1").arg(i + 1));
+            QVERIFY(!at(i, SessionModel::MoreRole).toBool());
+        }
+        // Opened, the group ends in Show less; the other groups are under five and have neither.
+        QVERIFY(at(7, SessionModel::MoreRole).toBool());
+        QCOMPARE(at(7, SessionModel::TitleRole).toString(), QString("Show less"));
+        QCOMPARE(at(7, SessionModel::MoreCountRole).toInt(), 0);
+        QCOMPARE(at(7, SessionModel::SectionRole).toString(), QString("Site"));
+        for (int i = 8; i < 11; ++i)
+            QVERIFY(!at(i, SessionModel::MoreRole).toBool());
         backend.projects()->select(site);
         QTRY_COMPARE(list->count(), 7);
         for (int i = 0; i < 7; ++i)
             QVERIFY(!at(i, SessionModel::MoreRole).toBool());
         backend.projects()->clearSelection();
-        QTRY_COMPARE(list->count(), 10);
+        QTRY_COMPARE(list->count(), 11);
+        // Show less closes it to its five newest again.
+        backend.showLessInGroup("Site");
+        QTRY_COMPARE(list->count(), 9);
+        QCOMPARE(at(5, SessionModel::TitleRole).toString(), QString("Show 2 more"));
+        backend.showMoreInGroup("Site");
+        QTRY_COMPARE(list->count(), 11);
 
         // Turning Group By Project off and on caps it again.
         backend.setGroupByProject(false);
@@ -9030,9 +9292,15 @@ private slots:
         QTRY_VERIFY((more = item(window->contentItem(), "sessionShowMore-5")));
         QTRY_VERIFY(more->isVisible());
         QVERIFY(QMetaObject::invokeMethod(more, "clicked"));
-        QTRY_COMPARE(backend.sessions()->count(), 7);
+        // Opened: every chat, then Show less, which closes it again.
+        QTRY_COMPARE(backend.sessions()->count(), 8);
         QTRY_VERIFY(!item(window->contentItem(), "sessionShowMore-5"));
         QTRY_VERIFY(item(window->contentItem(), "sessionRow-6"));
+        QQuickItem *less = nullptr;
+        QTRY_VERIFY((less = item(window->contentItem(), "sessionShowMore-7")));
+        QVERIFY(QMetaObject::invokeMethod(less, "clicked"));
+        QTRY_COMPARE(backend.sessions()->count(), 6);
+        QTRY_VERIFY(item(window->contentItem(), "sessionShowMore-5"));
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 

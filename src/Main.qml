@@ -565,6 +565,10 @@ ApplicationWindow {
             if (win.finding)
                 win.closeFind()
         }
+        function onChatListRequested() {
+            win.sidebarOpen = true
+            sessionsPane.focusSearch()
+        }
     }
 
     Item {
@@ -945,6 +949,14 @@ ApplicationWindow {
                         required property var reactions
                         // Photos and files it carried: {kind, name, path, local, url}.
                         required property var attachments
+                        required property string sideBody
+                        required property bool sideOpen
+                        required property string sideMarkdown
+                        // A /btw or /bg result: one line that opens on its answer.
+                        readonly property bool sideResult: kind === "btw" || kind === "background"
+                        property bool sideToggled: false
+                        property bool sideToggledValue: false
+                        readonly property bool sideExpanded: sideToggled ? sideToggledValue : sideOpen
                         // Markdown tables in a reply, for the Expand buttons and Table sheet.
                         readonly property var tables: kind === "assistant" && markdown.length > 0 ? backend.markdownTables(markdown) : []
                         readonly property bool stepped: parts.length > 0
@@ -954,9 +966,10 @@ ApplicationWindow {
                         width: chat.width
                         // Threads hanging under it (spec 3x-threads), read again whenever one changes.
                         readonly property var threads: { backend.threadsVersion; return backend.threadsAt(key) }
-                        implicitHeight: (hasMedia ? media.height + 4 : 0) + (bare ? 0 : bubble.height)
-                                        + (reactions.length > 0 ? chips.height + 4 : 0)
-                                        + (threads.length > 0 ? threadBox.height + 6 : 0)
+                        implicitHeight: sideResult ? sideCard.height
+                                        : (hasMedia ? media.height + 4 : 0) + (bare ? 0 : bubble.height)
+                                          + (reactions.length > 0 ? chips.height + 4 : 0)
+                                          + (threads.length > 0 ? threadBox.height + 6 : 0)
 
                         Column {
                             id: threadBox
@@ -1041,6 +1054,66 @@ ApplicationWindow {
                             }
                         }
 
+                        Rectangle {
+                            id: sideCard
+                            objectName: "side-" + row.index
+                            visible: row.sideResult
+                            width: row.width * 0.8
+                            height: sideColumn.implicitHeight + 16
+                            radius: theme.radius
+                            color: "transparent"
+                            border.color: theme.colors.selection
+                            ColumnLayout {
+                                id: sideColumn
+                                anchors.fill: parent
+                                anchors.margins: 8
+                                spacing: 4
+                                ItemDelegate {
+                                    id: sideHeader
+                                    objectName: "sideHeader-" + row.index
+                                    Layout.fillWidth: true
+                                    padding: 2
+                                    leftPadding: 0
+                                    onClicked: {
+                                        row.sideToggledValue = !row.sideExpanded
+                                        row.sideToggled = true
+                                    }
+                                    contentItem: RowLayout {
+                                        spacing: 6
+                                        Label {
+                                            text: row.kind === "btw" ? "💬" : "⏳"
+                                            color: theme.colors.muted
+                                        }
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: row.text
+                                            font.bold: true
+                                            wrapMode: Text.Wrap
+                                            textFormat: Text.PlainText
+                                        }
+                                        Label {
+                                            text: row.sideExpanded ? "▾" : "▸"
+                                            color: theme.colors.muted
+                                        }
+                                    }
+                                }
+                                TextEdit {
+                                    id: sideBodyEdit
+                                    objectName: "sideBody-" + row.index
+                                    visible: row.sideExpanded
+                                    Layout.fillWidth: true
+                                    text: row.sideMarkdown
+                                    textFormat: TextEdit.MarkdownText
+                                    wrapMode: TextEdit.Wrap
+                                    readOnly: true
+                                    selectByMouse: true
+                                    color: theme.foreground
+                                    onTextChanged: if (row.sideResult) Qt.callLater(() => { if (typeof theme !== "undefined") theme.styleReply(sideBodyEdit.textDocument) })
+                                    Component.onCompleted: if (row.sideResult) theme.styleReply(sideBodyEdit.textDocument)
+                                }
+                            }
+                        }
+
                         AttachmentList {
                             id: media
                             name: "attachments-" + row.index
@@ -1086,7 +1159,7 @@ ApplicationWindow {
                             id: bubble
                             readonly property bool mine: row.kind === "user"
                             readonly property bool notice: row.kind === "notice"
-                            visible: !row.bare
+                            visible: !row.bare && !row.sideResult
                             anchors.top: row.hasMedia ? media.bottom : parent.top
                             anchors.topMargin: row.hasMedia ? 4 : 0
                             anchors.right: mine ? parent.right : undefined

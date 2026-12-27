@@ -179,7 +179,7 @@ QVariant SessionModel::data(const QModelIndex &index, int role) const {
     switch (role) {
     case IdRole: return row.more ? QString() : row.id;
     case ProfileRole: return row.profile;
-    case TitleRole: return row.more ? QObject::tr("Show More") : Sessions::titleOf(row);
+    case TitleRole: return !row.more ? Sessions::titleOf(row) : row.moreCount > 0 ? QObject::tr("Show %n more", nullptr, row.moreCount) : QObject::tr("Show less");
     case LineRole: {
         if (row.more)
             return {};
@@ -196,6 +196,7 @@ QVariant SessionModel::data(const QModelIndex &index, int role) const {
     case HitRole: return row.hit;
     case ArchivedRole: return row.archived;
     case MoreRole: return row.more;
+    case MoreCountRole: return row.moreCount;
     }
     return {};
 }
@@ -203,7 +204,7 @@ QVariant SessionModel::data(const QModelIndex &index, int role) const {
 QHash<int, QByteArray> SessionModel::roleNames() const {
     return {{IdRole, "sessionId"}, {ProfileRole, "profile"}, {TitleRole, "title"}, {LineRole, "line"}, {TimeRole, "time"},
             {SectionRole, "section"}, {UnreadRole, "unread"}, {PinnedRole, "pinned"}, {CurrentRole, "current"},
-            {HitRole, "hit"}, {ArchivedRole, "archived"}, {MoreRole, "more"}};
+            {HitRole, "hit"}, {ArchivedRole, "archived"}, {MoreRole, "more"}, {MoreCountRole, "moreCount"}};
 }
 
 void SessionModel::set(const QList<Sessions::Row> &rows, const QHash<QString, QString> &botNames, const QString &current,
@@ -235,7 +236,8 @@ void SessionModel::set(const QList<Sessions::Row> &rows, const QHash<QString, QS
         std::stable_sort(dated.begin(), dated.end(), newest);
     }
     if (!groupOf.isEmpty() && groupLimit > 0) {
-        // Each project's group shows its first few chats, then Show More for the rest.
+        // Each project's group shows its first few chats, then "Show N more" for the rest; opened, it shows every chat
+        // and "Show less" under them, as HQ's SessionShowMoreRow does.
         QHash<QString, int> total;
         for (const Sessions::Row &row : std::as_const(dated))
             ++total[groupOf.value(chatKey(row), QObject::tr("Home"))];
@@ -249,10 +251,12 @@ void SessionModel::set(const QList<Sessions::Row> &rows, const QHash<QString, QS
                 continue;
             capped.append(row);
             shown[label] = at;
-            if (!open && at == groupLimit && total.value(label) > groupLimit) {
+            const int all = total.value(label);
+            if (all > groupLimit && at == (open ? all : groupLimit)) {
                 Sessions::Row more;
                 more.more = true;
                 more.moreGroup = label;
+                more.moreCount = open ? 0 : all - groupLimit;
                 capped.append(more);
             }
         }
