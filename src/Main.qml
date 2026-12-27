@@ -1659,6 +1659,22 @@ ApplicationWindow {
                                 text: qsTr("Paste image")
                                 onTriggered: backend.pasteImage()
                             }
+                            MenuItem {
+                                objectName: "attachLink"
+                                text: qsTr("Link…")
+                                onTriggered: {
+                                    linkField.text = ""
+                                    linkDialog.open()
+                                }
+                            }
+                            MenuItem {
+                                objectName: "attachFolder"
+                                text: qsTr("Folder…") + "  ·  " + qsTr("From your computer")
+                                onTriggered: {
+                                    backend.openAttachmentFolderPicker()
+                                    folderDialog.open()
+                                }
+                            }
                             onAboutToShow: pasteItem.enabled = backend.canPasteImage()
                         }
                         FileDialog {
@@ -1982,6 +1998,324 @@ ApplicationWindow {
                 interval: 2000
                 onTriggered: tableSheet.copied = false
             }
+        }
+    }
+
+    // Link… on the + menu (HQ's spec 3x-composer §4): a page to fetch and include with the next message.
+    Dialog {
+        id: linkDialog
+        objectName: "linkDialog"
+        title: qsTr("Add Link")
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        width: Math.min(parent ? parent.width - 48 : 460, 460)
+        padding: 16
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        contentItem: ColumnLayout {
+            spacing: 12
+            Label {
+                objectName: "linkDescription"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: theme.colors.muted
+                text: linkField.text.length > 0 && !backend.isLink(backend.normaliseLink(linkField.text))
+                      ? qsTr("Include the full URL, e.g. https://…")
+                      : qsTr("The page is fetched and included with your next message.")
+            }
+            TextField {
+                id: linkField
+                objectName: "linkField"
+                Layout.fillWidth: true
+                placeholderText: "https://example.com/post"
+                selectByMouse: true
+                onAccepted: if (linkAttach.enabled) linkAttach.clicked()
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Button {
+                    objectName: "linkCancel"
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Cancel")
+                    onClicked: linkDialog.close()
+                }
+                Item { Layout.fillWidth: true }
+                Button {
+                    id: linkAttach
+                    objectName: "linkAttach"
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Attach")
+                    enabled: backend.isLink(backend.normaliseLink(linkField.text))
+                    onClicked: {
+                        if (backend.attachLink(linkField.text)) {
+                            linkDialog.close()
+                            composer.forceActiveFocus()
+                        }
+                    }
+                }
+            }
+        }
+        onOpened: {
+            linkField.text = ""
+            linkField.forceActiveFocus()
+        }
+    }
+
+    // Folder… on the + menu (HQ's spec 3x-composer §5): folders on the gateway's computer.
+    Dialog {
+        id: folderDialog
+        objectName: "folderDialog"
+        title: qsTr("Add Folder")
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        width: Math.min(parent ? parent.width - 48 : 520, 520)
+        height: Math.min(parent ? parent.height - 48 : 620, 620)
+        padding: 16
+        property bool newFolderOpen: false
+        readonly property var pickerProblem: backend.attachmentFolders.problem
+        readonly property bool hasProblem: !!pickerProblem && pickerProblem.title !== undefined && pickerProblem.title.length > 0
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        contentItem: ColumnLayout {
+            spacing: 8
+            RowLayout {
+                Layout.fillWidth: true
+                Label {
+                    objectName: "folderPickerPath"
+                    Layout.fillWidth: true
+                    text: backend.attachmentFolders.dirShown
+                    color: theme.colors.muted
+                    font.family: win.monoFont
+                    font.pixelSize: 12
+                    elide: Text.ElideMiddle
+                }
+                Button {
+                    objectName: "folderPickerClose"
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: "✕"
+                    Accessible.name: qsTr("Cancel")
+                    onClicked: folderDialog.close()
+                }
+            }
+            Label {
+                objectName: "folderPickerLoading"
+                visible: backend.attachmentFolders.loading
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignHCenter
+                color: theme.colors.muted
+                text: qsTr("Loading…")
+            }
+            ColumnLayout {
+                visible: folderDialog.hasProblem && !backend.attachmentFolders.loading
+                Layout.fillWidth: true
+                spacing: 6
+                Label {
+                    objectName: "folderPickerProblemTitle"
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    font.bold: true
+                    text: folderDialog.hasProblem ? folderDialog.pickerProblem.title : ""
+                    wrapMode: Text.Wrap
+                }
+                Label {
+                    objectName: "folderPickerProblemBody"
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    visible: text.length > 0
+                    color: theme.colors.muted
+                    wrapMode: Text.Wrap
+                    text: folderDialog.hasProblem && folderDialog.pickerProblem.body !== undefined ? folderDialog.pickerProblem.body : ""
+                }
+                Button {
+                    objectName: "folderPickerRetry"
+                    Layout.alignment: Qt.AlignHCenter
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Try Again")
+                    onClicked: backend.attachmentFolders.retry()
+                }
+            }
+            ItemDelegate {
+                objectName: "folderPickerUp"
+                Layout.fillWidth: true
+                visible: backend.attachmentFolders.canGoUp && !backend.attachmentFolders.loading
+                text: "⬆  " + qsTr("Enclosing Folder")
+                onClicked: backend.attachmentFolders.up()
+            }
+            ScrollView {
+                id: folderScroll
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                visible: !backend.attachmentFolders.loading && !folderDialog.hasProblem
+                clip: true
+                contentWidth: availableWidth
+                ColumnLayout {
+                    width: folderScroll.availableWidth
+                    spacing: 0
+                    Repeater {
+                        model: backend.attachmentFolders.folders
+                        delegate: ItemDelegate {
+                            required property var modelData
+                            required property int index
+                            objectName: "folderPickerFolder-" + index
+                            Layout.fillWidth: true
+                            text: "📁  " + modelData.name + "  ›"
+                            onClicked: backend.attachmentFolders.enter(modelData.path)
+                        }
+                    }
+                    Label {
+                        objectName: "folderPickerEmpty"
+                        visible: backend.attachmentFolders.folders.length === 0
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignHCenter
+                        topPadding: 20
+                        bottomPadding: 4
+                        text: qsTr("No Folders Here")
+                    }
+                    Label {
+                        visible: backend.attachmentFolders.folders.length === 0
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignHCenter
+                        color: theme.colors.muted
+                        text: qsTr("You can still choose this folder.")
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Button {
+                    objectName: "folderPickerHidden"
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    enabled: !backend.attachmentFolders.loading && !folderDialog.hasProblem
+                    text: backend.attachmentFolders.showHidden ? qsTr("Hide Hidden") : qsTr("Show Hidden")
+                    onClicked: backend.attachmentFolders.toggleHidden()
+                }
+                Button {
+                    objectName: "folderPickerNewFolder"
+                    flat: true
+                    visible: !backend.attachmentFolders.mkdirUnsupported
+                    enabled: !backend.attachmentFolders.loading && !folderDialog.hasProblem && backend.attachmentFolders.canSelect
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("New Folder")
+                    onClicked: {
+                        folderDialog.newFolderOpen = true
+                        folderNewName.text = ""
+                        folderNewName.forceActiveFocus()
+                    }
+                }
+                Item { Layout.fillWidth: true }
+                Button {
+                    objectName: "folderPickerSelect"
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Select Folder")
+                    enabled: backend.attachmentFolders.canSelect
+                    onClicked: {
+                        if (backend.attachmentFolders.canSelect) {
+                            backend.attachFolder(backend.attachmentFolders.dir)
+                            folderDialog.close()
+                        }
+                    }
+                }
+            }
+            ColumnLayout {
+                visible: folderDialog.newFolderOpen
+                Layout.fillWidth: true
+                spacing: 4
+                RowLayout {
+                    Layout.fillWidth: true
+                    TextField {
+                        id: folderNewName
+                        objectName: "folderPickerNewName"
+                        Layout.fillWidth: true
+                        placeholderText: qsTr("Folder name")
+                        selectByMouse: true
+                        onAccepted: if (folderCreate.enabled) folderCreate.clicked()
+                    }
+                    Button {
+                        id: folderCreate
+                        objectName: "folderPickerCreate"
+                        font.capitalization: Font.MixedCase
+                        text: qsTr("Create")
+                        enabled: backend.attachmentFolders.validFolderName(folderNewName.text)
+                        onClicked: {
+                            if (backend.attachmentFolders.validFolderName(folderNewName.text)) {
+                                backend.attachmentFolders.create(folderNewName.text)
+                                folderDialog.newFolderOpen = false
+                            }
+                        }
+                    }
+                    Button {
+                        objectName: "folderPickerCancelNew"
+                        flat: true
+                        font.capitalization: Font.MixedCase
+                        text: qsTr("Cancel")
+                        onClicked: folderDialog.newFolderOpen = false
+                    }
+                }
+                Label {
+                    objectName: "folderPickerNewHint"
+                    visible: folderNewName.text.length > 0 && !backend.attachmentFolders.validFolderName(folderNewName.text)
+                    color: theme.colors.red
+                    wrapMode: Text.Wrap
+                    text: qsTr("Enter a single folder name, without slashes.")
+                }
+            }
+        }
+        onOpened: newFolderOpen = false
+        onClosed: {
+            newFolderOpen = false
+            backend.attachmentFolders.stop()
+        }
+    }
+    Dialog {
+        id: folderCreateError
+        objectName: "folderCreateError"
+        title: qsTr("Couldn’t Create Folder")
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        width: Math.min(parent ? parent.width - 48 : 420, 420)
+        padding: 16
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        contentItem: ColumnLayout {
+            spacing: 12
+            Label {
+                objectName: "folderCreateErrorText"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: backend.attachmentFolders.createError
+            }
+            Button {
+                objectName: "folderCreateErrorOk"
+                Layout.alignment: Qt.AlignRight
+                font.capitalization: Font.MixedCase
+                text: qsTr("OK")
+                onClicked: {
+                    backend.attachmentFolders.clearCreateError()
+                    folderCreateError.close()
+                }
+            }
+        }
+    }
+    Connections {
+        target: backend.attachmentFolders
+        function onCreateErrorChanged() {
+            if (backend.attachmentFolders.createError.length > 0)
+                folderCreateError.open()
         }
     }
 

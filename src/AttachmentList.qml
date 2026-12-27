@@ -61,7 +61,9 @@ Flow {
             Component {
                 id: fileChip
                 Rectangle {
-                    implicitWidth: Math.min(fileName.implicitWidth + 20, 260)
+                    readonly property bool isLink: entry.modelData.kind === "link"
+                    readonly property bool isFolder: entry.modelData.kind === "folder"
+                    implicitWidth: Math.min(fileName.implicitWidth + 20, 300)
                     implicitHeight: fileName.implicitHeight + 12
                     radius: height / 2
                     color: theme.colors.selection
@@ -72,10 +74,18 @@ Flow {
                         anchors.rightMargin: 10
                         verticalAlignment: Text.AlignVCenter
                         elide: Text.ElideMiddle
-                        text: "📄 " + entry.modelData.name
+                        text: fileChip.isLink ? "🔗 " + backend.linkDisplay(entry.modelData.name)
+                            : fileChip.isFolder ? "📁 " + entry.modelData.name : "📄 " + entry.modelData.name
                     }
-                    TapHandler { onTapped: backend.openAttachment(entry.modelData.path || "", entry.modelData.local || "", entry.modelData.name) }
-                    HoverHandler { cursorShape: Qt.PointingHandCursor }
+                    ToolTip.visible: fileChipHover.hovered && fileChip.isLink
+                    ToolTip.text: entry.modelData.path || entry.modelData.name
+                    TapHandler {
+                        enabled: !fileChip.isFolder
+                        onTapped: fileChip.isLink
+                            ? Qt.openUrlExternally(entry.modelData.path || entry.modelData.name)
+                            : backend.openAttachment(entry.modelData.path || "", entry.modelData.local || "", entry.modelData.name)
+                    }
+                    HoverHandler { id: fileChipHover; cursorShape: fileChip.isFolder ? Qt.ArrowCursor : Qt.PointingHandCursor }
                 }
             }
         }

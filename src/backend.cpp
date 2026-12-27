@@ -389,6 +389,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     });
     m_import.setClient(&m_client);
     m_workspace.setClient(&m_client);
+    m_attachmentFolders.setClient(&m_client);
     connect(&m_workspace, &WorkspacePage::notice, this, &Backend::notice);
     connect(&m_import, &ImportPage::notice, this, &Backend::notice);
     // An imported conversation opens as a chat, as a notification opens one.
@@ -3542,6 +3543,67 @@ int Backend::attach(const QList<QUrl> &files) {
     return added;
 }
 
+QString Backend::currentChatFolder() const {
+    if (m_storedId.isEmpty())
+        return {};
+    const QString profile = m_profile.isEmpty() ? QStringLiteral("default") : m_profile;
+    for (const QList<Sessions::Row> *rows : {&m_sessionRows, &m_archivedRows})
+        for (const Sessions::Row &row : *rows)
+            if (row.id == m_storedId && (row.profile.isEmpty() ? QStringLiteral("default") : row.profile) == profile)
+                return Workspace::folder(row.cwd);
+    return {};
+}
+
+bool Backend::attachLink(const QString &text) {
+    const QString url = Attachments::normaliseLink(text);
+    if (!Attachments::isLink(url))
+        return false;
+    if (m_tray.count() >= Attachments::MaxPerMessage) {
+        emit notice(Diagnostics::failed(tr("Couldn't attach. %1").arg(tr("A message can take %1 attachments at most.").arg(Attachments::MaxPerMessage))));
+        return false;
+    }
+    const QString ref = Attachments::urlRef(url);
+    for (const Attachments::Draft &draft : m_tray.items())
+        if (draft.kind == QLatin1String("link") && draft.refText == ref)
+            return true; // the same URL twice is one chip
+    Attachments::Draft draft;
+    draft.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    draft.kind = QStringLiteral("link");
+    draft.name = url;
+    draft.remotePath = url;
+    draft.refText = ref;
+    draft.state = QStringLiteral("uploaded");
+    m_tray.append(draft);
+    return true;
+}
+
+bool Backend::attachFolder(const QString &path) {
+    const QString folder = Workspace::folder(path);
+    if (folder.isEmpty())
+        return false;
+    if (m_tray.count() >= Attachments::MaxPerMessage) {
+        emit notice(Diagnostics::failed(tr("Couldn't attach. %1").arg(tr("A message can take %1 attachments at most.").arg(Attachments::MaxPerMessage))));
+        return false;
+    }
+    const QString ref = Attachments::folderRef(folder, currentChatFolder());
+    for (const Attachments::Draft &draft : m_tray.items())
+        if (draft.kind == QLatin1String("folder") && draft.refText == ref)
+            return true; // the same folder twice is one chip
+    Attachments::Draft draft;
+    draft.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    draft.kind = QStringLiteral("folder");
+    draft.name = Workspace::name(folder);
+    draft.remotePath = folder;
+    draft.refText = ref;
+    draft.state = QStringLiteral("uploaded");
+    m_tray.append(draft);
+    return true;
+}
+
+void Backend::openAttachmentFolderPicker() {
+    m_attachmentFolders.start(m_profile, currentChatFolder());
+}
+
 bool Backend::canPasteImage(bool alone) const {
     const QClipboard *clipboard = QGuiApplication::clipboard();
     const QMimeData *data = clipboard ? clipboard->mimeData() : nullptr;
@@ -3740,6 +3802,14 @@ void Backend::attachStep(std::shared_ptr<AttachedSend> send) {
         return;
     }
     const Attachments::Draft draft = send->drafts.at(send->index);
+    if (draft.kind == QLatin1String("link") || draft.kind == QLatin1String("folder")) {
+        // A link or a folder is only its @url: or @folder: ref, sent before the words; nothing goes up.
+        if (!draft.refText.isEmpty())
+            send->refs << draft.refText;
+        ++send->index;
+        attachStep(send);
+        return;
+    }
     const bool photo = draft.kind == QLatin1String("image");
     QJsonObject params{{"session_id", m_sessionId}, {"path", draft.remotePath}, {"profile", m_profile}};
     if (!photo)

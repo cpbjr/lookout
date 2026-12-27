@@ -212,6 +212,9 @@ You need one photo and one other file, for example a screenshot and a PDF.
 5. Press the × on a tile: it goes. Then press Enter with only the screenshot in the tray. It sends with no words, and the reply answers what's in the picture.
 6. Drag a file from the file manager onto the window. "Drop to attach" shows while you hold it there, and the file goes into the tray when you let go.
 7. Run `systemctl --user restart lookout` and open the window. The photos and the PDF chip are still in their bubbles.
+8. Press + and choose Link…. Type `example.com/post`: the hint goes back to "The page is fetched…", Attach turns on, and pressing it puts a `example.com/post` chip in the tray. Choosing Link… again and attaching `https://example.com/post` makes no second chip.
+9. Press + and choose Folder…. Add Folder opens at the chat's folder, or the gateway's default folder in the bot's own chat, and lists folders only. Open `src` and press Select Folder: a `src` tile joins the tray. Send it with `look`: the fake gateway receives `@folder:src` then a blank line and `look`.
+10. Press New Folder: names with a slash (`a/b`) or empty leave Create off with "Enter a single folder name, without slashes."; `notes` makes the folder and opens it. Go up twice with Enclosing Folder and press Show Hidden: `.hermes` appears; Hide Hidden takes it away again. A folder outside the chat's folder sends its absolute path, quoted with backticks when it has spaces. On the chat bubble, a folder shows as a non-tappable row and a link opens in your browser.
 
 ## O13: your chats (Phase 3)
 

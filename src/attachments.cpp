@@ -8,15 +8,21 @@
 #include <QFileInfo>
 #include <QImageReader>
 #include <QImageWriter>
+#include <QJsonDocument>
 #include <QRegularExpression>
 #include <QUrl>
+#include <QUrlQuery>
 #include <QUuid>
+
+#include "diagnostics.h"
+#include "gatewayclient.h"
+#include "workspace.h"
 
 namespace Attachments {
 
 QJsonObject Draft::toJson() const {
     return {{"id", id}, {"kind", kind}, {"name", name}, {"local", localPath}, {"folder", folder},
-            {"path", remotePath}, {"state", state}, {"size", size}};
+            {"path", remotePath}, {"ref", refText}, {"state", state}, {"size", size}};
 }
 
 Draft Draft::fromJson(const QJsonObject &json) {
@@ -27,6 +33,7 @@ Draft Draft::fromJson(const QJsonObject &json) {
     draft.localPath = json.value("local").toString();
     draft.folder = json.value("folder").toString();
     draft.remotePath = json.value("path").toString();
+    draft.refText = json.value("ref").toString();
     draft.state = json.value("state").toString();
     draft.size = json.value("size").toInteger();
     return draft;
@@ -178,18 +185,88 @@ QString promptText(const QString &typed, const QStringList &fileRefs, bool hasIm
     return text.isEmpty() && hasImages ? QStringLiteral("What do you see in this image?") : text;
 }
 
+QString normaliseLink(const QString &text) {
+    const QString t = text.trimmed();
+    static const QRegularExpression scheme(QStringLiteral(R"R(^[a-z][a-z\d+.-]*://)R"), QRegularExpression::CaseInsensitiveOption);
+    if (t.isEmpty() || t.contains(QRegularExpression(QStringLiteral("\\s"))) || scheme.match(t).hasMatch())
+        return t;
+    const QString lower = t.toLower();
+    for (const QString &prefix : {QStringLiteral("mailto:"), QStringLiteral("tel:"), QStringLiteral("data:"),
+                                  QStringLiteral("blob:"), QStringLiteral("file:")})
+        if (lower.startsWith(prefix))
+            return t;
+    qsizetype end = 0;
+    while (end < t.size() && !QStringLiteral("/?#").contains(t.at(end)))
+        ++end;
+    const QString host = t.left(end);
+    static const QRegularExpression hostName(QStringLiteral(R"R(^(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z]{2,}(?::\d{1,5})?$)R"),
+                                             QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression ipv4(QStringLiteral(R"(^\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?$)"));
+    if (hostName.match(host).hasMatch() || ipv4.match(host).hasMatch())
+        return QStringLiteral("https://") + t;
+    return t;
+}
+
+bool isLink(const QString &text) {
+    static const QRegularExpression http(QStringLiteral("^https?://."), QRegularExpression::CaseInsensitiveOption);
+    return http.match(text).hasMatch();
+}
+
+QString linkDisplay(const QString &url) {
+    QString shown = url;
+    for (const QString &prefix : {QStringLiteral("https://"), QStringLiteral("http://")})
+        if (shown.startsWith(prefix, Qt::CaseInsensitive)) {
+            shown.remove(0, prefix.size());
+            break;
+        }
+    return shown;
+}
+
+QString formatRef(const QString &value) {
+    static const QRegularExpression special(QStringLiteral(R"([\s()\[\]{}<>"'`])"));
+    if (!special.match(value).hasMatch())
+        return value;
+    if (!value.contains(u'`'))
+        return u'`' + value + u'`';
+    if (!value.contains(u'"'))
+        return u'"' + value + u'"';
+    if (!value.contains(u'\''))
+        return u'\'' + value + u'\'';
+    return value;
+}
+
+QString urlRef(const QString &url) {
+    return QStringLiteral("@url:") + formatRef(url);
+}
+
+QString folderRef(const QString &path, const QString &chatFolder) {
+    const QString folder = Workspace::folder(path);
+    const QString chat = Workspace::folder(chatFolder);
+    QString rel = folder;
+    if (!chat.isEmpty()) {
+        if (folder == chat)
+            rel = QStringLiteral(".");
+        else if (folder.startsWith(chat + u'/'))
+            rel = folder.mid(chat.size() + 1);
+    }
+    return QStringLiteral("@folder:") + formatRef(rel);
+}
+
 Parsed parseUserText(const QString &text) {
     static const QRegularExpression imageRef(QStringLiteral("^@image:(`[^`\\n]+`|\"[^\"\\n]+\"|'[^'\\n]+'|\\S+)$"));
     static const QRegularExpression hint(QStringLiteral("^\\[Image attached at: (.+)\\]$"));
-    static const QRegularExpression fileRef(QStringLiteral("^@(file|folder):(`[^`\\n]+`|\"[^\"\\n]+\"|'[^'\\n]+'|\\S+)$"));
+    static const QRegularExpression fileRef(QStringLiteral("^@(file|folder|url):(`[^`\\n]+`|\"[^\"\\n]+\"|'[^'\\n]+'|\\S+)$"));
     const auto unquote = [](QString value) {
         if (value.size() >= 2 && (value.startsWith('`') || value.startsWith('"') || value.startsWith('\'')) && value.endsWith(value.at(0)))
             value = value.mid(1, value.size() - 2);
         return value;
     };
     const auto named = [](const QString &kind, const QString &path) {
+        if (kind == QLatin1String("link"))
+            return QJsonObject{{"kind", kind}, {"name", path}, {"path", path}};
         const QString name = QFileInfo(path).fileName();
-        return QJsonObject{{"kind", kind}, {"name", name.isEmpty() ? QStringLiteral("Photo") : name}, {"path", path}};
+        const QString fallback = kind == QLatin1String("folder") ? QStringLiteral("Folder") : QStringLiteral("Photo");
+        return QJsonObject{{"kind", kind}, {"name", name.isEmpty() ? fallback : name}, {"path", path}};
     };
     Parsed parsed;
     QStringList kept;
@@ -208,8 +285,9 @@ Parsed parseUserText(const QString &text) {
         }
         if (leading) {
             if (const auto m = fileRef.match(line); m.hasMatch()) {
-                files.append(named(m.captured(1) == QLatin1String("folder") ? QStringLiteral("folder") : QStringLiteral("file"),
-                                   unquote(m.captured(2))));
+                const QString rawKind = m.captured(1);
+                const QString kind = rawKind == QLatin1String("url") ? QStringLiteral("link") : rawKind;
+                files.append(named(kind, unquote(m.captured(2))));
                 continue;
             }
             if (line.isEmpty())
@@ -308,4 +386,283 @@ void AttachmentTray::restore(const QList<Attachments::Draft> &drafts) {
     m_items = drafts + m_items;
     endResetModel();
     emit changed();
+}
+
+void AttachmentFolders::setClient(GatewayClient *client) {
+    m_client = client;
+}
+
+namespace {
+
+QUrlQuery folderQuery(const QString &profile) {
+    QUrlQuery q;
+    if (!profile.isEmpty() && profile != QLatin1String("default"))
+        q.addQueryItem(QStringLiteral("profile"), profile);
+    return q;
+}
+
+QString answerDetail(int status, const QByteArray &body) {
+    const QJsonObject json = QJsonDocument::fromJson(body).object();
+    const QString detail = json.value("detail").isString() ? json.value("detail").toString() : json.value("error").toString();
+    if (!detail.isEmpty())
+        return detail;
+    if (status == 0)
+        return QObject::tr("Your gateway didn’t answer.");
+    return QObject::tr("Your gateway answered %1.").arg(status);
+}
+
+bool missingFolder(const QString &text) {
+    const QString reason = text.trimmed();
+    return reason.startsWith(QLatin1String("ENOENT")) || reason.startsWith(QLatin1String("ENOTDIR"));
+}
+
+bool deniedFolder(const QString &text) {
+    const QString reason = text.trimmed();
+    return reason.startsWith(QLatin1String("EACCES")) || reason.startsWith(QLatin1String("EPERM"));
+}
+
+} // namespace
+
+void AttachmentFolders::start(const QString &profile, const QString &chatFolder) {
+    ++m_generation;
+    m_profile = profile;
+    m_chatFolder = Workspace::folder(chatFolder);
+    m_active = true;
+    m_loading = true;
+    m_showHidden = false;
+    m_mkdirUnsupported = false;
+    m_problem.clear();
+    m_dir.clear();
+    m_allFolders.clear();
+    m_createError.clear();
+    emit createErrorChanged();
+    emit changed();
+    if (!m_client) {
+        m_loading = false;
+        m_problem = {{"title", tr("Couldn’t Load This Folder")}, {"body", tr("Your gateway didn’t answer.")}};
+        emit changed();
+        return;
+    }
+    if (!m_chatFolder.isEmpty()) {
+        readDir(m_chatFolder);
+        return;
+    }
+    readDefault(true, false);
+}
+
+void AttachmentFolders::stop() {
+    ++m_generation;
+    if (!m_active && !m_loading)
+        return;
+    m_active = false;
+    m_loading = false;
+    m_problem.clear();
+    m_allFolders.clear();
+    emit changed();
+}
+
+void AttachmentFolders::readDefault(bool fallbackToRoot, bool fromChat) {
+    if (!m_client)
+        return;
+    const int generation = m_generation;
+    m_loading = true;
+    emit changed();
+    m_client->get(QStringLiteral("/api/fs/default-cwd"), folderQuery(m_profile),
+                  [this, generation, fallbackToRoot, fromChat](int status, const QByteArray &body) {
+        if (generation != m_generation || !m_active)
+            return;
+        const QString cwd = status == 200 ? QJsonDocument::fromJson(body).object().value("cwd").toString() : QString();
+        const QString path = Workspace::folder(cwd);
+        if (!path.isEmpty()) {
+            readDir(path);
+            return;
+        }
+        if (fallbackToRoot) {
+            readDir(QStringLiteral("/"));
+            return;
+        }
+        m_loading = false;
+        m_dir.clear();
+        m_problem = fromChat ? QVariantMap{{"title", tr("This Folder Isn’t There Any More")}, {"body", QString()}}
+                             : QVariantMap{{"title", tr("Couldn’t Load This Folder")}, {"body", answerDetail(status, body)}};
+        emit changed();
+    });
+}
+
+void AttachmentFolders::readDir(const QString &path) {
+    if (!m_client)
+        return;
+    const QString wanted = Workspace::folder(path);
+    if (wanted.isEmpty()) {
+        m_loading = false;
+        m_problem = {{"title", tr("Couldn’t Load This Folder")}, {"body", tr("That isn’t a folder.")}};
+        emit changed();
+        return;
+    }
+    const int generation = m_generation;
+    m_dir = wanted;
+    m_loading = true;
+    m_problem.clear();
+    m_allFolders.clear();
+    emit changed();
+    QUrlQuery q = folderQuery(m_profile);
+    q.addQueryItem(QStringLiteral("path"), wanted);
+    m_client->get(QStringLiteral("/api/fs/list"), q, [this, generation, wanted](int status, const QByteArray &body) {
+        if (generation != m_generation || !m_active)
+            return;
+        const QJsonObject json = QJsonDocument::fromJson(body).object();
+        const QString error = json.value("error").isString() ? json.value("error").toString() : QString();
+        if (status == 200 && error.isEmpty()) {
+            m_loading = false;
+            m_problem.clear();
+            QList<QVariantMap> folders;
+            for (const QJsonValue &value : json.value("entries").toArray()) {
+                const QJsonObject e = value.toObject();
+                if (!e.value("isDirectory").toBool())
+                    continue;
+                const QString name = e.value("name").toString();
+                const QString entryPath = e.value("path").toString();
+                if (name.isEmpty() || entryPath.isEmpty())
+                    continue;
+                folders.append({{"name", name}, {"path", entryPath}});
+            }
+            std::stable_sort(folders.begin(), folders.end(), [](const QVariantMap &a, const QVariantMap &b) {
+                return QString::localeAwareCompare(a.value("name").toString().toLower(), b.value("name").toString().toLower()) < 0;
+            });
+            m_allFolders.clear();
+            for (const QVariantMap &folder : std::as_const(folders))
+                m_allFolders.append(folder);
+            emit changed();
+            return;
+        }
+        // A chat folder that has gone falls back to the gateway's default folder, without an alert.
+        if (wanted == m_chatFolder && (missingFolder(error) || status == 404)) {
+            m_chatFolder.clear();
+            readDefault(true, true);
+            return;
+        }
+        failRead(status, body, wanted == m_chatFolder);
+    });
+}
+
+void AttachmentFolders::failRead(int status, const QByteArray &body, bool fromChat) {
+    m_loading = false;
+    m_allFolders.clear();
+    const QJsonObject json = QJsonDocument::fromJson(body).object();
+    const QString code = json.value("error").isString() ? json.value("error").toString() : QString();
+    const QString detail = answerDetail(status, body);
+    if (missingFolder(code) || (status == 404 && !fromChat)) {
+        m_problem = {{"title", tr("This Folder Isn’t There Any More")}, {"body", QString()}};
+    } else if (deniedFolder(code) || status == 403) {
+        m_problem = {{"title", tr("Your Gateway Can’t Open This Folder")}, {"body", QString()}};
+    } else if (status == 0) {
+        m_problem = {{"title", tr("Couldn’t Load This Folder")}, {"body", tr("The computer running Hermes didn’t answer in time.")}};
+    } else {
+        QString reason = detail.simplified();
+        if (reason.size() > 160)
+            reason = reason.left(159) + QChar(0x2026);
+        m_problem = {{"title", tr("Couldn’t Load This Folder")}, {"body", reason}};
+    }
+    emit changed();
+}
+
+void AttachmentFolders::retry() {
+    if (!m_active || m_loading)
+        return;
+    if (!m_dir.isEmpty()) {
+        readDir(m_dir);
+        return;
+    }
+    if (!m_chatFolder.isEmpty()) {
+        readDir(m_chatFolder);
+        return;
+    }
+    readDefault(true, false);
+}
+
+void AttachmentFolders::enter(const QString &path) {
+    const QString wanted = Workspace::folder(path);
+    if (!m_active || wanted.isEmpty())
+        return;
+    readDir(wanted);
+}
+
+void AttachmentFolders::up() {
+    if (!m_active)
+        return;
+    const QString parent = Workspace::parent(m_dir);
+    if (!parent.isEmpty())
+        readDir(parent);
+}
+
+void AttachmentFolders::toggleHidden() {
+    m_showHidden = !m_showHidden;
+    emit changed();
+}
+
+bool AttachmentFolders::validFolderName(const QString &name) const {
+    const QString trimmed = name.trimmed();
+    return !trimmed.isEmpty() && trimmed != QLatin1String(".") && trimmed != QLatin1String("..")
+        && !trimmed.contains(u'/') && !trimmed.contains(u'\\');
+}
+
+void AttachmentFolders::create(const QString &name) {
+    if (!m_active || !m_client || !validFolderName(name))
+        return;
+    const QString trimmed = name.trimmed();
+    const QString target = m_dir == QLatin1String("/") ? QStringLiteral("/") + trimmed : m_dir + u'/' + trimmed;
+    const int generation = m_generation;
+    m_createError.clear();
+    emit createErrorChanged();
+    m_client->post(QStringLiteral("/api/files/mkdir"), folderQuery(m_profile), QJsonObject{{"path", target}},
+                   [this, generation, target](int status, const QByteArray &body) {
+        if (generation != m_generation || !m_active)
+            return;
+        if (status >= 200 && status < 300) {
+            readDir(target);
+            return;
+        }
+        if (status == 404 || status == 405) {
+            m_mkdirUnsupported = true;
+            m_createError = tr("This gateway can’t make folders from Lookout.");
+        } else {
+            QString reason = answerDetail(status, body).simplified();
+            if (reason.size() > 160)
+                reason = reason.left(159) + QChar(0x2026);
+            m_createError = reason;
+        }
+        emit changed();
+        emit createErrorChanged();
+    });
+}
+
+void AttachmentFolders::clearCreateError() {
+    if (m_createError.isEmpty())
+        return;
+    m_createError.clear();
+    emit createErrorChanged();
+}
+
+QString AttachmentFolders::dirShown() const {
+    return m_dir; // the full path is shown, middle-truncated in the sheet
+}
+
+QVariantList AttachmentFolders::folders() const {
+    if (m_showHidden)
+        return m_allFolders;
+    QVariantList out;
+    for (const QVariant &value : m_allFolders) {
+        const QVariantMap folder = value.toMap();
+        if (!folder.value("name").toString().startsWith(u'.'))
+            out.append(folder);
+    }
+    return out;
+}
+
+bool AttachmentFolders::canGoUp() const {
+    return !m_dir.isEmpty() && m_dir != QLatin1String("/");
+}
+
+bool AttachmentFolders::canSelect() const {
+    return m_active && !m_loading && m_problem.isEmpty() && !m_dir.isEmpty();
 }
