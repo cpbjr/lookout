@@ -136,6 +136,7 @@ HISTORY = []     # the open chat's stored rows, as the gateway's database keeps 
 PROCESSES = []   # the open chat's background processes, as process.list reports them (POST /__fixture/process)
 COMPRESS = {'mode': 'ok'}   # POST /__fixture/compress: /compress answers old, error, pending, noop, aborted or ok
 PRICES_MODE = {'mode': 'gateway'}   # POST /__fixture/prices: gateway (pricing in the catalog), fallback (none) or pending
+USAGE = {'balances': False, 'plans': True, 'usageFail': False, 'billingFail': False, 'routerBalance': None, 'credits': False, 'noContext': False}   # POST /__fixture/usage
 BOT_CHAT = STORED   # the bot's own chat: hidden from Sessions, named by profiles.list
 # Every chat the gateway keeps, by stored id. One is open at a time (session.resume or session.create switches),
 # and HISTORY, SESSION and STORED are that one's. Seeded by POST /__fixture/chats.
@@ -352,6 +353,10 @@ CATALOG = [   # model.options' providers, as HQ's menus fixture has them
      'capabilities': {'gpt-5.5': {'fast': False, 'reasoning': True, 'can_disable_reasoning': False}}}]   # set by /__fixture/speak: what POST /api/audio/speak answers instead of a clip
 
 
+def iso_in(seconds):
+    return time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime(time.time() + seconds))
+
+
 def catalog_answer():
     cat = copy.deepcopy(CATALOG)
     mode = PRICES_MODE['mode']
@@ -363,7 +368,43 @@ def catalog_answer():
         elif mode == 'pending':
             provider.pop('pricing', None)
             provider['pricing_pending'] = True
+    if USAGE['plans']:
+        for provider in cat:
+            if provider['slug'] == 'anthropic':
+                provider['usage'] = {'windows': [
+                    {'label': 'Session', 'used_percent': 40, 'resets_at': iso_in(5 * 3600), 'scope': 'account'},
+                    {'label': 'Weekly', 'used_percent': 95.4, 'resets_at': iso_in(6 * 86400 + 5 * 3600)}]}
+            elif provider['slug'] == 'openai-codex':
+                provider['usage'] = {'windows': [], 'accounts': [
+                    {'id': 'codex:a', 'label': 'work', 'state': 'ready',
+                     'windows': [{'label': 'Weekly', 'used_percent': 14, 'resets_at': iso_in(6 * 86400 + 5 * 3600)}]},
+                    {'id': 'codex:b', 'label': '', 'state': 'unknown', 'windows': []}]}
+    if USAGE['balances']:
+        cat.extend([
+            {'slug': 'openrouter', 'name': 'OpenRouter', 'authenticated': True, 'models': ['moonshotai/kimi-k3'],
+             'pricing': {'moonshotai/kimi-k3': {'input': '$2.00', 'output': '$10.00', 'cache': '$0.20', 'free': False}}},
+            {'slug': 'nous', 'name': 'Nous Portal', 'authenticated': True, 'models': ['hermes-5']},
+            {'slug': 'deepseek', 'name': 'DeepSeek', 'authenticated': True, 'models': ['deepseek-v4']}])
     return cat
+
+
+def usage_output():
+    lines = ['Usage: 12 calls · 48,210 in / 3,904 out · 52,114 total', 'Context: 31% of 100,000', '']
+    if USAGE['routerBalance']:
+        lines += ['Provider: openrouter', f'Credits balance: {USAGE["routerBalance"]}', '']
+    return '\n'.join(lines).rstrip()
+
+
+def session_usage_answer():
+    if USAGE['noContext']:
+        return {'total': 52114, 'input': 50000, 'output': 3904, 'calls': 12, 'cost_usd': 0.34}
+    answer = {'total': 52114, 'input': 50000, 'output': 3904, 'context_used': 31000, 'context_max': 100000,
+              'context_percent': 31, 'prompt': 48210, 'reasoning': 1280, 'calls': 12, 'compressions': 2,
+              'cache_hit_pct': 62.5, 'avg_tps': 45.2, 'avg_latency_s': 2.4, 'cost_usd': 0.34,
+              'cache_warm_until': int(time.time()) + 240}
+    if USAGE['credits']:
+        answer['credits_lines'] = ['Total usable: $7.50', '', '───']
+    return answer
 
 
 # models.dev's list prices, as GET https://models.dev/api.json serves them (reduced by Lookout).
@@ -1790,6 +1831,21 @@ def rpc(sock, method, params):
             STATE['process_reads'] += 1
             STATE['process_params'].append(dict(params))
             return {'processes': list(PROCESSES)}
+    if method == 'session.usage':
+        if set(params) - {'session_id', 'profile'} or not params.get('session_id'):
+            raise RpcError(4000, 'invalid params for session.usage')
+        return session_usage_answer()
+    if method == 'session.context_breakdown':
+        if set(params) - {'session_id', 'profile'} or not params.get('session_id'):
+            raise RpcError(4000, 'invalid params for session.context_breakdown')
+        return {'context_max': 128000, 'context_used': 32000, 'context_percent': 25, 'context_estimated': True}
+    if method == 'billing.state':
+        if set(params) - {'profile'} or 'profile' not in params:
+            raise RpcError(4000, 'invalid params for billing.state')
+        if USAGE['billingFail']:
+            return {'logged_in': True, 'free_tier_account': False, 'error': 'portal timeout'}
+        return {'logged_in': True, 'free_tier_account': False,
+                'usage': {'available': True, 'total_spendable_display': '$7.50'}, 'balance_display': '$3.40'}
     if method == 'session.compress':
         if set(params) - {'session_id', 'profile', 'focus_topic'} or not params.get('session_id'):
             raise RpcError(4000, 'invalid params for session.compress')
@@ -1824,6 +1880,10 @@ def rpc(sock, method, params):
         name, _, arg = params['command'].partition(' ')
         if name == 'status':
             return {'output': 'Session: fixture\nModel: fixture-model'}
+        if name == 'usage':
+            if USAGE['usageFail']:
+                raise RpcError(5030, 'usage worker failed')
+            return {'output': usage_output()}
         if name == 'compress':
             return {'output': f'Compressed 12 messages into 3' + (f' (focus: {arg})' if arg else ''), 'warning': ''}
         if name == 'release-notes':
@@ -2595,6 +2655,11 @@ def handler(gateway):
                 with LOCK:
                     PRICES_MODE.update(body)
                     return self.reply(200, dict(PRICES_MODE))
+            if path == '/__fixture/usage':
+                body = self.body_json()
+                with LOCK:
+                    USAGE.update(body)
+                    return self.reply(200, dict(USAGE))
             if path == '/__fixture/display':
                 body = self.rfile.read(int(self.headers.get('Content-Length') or 0))
                 with LOCK:

@@ -475,8 +475,10 @@ ApplicationWindow {
     ModelPanel {
         id: modelPanel
         onOpenPrices: modelPricesSheet.open()
+        onOpenUsage: usageLimitsSheet.open()
     }
     ModelPricesSheet { id: modelPricesSheet }
+    UsageLimitsSheet { id: usageLimitsSheet }
     Connections {
         target: backend
         // A command handed back words to finish and send.

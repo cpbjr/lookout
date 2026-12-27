@@ -21,6 +21,7 @@ Popup {
         radius: theme.radius
     }
     signal openPrices()
+    signal openUsage()
 
     readonly property string priceFact: {
         backend.models
@@ -28,6 +29,13 @@ Popup {
         backend.modelProvider
         backend.modelPricesRevision
         return backend.modelPriceSubtitle()
+    }
+    readonly property string planFact: {
+        backend.models
+        backend.model
+        backend.modelProvider
+        backend.usageRevision
+        return backend.usageSubtitle()
     }
 
     onOpened: {
@@ -120,16 +128,32 @@ Popup {
             text: backend.ready ? qsTr("Applies to this chat only.")
                                 : qsTr("You're offline. Models can be changed when you reconnect.")
         }
-        Button {
-            objectName: "modelPriceButton"
+        RowLayout {
             Layout.fillWidth: true
-            flat: true
-            enabled: backend.ready
-            font.capitalization: Font.MixedCase
-            text: qsTr("Price") + ": " + (panel.priceFact.length > 0 ? panel.priceFact : "—") + "  ›"
-            onClicked: {
-                panel.close()
-                panel.openPrices()
+            spacing: 8
+            Button {
+                objectName: "modelPriceButton"
+                Layout.fillWidth: true
+                flat: true
+                enabled: backend.ready
+                font.capitalization: Font.MixedCase
+                text: qsTr("Price") + ": " + (panel.priceFact.length > 0 ? panel.priceFact : "—") + "  ›"
+                onClicked: {
+                    panel.close()
+                    panel.openPrices()
+                }
+            }
+            Button {
+                objectName: "modelPlanButton"
+                Layout.fillWidth: true
+                flat: true
+                enabled: backend.ready
+                font.capitalization: Font.MixedCase
+                text: qsTr("Plan") + ": " + (panel.planFact.length > 0 ? panel.planFact : "—") + "  ›"
+                onClicked: {
+                    panel.close()
+                    panel.openUsage()
+                }
             }
         }
 
