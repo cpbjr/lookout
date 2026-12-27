@@ -36,6 +36,7 @@
 #include "find.h"
 #include "modelnames.h"
 #include "modelprices.h"
+#include "usagelimits.h"
 #include "notifier.h"
 #include "secretstore.h"
 #include "steps.h"
@@ -374,6 +375,8 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     connect(this, &Backend::modelsChanged, this, [this] { m_delegation.setCatalog(m_catalog); });
     connect(this, &Backend::modelsChanged, this, [this] { noteModelPricesChanged(); });
     connect(this, &Backend::modelChanged, this, [this] { noteModelPricesChanged(); });
+    connect(this, &Backend::modelsChanged, this, [this] { noteUsageChanged(); });
+    connect(this, &Backend::modelChanged, this, [this] { noteUsageChanged(); });
     // Settings › Passwords: the open bot's vault and password managers.
     m_passwords.setClient(&m_client);
     connect(&m_passwords, &PasswordsPage::notice, this, &Backend::notice);
@@ -1881,6 +1884,8 @@ void Backend::onEvent(const QString &type, const QString &sessionId, const QJson
         return; // a thread's reply, running beside this chat
     if (!sessionId.isEmpty() && !m_sessionId.isEmpty() && sessionId != m_sessionId)
         return;
+    if (type == QLatin1String("message.complete") || type == QLatin1String("session.info"))
+        mergeUsagePayload(payload);
     // The main chat says more: its threads fold to one line once they're done.
     if (type == QLatin1String("message.complete"))
         for (Threads::Thread &thread : m_threads)
@@ -2842,9 +2847,20 @@ void Backend::leaveGateway() {
     m_catalogRaw.clear();
     m_modelsError.clear();
     m_catalogRead.invalidate();
+    m_chatUsage = {};
+    m_contextEstimate = {};
+    m_hasContextEstimate = false;
+    m_reportRead = {};
+    m_billingRead = {};
+    m_usageCredits.clear();
+    m_usageUpdatedAt = {};
+    m_usageReportBusy = false;
+    m_usageReportText.clear();
+    m_usageReportError.clear();
     emit modelChanged();
     emit modelsChanged();
     noteModelPricesChanged();
+    noteUsageChanged();
     // Its approvals stay: the gateway is watched from now on, and they can still be answered.
     forgetServerRequests(m_config.name);
     emit botChanged();
@@ -3784,6 +3800,8 @@ void Backend::loadModels(bool refresh) {
         if (m_model.isEmpty() && !answer.value("model").toString().isEmpty())
             setModelState(answer.value("model").toString(), answer.value("provider").toString());
         emit modelsChanged();
+        m_usageUpdatedAt = QDateTime::currentDateTimeUtc();
+        noteUsageChanged();
         if (m_priceSheetOpen) {
             if (ModelPrices::needsFallback(m_catalogRaw))
                 loadModelsDev();
@@ -3795,6 +3813,14 @@ void Backend::loadModels(bool refresh) {
                         loadModels(true);
                 });
             }
+        }
+        if (m_usageSheetOpen && !m_usageAskedAgain && UsageLimits::worthAskingAgain(m_catalogRaw)) {
+            m_usageAskedAgain = true;
+            // The gateway refreshes plan usage in the background after each catalog read.
+            QTimer::singleShot(4000, this, [this] {
+                if (m_usageSheetOpen)
+                    loadModels(true);
+            });
         }
     });
 }
@@ -3907,6 +3933,241 @@ QVariantList Backend::modelPriceSections(const QString &query) const {
 
 QString Backend::modelPriceSubtitle() const {
     return ModelPrices::menuSubtitle(m_catalogRaw, m_model, m_modelProvider, m_modelsDevCosts);
+}
+
+// ---- ⋯ › Usage & Limits (HQ's spec 1x-menus, §2.1, §4.8)
+
+void Backend::noteUsageChanged() {
+    ++m_usageRevision;
+    emit usageChanged();
+}
+
+QVariantList Backend::usageBlocks(qint64 nowMs) const {
+    const qint64 now = nowMs > 0 ? nowMs : QDateTime::currentMSecsSinceEpoch();
+    QVariantList out = UsageLimits::blocks(m_catalogRaw, m_modelProvider, now);
+    if (m_reportRead.state == UsageLimits::ReadState::Done) {
+        for (QVariant &value : out) {
+            QVariantMap block = value.toMap();
+            const QString provider = block.value("provider").toString();
+            if (!block.value("current").toBool() || !block.value("account").toString().isEmpty()
+                || !UsageLimits::balanceInItsOwnChat(provider) || !m_reportRead.figures.contains(provider))
+                continue;
+            const QVariantMap figure = m_reportRead.figures.value(provider).toMap();
+            const QString kind = figure.value("kind").toString();
+            const QString shown = kind == QLatin1String("amount") ? figure.value("amount").toString()
+                                  : kind == QLatin1String("unlimited") ? tr("Unlimited") : QString();
+            if (shown.isEmpty())
+                continue;
+            block.insert("creditBalance", shown);
+            value = block;
+        }
+    }
+    return out;
+}
+
+QVariantMap Backend::usageHeadline(qint64 nowMs) const {
+    const qint64 now = nowMs > 0 ? nowMs : QDateTime::currentMSecsSinceEpoch();
+    return UsageLimits::headline(m_catalogRaw, m_modelProvider, now);
+}
+
+QVariantList Backend::usageBalanceRows(qint64 nowMs) const {
+    const qint64 now = nowMs > 0 ? nowMs : QDateTime::currentMSecsSinceEpoch();
+    const QVariantList blocks = UsageLimits::blocks(m_catalogRaw, m_modelProvider, now);
+    const bool offline = m_client.status() != GatewayClient::Status::Connected;
+    return UsageLimits::balanceRows(m_catalogRaw, blocks, m_modelProvider, m_reportRead, m_billingRead, offline);
+}
+
+QVariantList Backend::usageChatRows(qint64 nowMs) const {
+    const qint64 now = nowMs > 0 ? nowMs : QDateTime::currentMSecsSinceEpoch();
+    UsageLimits::SessionUsage shown = m_chatUsage;
+    if (m_hasContextEstimate && (!shown.contextMax || *shown.contextMax <= 0)) {
+        shown.contextMax = m_contextEstimate.contextMax;
+        shown.contextUsed = m_contextEstimate.contextUsed;
+        shown.contextPercent = m_contextEstimate.contextPercent;
+        shown.contextEstimated = m_contextEstimate.contextEstimated.value_or(true);
+    }
+    return UsageLimits::chatRows(shown, modelPriceSubtitle(), now);
+}
+
+QString Backend::usageFreshness(qint64 nowMs) const {
+    const qint64 now = nowMs > 0 ? nowMs : QDateTime::currentMSecsSinceEpoch();
+    return UsageLimits::freshness(m_usageUpdatedAt, m_client.status() != GatewayClient::Status::Connected, now);
+}
+
+QString Backend::usageSubtitle(qint64 nowMs) const {
+    const qint64 now = nowMs > 0 ? nowMs : QDateTime::currentMSecsSinceEpoch();
+    return UsageLimits::menuSubtitle(m_catalogRaw, m_modelProvider, now);
+}
+
+void Backend::mergeUsagePayload(const QJsonObject &payload) {
+    const UsageLimits::SessionUsage next = UsageLimits::parseUsage(payload);
+    if (!next.hasAny())
+        return;
+    const UsageLimits::SessionUsage merged = UsageLimits::mergeUsage(m_chatUsage, next);
+    if (merged.same(m_chatUsage))
+        return;
+    m_chatUsage = merged;
+    noteUsageChanged();
+}
+
+void Backend::readUsageChat() {
+    if (!ready()) {
+        noteUsageChanged();
+        return;
+    }
+    QJsonObject params{{"session_id", m_sessionId}, {"profile", m_profile}};
+    m_client.call(QStringLiteral("session.usage"), params, [this](const QJsonValue &result, const QJsonObject &error) {
+        if (!error.isEmpty()) {
+            // An older Hermes without session.usage keeps whatever the chat already had.
+            return;
+        }
+        const QJsonObject answer = result.toObject();
+        const UsageLimits::SessionUsage next = UsageLimits::parseUsage(answer);
+        m_chatUsage = UsageLimits::mergeUsage(m_chatUsage, next);
+        m_usageCredits = UsageLimits::creditLines(answer);
+        if (!m_chatUsage.contextMax || *m_chatUsage.contextMax <= 0)
+            readContextEstimate();
+        noteUsageChanged();
+    }, 5000);
+}
+
+void Backend::readContextEstimate() {
+    if (!ready())
+        return;
+    QJsonObject params{{"session_id", m_sessionId}, {"profile", m_profile}};
+    m_client.call(QStringLiteral("session.context_breakdown"), params,
+                  [this](const QJsonValue &result, const QJsonObject &error) {
+        if (!error.isEmpty())
+            return;
+        UsageLimits::SessionUsage estimate;
+        if (UsageLimits::contextEstimate(result.toObject(), &estimate)) {
+            m_contextEstimate = estimate;
+            m_hasContextEstimate = true;
+            noteUsageChanged();
+        }
+    }, 5000);
+}
+
+void Backend::readUsageBalances() {
+    if (m_client.status() != GatewayClient::Status::Connected) {
+        noteUsageChanged();
+        return;
+    }
+    if (!m_sessionId.isEmpty()) {
+        if (m_reportRead.state != UsageLimits::ReadState::Done)
+            m_reportRead.state = UsageLimits::ReadState::Pending;
+        const int asked = ++m_reportAsked;
+        noteUsageChanged();
+        QJsonObject params{{"session_id", m_sessionId}, {"command", QStringLiteral("usage")}, {"profile", m_profile}};
+        m_client.call(QStringLiteral("slash.exec"), params, [this, asked](const QJsonValue &result, const QJsonObject &error) {
+            if (!error.isEmpty()) {
+                if (asked == m_reportAsked && m_reportRead.state != UsageLimits::ReadState::Done) {
+                    m_reportRead.state = UsageLimits::ReadState::Failed;
+                    m_reportRead.error = error.value("message").toString();
+                }
+                noteUsageChanged();
+                return;
+            }
+            const QVariantMap figures = UsageLimits::reportedBalances(result.toObject().value("output").toString());
+            const bool newer = asked > m_reportHeard;
+            for (auto it = figures.cbegin(); it != figures.cend(); ++it) {
+                if (newer || !m_reportRead.figures.contains(it.key()))
+                    m_reportRead.figures.insert(it.key(), it.value());
+            }
+            m_reportHeard = qMax(m_reportHeard, asked);
+            m_reportRead.state = UsageLimits::ReadState::Done;
+            m_reportRead.error.clear();
+            noteUsageChanged();
+        }, 45000);
+    } else if (m_reportRead.state != UsageLimits::ReadState::Done) {
+        m_reportRead.state = UsageLimits::ReadState::NotAsked;
+    }
+
+    const bool main = m_profile.isEmpty() || m_profile == QLatin1String("default");
+    bool nousPossible = m_catalogRaw.isEmpty();
+    for (const QVariant &value : m_catalogRaw) {
+        const QVariantMap row = value.toMap();
+        if (row.value("slug").toString() == QLatin1String("nous")) {
+            nousPossible = row.value("authenticated", true).toBool();
+            break;
+        }
+    }
+    if (main && nousPossible) {
+        if (m_billingRead.state != UsageLimits::ReadState::Done)
+            m_billingRead.state = UsageLimits::ReadState::Pending;
+        const int asked = ++m_billingAsked;
+        noteUsageChanged();
+        QJsonObject params{{"profile", m_profile.isEmpty() ? QStringLiteral("default") : m_profile}};
+        m_client.call(QStringLiteral("billing.state"), params, [this, asked](const QJsonValue &result, const QJsonObject &error) {
+            if (!error.isEmpty()) {
+                if (asked == m_billingAsked && m_billingHeard == 0) {
+                    m_billingRead.state = UsageLimits::ReadState::Failed;
+                    m_billingRead.error = error.value("message").toString();
+                }
+                noteUsageChanged();
+                return;
+            }
+            if (asked > m_billingHeard || m_billingRead.state != UsageLimits::ReadState::Done) {
+                m_billingRead.state = UsageLimits::ReadState::Done;
+                m_billingRead.error.clear();
+                m_billingRead.balance = UsageLimits::nousBalance(result.toObject());
+                m_billingHeard = qMax(m_billingHeard, asked);
+            }
+            noteUsageChanged();
+        }, 20000);
+    }
+}
+
+void Backend::openUsageLimits() {
+    m_usageSheetOpen = true;
+    m_usageAskedAgain = false;
+    readUsageChat();
+    readUsageBalances();
+    if (ready())
+        loadModels(true);
+    else if (m_catalogRaw.isEmpty()) {
+        m_modelsError = tr("You're offline.");
+        emit modelsChanged();
+    }
+    noteUsageChanged();
+}
+
+void Backend::retryUsageBalances() {
+    readUsageBalances();
+}
+
+void Backend::loadUsageReport() {
+    if (m_usageReportBusy)
+        return;
+    if (!ready() || m_sessionId.isEmpty()) {
+        m_usageReportError = tr("You're offline.");
+        noteUsageChanged();
+        return;
+    }
+    m_usageReportBusy = true;
+    m_usageReportError.clear();
+    noteUsageChanged();
+    QJsonObject params{{"session_id", m_sessionId}, {"command", QStringLiteral("usage")}, {"profile", m_profile}};
+    m_client.call(QStringLiteral("slash.exec"), params, [this](const QJsonValue &result, const QJsonObject &error) {
+        m_usageReportBusy = false;
+        if (!error.isEmpty()) {
+            const QString reason = error.value("message").toString();
+            m_usageReportError = reason.isEmpty() ? tr("The gateway didn’t answer.") : reason;
+            emit notice(Diagnostics::failed(tr("Couldn’t get the report. %1").arg(m_usageReportError)));
+            noteUsageChanged();
+            return;
+        }
+        const QJsonObject answer = result.toObject();
+        const QString text = answer.value("output").toString();
+        m_usageReportText = text.isEmpty() ? tr("No report.") : text;
+        const QVariantMap figures = UsageLimits::reportedBalances(text);
+        for (auto it = figures.cbegin(); it != figures.cend(); ++it)
+            if (!m_reportRead.figures.contains(it.key()))
+                m_reportRead.figures.insert(it.key(), it.value());
+        m_reportRead.state = UsageLimits::ReadState::Done;
+        m_reportRead.error.clear();
+        noteUsageChanged();
+    }, 60000);
 }
 
 QVariantMap Backend::modelCapabilities(const QString &id, const QString &provider) const {

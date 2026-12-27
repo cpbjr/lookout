@@ -46,6 +46,7 @@
 #include "gatewayclient.h"
 #include "gatewaywatch.h"
 #include "prompts.h"
+#include "usagelimits.h"
 #include "readaloud.h"
 
 class Notifier;
@@ -214,6 +215,11 @@ class Backend : public QObject {
     Q_PROPERTY(bool modelPricesFallbackBusy READ modelPricesFallbackBusy NOTIFY modelPricesChanged)
     Q_PROPERTY(bool modelPricesFallbackFailed READ modelPricesFallbackFailed NOTIFY modelPricesChanged)
     Q_PROPERTY(int modelPricesRevision READ modelPricesRevision NOTIFY modelPricesChanged)
+    // ⋯ › Usage & Limits: the page's revision, its live report and the chat's plan/balance/usage state.
+    Q_PROPERTY(int usageRevision READ usageRevision NOTIFY usageChanged)
+    Q_PROPERTY(bool usageReportBusy READ usageReportBusy NOTIFY usageChanged)
+    Q_PROPERTY(QString usageReportText READ usageReportText NOTIFY usageChanged)
+    Q_PROPERTY(QString usageReportError READ usageReportError NOTIFY usageChanged)
     // Photos, files, folders and links for the next message (spec 1x-attachments, 3x-composer §4–5).
     Q_PROPERTY(QObject *tray READ tray CONSTANT)
     Q_PROPERTY(AttachmentFolders *attachmentFolders READ attachmentFolders CONSTANT)
@@ -308,6 +314,10 @@ public:
     bool modelsLoading() const { return m_modelsLoading; }
     QString modelsError() const { return m_modelsError; }
     bool modelPricesFallbackBusy() const { return m_modelsDevBusy; }
+    int usageRevision() const { return m_usageRevision; }
+    bool usageReportBusy() const { return m_usageReportBusy; }
+    QString usageReportText() const { return m_usageReportText; }
+    QString usageReportError() const { return m_usageReportError; }
     bool modelPricesFallbackFailed() const { return m_modelsDevFailed; }
     int modelPricesRevision() const { return m_modelPricesRevision; }
     QStringList favoriteModels() const { return m_favorites; }
@@ -376,6 +386,17 @@ public:
     // For tests: a stand-in models.dev server and cache file.
     void setModelsDevUrl(const QUrl &url) { m_modelsDevUrl = url; }
     void setModelsDevCachePath(const QString &path);
+    // ⋯ › Usage & Limits: bars, balances, chat usage, freshness and the model panel's Plan fact.
+    Q_INVOKABLE QVariantList usageBlocks(qint64 nowMs = 0) const;
+    Q_INVOKABLE QVariantMap usageHeadline(qint64 nowMs = 0) const;
+    Q_INVOKABLE QVariantList usageBalanceRows(qint64 nowMs = 0) const;
+    Q_INVOKABLE QVariantList usageChatRows(qint64 nowMs = 0) const;
+    Q_INVOKABLE QString usageFreshness(qint64 nowMs = 0) const;
+    Q_INVOKABLE QString usageSubtitle(qint64 nowMs = 0) const;
+    Q_INVOKABLE QStringList usageCredits() const { return m_usageCredits; }
+    Q_INVOKABLE void openUsageLimits();
+    Q_INVOKABLE void retryUsageBalances();
+    Q_INVOKABLE void loadUsageReport();
     // What the catalog says the model can do: {fast, reasoning, canDisableReasoning}, each true when unknown.
     Q_INVOKABLE QVariantMap modelCapabilities(const QString &id, const QString &provider) const;
     // The chat's model for its next reply (config.set key=model). `confirmed` resends one the gateway asked
@@ -611,6 +632,7 @@ signals:
     void modelChanged();
     void modelsChanged();
     void modelPricesChanged();
+    void usageChanged();
     void favoriteModelsChanged();
     // The gateway wants a yes before switching to this model, with its words for why.
     void modelNeedsConfirming(const QString &id, const QString &provider, const QString &message);
@@ -828,6 +850,29 @@ private:
     void storeModelsDevCache();
     void modelsDevLoaded(const QJsonObject &costs);
     void noteModelPricesChanged();
+    // Usage & Limits: the chat's usage ticks, the plan reads and the balances.
+    void mergeUsagePayload(const QJsonObject &payload);
+    void readUsageChat();
+    void readContextEstimate();
+    void readUsageBalances();
+    void noteUsageChanged();
+    UsageLimits::SessionUsage m_chatUsage;
+    UsageLimits::SessionUsage m_contextEstimate;
+    bool m_hasContextEstimate = false;
+    UsageLimits::BalanceRead m_reportRead;
+    UsageLimits::BillingRead m_billingRead;
+    QStringList m_usageCredits;
+    QDateTime m_usageUpdatedAt;
+    bool m_usageSheetOpen = false;
+    bool m_usageAskedAgain = false;
+    int m_usageRevision = 0;
+    int m_reportAsked = 0;
+    int m_reportHeard = 0;
+    int m_billingAsked = 0;
+    int m_billingHeard = 0;
+    bool m_usageReportBusy = false;
+    QString m_usageReportText;
+    QString m_usageReportError;
 
     AttachmentTray m_tray;
     AttachmentFolders m_attachmentFolders;

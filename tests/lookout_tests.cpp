@@ -65,6 +65,7 @@
 #include "mediaprovider.h"
 #include "modelnames.h"
 #include "modelprices.h"
+#include "usagelimits.h"
 #include "notifier.h"
 #include "readaloud.h"
 #include "secretstore.h"
@@ -2846,6 +2847,211 @@ private slots:
         QCOMPARE(ModelPrices::menuSubtitle(catalog, "free/model:free", "openrouter", md), QString("Free"));
         QCOMPARE(ModelPrices::menuSubtitle(catalog, "deepseek-v4", "deepseek", md), QString("$0.28 in · $0.42 out"));
         QVERIFY(ModelPrices::menuSubtitle(catalog, "unknown", "anthropic", md).isEmpty());
+    }
+
+    void usageLimitsReadLikeHQs() {
+        const qint64 nowMs = QDateTime::fromString(QStringLiteral("2026-10-24T12:00:00Z"), Qt::ISODate).toMSecsSinceEpoch();
+        const auto date = [](const QString &text) { return QDateTime::fromString(text, Qt::ISODateWithMs); };
+        QCOMPARE(UsageLimits::percent(0.86), QString("86%"));
+        QCOMPARE(UsageLimits::percent(0.045), QString("5%"));
+        QCOMPARE(UsageLimits::until(date("2026-10-30T17:46:00Z"), nowMs), QString("in 6d 5h"));
+        QCOMPARE(UsageLimits::until(date("2026-10-24T14:00:00Z"), nowMs), QString("in 2h"));
+        QCOMPARE(UsageLimits::until(date("2026-10-24T12:05:00Z"), nowMs), QString("in 5m"));
+        QCOMPARE(UsageLimits::until(date("2026-10-24T11:59:00Z"), nowMs), QString("soon"));
+        QCOMPARE(UsageLimits::timeLeft(double(nowMs) / 1000.0 + 240, nowMs), QString("4m"));
+        QCOMPARE(UsageLimits::timeLeft(double(nowMs) / 1000.0 + 3900, nowMs), QString("1h 5m"));
+        QCOMPARE(UsageLimits::timeLeft(double(nowMs) / 1000.0 + 20, nowMs), QString("<1m"));
+        QCOMPARE(UsageLimits::count(950), QString("950"));
+        QCOMPARE(UsageLimits::count(52114), QString("52.1K"));
+        QCOMPARE(UsageLimits::count(1500000), QString("1.5M"));
+        QCOMPARE(UsageLimits::cost(0.34), QString("$0.34"));
+        QCOMPARE(UsageLimits::cost(0.0042), QString("$0.0042"));
+        QCOMPARE(UsageLimits::decimal(45.2, 0), QString("45"));
+        QCOMPARE(UsageLimits::decimal(2.4, 1), QString("2.4"));
+        QCOMPARE(UsageLimits::decimal(2.0, 1), QString("2"));
+        QCOMPARE(UsageLimits::dollars("$1,234.50"), QString("$1,234.50"));
+        QCOMPARE(UsageLimits::dollars("$-1.23"), QString("-$1.23"));
+        QVERIFY(UsageLimits::dollars("$nan").isEmpty());
+        QVERIFY(UsageLimits::dollars("—").isEmpty());
+
+        const QDateTime updated = QDateTime::fromMSecsSinceEpoch(nowMs - 4 * 60000);
+        QCOMPARE(UsageLimits::freshness(updated, false, nowMs), QString("Updated 4 min ago"));
+        QCOMPARE(UsageLimits::freshness(updated, true, nowMs), QString("Offline · updated 4 min ago"));
+        QVERIFY(UsageLimits::freshness(QDateTime(), false, nowMs).isEmpty());
+        QCOMPARE(UsageLimits::freshness(QDateTime(), true, nowMs), QString("Offline"));
+        QCOMPARE(UsageLimits::freshness(QDateTime::fromMSecsSinceEpoch(nowMs - 20 * 1000), false, nowMs), QString("Updated just now"));
+
+        auto provider = [](const QString &slug, const QString &name, const QStringList &models, const QVariantMap &extra = {}) {
+            QVariantMap row{{"slug", slug}, {"name", name}, {"aliases", QStringList()}, {"models", models},
+                            {"authenticated", true}};
+            for (auto it = extra.cbegin(); it != extra.cend(); ++it)
+                row.insert(it.key(), it.value());
+            return row;
+        };
+        const QVariantMap anthropicUsage{{"windows", QVariantList{
+            QVariantMap{{"label", "Session"}, {"used_percent", 40.0}, {"resets_at", "2026-10-24T14:00:00+00:00"}, {"scope", "account"}},
+            QVariantMap{{"label", "Weekly"}, {"used_percent", 95.4}, {"resets_at", "2026-10-30T12:00:00.250000+00:00"}}}}};
+        const QVariantMap codexUsage{{"windows", QVariantList()}, {"accounts", QVariantList{
+            QVariantMap{{"id", "codex:a"}, {"label", "work"}, {"state", "ready"},
+                        {"windows", QVariantList{QVariantMap{{"label", "Weekly"}, {"used_percent", 14.0}, {"resets_at", "2026-10-30T17:46:00+00:00"}}}}},
+            QVariantMap{{"id", "codex:b"}, {"label", ""}, {"state", "unknown"}, {"windows", QVariantList()}}}}};
+        const QVariantMap routerLimit{{"scope", "account"}, {"resets_at", "2026-10-24T13:30:00+00:00"}};
+        const QVariantMap nousPlan{{"kind", "window"}, {"plan", "Plus"},
+                                   {"gauges", QVariantList{QVariantMap{{"label", "week"}, {"left_fraction", 0.25},
+                                                                       {"resets_at_ms", double(QDateTime::fromString("2026-10-30T12:00:00Z", Qt::ISODate).toMSecsSinceEpoch())}}}}};
+        const QVariantList catalog{
+            provider("anthropic", "Anthropic", {"claude-sonnet-5"}, {{"usage", anthropicUsage}}),
+            provider("openai-codex", "ChatGPT or Codex Subscription", {"gpt-5.5"}, {{"usage", codexUsage}, {"aliases", QStringList{"codex"}}}),
+            provider("openrouter", "OpenRouter", {"moonshotai/kimi-k3"}, {{"pricing", QVariantMap{}}, {"limit", routerLimit}}),
+            provider("nous", "Nous Portal", {"hermes-5"}, {{"planUsage", nousPlan}}),
+            provider("deepseek", "DeepSeek", {"deepseek-v4"}),
+            provider("gemini", "Google AI Studio", {"gemini-3-pro"}, {{"authenticated", false}})};
+
+        const QVariantList all = UsageLimits::blocks(catalog, "openai-codex", nowMs);
+        QCOMPARE(all.size(), 5);
+        QCOMPARE(all.at(0).toMap().value("id").toString(), QString("openai-codex.codex:a"));
+        QVERIFY(all.at(0).toMap().value("current").toBool());
+        QCOMPARE(all.at(0).toMap().value("account").toString(), QString("work"));
+        const QVariantMap workGauge = all.at(0).toMap().value("gauges").toList().at(0).toMap();
+        QCOMPARE(workGauge.value("leftText").toString(), QString("86% left"));
+        QCOMPARE(workGauge.value("reset").toString(), QString("resets in 6d 5h"));
+        QCOMPARE(all.at(1).toMap().value("account").toString(), QString("Account 2"));
+        QCOMPARE(all.at(1).toMap().value("notes").toStringList(), QStringList{"Not reported yet"});
+        const QVariantMap anthropicBlock = all.at(2).toMap();
+        QCOMPARE(anthropicBlock.value("title").toString(), QString("Anthropic"));
+        const QVariantList anthropicGauges = anthropicBlock.value("gauges").toList();
+        QCOMPARE(anthropicGauges.at(0).toMap().value("leftText").toString(), QString("60% left"));
+        QCOMPARE(anthropicGauges.at(1).toMap().value("leftText").toString(), QString("5% left"));
+        QVERIFY(anthropicGauges.at(1).toMap().value("low").toBool());
+        QVERIFY(!anthropicGauges.at(0).toMap().value("low").toBool());
+        const QVariantMap routerBlock = all.at(3).toMap();
+        QVERIFY(routerBlock.value("gauges").toList().isEmpty());
+        QVERIFY(routerBlock.value("notes").toStringList().first().startsWith("Rate limited"));
+        QVERIFY(routerBlock.value("notes").toStringList().first().contains("back in 1h 30m"));
+        const QVariantMap nousBlock = all.at(4).toMap();
+        QCOMPARE(nousBlock.value("account").toString(), QString("Plus"));
+        QCOMPARE(nousBlock.value("gauges").toList().at(0).toMap().value("title").toString(), QString("This Week"));
+        QCOMPARE(nousBlock.value("gauges").toList().at(0).toMap().value("leftText").toString(), QString("25% left"));
+
+        const QVariantMap lead = UsageLimits::headline(catalog, "anthropic", nowMs);
+        QCOMPARE(lead.value("gauge").toMap().value("title").toString(), QString("Weekly"));
+        QCOMPARE(lead.value("gauge").toMap().value("leftText").toString(), QString("5% left"));
+        QVERIFY(lead.value("gauge").toMap().value("warning").toBool());
+        QVERIFY(UsageLimits::headline(catalog, "deepseek", nowMs).isEmpty());
+        QCOMPARE(UsageLimits::menuSubtitle(catalog, "anthropic", nowMs), QString("Weekly · 5% left"));
+        QCOMPARE(UsageLimits::menuSubtitle(catalog, "openrouter", nowMs), QString("Rate limited · back in 1h 30m"));
+        QVERIFY(UsageLimits::menuSubtitle(catalog, "deepseek", nowMs).isEmpty());
+        QVERIFY(UsageLimits::menuSubtitle({}, "anthropic", nowMs).isEmpty());
+
+        // A window whose reset time has passed has filled again, whatever the cached catalog said.
+        const qint64 later = nowMs + 3 * 3600 * 1000;
+        const QVariantList laterBlocks = UsageLimits::blocks(catalog, "anthropic", later);
+        const QVariantMap laterAnthropic = laterBlocks.first().toMap();
+        QCOMPARE(laterAnthropic.value("gauges").toList().at(0).toMap().value("leftText").toString(), QString("100% left"));
+        QCOMPARE(laterAnthropic.value("gauges").toList().at(0).toMap().value("reset").toString(), QString("refilled"));
+        QVERIFY(!laterBlocks.contains(routerBlock));
+        QVERIFY(UsageLimits::menuSubtitle(catalog, "openrouter", later).isEmpty());
+
+        // Asking again can fill something in.
+        QVERIFY(UsageLimits::worthAskingAgain(catalog));
+        QVERIFY(!UsageLimits::worthAskingAgain({provider("anthropic", "Anthropic", {"claude-sonnet-5"}, {{"usage", anthropicUsage}})}));
+        QVERIFY(UsageLimits::worthAskingAgain({provider("bare", "Bare", {"m"})}));
+        QVERIFY(!UsageLimits::worthAskingAgain({provider("bare", "Bare", {"m"}, {{"authenticated", false}})}));
+
+        // Window lengths from Hermes's names, pace, and the lead card.
+        const QVariantMap paceWindow{{"label", "Weekly"}, {"used_percent", 50.0},
+                                     {"resets_at", QDateTime::fromMSecsSinceEpoch(nowMs + 5 * 86400 * 1000, QTimeZone::utc()).toString(Qt::ISODate)}};
+        const QVariantMap paceExtra{{"usage", QVariantMap{{"windows", QVariantList{paceWindow}}}}};
+        const QVariantMap paceEarly = UsageLimits::blocks({provider("x", "X", {"m"}, paceExtra)}, "x", nowMs).first().toMap();
+        QVERIFY(paceEarly.value("gauges").toList().at(0).toMap().value("paceText").toString().startsWith("Runs out in 2d"));
+        const QVariantMap usedWindow{{"label", "Session"}, {"used_percent", 100.0}, {"resets_at", "2026-10-24T16:00:00+00:00"}};
+        const QVariantMap usedExtra{{"usage", QVariantMap{{"windows", QVariantList{usedWindow}}}}};
+        const QVariantMap usedUp = UsageLimits::blocks({provider("x", "X", {"m"}, usedExtra)}, "x", nowMs).first().toMap();
+        QCOMPARE(usedUp.value("gauges").toList().at(0).toMap().value("paceText").toString(), QString("Used up"));
+
+        // The chat's own numbers.
+        const QJsonObject payload{{"usage", QJsonObject{{"total", 52114}, {"input", 50000}, {"output", 3904},
+                                                       {"context_used", 31000}, {"context_max", 100000}, {"context_percent", 31},
+                                                       {"prompt", 48210}, {"reasoning", 1280}, {"calls", 12}, {"compressions", 2},
+                                                       {"cache_hit_pct", 62.5}, {"avg_tps", 45.2}, {"avg_latency_s", 2.4},
+                                                       {"cost_usd", 0.34}, {"cache_warm_until", double(nowMs) / 1000.0 + 240}}}};
+        const UsageLimits::SessionUsage chatUsage = UsageLimits::parseUsage(payload);
+        QVERIFY(chatUsage.hasAny());
+        const QVariantList chat = UsageLimits::chatRows(chatUsage, QString("$3.00 in · $15.00 out"), nowMs);
+        QStringList labels;
+        for (const QVariant &row : chat)
+            labels << row.toMap().value("label").toString();
+        QCOMPARE(labels, (QStringList{"Context", "Tokens", "Cache", "Prompt Cache", "Speed", "Cost"}));
+        QCOMPARE(chat.at(0).toMap().value("value").toString(), QString("31%"));
+        QCOMPARE(chat.at(0).toMap().value("note").toString(), QString("31K of 100K · 69K left · compressed 2×"));
+        QCOMPARE(chat.at(1).toMap().value("value").toString(), QString("52.1K"));
+        QCOMPARE(chat.at(1).toMap().value("note").toString(), QString("48.2K in · 3.9K out · 1.3K reasoning"));
+        QCOMPARE(chat.at(2).toMap().value("value").toString(), QString("63%"));
+        QCOMPARE(chat.at(2).toMap().value("note").toString(), QString("~30.1K from cache · 50K new"));
+        QCOMPARE(chat.at(3).toMap().value("value").toString(), QString("Live · 4m"));
+        QCOMPARE(chat.at(4).toMap().value("value").toString(), QString("45 tokens/s"));
+        QCOMPARE(chat.at(4).toMap().value("note").toString(), QString("2.4 s a call · 12 calls"));
+        QCOMPARE(chat.at(5).toMap().value("value").toString(), QString("$0.34"));
+        QCOMPARE(chat.at(5).toMap().value("note").toString(), QString("$3.00 in · $15.00 out per 1M"));
+        const QVariantList included = UsageLimits::chatRows(chatUsage, QString("Included"), nowMs);
+        QCOMPARE(included.at(5).toMap().value("note").toString(), QString("Included in your plan"));
+        // Partial ticks keep the cache warmth; a complete payload replaces it.
+        const UsageLimits::SessionUsage tick = UsageLimits::parseUsage(QJsonObject{{"total", 53000}});
+        const UsageLimits::SessionUsage merged = UsageLimits::mergeUsage(chatUsage, tick);
+        QCOMPARE(merged.total.value(), qint64(53000));
+        QCOMPARE(merged.cacheWarmUntil.value(), chatUsage.cacheWarmUntil.value());
+        UsageLimits::SessionUsage estimate;
+        QVERIFY(UsageLimits::contextEstimate(QJsonObject{{"context_max", 128000}, {"context_used", 32000}, {"context_percent", 25}}, &estimate));
+        QCOMPARE(estimate.contextEstimated.value(), true);
+
+        // Balances Hermes reports: /usage blocks and billing.state.
+        const QString report = QStringLiteral("Usage: 12 calls · 48,210 in\n\n**Provider: openrouter**\nCredits balance: $12.34\n"
+                                             "Provider: openai-codex (Plus)\nCredits balance: unlimited\n"
+                                             "📈 Nous credits\nProvider: nous\nTotal usable: $7.50\n"
+                                             "Provider: deepseek\nCredits balance: $nan");
+        const QVariantMap figures = UsageLimits::reportedBalances(report);
+        QCOMPARE(figures.value("openrouter").toMap().value("amount").toString(), QString("$12.34"));
+        QCOMPARE(figures.value("openai-codex").toMap().value("kind").toString(), QString("unlimited"));
+        QCOMPARE(figures.value("nous").toMap().value("amount").toString(), QString("$7.50"));
+        QVERIFY(!figures.contains("deepseek"));
+        QCOMPARE(UsageLimits::nousBalance(QJsonObject{{"logged_in", true}, {"usage", QJsonObject{{"available", true}, {"total_spendable_display", "$7.50"}}}, {"balance_display", "$3.40"}}).value("amount").toString(), QString("$7.50"));
+        QCOMPARE(UsageLimits::nousBalance(QJsonObject{{"logged_in", true}, {"usage", QJsonObject{{"available", false}}}, {"balance_display", "$3.40"}}).value("amount").toString(), QString("$3.40"));
+        QCOMPARE(UsageLimits::nousBalance(QJsonObject{{"logged_in", true}, {"balance_usd", "7"}}).value("amount").toString(), QString("$7"));
+        QCOMPARE(UsageLimits::nousBalance(QJsonObject{{"free_tier_account", true}}).value("kind").toString(), QString("unavailable"));
+        QCOMPARE(UsageLimits::nousBalance(QJsonObject{{"logged_in", true}, {"error", "portal timeout"}}).value("why").toString(), QString("portal timeout"));
+        QCOMPARE(UsageLimits::creditLines(QJsonObject{{"credits_lines", QJsonArray{"Total usable: $7.50", "", "───"}}}),
+                 QStringList{"Total usable: $7.50"});
+
+        const QVariantList payg{
+            provider("openrouter", "OpenRouter", {"moonshotai/kimi-k3"}),
+            provider("nous", "Nous Portal", {"hermes-5"}),
+            provider("deepseek", "DeepSeek", {"deepseek-v4"}),
+            provider("gemini", "Google AI Studio", {"gemini-3-pro"}, {{"authenticated", false}})};
+        UsageLimits::BalanceRead doneReport;
+        doneReport.state = UsageLimits::ReadState::Done;
+        doneReport.figures = {{"openrouter", QVariantMap{{"kind", "amount"}, {"amount", "$12.34"}}}};
+        UsageLimits::BillingRead doneBilling;
+        doneBilling.state = UsageLimits::ReadState::Done;
+        doneBilling.balance = {{"kind", "amount"}, {"amount", "$7.50"}};
+        const QVariantList rows = UsageLimits::balanceRows(payg, {}, "openrouter", doneReport, doneBilling, false);
+        QCOMPARE(rows.size(), 3); // signed-out Gemini is never named
+        QCOMPARE(rows.at(0).toMap().value("label").toString(), QString("OpenRouter · This Chat"));
+        QCOMPARE(rows.at(0).toMap().value("value").toString(), QString("$12.34"));
+        QCOMPARE(rows.at(1).toMap().value("value").toString(), QString("$7.50"));
+        QCOMPARE(rows.at(2).toMap().value("value").toString(), QString("Balance not available"));
+        QVERIFY(rows.at(2).toMap().value("quiet").toBool());
+        const QVariantList started = UsageLimits::balanceRows(payg, {}, "openrouter", {}, {}, false);
+        QCOMPARE(started.at(0).toMap().value("note").toString(), QString("Shows once this chat has started"));
+        QVERIFY(!started.at(0).toMap().value("quiet").toBool());
+        const QVariantList offline = UsageLimits::balanceRows(payg, {}, "openrouter", {}, {}, true);
+        QCOMPARE(offline.at(0).toMap().value("value").toString(), QString("Offline"));
+        UsageLimits::BalanceRead failed;
+        failed.state = UsageLimits::ReadState::Failed;
+        failed.error = QStringLiteral("boom");
+        const QVariantList failedRows = UsageLimits::balanceRows({provider("openai-codex", "Codex", {"gpt-5.5"})}, {},
+                                                                 "openai-codex", failed, {}, false);
+        QCOMPARE(failedRows.at(0).toMap().value("value").toString(), QString("Couldn’t check"));
+        QCOMPARE(failedRows.at(0).toMap().value("note").toString(), QString("boom"));
     }
 
     void modelPricesComeFromGatewayAndModelsDev() {
@@ -6558,6 +6764,154 @@ private slots:
         QTRY_VERIFY(!bgBody->isVisible()); // /bg lands closed
         QMetaObject::invokeMethod(bgHeader, "clicked");
         QTRY_VERIFY(bgBody->isVisible());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void usageLimitsShowPlansBalancesAndChat() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/usage", {{"balances", true}, {"routerBalance", "$12.34"}, {"credits", true}});
+        QTemporaryDir dir;
+        Backend backend;
+        backend.setModelsDevCachePath(dir.path() + "/models-dev.json");
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        backend.openUsageLimits();
+        QTRY_VERIFY_WITH_TIMEOUT(backend.usageBlocks().size() == 3, 5000);
+        const QVariantList blocks = backend.usageBlocks();
+        QCOMPARE(blocks.at(0).toMap().value("title").toString(), QString("Anthropic"));
+        QVERIFY(blocks.at(0).toMap().value("current").toBool());
+        QCOMPARE(blocks.at(0).toMap().value("gauges").toList().at(0).toMap().value("leftText").toString(), QString("60% left"));
+        QCOMPARE(blocks.at(1).toMap().value("account").toString(), QString("work"));
+        QCOMPARE(blocks.at(2).toMap().value("account").toString(), QString("Account 2"));
+        QCOMPARE(backend.usageSubtitle(), QString("Weekly · 5% left"));
+        const QVariantMap lead = backend.usageHeadline();
+        QCOMPARE(lead.value("gauge").toMap().value("leftText").toString(), QString("5% left"));
+        QVERIFY(!backend.usageFreshness().isEmpty());
+
+        // /usage and billing.state fill the pay-as-you-go rows.
+        QTRY_VERIFY_WITH_TIMEOUT(backend.usageBalanceRows().size() == 3, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.usageBalanceRows().at(1).toMap().value("value").toString() == QString("$7.50"), 5000);
+        const QVariantList balances = backend.usageBalanceRows();
+        QCOMPARE(balances.at(0).toMap().value("title").toString(), QString("OpenRouter"));
+        QCOMPARE(balances.at(0).toMap().value("value").toString(), QString("$12.34"));
+        QCOMPARE(balances.at(1).toMap().value("title").toString(), QString("Nous Portal"));
+        QCOMPARE(balances.at(1).toMap().value("value").toString(), QString("$7.50"));
+        QCOMPARE(balances.at(2).toMap().value("title").toString(), QString("DeepSeek"));
+        QCOMPARE(balances.at(2).toMap().value("value").toString(), QString("Balance not available"));
+        QVERIFY(balances.at(2).toMap().value("quiet").toBool());
+        QCOMPARE(backend.usageCredits(), QStringList{"Total usable: $7.50"});
+
+        // This chat's own numbers, from session.usage.
+        QTRY_VERIFY_WITH_TIMEOUT(backend.usageChatRows().size() == 6, 5000);
+        const QVariantList chat = backend.usageChatRows();
+        QCOMPARE(chat.at(0).toMap().value("value").toString(), QString("31%"));
+        QCOMPARE(chat.at(1).toMap().value("value").toString(), QString("52.1K"));
+        QVERIFY(chat.at(3).toMap().value("value").toString().startsWith("Live · "));
+        QCOMPARE(chat.at(5).toMap().value("note").toString(), QString("$3.00 in · $15.00 out per 1M"));
+
+        // The gateway's own report is asked live.
+        backend.loadUsageReport();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.usageReportBusy(), 5000);
+        QVERIFY(backend.usageReportText().contains("Usage: 12 calls"));
+        QVERIFY(backend.usageReportText().contains("Credits balance: $12.34"));
+        QVERIFY(backend.usageReportError().isEmpty());
+
+        // A chat without a context report gets the gateway's estimate, marked ~.
+        gateway.post("/__fixture/usage", {{"noContext", true}});
+        Backend estimated;
+        estimated.setModelsDevCachePath(dir.path() + "/models-dev-2.json");
+        estimated.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(estimated.ready() && !estimated.busy(), 10000);
+        estimated.openUsageLimits();
+        QTRY_VERIFY_WITH_TIMEOUT(estimated.usageChatRows().size() >= 1, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(estimated.usageChatRows().at(0).toMap().value("value").toString(), QString("~25%"), 5000);
+        QCOMPARE(estimated.usageChatRows().at(0).toMap().value("note").toString(), QString("32K of 128K · 96K left"));
+
+        // A failed /usage and billing.state say so.
+        gateway.post("/__fixture/usage", {{"usageFail", true}, {"billingFail", true}});
+        Backend failing;
+        failing.setModelsDevCachePath(dir.path() + "/models-dev-3.json");
+        failing.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(failing.ready() && !failing.busy(), 10000);
+        failing.openUsageLimits();
+        QTRY_VERIFY_WITH_TIMEOUT(failing.usageBlocks().size() == 3, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(failing.usageBalanceRows().size() == 3, 5000);
+        const QVariantMap failedNous = failing.usageBalanceRows().at(1).toMap();
+        QTRY_COMPARE_WITH_TIMEOUT(failedNous.value("value").toString(), QString("Couldn’t check"), 5000);
+        QCOMPARE(failedNous.value("balanceKind").toString(), QString("failed"));
+        QCOMPARE(failedNous.value("note").toString(), QString("usage worker failed"));
+    }
+
+    void windowShowsUsageLimits() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/usage", {{"balances", true}, {"routerBalance", "$12.34"}, {"credits", true}});
+        Backend backend;
+        backend.setModelsDevCachePath(dir.path() + "/models-dev.json");
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+
+        auto *modelButton = item(window->contentItem(), "modelButton");
+        QVERIFY(modelButton);
+        window->resize(900, 800);
+        QTRY_VERIFY(QMetaObject::invokeMethod(modelButton, "clicked"));
+        auto *panel = window->findChild<QObject *>("modelPanel");
+        QTRY_VERIFY(panel->property("opened").toBool());
+        auto *planButton = (QQuickItem *)nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT((planButton = item(window->contentItem(), "modelPlanButton")) != nullptr, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(planButton->property("text").toString() == QString("Plan: Weekly · 5% left  ›"), 5000);
+        QVERIFY(QMetaObject::invokeMethod(planButton, "clicked"));
+        QVERIFY(!panel->property("opened").toBool());
+        auto *sheet = window->findChild<QObject *>("usageLimitsSheet");
+        QVERIFY(sheet);
+        QTRY_VERIFY_WITH_TIMEOUT(sheet->property("opened").toBool(), 5000);
+        QQuickItem *headline = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT((headline = item(window->contentItem(), "usageHeadlinePercent")) != nullptr, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(headline->property("text").toString(), QString("5% left"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "usageBlock-anthropic") != nullptr, 5000);
+        QVERIFY(item(window->contentItem(), "usageGauge-anthropic.1") != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "usageBalance-nous") != nullptr, 5000);
+        auto *contextValue = (QQuickItem *)nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT((contextValue = item(window->contentItem(), "usageChatValue-Context")) != nullptr, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(contextValue->property("text").toString(), QString("31%"), 5000);
+        auto *reportButton = item(window->contentItem(), "usageReportButton");
+        QVERIFY(reportButton);
+        QVERIFY(QMetaObject::invokeMethod(reportButton, "clicked"));
+        auto *reportPopup = window->findChild<QObject *>("usageReportPopup");
+        QVERIFY(reportPopup);
+        QTRY_VERIFY_WITH_TIMEOUT(reportPopup->property("opened").toBool(), 5000);
+        auto *reportText = item(window->contentItem(), "usageReportText");
+        QVERIFY(reportText);
+        QTRY_VERIFY_WITH_TIMEOUT(reportText->property("text").toString().contains("Usage: 12 calls"), 5000);
+        auto *reportDone = item(window->contentItem(), "usageReportDone");
+        QVERIFY(reportDone);
+        QVERIFY(QMetaObject::invokeMethod(reportDone, "clicked"));
+        QTRY_VERIFY(!reportPopup->property("opened").toBool());
+        auto *done = item(window->contentItem(), "usageDone");
+        QVERIFY(done);
+        QVERIFY(QMetaObject::invokeMethod(done, "clicked"));
+        QTRY_VERIFY(!sheet->property("opened").toBool());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }
