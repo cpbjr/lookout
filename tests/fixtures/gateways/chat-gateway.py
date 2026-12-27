@@ -123,7 +123,7 @@ LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
          'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'mutates': [], 'model_options': [],
-         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'env_writes': [], 'delegation_writes': [], 'vault_calls': [], 'vault_secrets': [], 'config_issue_reads': [], 'auth_checks': [], 'update_channels': [], 'profile_writes': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'graph_reads': [], 'node_reads': [], 'foreign': [], 'workspace': [], 'workspace_writes': 0,
+         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'env_writes': [], 'delegation_writes': [], 'vault_calls': [], 'vault_secrets': [], 'config_issue_reads': [], 'auth_checks': [], 'update_channels': [], 'profile_writes': [], 'model_writes': [], 'model_catalog_reads': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'graph_reads': [], 'node_reads': [], 'foreign': [], 'workspace': [], 'workspace_writes': 0,
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
          'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': [],
          'process_reads': 0, 'process_params': [], 'compresses': [], 'side_tasks': [], 'inbox_calls': []}
@@ -414,6 +414,12 @@ MODELS_DEV = {'anthropic': {'models': {
     'claude-sonnet-5': {'cost': {'input': 3.0, 'output': 15.0, 'cache_read': 0.3}, 'limit': {'context': 1000000}},
     'claude-opus-4-5-20251101': {'cost': {'input': 5.0, 'output': 25.0}, 'limit': {'context': 200000}},
     'claude-haiku-4-5': {'cost': {'input': 0.8, 'output': 4.0}, 'limit': {'context': 200000}}}}}
+
+# A bot's own Default Model: /api/model/options and /api/model/set?profile=. POST /__fixture/model changes these.
+DEFAULT_MODEL_OPTIONS = [{'slug': 'anthropic', 'name': 'Anthropic', 'models': ['claude-sonnet-5'], 'authenticated': True}]
+MODEL_FIXTURE = {'options': {}, 'fail': {}, 'confirm': False,
+                 'confirm_message': 'This model costs more than most. Use it anyway?', 'set_fail': {}}
+PROFILE_MODELS = {}         # profile → {'model','provider'} set through POST /api/model/set
 
 
 # Settings › Providers: the gateway's keys, the accounts it's signed in to, and your own endpoints.
@@ -1214,8 +1220,10 @@ def profiles_rest(verb, path, body):
         for name in profile_names():
             meta = DEFAULT_META if name == 'default' else BOTS.get(name, {}).get('ui_meta', {})
             title = (meta.get('hermes-bots') or {}).get('title')
-            row = {'name': name, 'path': profile_path(name), 'is_default': name == 'default', 'model': 'fixture-model',
-                   'provider': 'anthropic', 'has_env': True, 'skill_count': 3 if name == 'default' else 1}
+            chosen = PROFILE_MODELS.get(name, {})
+            row = {'name': name, 'path': profile_path(name), 'is_default': name == 'default',
+                   'model': chosen.get('model', 'fixture-model'), 'provider': chosen.get('provider', 'anthropic'),
+                   'has_env': True, 'skill_count': 3 if name == 'default' else 1}
             if title:
                 row['bot_title'] = title
             rows.append(row)
@@ -2620,6 +2628,33 @@ def handler(gateway):
 
         def do_POST(self):
             path = self.path.split('?')[0]
+            if path == '/__fixture/model':
+                body = self.body_json()
+                with LOCK:
+                    MODEL_FIXTURE.update(body)
+                    if body.get('reset'):
+                        MODEL_FIXTURE.update({'options': {}, 'fail': {}, 'confirm': False, 'set_fail': {}})
+                    return self.reply(200, {'ok': True})
+            if path == '/api/model/set':
+                if not self.session():
+                    self.body_json()
+                    return self.reply(401, {'detail': 'unauthorized'})
+                body = self.body_json()
+                profile = parse_qs(urlsplit(self.path).query).get('profile', ['default'])[0]
+                with LOCK:
+                    if profile not in profile_names():
+                        return self.reply(404, {'detail': f"Profile '{profile}' not found"})
+                    STATE['model_writes'].append({'profile': profile, 'body': body})
+                    failure = MODEL_FIXTURE['set_fail'].get(profile) or MODEL_FIXTURE['set_fail'].get('*')
+                    if failure:
+                        return self.reply(500, {'detail': failure})
+                    if body.get('scope') != 'main' or not body.get('provider') or not body.get('model'):
+                        return self.reply(422, {'detail': 'scope, provider and model are required'})
+                    if MODEL_FIXTURE['confirm'] and not body.get('confirm_expensive_model'):
+                        return self.reply(200, {'confirm_required': True, 'confirm_message': MODEL_FIXTURE['confirm_message'],
+                                                'target_model': body['model'], 'target_provider': body['provider']})
+                    PROFILE_MODELS[profile] = {'model': body['model'], 'provider': body['provider']}
+                    return self.reply(200, {'ok': True, 'model': body['model'], 'provider': body['provider']})
             if path == '/__fixture/messaging':
                 body = self.body_json()
                 with LOCK:
@@ -3066,8 +3101,14 @@ def handler(gateway):
             if path == '/api/model/options':
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})
-                return self.reply(200, {'providers': [{'slug': 'anthropic', 'name': 'Anthropic', 'models': ['claude-sonnet-5'],
-                                                       'authenticated': True}]})
+                profile = parse_qs(urlsplit(self.path).query).get('profile', ['default'])[0]
+                with LOCK:
+                    STATE['model_catalog_reads'].append(profile)
+                    failure = MODEL_FIXTURE['fail'].get(profile) or MODEL_FIXTURE['fail'].get('*')
+                    providers = MODEL_FIXTURE['options'].get(profile) or DEFAULT_MODEL_OPTIONS
+                if failure:
+                    return self.reply(500, {'detail': failure})
+                return self.reply(200, {'providers': providers})
             if NOUS['on'] and path == '/api/status':
                 return self.reply(200, {'version': '1.0.0', 'release_date': '2026.12.01', 'auth_required': True,
                                         'auth_providers': ['basic', 'nous'], 'auth_flows': ['cookie', 'native_pkce']})

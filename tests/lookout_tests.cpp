@@ -9333,6 +9333,24 @@ private slots:
         QVERIFY(!BotProfiles::changedOnGateway(BotProfiles::hash(""), false, "", false));
         QCOMPARE(BotProfiles::deleteMessage("Writer"),
                  QString("Writer’s memory, skills, settings and chats are deleted from your gateway. This can’t be undone."));
+        // A bot's Default Model choices: each provider's models in words, each once.
+        const QList<BotProfiles::ModelChoice> choices = BotProfiles::modelChoices(QJsonObject{{"providers", QJsonArray{
+            QJsonObject{{"slug", "anthropic"}, {"name", "Anthropic (built-in)"},
+                        {"models", QJsonArray{"claude-sonnet-5", "", "claude-haiku-4-5"}}},
+            QJsonObject{{"slug", "anthropic"}, {"name", "Anthropic"}, {"models", QJsonArray{"claude-sonnet-5"}}},
+            QJsonObject{{"slug", "openai-codex"}, {"name", "ChatGPT or Codex Subscription"}, {"models", QJsonArray{"gpt-5.5"}}}}}});
+        QCOMPARE(choices.size(), 3);
+        QCOMPARE(choices.at(0).provider, QString("anthropic"));
+        QCOMPARE(choices.at(0).providerName, QString("Anthropic"));
+        QCOMPARE(choices.at(0).model, QString("claude-sonnet-5"));
+        QCOMPARE(choices.at(0).name, QString("Sonnet 5"));
+        QCOMPARE(choices.at(1).name, QString("Haiku 4.5"));
+        QCOMPARE(choices.at(2).providerName, QString("ChatGPT or Codex Subscription"));
+        QCOMPARE(choices.at(2).name, QString("GPT-5.5"));
+        QCOMPARE(BotProfiles::modelScope("Writer", false),
+                 QString("Applies to Writer only. A chat can still switch its own model."));
+        QCOMPARE(BotProfiles::modelScope("Hermes", true),
+                 QString("Applies to Hermes only, the same as Settings › Model. A chat can still switch its own model."));
     }
 
     void profilesListRenameDeleteAndInstructions() {
@@ -9460,6 +9478,117 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(backend.botProfile(), QString("default"), 5000);
     }
 
+    void profilesChangeABotsDefaultModel() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/bots", {{"writer", QJsonObject{{"ui_meta", QJsonObject{{"hermes-bots", QJsonObject{{"title", "Writer"}}}}}}},
+                                         {"quiet", QJsonObject{}}});
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        ProfilesPage *profiles = backend.profilesPage();
+        backend.settings()->open("profiles");
+        QTRY_COMPARE_WITH_TIMEOUT(profiles->rows().size(), 3, 5000);
+        const QJsonArray providers = QJsonArray{
+            QJsonObject{{"slug", "anthropic"}, {"name", "Anthropic"},
+                        {"models", QJsonArray{"claude-sonnet-5", "claude-haiku-4-5", "claude-opus-4-5-20251101"}},
+                        {"authenticated", true}},
+            QJsonObject{{"slug", "openai-codex"}, {"name", "ChatGPT or Codex Subscription"},
+                        {"models", QJsonArray{"gpt-5.5"}}, {"authenticated", true}}};
+        gateway.post("/__fixture/model", {{"options", QJsonObject{{"writer", providers}}}});
+
+        // The chooser reads this bot's own catalog, with HQ's scope line.
+        profiles->openProfile("writer");
+        QCOMPARE(profiles->modelScopeText(), QString("Applies to Writer only. A chat can still switch its own model."));
+        profiles->openModelChooser();
+        QCOMPARE(profiles->modelState(), QString("loading"));
+        QTRY_COMPARE_WITH_TIMEOUT(profiles->modelState(), QString("shown"), 5000);
+        QCOMPARE(profiles->modelChoicesVariant().size(), 4);
+        QCOMPARE(profiles->modelChoicesVariant().at(0).toMap().value("name").toString(), QString("Sonnet 5"));
+        QCOMPARE(profiles->modelChoicesVariant().at(1).toMap().value("name").toString(), QString("Haiku 4.5"));
+        QCOMPARE(profiles->modelChoicesVariant().at(2).toMap().value("providerName").toString(), QString("Anthropic"));
+        QCOMPARE(profiles->modelChoicesVariant().at(3).toMap().value("providerName").toString(),
+                 QString("ChatGPT or Codex Subscription"));
+        QCOMPARE(gateway.state().value("model_catalog_reads").toArray().last().toString(), QString("writer"));
+        // A failed read says why; reading again works.
+        gateway.post("/__fixture/model", {{"fail", QJsonObject{{"writer", "Model catalog is unavailable"}}}});
+        profiles->openModelChooser();
+        QTRY_COMPARE_WITH_TIMEOUT(profiles->modelState(), QString("failed"), 5000);
+        QCOMPARE(profiles->modelError(), QString("Model catalog is unavailable"));
+        gateway.post("/__fixture/model", {{"fail", QJsonObject{}}});
+        profiles->openModelChooser();
+        QTRY_COMPARE_WITH_TIMEOUT(profiles->modelState(), QString("shown"), 5000);
+        // A pick shows Switching… until the gateway answers, then the row reads the new model.
+        const auto modelWrites = [&gateway] { return gateway.state().value("model_writes").toArray(); };
+        profiles->chooseModel("anthropic", "claude-haiku-4-5");
+        QVERIFY(profiles->switching());
+        QTRY_COMPARE_WITH_TIMEOUT(profiles->openRow().value("model").toString(), QString("Haiku 4.5"), 5000);
+        QVERIFY(!profiles->switching());
+        QCOMPARE(profiles->modelState(), QString());
+        QCOMPARE(profiles->openRow().value("provider").toString(), QString("anthropic"));
+        QCOMPARE(modelWrites().size(), 1);
+        const QJsonObject first = modelWrites().at(0).toObject();
+        QCOMPARE(first.value("profile").toString(), QString("writer"));
+        QCOMPARE(first.value("body").toObject().value("scope").toString(), QString("main"));
+        QCOMPARE(first.value("body").toObject().value("provider").toString(), QString("anthropic"));
+        QCOMPARE(first.value("body").toObject().value("model").toString(), QString("claude-haiku-4-5"));
+        QVERIFY(!first.value("body").toObject().contains("confirm_expensive_model"));
+        // Written on the gateway too: a fresh list carries it.
+        profiles->load();
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            for (const QVariant &row : profiles->rows())
+                if (row.toMap().value("name").toString() == "writer")
+                    return row.toMap().value("line").toString().contains("Haiku 4.5");
+            return false;
+        }(), 5000);
+        // An expensive model asks first; Cancel writes nothing, Use It writes with the confirm flag.
+        gateway.post("/__fixture/model", {{"confirm", true}, {"confirm_message", "Opus costs more per message. Use it anyway?"}});
+        profiles->openModelChooser();
+        QTRY_COMPARE_WITH_TIMEOUT(profiles->modelState(), QString("shown"), 5000);
+        profiles->chooseModel("anthropic", "claude-opus-4-5-20251101");
+        QTRY_VERIFY_WITH_TIMEOUT(!profiles->modelConfirm().isEmpty(), 5000);
+        QCOMPARE(profiles->modelConfirmTitle(), QString("Use Opus 4.5?"));
+        QCOMPARE(profiles->modelConfirm(), QString("Opus costs more per message. Use it anyway?"));
+        QVERIFY(!profiles->switching());
+        QCOMPARE(modelWrites().size(), 2);
+        profiles->cancelModelConfirm();
+        QVERIFY(profiles->modelConfirm().isEmpty());
+        QCOMPARE(profiles->openRow().value("model").toString(), QString("Haiku 4.5"));
+        profiles->chooseModel("anthropic", "claude-opus-4-5-20251101");
+        QTRY_VERIFY_WITH_TIMEOUT(!profiles->modelConfirm().isEmpty(), 5000);
+        profiles->confirmModel();
+        QTRY_COMPARE_WITH_TIMEOUT(profiles->openRow().value("model").toString(), QString("Opus 4.5"), 5000);
+        QCOMPARE(profiles->modelState(), QString());
+        QCOMPARE(modelWrites().size(), 4);
+        QCOMPARE(modelWrites().at(3).toObject().value("body").toObject().value("confirm_expensive_model").toBool(), true);
+        // A refused pick says why in place; Try Again sends it again.
+        gateway.post("/__fixture/model", {{"confirm", false}, {"set_fail", QJsonObject{{"writer", "Model set is read-only on this computer"}}}});
+        profiles->openModelChooser();
+        QTRY_COMPARE_WITH_TIMEOUT(profiles->modelState(), QString("shown"), 5000);
+        profiles->chooseModel("anthropic", "claude-sonnet-5");
+        QTRY_COMPARE_WITH_TIMEOUT(profiles->modelSaveError(), QString("Model set is read-only on this computer"), 5000);
+        QCOMPARE(profiles->modelState(), QString("shown"));
+        QCOMPARE(profiles->openRow().value("model").toString(), QString("Opus 4.5"));
+        gateway.post("/__fixture/model", {{"set_fail", QJsonObject{}}});
+        profiles->retryModel();
+        QTRY_COMPARE_WITH_TIMEOUT(profiles->openRow().value("model").toString(), QString("Sonnet 5"), 5000);
+        QCOMPARE(profiles->modelState(), QString());
+        QCOMPARE(modelWrites().size(), 6);
+        // On the default profile the scope says it changes Settings › Model too.
+        profiles->closeProfile();
+        profiles->openProfile("default");
+        QCOMPARE(profiles->modelScopeText(),
+                 QString("Applies to Hermes only, the same as Settings › Model. A chat can still switch its own model."));
+        profiles->openModelChooser();
+        QTRY_COMPARE_WITH_TIMEOUT(profiles->modelState(), QString("shown"), 5000);
+        QCOMPARE(profiles->modelChoicesVariant().size(), 1);
+        QCOMPARE(gateway.state().value("model_catalog_reads").toArray().last().toString(), QString("default"));
+        profiles->closeModelChooser();
+    }
+
     void windowShowsTheUpdateSheet() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
@@ -9519,6 +9648,9 @@ private slots:
         Gateway gateway;
         QVERIFY(gateway.running());
         gateway.post("/__fixture/bots", {{"writer", QJsonObject{{"ui_meta", QJsonObject{{"hermes-bots", QJsonObject{{"title", "Writer"}}}}}}}});
+        gateway.post("/__fixture/model", {{"options", QJsonObject{{"writer", QJsonArray{
+            QJsonObject{{"slug", "anthropic"}, {"name", "Anthropic"},
+                        {"models", QJsonArray{"claude-sonnet-5", "claude-haiku-4-5"}}, {"authenticated", true}}}}}}});
         Backend backend;
         QQmlApplicationEngine engine;
         QStringList warnings;
@@ -9561,6 +9693,24 @@ private slots:
         QMetaObject::invokeMethod(item(view, "profileRow-1"), "clicked");
         QTRY_COMPARE(item(view, "profileTitle")->property("text").toString(), QString("Writer"));
         QVERIFY(item(view, "profileRenameButton")->property("enabled").toBool());
+        // Writer's Default Model is picked from its own catalog, with the scope line.
+        QVERIFY(item(view, "profileModel")->property("enabled").toBool());
+        QVERIFY(item(view, "profileModel")->property("text").toString().startsWith("Fixture Model"));
+        QMetaObject::invokeMethod(item(view, "profileModel"), "clicked");
+        auto *modelDialog = window->findChild<QObject *>("profileModelDialog");
+        QVERIFY(modelDialog);
+        QTRY_VERIFY(modelDialog->property("visible").toBool());
+        auto *modelContent = qvariant_cast<QQuickItem *>(modelDialog->property("contentItem"));
+        QCOMPARE(item(modelContent, "profileModelScope")->property("text").toString(),
+                 QString("Applies to Writer only. A chat can still switch its own model."));
+        QTRY_VERIFY_WITH_TIMEOUT(item(modelContent, "profileModelChoice-1"), 5000);
+        QCOMPARE(item(modelContent, "profileModelChoice-1")->property("text").toString(), QString("Anthropic · Haiku 4.5"));
+        QMetaObject::invokeMethod(item(modelContent, "profileModelChoice-1"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(item(view, "profileModel")->property("text").toString().startsWith("Haiku 4.5"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!modelDialog->property("visible").toBool(), 5000);
+        const QJsonArray modelWrites = gateway.state().value("model_writes").toArray();
+        QCOMPARE(modelWrites.size(), 1);
+        QCOMPARE(modelWrites.at(0).toObject().value("profile").toString(), QString("writer"));
         QMetaObject::invokeMethod(item(view, "profileInstructions"), "clicked");
         auto *text = item(view, "soulText");
         QTRY_VERIFY_WITH_TIMEOUT(text->isVisible(), 5000);
