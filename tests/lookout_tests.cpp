@@ -40,6 +40,7 @@
 #include "find.h"
 #include "groups.h"
 #include "jobs.h"
+#include "croninbox.h"
 #include "kanban.h"
 #include "artifacts.h"
 #include "artifactspage.h"
@@ -1955,6 +1956,8 @@ private slots:
         QCOMPARE(delivers("local"), QString("Run History Only"));
         QCOMPARE(delivers("local,telegram"), QString("Telegram"));
         QCOMPARE(delivers(""), QString("Run History Only"));
+        QCOMPARE(delivers("inbox"), QString("Inbox"));
+        QCOMPARE(delivers("local,inbox"), QString("Inbox"));
         QCOMPARE(delivers("homeassistant"), QString("Home Assistant"));
         QCOMPARE(delivers("my_bridge"), QString("My Bridge"));
         job.deliver = "local";
@@ -1962,6 +1965,8 @@ private slots:
         QCOMPARE(Jobs::runNowCopy(job).second, QString("Its result is kept in its Run History. Its schedule does not change."));
         job.deliver = "origin";
         QCOMPARE(Jobs::runNowCopy(job).second, QString("It delivers to Alex Rivera on Telegram. Its schedule does not change."));
+        job.deliver = "inbox";
+        QCOMPARE(Jobs::runNowCopy(job).second, QString("It delivers to Inbox. Its schedule does not change."));
 
         // Titles, states and sections.
         QCOMPARE(Jobs::humanTitle("alex-midday-filtered-alert"), QString("Alex midday filtered alert"));
@@ -2053,9 +2058,12 @@ private slots:
         // New Job: where it can go and which models, then Create.
         jobs->beginNew();
         QVERIFY(jobs->editor().value("open").toBool());
-        QTRY_COMPARE_WITH_TIMEOUT(jobs->editor().value("targets").toList().size(), 3, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(jobs->editor().value("targets").toList().size(), 4, 5000);
         QCOMPARE(jobs->editor().value("targets").toList().at(0).toMap().value("name").toString(), QString("Run History Only"));
         QVERIFY(!jobs->editor().value("targets").toList().at(2).toMap().value("homeSet").toBool());
+        QCOMPARE(jobs->editor().value("targets").toList().at(3).toMap().value("id").toString(), QString("inbox"));
+        QCOMPARE(jobs->editor().value("targets").toList().at(3).toMap().value("name").toString(), QString("Inbox"));
+        QVERIFY(jobs->editor().value("targets").toList().at(3).toMap().value("homeSet").toBool()); // no home channel needed
         QTRY_COMPARE_WITH_TIMEOUT(jobs->editor().value("models").toList().size(), 2, 5000);
         QCOMPARE(jobs->editor().value("models").toList().at(0).toMap().value("label").toString(), QString("Default (global model)"));
         QVariantMap form = jobs->editor().value("form").toMap();
@@ -2235,6 +2243,264 @@ private slots:
         gateway.post("/__fixture/jobs", {{"jobs", QJsonArray{}}}); // nothing new: just to be sure the change event comes
         jobs->changed();
         QTRY_COMPARE_WITH_TIMEOUT(jobs->total(), 4, 6000);
+    }
+
+    void cronInboxReadsAndWritesAsHQDoes() {
+        using namespace CronInbox;
+        QVERIFY(!itemFromJson(QJsonObject{{"session_id", "  "}}).valid());
+        QVERIFY(!itemFromJson(QJsonObject{}).valid());
+        const Item fallback = itemFromJson(QJsonObject{{"session_id", " s1 "}, {"job_id", "j1"}, {"delivered_at", 1760000000.0},
+                                                       {"preview", "Summary"}, {"unread", true}, {"running", true}}, " all ");
+        QCOMPARE(fallback.sessionId, QString("s1"));
+        QCOMPARE(fallback.jobName, QString("j1"));
+        QCOMPARE(fallback.profile, QString("default"));
+        QCOMPARE(fallback.deliveredAt, 1760000000.0);
+        QCOMPARE(fallback.preview, QString("Summary"));
+        QVERIFY(fallback.unread && fallback.running);
+        const Item unnamed = itemFromJson(QJsonObject{{"session_id", "s2"}});
+        QCOMPARE(unnamed.jobName, QString("Scheduled Run"));
+        QCOMPARE(unnamed.profile, QString("default"));
+        const Item named = itemFromJson(QJsonObject{{"session_id", "s3"}, {"job_name", "  Digest  "}}, " research ");
+        QCOMPARE(named.jobName, QString("Digest"));
+        QCOMPARE(named.profile, QString("research"));
+
+        const Page page = pageFromJson(QJsonObject{
+            {"items", QJsonArray{QJsonObject{{"session_id", "a"}, {"unread", true}},
+                                 QJsonObject{{"session_id", ""}},
+                                 QJsonObject{{"session_id", "b"}, {"unread", true}}}}});
+        QCOMPARE(page.items.size(), 2);
+        QCOMPARE(page.unreadCount, 2);
+        const Page reported = pageFromJson(QJsonObject{{"items", QJsonArray{QJsonObject{{"session_id", "a"}, {"unread", true}}}},
+                                                       {"unread_count", 9}});
+        QCOMPARE(reported.unreadCount, 9);
+        const Page clamped = pageFromJson(QJsonObject{{"items", QJsonArray{}}, {"unread_count", -3}});
+        QCOMPARE(clamped.unreadCount, 0);
+
+        const double t = 1760000000.0;
+        const auto at = [t](double plusSecs) { return qint64((t + plusSecs) * 1000); };
+        QCOMPARE(relativeTime(0, at(0)), QString());
+        QCOMPARE(relativeTime(t, at(30)), QString("just now"));
+        QCOMPARE(relativeTime(t, at(5 * 60)), QString("5 min ago"));
+        QCOMPARE(relativeTime(t, at(3 * 3600)), QString("3h ago"));
+        QCOMPARE(relativeTime(t, at(2 * 86400)), QString("2d ago"));
+        QCOMPARE(relativeTime(t, at(20 * 86400)),
+                 QLocale().toString(QDateTime::fromSecsSinceEpoch(qint64(t)).date(), QStringLiteral("MMM d")));
+
+        QCOMPARE(viewOnlyReason("cron_inbox", true),
+                 QString("Scheduled job is still running — you can reply here once it finishes."));
+        QVERIFY(viewOnlyReason("cron_inbox", false).isEmpty());
+        QVERIFY(viewOnlyReason("cron", true).isEmpty());
+        QVERIFY(viewOnlyReason(QString(), true).isEmpty());
+    }
+
+    void cronInboxListsMarksAndOpensAsHQDoes() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const qint64 now = QDateTime::currentSecsSinceEpoch();
+        const auto message = [](const QString &role, const QString &content) {
+            return QJsonObject{{"role", role}, {"content", content}};
+        };
+        gateway.post("/__fixture/chats", {
+            {"inbox-s1", QJsonObject{{"profile", "default"}, {"title", "Morning digest"}, {"hidden", true},
+                                     {"started", now - 3600}, {"last_active", now - 60},
+                                     {"messages", QJsonArray{message("user", "Summarize mail"), message("assistant", "Inbox sorted")}}}},
+            {"inbox-s2", QJsonObject{{"profile", "default"}, {"title", "Running digest"}, {"hidden", true},
+                                     {"started", now - 100}, {"last_active", now - 10},
+                                     {"messages", QJsonArray{message("user", "Check mail"), message("assistant", "Working…")}}}},
+            {"inbox-s3", QJsonObject{{"profile", "default"}, {"title", "Nightly"}, {"hidden", true},
+                                     {"started", now - 500}, {"last_active", now - 20},
+                                     {"messages", QJsonArray{message("user", "Nightly task"), message("assistant", "Nightly done")}}}}});
+        const auto row = [&](const QString &id, const QString &job, const QString &name, double at, const QString &preview,
+                             bool unread, bool running) {
+            return QJsonObject{{"session_id", id}, {"job_id", job}, {"job_name", name}, {"delivered_at", at},
+                               {"preview", preview}, {"unread", unread}, {"running", running}, {"profile", "default"}};
+        };
+        gateway.post("/__fixture/inbox", {
+            {"items", QJsonArray{row("inbox-s1", "j1", "Morning digest", double(now - 120), "Inbox sorted", true, false),
+                                 row("inbox-s2", "j2", "Running digest", double(now - 30), "Working…", false, true),
+                                 row("inbox-s3", "j3", "Nightly", double(now - 500), "Nightly done", true, false)}},
+            {"running", QJsonArray{"inbox-s2"}}});
+        Backend backend;
+        auto *jobs = backend.jobs();
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        jobs->show();
+        QTRY_VERIFY_WITH_TIMEOUT(jobs->inboxSupported(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(jobs->inboxItems().size(), 3, 5000);
+        QCOMPARE(jobs->inboxUnread(), 2);
+        const QVariantMap first = jobs->inboxItems().at(0).toMap();
+        QCOMPARE(first.value("sessionId").toString(), QString("inbox-s1"));
+        QCOMPARE(first.value("jobName").toString(), QString("Morning digest"));
+        QCOMPARE(first.value("preview").toString(), QString("Inbox sorted"));
+        QCOMPARE(first.value("profile").toString(), QString("default"));
+        QVERIFY(!first.value("time").toString().isEmpty());
+        QVERIFY(jobs->inboxItems().at(1).toMap().value("running").toBool());
+
+        // Optimistic mark-read stays pinned across a stale list page while inbox.read is in flight.
+        gateway.post("/__fixture/inbox", {{"read_delay", 0.3}});
+        jobs->setInboxItemRead("inbox-s1", true);
+        QCOMPARE(jobs->inboxUnread(), 1);
+        QVERIFY(!jobs->inboxItems().at(0).toMap().value("unread").toBool());
+        jobs->refreshInbox();
+        QTRY_VERIFY_WITH_TIMEOUT(!jobs->inboxLoading(), 5000);
+        QCOMPARE(jobs->inboxUnread(), 1);
+        QVERIFY(!jobs->inboxItems().at(0).toMap().value("unread").toBool());
+        QTest::qWait(450);
+        QCOMPARE(jobs->inboxUnread(), 1);
+        QVERIFY(!jobs->inboxItems().at(0).toMap().value("unread").toBool());
+
+        // A refused inbox.read rolls the optimistic change back.
+        gateway.post("/__fixture/inbox", {{"read_delay", 0.0}, {"read_fail_ids", QJsonArray{"inbox-s3"}}});
+        jobs->setInboxItemRead("inbox-s3", true);
+        QCOMPARE(jobs->inboxUnread(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(jobs->inboxUnread(), 1, 5000);
+        QVERIFY(jobs->inboxItems().at(2).toMap().value("unread").toBool());
+
+        // Marking unread writes read=false and counts again.
+        gateway.post("/__fixture/inbox", {{"read_fail_ids", QJsonArray{}}});
+        jobs->setInboxItemRead("inbox-s1", false);
+        QCOMPARE(jobs->inboxUnread(), 2);
+        QTRY_VERIFY_WITH_TIMEOUT(jobs->inboxItems().at(0).toMap().value("unread").toBool(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            for (const QJsonValue &v : gateway.state().value("inbox_calls").toArray()) {
+                const QJsonObject call = v.toObject();
+                if (call.value("method").toString() == "inbox.read"
+                    && call.value("params").toObject().value("session_id").toString() == "inbox-s1"
+                    && !call.value("params").toObject().value("read").toBool(true))
+                    return true;
+            }
+            return false;
+        }(), 5000);
+
+        // Opening an unread finished item marks it read and opens its chat under the job's name.
+        jobs->openInboxItem("inbox-s3");
+        QTRY_COMPARE_WITH_TIMEOUT(jobs->inboxUnread(), 1, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 5000);
+        QCOMPARE(backend.chatTitle(), QString("Nightly"));
+        QVERIFY(backend.chatViewOnlyReason().isEmpty());
+        QVERIFY(backend.send("Follow up")); // finished runs can be replied to
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+
+        // A still-running item opens view-only and unlocks in place once it finishes.
+        jobs->openInboxItem("inbox-s2");
+        QTRY_COMPARE_WITH_TIMEOUT(backend.chatTitle(), QString("Running digest"), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.chatViewOnlyReason(),
+                                  QString("Scheduled job is still running — you can reply here once it finishes."), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready(), 5000);
+        QVERIFY(backend.messages()->count() > 0); // the run's stored history is still shown
+        QVERIFY(!backend.send("Are you there?"));
+        gateway.post("/__fixture/inbox", {{"finish", "inbox-s2"}});
+        QTRY_VERIFY_WITH_TIMEOUT(backend.chatViewOnlyReason().isEmpty(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && backend.ready(), 5000);
+        QVERIFY(backend.send("Carry on"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+    }
+
+    void cronInboxHiddenOnOlderGateway() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/inbox", {
+            {"unsupported", true},
+            {"items", QJsonArray{QJsonObject{{"session_id", "s1"}, {"job_name", "Digest"}, {"unread", true}}}}});
+        Backend backend;
+        auto *jobs = backend.jobs();
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        int changes = 0;
+        connect(jobs, &JobsPage::inboxChanged, this, [&] { ++changes; });
+        jobs->show();
+        QTRY_VERIFY_WITH_TIMEOUT(changes >= 2, 5000);
+        QVERIFY(!jobs->inboxSupported());
+        QVERIFY(jobs->inboxItems().isEmpty());
+        QCOMPARE(jobs->inboxUnread(), 0);
+        QVERIFY(jobs->inboxError().isEmpty());
+    }
+
+    void windowShowsCronInbox() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const qint64 now = QDateTime::currentSecsSinceEpoch();
+        const auto message = [](const QString &role, const QString &content) {
+            return QJsonObject{{"role", role}, {"content", content}};
+        };
+        gateway.post("/__fixture/chats", {
+            {"inbox-s1", QJsonObject{{"profile", "default"}, {"title", "Morning digest"}, {"hidden", true},
+                                     {"started", now - 3600}, {"last_active", now - 60},
+                                     {"messages", QJsonArray{message("user", "Summarize mail"), message("assistant", "Inbox sorted")}}}},
+            {"inbox-s2", QJsonObject{{"profile", "default"}, {"title", "Running digest"}, {"hidden", true},
+                                     {"started", now - 100}, {"last_active", now - 10},
+                                     {"messages", QJsonArray{message("user", "Check mail"), message("assistant", "Working…")}}}}});
+        gateway.post("/__fixture/inbox", {
+            {"items", QJsonArray{
+                 QJsonObject{{"session_id", "inbox-s1"}, {"job_id", "j1"}, {"job_name", "Morning digest"},
+                             {"delivered_at", double(now - 120)}, {"preview", "Inbox sorted"}, {"unread", true},
+                             {"running", false}, {"profile", "default"}},
+                 QJsonObject{{"session_id", "inbox-s2"}, {"job_id", "j2"}, {"job_name", "Running digest"},
+                             {"delivered_at", double(now - 30)}, {"preview", "Working…"}, {"unread", false},
+                             {"running", true}, {"profile", "default"}}}},
+            {"running", QJsonArray{"inbox-s2"}}});
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+
+        QMetaObject::invokeMethod(item(window->contentItem(), "jobsPlace"), "clicked");
+        auto *jobsView = item(window->contentItem(), "jobsView");
+        QTRY_VERIFY(jobsView->isVisible());
+        auto *inboxButton = item(window->contentItem(), "jobsInboxButton");
+        QTRY_VERIFY_WITH_TIMEOUT(inboxButton && inboxButton->isVisible(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(inboxButton->property("text").toString(), QString("Inbox · 1"), 5000);
+        QMetaObject::invokeMethod(inboxButton, "clicked");
+        auto *inboxView = item(window->contentItem(), "cronInboxView");
+        QTRY_VERIFY_WITH_TIMEOUT(inboxView && inboxView->isVisible(), 5000);
+        QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Inbox"));
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "inboxRow-inbox-s1"), 5000);
+        QTRY_VERIFY(item(window->contentItem(), "inboxRow-inbox-s2"));
+
+        // The Unread filter keeps only unread deliveries.
+        QMetaObject::invokeMethod(item(window->contentItem(), "inboxFilter-unread"), "clicked");
+        QTRY_VERIFY(!item(window->contentItem(), "inboxRow-inbox-s2"));
+        QVERIFY(item(window->contentItem(), "inboxRow-inbox-s1"));
+        QMetaObject::invokeMethod(item(window->contentItem(), "inboxFilter-all"), "clicked");
+        QTRY_VERIFY(item(window->contentItem(), "inboxRow-inbox-s2"));
+
+        // A running run opens view-only; once it finishes the composer unlocks in place.
+        QMetaObject::invokeMethod(item(window->contentItem(), "inboxRow-inbox-s2"), "clicked");
+        QTRY_VERIFY(!jobsView->isVisible());
+        QTRY_VERIFY(item(window->contentItem(), "chat")->isVisible());
+        auto *composer = item(window->contentItem(), "composer");
+        QTRY_VERIFY_WITH_TIMEOUT(composer->property("readOnly").toBool(), 5000);
+        QCOMPARE(composer->property("placeholderText").toString(),
+                 QString("Scheduled job is still running — you can reply here once it finishes."));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.chatTitle(), QString("Running digest"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && backend.messages()->count() > 0, 5000);
+        QTest::qWait(150);
+        QVERIFY(composer->property("readOnly").toBool());
+        QVERIFY(!backend.chatViewOnlyReason().isEmpty());
+        gateway.post("/__fixture/inbox", {{"finish", "inbox-s2"}});
+        QTRY_VERIFY_WITH_TIMEOUT(!composer->property("readOnly").toBool(), 5000);
+        QCOMPARE(composer->property("placeholderText").toString(), QString("Message"));
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
     }
 
     void groupChatsReadAsHQReadsThem() {
@@ -10443,6 +10709,53 @@ private slots:
         QCOMPARE(Kanban::filter(board, "BRANCH").count("todo"), 1);
         QCOMPARE(Kanban::filter(board, "t3").count("ready"), 1);
         QCOMPARE(Kanban::deleteMessage("Ship it"), QString("“Ship it” is deleted for every bot and device. This can’t be undone."));
+
+        // Attachments and Estimate Effort (spec 1x-pages §4.6, 3x-morepages §4).
+        QCOMPARE(Kanban::attachmentSize(0), QString());
+        QCOMPARE(Kanban::attachmentSize(512), QString("512 bytes"));
+        QCOMPARE(Kanban::attachmentSize(48211), QString("47 KB"));
+        QCOMPARE(Kanban::attachmentSize(2 * 1024 * 1024), QString("2 MB"));
+        QCOMPARE(Kanban::attachmentSize(1536 * 1024), QString("1.5 MB"));
+        QCOMPARE(Kanban::attachmentGlyph("brief.pdf"), QString("📕"));
+        QCOMPARE(Kanban::attachmentGlyph("shot.png"), QString("🖼"));
+        QCOMPARE(Kanban::attachmentGlyph("notes.md"), QString("📄"));
+        QCOMPARE(Kanban::attachmentGlyph("data.csv"), QString("📊"));
+        QCOMPARE(Kanban::attachmentGlyph("archive.zip"), QString("🗜"));
+        QCOMPARE(Kanban::attachmentGlyph("clip.mp4"), QString("🎬"));
+        QCOMPARE(Kanban::attachmentGlyph("voice.mp3"), QString("🎵"));
+        QCOMPARE(Kanban::attachmentGlyph("thing.bin"), QString("📎"));
+        QCOMPARE(Kanban::attachmentSendName(" ..report.pdf "), QString("report.pdf"));
+        QCOMPARE(Kanban::attachmentSendName("dir/brief.pdf"), QString("brief.pdf"));
+        QCOMPARE(Kanban::attachmentSendName("a\"b\nc.png"), QString("a_bc.png"));
+        QCOMPARE(Kanban::attachmentSendName("..."), QString());
+        auto fail = Kanban::attachmentFailure(413, QByteArray("{\"detail\":\"attachment exceeds 30 MB limit\"}"));
+        QCOMPARE(fail.reason, QString("This file is larger than 30 MB, the most a task can hold."));
+        QVERIFY(!fail.gone);
+        fail = Kanban::attachmentFailure(413, QByteArray("{}"));
+        QCOMPARE(fail.reason, QString("This file is larger than 25 MB, the most a task can hold."));
+        fail = Kanban::attachmentFailure(400, QByteArray("{\"detail\":\"invalid name\"}"));
+        QCOMPARE(fail.reason, QString("invalid name"));
+        fail = Kanban::attachmentFailure(400, QByteArray("{}"));
+        QCOMPARE(fail.reason, QString("The gateway couldn’t use this file’s name."));
+        fail = Kanban::attachmentFailure(404, QByteArray("{}"));
+        QCOMPARE(fail.reason, QString("This task is no longer on the board."));
+        QVERIFY(fail.gone);
+        fail = Kanban::attachmentFailure(500, QByteArray("{\"detail\":\"failed to store attachment: disk full\"}"));
+        QCOMPARE(fail.reason, QString("failed to store attachment: disk full"));
+        fail = Kanban::attachmentFailure(0, QByteArray());
+        QCOMPARE(fail.reason, QString("Can’t reach your gateway."));
+        QString why = "x";
+        QVERIFY(!Kanban::estimateWords(QJsonObject{{"ok", false}}, &why));
+        QCOMPARE(why, QString("Couldn’t estimate this task."));
+        QVERIFY(!Kanban::estimateWords(QJsonObject{{"ok", false}, {"reason", "No model"}}, &why));
+        QCOMPARE(why, QString("No model"));
+        QCOMPARE(Kanban::estimateWords(QJsonObject{{"ok", true}, {"est_tokens", 42000}, {"complexity", "M"}}).value(),
+                 QString("About 42K tokens · M"));
+        QCOMPARE(Kanban::estimateWords(QJsonObject{{"ok", true}, {"est_tokens", 1234}}).value(), QString("About 1.2K tokens"));
+        QCOMPARE(Kanban::estimateWords(QJsonObject{{"ok", true}, {"est_tokens", 500}, {"complexity", "S"}}).value(),
+                 QString("About 500 tokens · S"));
+        QCOMPARE(Kanban::estimateWords(QJsonObject{{"ok", true}, {"est_tokens", 4200000}, {"complexity", "L"}}).value(),
+                 QString("About 4.2M tokens · L"));
     }
 
     void kanbanBoardIsReadMovedAndAdded() {
@@ -10628,10 +10941,15 @@ private slots:
                                                                {"payload", QJsonObject{{"command", "hermes kanban show t1"}}}}}}}}},
                         {"_events", QJsonArray{QJsonObject{{"id", 1}, {"kind", "created"}, {"payload", QJsonObject{{"status", "todo"}}}, {"created_at", at}},
                                                QJsonObject{{"id", 2}, {"kind", "heartbeat"}, {"payload", QJsonObject{{"note", "Looking"}}}, {"created_at", at + 60}}}},
+                        {"_attachments", QJsonArray{QJsonObject{{"id", 7}, {"task_id", "t1"}, {"filename", "brief.pdf"},
+                                                                {"content_type", "application/pdf"}, {"size", 48211},
+                                                                {"uploaded_by", "desktop"}, {"stored_path", "/tmp/brief.pdf"},
+                                                                {"created_at", at}}}},
                         {"_runs", QJsonArray{QJsonObject{{"id", 1}, {"profile", "deploys"}, {"status", "done"}, {"outcome", "crashed"},
                                                          {"error", "OOM"}, {"started_at", at}, {"ended_at", at + 30}}}}},
             QJsonObject{{"id", "t2"}, {"title", "Approve the notes"}, {"status", "running"}, {"assignee", "deploys"},
                         {"created_at", at}, {"current_run_started_at", at}}}}}}}}});
+        gateway.post("/__fixture/kanban", {{"files", QJsonObject{{"7", QString::fromLatin1(QByteArray("Brief content\n").toBase64())}}}});
         Backend backend;
         auto *kanban = backend.kanban();
         QSignalSpy notices(&backend, &Backend::notice);
@@ -10673,6 +10991,91 @@ private slots:
         kanban->watchLog(true);
         kanban->watchLog(false);
 
+        // Attachments: the seeded file shows, and opening it downloads and hands it over.
+        QCOMPARE(kanban->detail().value("attachments").toList().size(), 1);
+        const QVariantMap attached = kanban->detail().value("attachments").toList().first().toMap();
+        QCOMPARE(attached.value("id").toString(), QString("7"));
+        QCOMPARE(attached.value("filename").toString(), QString("brief.pdf"));
+        QCOMPARE(attached.value("size").toString(), QString("47 KB"));
+        QCOMPARE(attached.value("glyph").toString(), QString("📕"));
+        QStringList opened;
+        kanban->setOpener([&](const QUrl &url) { opened << url.toLocalFile(); });
+        const QString downloads = dir.path() + "/downloads";
+        kanban->setDownloads(downloads);
+        kanban->openAttachment("7");
+        QVERIFY(kanban->busy().contains("attachment-7"));
+        QTRY_COMPARE_WITH_TIMEOUT(opened.size(), 1, 5000);
+        QVERIFY(!kanban->busy().contains("attachment-7"));
+        QCOMPARE(read(opened.first()), QByteArray("Brief content\n"));
+        QVERIFY(opened.first().startsWith(downloads));
+
+        // Estimate Effort asks the gateway, shows its words, and resets for the next task.
+        kanban->runEstimate();
+        QVERIFY(kanban->busy().contains("estimate"));
+        QTRY_COMPARE_WITH_TIMEOUT(kanban->detail().value("estimate").toString(), QString("About 42K tokens · M"), 5000);
+        QVERIFY(!kanban->busy().contains("estimate"));
+
+        // Add Attachment uploads the one file part, shows the file, and names a collision apart.
+        const QString planPath = dir.path() + "/plan.txt";
+        QVERIFY(write(planPath, "First plan\n"));
+        const QUrl planUrl = QUrl::fromLocalFile(planPath);
+        kanban->addAttachment(planUrl);
+        QVERIFY(kanban->busy().contains("upload"));
+        QTRY_VERIFY_WITH_TIMEOUT(!kanban->busy().contains("upload"), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(kanban->detail().value("attachments").toList().size(), 2, 5000);
+        QCOMPARE(kanban->detail().value("attachments").toList().last().toMap().value("filename").toString(), QString("plan.txt"));
+        QCOMPARE(notices.last().at(0).toString(), QString("Attachment Added"));
+        kanban->addAttachment(planUrl);
+        QTRY_COMPARE_WITH_TIMEOUT(kanban->detail().value("attachments").toList().size(), 3, 5000);
+        QCOMPARE(kanban->detail().value("attachments").toList().last().toMap().value("filename").toString(), QString("plan (1).txt"));
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            int uploads = 0;
+            for (const QJsonValue &v : gateway.state().value("kanban_calls").toArray()) {
+                const QJsonObject call = v.toObject();
+                if (call.value("verb").toString() == "POST" && call.value("path").toString() == "tasks/t1/attachments") {
+                    ++uploads;
+                    if (call.value("fields").toArray() != QJsonArray{"file"})
+                        return false;
+                }
+            }
+            return uploads == 2;
+        }(), 5000);
+
+        // A file over 25 MB is refused before any byte goes up.
+        const QString bigPath = dir.path() + "/big.bin";
+        QFile big(bigPath);
+        QVERIFY(big.open(QIODevice::WriteOnly));
+        QVERIFY(big.resize(26LL * 1024 * 1024));
+        big.close();
+        const int noticesBeforeBig = int(notices.count());
+        kanban->addAttachment(QUrl::fromLocalFile(bigPath));
+        QVERIFY(!kanban->busy().contains("upload"));
+        QVERIFY(notices.count() > noticesBeforeBig);
+        QCOMPARE(notices.last().at(0).toString(),
+                 QString("Couldn’t Add Attachment: This file is larger than 25 MB, the most a task can hold."));
+        int uploadsAfterBig = 0;
+        for (const QJsonValue &v : gateway.state().value("kanban_calls").toArray()) {
+            const QJsonObject call = v.toObject();
+            if (call.value("verb").toString() == "POST" && call.value("path").toString() == "tasks/t1/attachments")
+                ++uploadsAfterBig;
+        }
+        QCOMPARE(uploadsAfterBig, 2);
+
+        // The gateway's own too-large answer, with its number in words.
+        const QString twoMbPath = dir.path() + "/two.bin";
+        {
+            QFile two(twoMbPath);
+            QVERIFY(two.open(QIODevice::WriteOnly));
+            QVERIFY(two.resize(2LL * 1024 * 1024));
+        }
+        gateway.post("/__fixture/kanban", {{"attachment_max_mb", 1}});
+        const int noticesBeforeRefused = int(notices.count());
+        kanban->addAttachment(QUrl::fromLocalFile(twoMbPath));
+        QTRY_VERIFY_WITH_TIMEOUT(notices.count() > noticesBeforeRefused && !kanban->busy().contains("upload"), 5000);
+        QCOMPARE(notices.last().at(0).toString(),
+                 QString("Couldn’t Add Attachment: This file is larger than 1 MB, the most a task can hold."));
+        gateway.post("/__fixture/kanban", {{"attachment_max_mb", 25}});
+
         // Edit the description, set the priority, and comment.
         QSignalSpy saved(kanban, &KanbanPage::sheetSaved);
         kanban->setBody("Cut it from main, after the notes.");
@@ -10695,6 +11098,13 @@ private slots:
         // A linked task opens in the same sheet; on a running one, Post and Start Over starts it again.
         kanban->openTaskSheet("t2");
         QTRY_COMPARE_WITH_TIMEOUT(kanban->detail().value("title").toString(), QString("Approve the notes"), 5000);
+        QVERIFY(kanban->detail().value("estimate").toString().isEmpty());
+        gateway.post("/__fixture/kanban", {{"estimate_fail", "No model is configured"}});
+        kanban->runEstimate();
+        QTRY_COMPARE_WITH_TIMEOUT(notices.last().at(0).toString(),
+                                  QString("Couldn’t Estimate the Task: No model is configured"), 5000);
+        QVERIFY(kanban->detail().value("estimate").toString().isEmpty());
+        gateway.post("/__fixture/kanban", {{"estimate_fail", QString()}});
         QVERIFY(kanban->detail().value("running").toBool());
         QCOMPARE(kanban->detail().value("line").toString(), QString("Deploys is working on it."));
         QVERIFY(!kanban->detail().value("runningFor").toString().isEmpty());
@@ -10793,9 +11203,14 @@ private slots:
         gateway.post("/__fixture/kanban", {{"on", true}, {"boards", QJsonObject{
             {"default", QJsonObject{{"name", "default"}, {"tasks", QJsonArray{
                 QJsonObject{{"id", "t1"}, {"title", "Approve the release notes"}, {"status", "blocked"}, {"assignee", "deploys"},
-                            {"block_kind", "needs_input"}, {"created_at", now - 7200}},
+                            {"block_kind", "needs_input"}, {"created_at", now - 7200},
+                            {"_attachments", QJsonArray{QJsonObject{{"id", "7"}, {"task_id", "t1"}, {"filename", "brief.pdf"},
+                                                                     {"content_type", "application/pdf"}, {"size", 48211},
+                                                                     {"uploaded_by", "desktop"}, {"stored_path", "/tmp/brief.pdf"},
+                                                                     {"created_at", now - 7200}}}}},
                 QJsonObject{{"id", "t2"}, {"title", "Cut the 2.4 branch"}, {"status", "todo"}, {"created_at", now - 60}},
                 QJsonObject{{"id", "t3"}, {"title", "Old task"}, {"status", "todo"}, {"created_at", now - 60}}}}}}}}});
+        gateway.post("/__fixture/kanban", {{"files", QJsonObject{{"7", QString::fromLatin1(QByteArray("Brief content\n").toBase64())}}}});
         Backend backend;
         QQmlApplicationEngine engine;
         QStringList warnings;
@@ -10839,6 +11254,24 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(item(sheetBody, "kanbanSheetTitle")->property("text").toString(), QString("Approve the release notes"), 5000);
         QCOMPARE(item(sheetBody, "kanbanSheetLine")->property("text").toString(), QString("Needs your input."));
         QCOMPARE(item(sheetBody, "kanbanSheetQuick")->property("text").toString(), QString("Unblock"));
+
+        // Its attachment opens, Add Attachment is there, and Estimate Effort asks and shows its words.
+        QTRY_VERIFY_WITH_TIMEOUT(item(sheetBody, "kanbanSheetAttachment-0"), 5000);
+        QVERIFY(!item(sheetBody, "kanbanSheetAttachmentsEmpty")->isVisible());
+        QStringList opened;
+        backend.kanban()->setOpener([&](const QUrl &url) { opened << url.toLocalFile(); });
+        backend.kanban()->setDownloads(dir.path() + "/downloads");
+        QMetaObject::invokeMethod(item(sheetBody, "kanbanSheetAttachment-0"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(opened.size(), 1, 5000);
+        QCOMPARE(read(opened.first()), QByteArray("Brief content\n"));
+        QVERIFY(item(sheetBody, "kanbanSheetAddAttachment")->isVisible());
+        QCOMPARE(item(sheetBody, "kanbanSheetAddAttachment")->property("text").toString(), QString("Add Attachment"));
+        QCOMPARE(item(sheetBody, "kanbanSheetEstimate")->property("text").toString(), QString("Estimate Effort"));
+        QVERIFY(item(sheetBody, "kanbanSheetEstimateNote")->isVisible());
+        QMetaObject::invokeMethod(item(sheetBody, "kanbanSheetEstimate"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(item(sheetBody, "kanbanSheetEstimate")->property("text").toString(),
+                                  QString("About 42K tokens · M"), 5000);
+        QVERIFY(!item(sheetBody, "kanbanSheetEstimateNote")->isVisible());
         item(sheetBody, "kanbanSheetCommentField")->setProperty("text", QString("Approved, ship it"));
         QMetaObject::invokeMethod(item(sheetBody, "kanbanSheetPost"), "clicked");
         QTRY_VERIFY_WITH_TIMEOUT(item(sheetBody, "kanbanSheetComment-0"), 5000);

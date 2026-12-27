@@ -3,9 +3,20 @@
 #include "diagnostics.h"
 #include "kanbanpage.h"
 
+#include <QCryptographicHash>
+#include <QDesktopServices>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QHttpMultiPart>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QNetworkRequest>
+#include <QSaveFile>
+#include <QStandardPaths>
 #include <QStringList>
+
+#include "attachments.h"
 
 #include "gatewayclient.h"
 #include "sessions.h"
@@ -605,6 +616,7 @@ void KanbanPage::openTaskSheet(const QString &id) {
     m_openBoard = m_board;
     m_detail.reset();
     m_detailError.clear();
+    m_estimate.clear();
     m_busy.clear();
     m_detailPoll.start();
     m_log.clear();
@@ -623,6 +635,7 @@ void KanbanPage::closeTask() {
     m_openTask.clear();
     m_detail.reset();
     m_detailError.clear();
+    m_estimate.clear();
     m_detailLoading = false;
     m_busy.clear();
     m_detailPoll.stop();
@@ -829,6 +842,15 @@ QVariantMap KanbanPage::detail() const {
                                        {"actions", actions}});
     }
     out.insert("diagnostics", diagnostics);
+    out.insert("estimate", m_estimate);
+    if (m_detail->hasAttachments) {
+        QVariantList attachments;
+        for (const Kanban::Attachment &a : m_detail->attachments)
+            attachments.append(QVariantMap{{"id", a.id}, {"filename", a.filename},
+                                           {"size", Kanban::attachmentSize(a.size)},
+                                           {"glyph", Kanban::attachmentGlyph(a.filename)}});
+        out.insert("attachments", attachments);
+    }
     return out;
 }
 
@@ -945,4 +967,148 @@ void KanbanPage::runAction(const QString &kind) {
         sheetWrite(QStringLiteral("reclaim"), "POST", QStringLiteral("tasks/") + m_openTask + QStringLiteral("/reclaim"), {},
                    tr("Couldn’t Start the Task Again"));
     }
+}
+
+void KanbanPage::runEstimate() {
+    if (m_openTask.isEmpty() || m_busy.contains(QStringLiteral("estimate")))
+        return;
+    const int opened = m_opened;
+    const int generation = m_generation;
+    const QString id = m_openTask;
+    const QString board = m_openBoard;
+    m_busy.insert(QStringLiteral("estimate"));
+    emit detailChanged();
+    m_client->post(path(QStringLiteral("tasks/") + id + QStringLiteral("/estimate")), boardQuery(board), {},
+                   [this, opened, generation](int status, const QByteArray &reply) {
+                       if (generation != m_generation || opened != m_opened)
+                           return;
+                       m_busy.remove(QStringLiteral("estimate"));
+                       QString why;
+                       if (status >= 200 && status < 300) {
+                           if (const auto words = Kanban::estimateWords(QJsonDocument::fromJson(reply).object(), &why)) {
+                               m_estimate = *words;
+                               emit detailChanged();
+                               return;
+                           }
+                       } else {
+                           why = reason(status, reply);
+                       }
+                       emit detailChanged();
+                       emit failed(tr("Couldn’t Estimate the Task"),
+                                   why.isEmpty() ? tr("Couldn’t estimate this task.") : why);
+                   });
+}
+
+void KanbanPage::addAttachment(const QUrl &file) {
+    if (m_openTask.isEmpty() || m_busy.contains(QStringLiteral("upload")))
+        return;
+    const QString source = file.isLocalFile() ? file.toLocalFile() : file.toString();
+    const QFileInfo info(source);
+    const QString filename = Kanban::attachmentSendName(info.fileName().isEmpty() ? file.fileName() : info.fileName());
+    const auto refuse = [this](const QString &why) {
+        emit failed(tr("Couldn’t Add Attachment"), why);
+    };
+    if (filename.isEmpty()) {
+        refuse(tr("The gateway couldn’t use this file’s name."));
+        return;
+    }
+    if (!info.isFile() || !info.isReadable()) {
+        refuse(tr("This file could not be read."));
+        return;
+    }
+    if (info.size() > Kanban::MaxAttachmentBytes) {
+        refuse(Kanban::tooLargeAttachment(int(Kanban::MaxAttachmentBytes / (1024 * 1024))));
+        return;
+    }
+    auto *multi = new QHttpMultiPart(QHttpMultiPart::FormDataType);
+    auto *part = new QFile(source, multi);
+    if (!part->open(QIODevice::ReadOnly)) {
+        delete multi;
+        refuse(tr("This file could not be read."));
+        return;
+    }
+    QHttpPart content;
+    content.setHeader(QNetworkRequest::ContentDispositionHeader,
+                      QByteArray("form-data; name=\"file\"; filename=\"") + filename.toUtf8() + "\"");
+    content.setHeader(QNetworkRequest::ContentTypeHeader, QByteArray("application/octet-stream"));
+    content.setBodyDevice(part);
+    multi->append(content);
+
+    const int opened = m_opened;
+    const int generation = m_generation;
+    const QString board = m_openBoard;
+    const QString id = m_openTask;
+    m_busy.insert(QStringLiteral("upload"));
+    emit detailChanged();
+    m_client->upload(path(QStringLiteral("tasks/") + id + QStringLiteral("/attachments")), boardQuery(board), multi,
+                     [this, opened, generation, filename](int status, const QByteArray &reply) {
+                         if (generation != m_generation)
+                             return;
+                         refresh();
+                         if (opened != m_opened)
+                             return;
+                         m_busy.remove(QStringLiteral("upload"));
+                         if (status >= 200 && status < 300) {
+                             emit detailChanged();
+                             emit notice(tr("Attachment Added"));
+                             loadDetail();
+                             return;
+                         }
+                         const Kanban::AttachmentFailure failure = Kanban::attachmentFailure(status, reply);
+                         emit detailChanged();
+                         emit failed(tr("Couldn’t Add Attachment"), failure.reason);
+                         if (failure.gone)
+                             loadDetail();
+                     });
+}
+
+void KanbanPage::openAttachment(const QString &id) {
+    if (m_openTask.isEmpty() || id.isEmpty() || !m_detail)
+        return;
+    const QString key = QStringLiteral("attachment-") + id;
+    if (m_busy.contains(key))
+        return;
+    QString filename;
+    for (const Kanban::Attachment &a : std::as_const(m_detail->attachments))
+        if (a.id == id) {
+            filename = a.filename;
+            break;
+        }
+    if (filename.isEmpty())
+        filename = id;
+    const int opened = m_opened;
+    const int generation = m_generation;
+    const QString board = m_openBoard;
+    m_busy.insert(key);
+    emit detailChanged();
+    m_client->download(path(QStringLiteral("attachments/") + id), boardQuery(board), 512LL * 1024 * 1024,
+                       [this, opened, generation, key, filename](int status, const QByteArray &body) {
+                           if (generation != m_generation || opened != m_opened)
+                               return;
+                           m_busy.remove(key);
+                           emit detailChanged();
+                           if (status != 200) {
+                               emit failed(tr("Couldn’t Open the Attachment"), reason(status, body));
+                               return;
+                           }
+                           const QString base = m_downloads.isEmpty()
+                                                    ? QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation)
+                                                          + QStringLiteral("/lookout/kanban")
+                                                    : m_downloads;
+                           const QString folder = base + QLatin1Char('/')
+                                                  + QString::fromLatin1(QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha1).toHex());
+                           QDir().mkpath(folder);
+                           const QString file = folder + QLatin1Char('/') + Attachments::safeName(filename);
+                           QSaveFile out(file);
+                           if (!out.open(QIODevice::WriteOnly) || out.write(body) != body.size() || !out.commit()) {
+                               emit failed(tr("Couldn’t Open the Attachment"), out.errorString());
+                               return;
+                           }
+                           QFile::setPermissions(file, QFile::ReadOwner | QFile::WriteOwner);
+                           const QUrl url = QUrl::fromLocalFile(file);
+                           if (m_opener)
+                               m_opener(url);
+                           else
+                               QDesktopServices::openUrl(url);
+                       });
 }

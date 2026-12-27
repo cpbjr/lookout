@@ -115,6 +115,9 @@ ApplicationWindow {
             win.saveMessageEdit()
             return
         }
+        if (backend.chatViewOnlyReason.length > 0) {
+            return
+        }
         if (composer.text.trim().length === 0 && backend.tray.count === 0) {
             backend.sendFromEmptyField()
             return
@@ -650,7 +653,7 @@ ApplicationWindow {
                 }
                 Label {
                     objectName: "botName"
-                    text: win.settingsOpen ? ({"diagnostics": qsTr("Diagnostics"), "status": qsTr("Status & Maintenance"), "usage": qsTr("Usage"), "spawn": qsTr("Spawn Tree"), "profiles": qsTr("Bot Profiles"), "providers": qsTr("Providers"), "subagents": qsTr("Subagents"), "passwords": qsTr("Passwords"), "webhooks": qsTr("Webhooks"), "messaging": qsTr("Messaging"), "starmap": qsTr("Star Map"), "import": qsTr("Import Sessions"), "files": qsTr("Files"), "review": qsTr("Review")}[backend.settings.section] || qsTr("Settings")) : win.capabilitiesOpen ? qsTr("Capabilities") : win.artifactsOpen ? qsTr("Artifacts") : win.kanbanOpen ? qsTr("Kanban") : win.jobsOpen ? qsTr("Jobs") : win.roomOpen ? backend.groups.openName : backend.botName.length > 0 ? backend.botName : "Lookout"
+                    text: win.settingsOpen ? ({"diagnostics": qsTr("Diagnostics"), "status": qsTr("Status & Maintenance"), "usage": qsTr("Usage"), "spawn": qsTr("Spawn Tree"), "profiles": qsTr("Bot Profiles"), "providers": qsTr("Providers"), "subagents": qsTr("Subagents"), "passwords": qsTr("Passwords"), "webhooks": qsTr("Webhooks"), "messaging": qsTr("Messaging"), "starmap": qsTr("Star Map"), "import": qsTr("Import Sessions"), "files": qsTr("Files"), "review": qsTr("Review")}[backend.settings.section] || qsTr("Settings")) : win.capabilitiesOpen ? qsTr("Capabilities") : win.artifactsOpen ? qsTr("Artifacts") : win.kanbanOpen ? qsTr("Kanban") : win.jobsOpen ? (backend.jobs.inboxShown ? qsTr("Inbox") : qsTr("Jobs")) : win.roomOpen ? backend.groups.openName : backend.botName.length > 0 ? backend.botName : "Lookout"
                     font.pixelSize: 20
                     font.bold: true
                 }
@@ -1774,8 +1777,10 @@ ApplicationWindow {
                         TextArea {
                             id: composer
                             objectName: "composer"
-                            placeholderText: backend.busy ? qsTr("%1 is replying").arg(backend.botName) : qsTr("Message")
+                            placeholderText: backend.chatViewOnlyReason.length > 0 ? backend.chatViewOnlyReason
+                                             : backend.busy ? qsTr("%1 is replying").arg(backend.botName) : qsTr("Message")
                             enabled: backend.ready
+                            readOnly: backend.chatViewOnlyReason.length > 0
                             focus: true
                             wrapMode: TextArea.Wrap
                             onTextChanged: {
@@ -1851,7 +1856,8 @@ ApplicationWindow {
                         highlighted: true
                         // An edit of a sent message waits for the reply to end, like the rest of its menu.
                         // Photos and files go once every one of them is up.
-                        enabled: backend.ready && (stops || (typed && backend.tray.ready)) && !(win.editingKey !== 0 && backend.busy)
+                        enabled: backend.ready && backend.chatViewOnlyReason.length === 0
+                                 && (stops || (typed && backend.tray.ready)) && !(win.editingKey !== 0 && backend.busy)
                         focusPolicy: Qt.NoFocus
                         Layout.alignment: Qt.AlignBottom
                         onClicked: stops ? backend.stop() : win.sendComposer()

@@ -563,6 +563,18 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         emit notice(Diagnostics::failed(title + QStringLiteral(": ") + reason));
     });
     connect(&m_jobs, &JobsPage::openChat, this, [this](const QString &profile, const QString &id) { openChat(profile, id); });
+    connect(&m_jobs, &JobsPage::openInboxChat, this, [this](const QString &profile, const QString &id, const QString &title, bool running) {
+        if (openChat(profile, id)) {
+            m_inboxLockId = id;
+            m_inboxRunningChat = running;
+            m_inboxResumeIdle = !running;
+            if (m_chatTitle.isEmpty() && !title.isEmpty()) {
+                m_chatTitle = title;
+                emit chatChanged();
+            }
+            emit chatViewOnlyChanged();
+        }
+    });
     connect(&m_groups, &GroupRooms::replied, this, [this](const QString &room, const QString &speaker, const QString &text) {
         if (m_notifier && !m_attentive)
             m_notifier->reply(m_config.name, tr("%1 in %2").arg(speaker, room), text);
@@ -779,6 +791,22 @@ void Backend::reconnect() {
     m_client.start();
 }
 
+QString Backend::chatViewOnlyReason() const {
+    if (!m_inboxRunningChat || m_inboxLockId != m_storedId)
+        return {};
+    return CronInbox::viewOnlyReason(CronInbox::sessionSource(), true);
+}
+
+void Backend::maybeUnlockInboxChat() {
+    if (!m_inboxRunningChat || m_inboxLockId != m_storedId)
+        return;
+    if (!m_inboxResumeIdle || m_busy || !m_historyRead || m_messages.count() == 0)
+        return;
+    m_inboxRunningChat = false;
+    m_inboxResumeIdle = false;
+    emit chatViewOnlyChanged();
+}
+
 void Backend::setBusy(bool busy) {
     if (m_busy == busy)
         return;
@@ -794,6 +822,10 @@ void Backend::setBusy(bool busy) {
     showBots();
     // The reply ended: the queue's oldest message goes, unless something holds it back.
     if (!busy) {
+        if (m_inboxRunningChat && m_inboxLockId == m_storedId) {
+            m_inboxResumeIdle = true;
+            maybeUnlockInboxChat();
+        }
         drainSoon();
         // A turn can name a chat or list a new one, and start background processes.
         m_sessionsSoon.start();
@@ -965,6 +997,10 @@ void Backend::resumeChat(const QString &stored, int generation) {
                 m_botChatId = m_storedId;
             applyOpenRequests(m_config.name, m_sessionId, result);
             applyInfo(result.value("info").toObject());
+            if (m_inboxRunningChat && m_inboxLockId == m_storedId) {
+                m_inboxResumeIdle = !result.value("info").toObject().value("running").toBool(false);
+                emit chatViewOnlyChanged();
+            }
             emit chatChanged();
             watchProcesses();
         }
@@ -980,6 +1016,7 @@ void Backend::readHistory() {
     const auto done = [this] {
         m_historyRead = true;
         emit readyChanged();
+        maybeUnlockInboxChat();
     };
     if (m_storedId.isEmpty() || m_sessionId.isEmpty()) {
         done();
@@ -1150,6 +1187,8 @@ QString modelRefusal(const QString &reason) {
 } // namespace
 
 bool Backend::send(const QString &text, const QString &mode) {
+    if (!chatViewOnlyReason().isEmpty())
+        return false;
     const QString trimmed = text.trimmed();
     const bool withFiles = m_tray.count() > 0;
     if ((trimmed.isEmpty() && !withFiles) || !ready())
@@ -1884,6 +1923,12 @@ void Backend::onEvent(const QString &type, const QString &sessionId, const QJson
         return; // a thread's reply, running beside this chat
     if (!sessionId.isEmpty() && !m_sessionId.isEmpty() && sessionId != m_sessionId)
         return;
+    if (m_inboxRunningChat && m_inboxLockId == m_storedId
+        && ((type == QLatin1String("session.info") && !payload.value("running").toBool(true))
+            || type == QLatin1String("message.complete"))) {
+        m_inboxResumeIdle = true;
+        maybeUnlockInboxChat();
+    }
     if (type == QLatin1String("message.complete") || type == QLatin1String("session.info"))
         mergeUsagePayload(payload);
     // The main chat says more: its threads fold to one line once they're done.
@@ -2856,6 +2901,10 @@ void Backend::leaveGateway() {
     m_catalogRaw.clear();
     m_modelsError.clear();
     m_catalogRead.invalidate();
+    m_inboxRunningChat = false;
+    m_inboxResumeIdle = false;
+    m_inboxLockId.clear();
+    emit chatViewOnlyChanged();
     m_chatUsage = {};
     m_contextEstimate = {};
     m_hasContextEstimate = false;
@@ -5030,6 +5079,12 @@ void Backend::leaveChat() {
     m_reasoning.clear();
     m_fast = false;
     m_switching = false;
+    if (m_inboxRunningChat || !m_inboxLockId.isEmpty()) {
+        m_inboxRunningChat = false;
+        m_inboxResumeIdle = false;
+        m_inboxLockId.clear();
+        emit chatViewOnlyChanged();
+    }
     emit modelChanged();
     emit readyChanged();
 }

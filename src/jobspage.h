@@ -7,9 +7,11 @@
 #include <QObject>
 #include <QSet>
 #include <QTimer>
+#include <QVariantList>
 #include <QVariantMap>
 
 #include "jobs.h"
+#include "croninbox.h"
 
 class GatewayClient;
 
@@ -96,6 +98,14 @@ class JobsPage : public QObject {
     Q_PROPERTY(bool runsLoading READ runsLoading NOTIFY detailChanged)
     // New Job and Edit Job (HQ's spec 3x-jobs): {open, mode, key, profile, form, targets, models, saving, error}.
     Q_PROPERTY(QVariantMap editor READ editor NOTIFY editorChanged)
+    // Cron Inbox (Hermes v0.23.6): hidden until inbox.list answers; items, unread count and filter.
+    Q_PROPERTY(bool inboxSupported READ inboxSupported NOTIFY inboxChanged)
+    Q_PROPERTY(bool inboxShown READ inboxShown NOTIFY inboxChanged)
+    Q_PROPERTY(bool inboxLoading READ inboxLoading NOTIFY inboxChanged)
+    Q_PROPERTY(QString inboxError READ inboxError NOTIFY inboxChanged)
+    Q_PROPERTY(QVariantList inboxItems READ inboxItems NOTIFY inboxChanged)
+    Q_PROPERTY(int inboxUnread READ inboxUnread NOTIFY inboxChanged)
+    Q_PROPERTY(QString inboxFilter READ inboxFilter WRITE setInboxFilter NOTIFY inboxChanged)
 
 public:
     explicit JobsPage(GatewayClient *client, QObject *parent = nullptr);
@@ -115,6 +125,14 @@ public:
     QVariantMap detail() const;
     bool runsLoading() const { return m_runsLoading; }
     QVariantMap editor() const { return m_editor; }
+    bool inboxSupported() const { return m_inboxSupported; }
+    bool inboxShown() const { return m_inboxShown; }
+    bool inboxLoading() const { return m_inboxLoading; }
+    QString inboxError() const { return m_inboxError; }
+    QVariantList inboxItems() const;
+    int inboxUnread() const { return m_inboxUnread; }
+    QString inboxFilter() const { return m_inboxFilter; }
+    void setInboxFilter(const QString &filter);
 
     Q_INVOKABLE void show();
     Q_INVOKABLE void hide();
@@ -138,6 +156,12 @@ public:
     Q_INVOKABLE void save(const QVariantMap &form);
     // What the schedule fields come to, in words ("Weekdays at 9:00 AM").
     Q_INVOKABLE QString scheduleSummary(const QVariantMap &form) const;
+    // Cron Inbox: open, close, refresh, filter, mark read/unread optimistically, and open a run's chat.
+    Q_INVOKABLE void openInbox();
+    Q_INVOKABLE void closeInbox();
+    Q_INVOKABLE void refreshInbox();
+    Q_INVOKABLE void setInboxItemRead(const QString &sessionId, bool read);
+    Q_INVOKABLE void openInboxItem(const QString &sessionId);
 
     // cron.changed: read again soon while the page shows, else once it shows.
     void changed();
@@ -155,7 +179,10 @@ signals:
     // An action the gateway refused: "Couldn't Run Job", with the reason.
     void failed(const QString &title, const QString &reason);
     void openChat(const QString &profile, const QString &id);
+    // A Cron Inbox run opened from the inbox: its chat opens, view-only while it is still running.
+    void openInboxChat(const QString &profile, const QString &id, const QString &title, bool running);
     void editorChanged();
+    void inboxChanged();
 
 private:
     const Jobs::Job *find(const QString &key) const;
@@ -167,6 +194,8 @@ private:
     void loadEditorChoices(const QString &profile);
     void setEditor(const QString &key, const QVariant &value);
     static QString reason(int status, const QByteArray &body);
+    void applyInboxPage(const CronInbox::Page &page);
+    void applyInboxUnread(const QString &sessionId, bool unread);
 
     GatewayClient *m_client;
     JobListModel m_list;
@@ -178,6 +207,17 @@ private:
     QString m_error;
     bool m_shown = false;
     bool m_loading = false;
+    QList<CronInbox::Item> m_inbox;
+    bool m_inboxSupported = false;
+    bool m_inboxShown = false;
+    bool m_inboxLoading = false;
+    QString m_inboxError;
+    QString m_inboxFilter = QStringLiteral("all");
+    int m_inboxUnread = 0;
+    int m_inboxGeneration = 0;
+    int m_nextReadToken = 0;
+    struct PendingRead { bool unread = false; int token = 0; };
+    QHash<QString, PendingRead> m_pendingReads;
     bool m_dirty = true;
     bool m_showCompleted = false;
     bool m_runsLoading = false;
