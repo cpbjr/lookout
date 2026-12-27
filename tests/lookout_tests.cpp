@@ -10339,6 +10339,53 @@ private slots:
         QCOMPARE(Kanban::filter(board, "BRANCH").count("todo"), 1);
         QCOMPARE(Kanban::filter(board, "t3").count("ready"), 1);
         QCOMPARE(Kanban::deleteMessage("Ship it"), QString("“Ship it” is deleted for every bot and device. This can’t be undone."));
+
+        // Attachments and Estimate Effort (spec 1x-pages §4.6, 3x-morepages §4).
+        QCOMPARE(Kanban::attachmentSize(0), QString());
+        QCOMPARE(Kanban::attachmentSize(512), QString("512 bytes"));
+        QCOMPARE(Kanban::attachmentSize(48211), QString("47 KB"));
+        QCOMPARE(Kanban::attachmentSize(2 * 1024 * 1024), QString("2 MB"));
+        QCOMPARE(Kanban::attachmentSize(1536 * 1024), QString("1.5 MB"));
+        QCOMPARE(Kanban::attachmentGlyph("brief.pdf"), QString("📕"));
+        QCOMPARE(Kanban::attachmentGlyph("shot.png"), QString("🖼"));
+        QCOMPARE(Kanban::attachmentGlyph("notes.md"), QString("📄"));
+        QCOMPARE(Kanban::attachmentGlyph("data.csv"), QString("📊"));
+        QCOMPARE(Kanban::attachmentGlyph("archive.zip"), QString("🗜"));
+        QCOMPARE(Kanban::attachmentGlyph("clip.mp4"), QString("🎬"));
+        QCOMPARE(Kanban::attachmentGlyph("voice.mp3"), QString("🎵"));
+        QCOMPARE(Kanban::attachmentGlyph("thing.bin"), QString("📎"));
+        QCOMPARE(Kanban::attachmentSendName(" ..report.pdf "), QString("report.pdf"));
+        QCOMPARE(Kanban::attachmentSendName("dir/brief.pdf"), QString("brief.pdf"));
+        QCOMPARE(Kanban::attachmentSendName("a\"b\nc.png"), QString("a_bc.png"));
+        QCOMPARE(Kanban::attachmentSendName("..."), QString());
+        auto fail = Kanban::attachmentFailure(413, QByteArray("{\"detail\":\"attachment exceeds 30 MB limit\"}"));
+        QCOMPARE(fail.reason, QString("This file is larger than 30 MB, the most a task can hold."));
+        QVERIFY(!fail.gone);
+        fail = Kanban::attachmentFailure(413, QByteArray("{}"));
+        QCOMPARE(fail.reason, QString("This file is larger than 25 MB, the most a task can hold."));
+        fail = Kanban::attachmentFailure(400, QByteArray("{\"detail\":\"invalid name\"}"));
+        QCOMPARE(fail.reason, QString("invalid name"));
+        fail = Kanban::attachmentFailure(400, QByteArray("{}"));
+        QCOMPARE(fail.reason, QString("The gateway couldn’t use this file’s name."));
+        fail = Kanban::attachmentFailure(404, QByteArray("{}"));
+        QCOMPARE(fail.reason, QString("This task is no longer on the board."));
+        QVERIFY(fail.gone);
+        fail = Kanban::attachmentFailure(500, QByteArray("{\"detail\":\"failed to store attachment: disk full\"}"));
+        QCOMPARE(fail.reason, QString("failed to store attachment: disk full"));
+        fail = Kanban::attachmentFailure(0, QByteArray());
+        QCOMPARE(fail.reason, QString("Can’t reach your gateway."));
+        QString why = "x";
+        QVERIFY(!Kanban::estimateWords(QJsonObject{{"ok", false}}, &why));
+        QCOMPARE(why, QString("Couldn’t estimate this task."));
+        QVERIFY(!Kanban::estimateWords(QJsonObject{{"ok", false}, {"reason", "No model"}}, &why));
+        QCOMPARE(why, QString("No model"));
+        QCOMPARE(Kanban::estimateWords(QJsonObject{{"ok", true}, {"est_tokens", 42000}, {"complexity", "M"}}).value(),
+                 QString("About 42K tokens · M"));
+        QCOMPARE(Kanban::estimateWords(QJsonObject{{"ok", true}, {"est_tokens", 1234}}).value(), QString("About 1.2K tokens"));
+        QCOMPARE(Kanban::estimateWords(QJsonObject{{"ok", true}, {"est_tokens", 500}, {"complexity", "S"}}).value(),
+                 QString("About 500 tokens · S"));
+        QCOMPARE(Kanban::estimateWords(QJsonObject{{"ok", true}, {"est_tokens", 4200000}, {"complexity", "L"}}).value(),
+                 QString("About 4.2M tokens · L"));
     }
 
     void kanbanBoardIsReadMovedAndAdded() {
@@ -10524,10 +10571,15 @@ private slots:
                                                                {"payload", QJsonObject{{"command", "hermes kanban show t1"}}}}}}}}},
                         {"_events", QJsonArray{QJsonObject{{"id", 1}, {"kind", "created"}, {"payload", QJsonObject{{"status", "todo"}}}, {"created_at", at}},
                                                QJsonObject{{"id", 2}, {"kind", "heartbeat"}, {"payload", QJsonObject{{"note", "Looking"}}}, {"created_at", at + 60}}}},
+                        {"_attachments", QJsonArray{QJsonObject{{"id", 7}, {"task_id", "t1"}, {"filename", "brief.pdf"},
+                                                                {"content_type", "application/pdf"}, {"size", 48211},
+                                                                {"uploaded_by", "desktop"}, {"stored_path", "/tmp/brief.pdf"},
+                                                                {"created_at", at}}}},
                         {"_runs", QJsonArray{QJsonObject{{"id", 1}, {"profile", "deploys"}, {"status", "done"}, {"outcome", "crashed"},
                                                          {"error", "OOM"}, {"started_at", at}, {"ended_at", at + 30}}}}},
             QJsonObject{{"id", "t2"}, {"title", "Approve the notes"}, {"status", "running"}, {"assignee", "deploys"},
                         {"created_at", at}, {"current_run_started_at", at}}}}}}}}});
+        gateway.post("/__fixture/kanban", {{"files", QJsonObject{{"7", QString::fromLatin1(QByteArray("Brief content\n").toBase64())}}}});
         Backend backend;
         auto *kanban = backend.kanban();
         QSignalSpy notices(&backend, &Backend::notice);
@@ -10569,6 +10621,91 @@ private slots:
         kanban->watchLog(true);
         kanban->watchLog(false);
 
+        // Attachments: the seeded file shows, and opening it downloads and hands it over.
+        QCOMPARE(kanban->detail().value("attachments").toList().size(), 1);
+        const QVariantMap attached = kanban->detail().value("attachments").toList().first().toMap();
+        QCOMPARE(attached.value("id").toString(), QString("7"));
+        QCOMPARE(attached.value("filename").toString(), QString("brief.pdf"));
+        QCOMPARE(attached.value("size").toString(), QString("47 KB"));
+        QCOMPARE(attached.value("glyph").toString(), QString("📕"));
+        QStringList opened;
+        kanban->setOpener([&](const QUrl &url) { opened << url.toLocalFile(); });
+        const QString downloads = dir.path() + "/downloads";
+        kanban->setDownloads(downloads);
+        kanban->openAttachment("7");
+        QVERIFY(kanban->busy().contains("attachment-7"));
+        QTRY_COMPARE_WITH_TIMEOUT(opened.size(), 1, 5000);
+        QVERIFY(!kanban->busy().contains("attachment-7"));
+        QCOMPARE(read(opened.first()), QByteArray("Brief content\n"));
+        QVERIFY(opened.first().startsWith(downloads));
+
+        // Estimate Effort asks the gateway, shows its words, and resets for the next task.
+        kanban->runEstimate();
+        QVERIFY(kanban->busy().contains("estimate"));
+        QTRY_COMPARE_WITH_TIMEOUT(kanban->detail().value("estimate").toString(), QString("About 42K tokens · M"), 5000);
+        QVERIFY(!kanban->busy().contains("estimate"));
+
+        // Add Attachment uploads the one file part, shows the file, and names a collision apart.
+        const QString planPath = dir.path() + "/plan.txt";
+        QVERIFY(write(planPath, "First plan\n"));
+        const QUrl planUrl = QUrl::fromLocalFile(planPath);
+        kanban->addAttachment(planUrl);
+        QVERIFY(kanban->busy().contains("upload"));
+        QTRY_VERIFY_WITH_TIMEOUT(!kanban->busy().contains("upload"), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(kanban->detail().value("attachments").toList().size(), 2, 5000);
+        QCOMPARE(kanban->detail().value("attachments").toList().last().toMap().value("filename").toString(), QString("plan.txt"));
+        QCOMPARE(notices.last().at(0).toString(), QString("Attachment Added"));
+        kanban->addAttachment(planUrl);
+        QTRY_COMPARE_WITH_TIMEOUT(kanban->detail().value("attachments").toList().size(), 3, 5000);
+        QCOMPARE(kanban->detail().value("attachments").toList().last().toMap().value("filename").toString(), QString("plan (1).txt"));
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            int uploads = 0;
+            for (const QJsonValue &v : gateway.state().value("kanban_calls").toArray()) {
+                const QJsonObject call = v.toObject();
+                if (call.value("verb").toString() == "POST" && call.value("path").toString() == "tasks/t1/attachments") {
+                    ++uploads;
+                    if (call.value("fields").toArray() != QJsonArray{"file"})
+                        return false;
+                }
+            }
+            return uploads == 2;
+        }(), 5000);
+
+        // A file over 25 MB is refused before any byte goes up.
+        const QString bigPath = dir.path() + "/big.bin";
+        QFile big(bigPath);
+        QVERIFY(big.open(QIODevice::WriteOnly));
+        QVERIFY(big.resize(26LL * 1024 * 1024));
+        big.close();
+        const int noticesBeforeBig = int(notices.count());
+        kanban->addAttachment(QUrl::fromLocalFile(bigPath));
+        QVERIFY(!kanban->busy().contains("upload"));
+        QVERIFY(notices.count() > noticesBeforeBig);
+        QCOMPARE(notices.last().at(0).toString(),
+                 QString("Couldn’t Add Attachment: This file is larger than 25 MB, the most a task can hold."));
+        int uploadsAfterBig = 0;
+        for (const QJsonValue &v : gateway.state().value("kanban_calls").toArray()) {
+            const QJsonObject call = v.toObject();
+            if (call.value("verb").toString() == "POST" && call.value("path").toString() == "tasks/t1/attachments")
+                ++uploadsAfterBig;
+        }
+        QCOMPARE(uploadsAfterBig, 2);
+
+        // The gateway's own too-large answer, with its number in words.
+        const QString twoMbPath = dir.path() + "/two.bin";
+        {
+            QFile two(twoMbPath);
+            QVERIFY(two.open(QIODevice::WriteOnly));
+            QVERIFY(two.resize(2LL * 1024 * 1024));
+        }
+        gateway.post("/__fixture/kanban", {{"attachment_max_mb", 1}});
+        const int noticesBeforeRefused = int(notices.count());
+        kanban->addAttachment(QUrl::fromLocalFile(twoMbPath));
+        QTRY_VERIFY_WITH_TIMEOUT(notices.count() > noticesBeforeRefused && !kanban->busy().contains("upload"), 5000);
+        QCOMPARE(notices.last().at(0).toString(),
+                 QString("Couldn’t Add Attachment: This file is larger than 1 MB, the most a task can hold."));
+        gateway.post("/__fixture/kanban", {{"attachment_max_mb", 25}});
+
         // Edit the description, set the priority, and comment.
         QSignalSpy saved(kanban, &KanbanPage::sheetSaved);
         kanban->setBody("Cut it from main, after the notes.");
@@ -10591,6 +10728,13 @@ private slots:
         // A linked task opens in the same sheet; on a running one, Post and Start Over starts it again.
         kanban->openTaskSheet("t2");
         QTRY_COMPARE_WITH_TIMEOUT(kanban->detail().value("title").toString(), QString("Approve the notes"), 5000);
+        QVERIFY(kanban->detail().value("estimate").toString().isEmpty());
+        gateway.post("/__fixture/kanban", {{"estimate_fail", "No model is configured"}});
+        kanban->runEstimate();
+        QTRY_COMPARE_WITH_TIMEOUT(notices.last().at(0).toString(),
+                                  QString("Couldn’t Estimate the Task: No model is configured"), 5000);
+        QVERIFY(kanban->detail().value("estimate").toString().isEmpty());
+        gateway.post("/__fixture/kanban", {{"estimate_fail", QString()}});
         QVERIFY(kanban->detail().value("running").toBool());
         QCOMPARE(kanban->detail().value("line").toString(), QString("Deploys is working on it."));
         QVERIFY(!kanban->detail().value("runningFor").toString().isEmpty());
@@ -10689,9 +10833,14 @@ private slots:
         gateway.post("/__fixture/kanban", {{"on", true}, {"boards", QJsonObject{
             {"default", QJsonObject{{"name", "default"}, {"tasks", QJsonArray{
                 QJsonObject{{"id", "t1"}, {"title", "Approve the release notes"}, {"status", "blocked"}, {"assignee", "deploys"},
-                            {"block_kind", "needs_input"}, {"created_at", now - 7200}},
+                            {"block_kind", "needs_input"}, {"created_at", now - 7200},
+                            {"_attachments", QJsonArray{QJsonObject{{"id", "7"}, {"task_id", "t1"}, {"filename", "brief.pdf"},
+                                                                     {"content_type", "application/pdf"}, {"size", 48211},
+                                                                     {"uploaded_by", "desktop"}, {"stored_path", "/tmp/brief.pdf"},
+                                                                     {"created_at", now - 7200}}}}},
                 QJsonObject{{"id", "t2"}, {"title", "Cut the 2.4 branch"}, {"status", "todo"}, {"created_at", now - 60}},
                 QJsonObject{{"id", "t3"}, {"title", "Old task"}, {"status", "todo"}, {"created_at", now - 60}}}}}}}}});
+        gateway.post("/__fixture/kanban", {{"files", QJsonObject{{"7", QString::fromLatin1(QByteArray("Brief content\n").toBase64())}}}});
         Backend backend;
         QQmlApplicationEngine engine;
         QStringList warnings;
@@ -10735,6 +10884,24 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(item(sheetBody, "kanbanSheetTitle")->property("text").toString(), QString("Approve the release notes"), 5000);
         QCOMPARE(item(sheetBody, "kanbanSheetLine")->property("text").toString(), QString("Needs your input."));
         QCOMPARE(item(sheetBody, "kanbanSheetQuick")->property("text").toString(), QString("Unblock"));
+
+        // Its attachment opens, Add Attachment is there, and Estimate Effort asks and shows its words.
+        QTRY_VERIFY_WITH_TIMEOUT(item(sheetBody, "kanbanSheetAttachment-0"), 5000);
+        QVERIFY(!item(sheetBody, "kanbanSheetAttachmentsEmpty")->isVisible());
+        QStringList opened;
+        backend.kanban()->setOpener([&](const QUrl &url) { opened << url.toLocalFile(); });
+        backend.kanban()->setDownloads(dir.path() + "/downloads");
+        QMetaObject::invokeMethod(item(sheetBody, "kanbanSheetAttachment-0"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(opened.size(), 1, 5000);
+        QCOMPARE(read(opened.first()), QByteArray("Brief content\n"));
+        QVERIFY(item(sheetBody, "kanbanSheetAddAttachment")->isVisible());
+        QCOMPARE(item(sheetBody, "kanbanSheetAddAttachment")->property("text").toString(), QString("Add Attachment"));
+        QCOMPARE(item(sheetBody, "kanbanSheetEstimate")->property("text").toString(), QString("Estimate Effort"));
+        QVERIFY(item(sheetBody, "kanbanSheetEstimateNote")->isVisible());
+        QMetaObject::invokeMethod(item(sheetBody, "kanbanSheetEstimate"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(item(sheetBody, "kanbanSheetEstimate")->property("text").toString(),
+                                  QString("About 42K tokens · M"), 5000);
+        QVERIFY(!item(sheetBody, "kanbanSheetEstimateNote")->isVisible());
         item(sheetBody, "kanbanSheetCommentField")->setProperty("text", QString("Approved, ship it"));
         QMetaObject::invokeMethod(item(sheetBody, "kanbanSheetPost"), "clicked");
         QTRY_VERIFY_WITH_TIMEOUT(item(sheetBody, "kanbanSheetComment-0"), 5000);
