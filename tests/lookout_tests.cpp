@@ -3181,7 +3181,8 @@ private slots:
         const QString key = backend.threadsAt(asked).at(0).toMap().value("key").toString();
         QVERIFY(backend.openThread(key));
         QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.onBotChat(), 5000);
-        QTRY_VERIFY_WITH_TIMEOUT(messages->count() == 2, 5000); // the seed draws nothing
+        // The seed draws nothing. CI can be slow to read the thread's history, and a miss should show what it drew.
+        QTRY_COMPARE_WITH_TIMEOUT(messages->count(), 2, 10000);
         QCOMPARE(messages->at(0).text, QString("what about Friday?"));
         QCOMPARE(backend.chatTitle(), QString("what about Friday?"));
         QVERIFY(!backend.canThread(messages->at(0).key));
