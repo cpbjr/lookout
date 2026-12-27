@@ -489,9 +489,10 @@ The fake gateway lists a few commands (/new, /retry, /compress, /status, /reason
 10. Send `/nope`: a row says "Couldn’t run /nope: unknown command: /nope". Send `/new`: a new chat with the same bot opens.
 11. On your own gateway, type `/`: your Hermes' own commands and skills are listed. Send `/compress` in a long chat: the row says what Hermes compressed, and the chat carries on from there.
 12. On the fake gateway, send `/profile`: "This chat is with Hermes."; `/profile research`: "To talk to another bot, pick it from Bots."; `/skin`, `/wake`, `/voice`, `/browser`, `/pet`: each answers its own line in a boxed row, with no gateway call.
-13. Send `/btw what's the port?` while a reply runs: the row says "Asking on the side… the answer will show here." and the reply keeps streaming. Run `curl -s -X POST http://127.0.0.1:9400/__fixture/emit -d '{"type": "btw.complete", "payload": {"task_id": "side-1", "text": "**8080**.", "question": "what's the port?"}}'`: the start row becomes "By the way: what's the port?" opened on the Markdown answer. Do the same with `/bg run the tests` and `background.complete` (`side-2`, text `Built.`): its row lands closed as "Background task finished: run the tests".
-14. Send `/resume`: the sidebar opens with Search chats focused. Send `/resume zebra` with a chat named Zebra: that chat opens. Send `/resume qqqq`: "No chat matches “qqqq”.".
-15. In a chat with messages, send `/branch fix`: a copy opens with "fix" as its title (or "(branch)"), and going back to the old chat shows "Branched to a new chat.".
+13. Switch the composer to Queue and send `/status`: it answers at once in its boxed row, and nothing appears in the queue card (nor goes to the bot as words).
+14. Send `/btw what's the port?` while a reply runs: the row says "Asking on the side… the answer will show here." and the reply keeps streaming. Run `curl -s -X POST http://127.0.0.1:9400/__fixture/emit -d '{"type": "btw.complete", "payload": {"task_id": "side-1", "text": "**8080**.", "question": "what's the port?"}}'`: the start row becomes "By the way: what's the port?" opened on the Markdown answer. Do the same with `/bg run the tests` and `background.complete` (`side-2`, text `Built.`): its row lands closed as "Background task finished: run the tests".
+15. Send `/resume`: the sidebar opens with Search chats focused. Send `/resume zebra` with a chat named Zebra: that chat opens. Send `/resume qqqq`: "No chat matches “qqqq”.".
+16. In a chat with messages, send `/branch fix`: a copy opens with "fix" as its title (or "(branch)"), and going back to the old chat shows "Branched to a new chat.".
 
 ## O27: webhooks (Phase 4)
 
