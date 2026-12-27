@@ -139,6 +139,57 @@ Item {
                     }
                 }
             }
+            // config.yaml's issues, as Hermes found them when it started.
+            Heading {
+                objectName: "statusConfigHeading"
+                visible: page.status.configIssues.length > 0
+                text: qsTr("Config Issues") + "  ·  " + page.status.configWords
+            }
+            Column {
+                Layout.fillWidth: true
+                Layout.leftMargin: 16
+                Layout.rightMargin: 16
+                visible: page.status.configIssues.length > 0
+                spacing: 6
+                Repeater {
+                    model: page.status.configIssues
+                    delegate: RowLayout {
+                        required property var modelData
+                        required property int index
+                        objectName: "statusConfigIssue-" + index
+                        width: parent ? parent.width : 0
+                        Label {
+                            Layout.alignment: Qt.AlignTop
+                            text: modelData.error ? "✕" : "⚠"
+                            color: modelData.error ? theme.colors.red : theme.colors.orange
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+                            Label { objectName: "statusConfigMessage"; Layout.fillWidth: true; wrapMode: Text.Wrap; text: modelData.message }
+                            Label {
+                                objectName: "statusConfigHint"
+                                visible: modelData.hint.length > 0
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                                font.pixelSize: 12
+                                color: theme.colors.muted
+                                text: modelData.hint
+                            }
+                        }
+                    }
+                }
+            }
+            Label {
+                visible: page.status.configIssues.length > 0
+                Layout.leftMargin: 16
+                Layout.rightMargin: 16
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                font.pixelSize: 12
+                color: theme.colors.muted
+                text: qsTr("Hermes read these in config.yaml on your gateway when it started. Fix them there, then restart the gateway.")
+            }
             Button {
                 objectName: "statusRefresh"
                 Layout.leftMargin: 8

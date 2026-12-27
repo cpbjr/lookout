@@ -6134,6 +6134,40 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!status->actionBusy(), 10000);
     }
 
+    void configIssuesAreReadAsHQReadsThem() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        // Errors first, a missing severity is a warning, a row with no message is dropped and keys are taken out.
+        const QVariantList issues = StatusWords::configIssues(QJsonObject{{"issues", QJsonArray{
+            QJsonObject{{"message", "model.provider is unknown"}, {"hint", "Pick one from hermes model"}},
+            QJsonObject{{"severity", "ERROR"}, {"message", "bad key sk-ant-abcdefghijklmnopqrstuvwxyz0123"}},
+            QJsonObject{{"severity", "error"}}}}});
+        QCOMPARE(issues.size(), 2);
+        QVERIFY(issues.at(0).toMap().value("error").toBool());
+        QVERIFY(!issues.at(0).toMap().value("message").toString().contains("abcdefghijklmnop"));
+        QCOMPARE(issues.at(1).toMap().value("hint").toString(), QString("Pick one from hermes model"));
+
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/config-issues", {{"default", QJsonArray{
+            QJsonObject{{"severity", "error"}, {"message", "terminal.backend is not one of local, docker, ssh"}},
+            QJsonObject{{"severity", "warning"}, {"message", "display.tool_progress is deprecated"}, {"hint", "Use display.progress"}},
+            QJsonObject{{"severity", "warning"}, {"message", "memory.limit is very low"}}}}});
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        backend.settings()->open("status");
+        QTRY_COMPARE_WITH_TIMEOUT(backend.gatewayStatus()->configIssues().size(), 3, 5000);
+        QCOMPARE(backend.gatewayStatus()->configWords(), QString("1 error · 2 warnings"));
+        QCOMPARE(gateway.state().value("config_issue_reads").toArray().last().toString(), QString("default"));
+        // An older Hermes has no such check: nothing shows.
+        gateway.post("/__fixture/config-issues", {{"none", true}});
+        backend.gatewayStatus()->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(backend.gatewayStatus()->configIssues().isEmpty(), 5000);
+        QVERIFY(backend.gatewayStatus()->configWords().isEmpty());
+    }
+
     void windowShowsStatusAndUsage() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
@@ -6172,6 +6206,13 @@ private slots:
         QCOMPARE(item(status, "statusGateway")->property("value").toString(), QString("Running"));
         QCOMPARE(item(status, "statusSessions")->property("value").toString(), QString("2"));
         QTRY_COMPARE_WITH_TIMEOUT(item(status, "statusUpdate")->property("value").toString(), QString("3 Updates Available"), 5000);
+        // config.yaml's issues show only when Hermes found some.
+        QVERIFY(!item(status, "statusConfigHeading")->isVisible());
+        gateway.post("/__fixture/config-issues", {{"default", QJsonArray{QJsonObject{{"severity", "warning"}, {"message", "memory.limit is very low"}, {"hint", "Raise it"}}}}});
+        backend.gatewayStatus()->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(item(status, "statusConfigIssue-0"), 5000);
+        QCOMPARE(item(status, "statusConfigHeading")->property("text").toString(), QString("Config Issues  ·  1 warning"));
+        QCOMPARE(item(item(status, "statusConfigIssue-0"), "statusConfigHint")->property("text").toString(), QString("Raise it"));
         const QVariantList platforms = backend.gatewayStatus()->platforms();
         QCOMPARE(platforms.size(), 3);
         QCOMPARE(platforms.at(0).toMap().value("name").toString(), QString("API Server"));

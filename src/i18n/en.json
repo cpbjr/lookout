@@ -117,6 +117,10 @@
     "one": "%n day",
     "other": "%n days"
   },
+  "%n errors": {
+    "one": "%n error",
+    "other": "%n errors"
+  },
   "%n jobs": {
     "one": "%n job",
     "other": "%n jobs"
@@ -172,6 +176,10 @@
   "%n tools": {
     "one": "%n tool",
     "other": "%n tools"
+  },
+  "%n warnings": {
+    "one": "%n warning",
+    "other": "%n warnings"
   },
   "(%n attachments)": {
     "one": "(%n attachment)",
@@ -375,6 +383,7 @@
   "Compressing context…": "Compressing context…",
   "Compression is still running in the background.": "Compression is still running in the background.",
   "Compression was stopped.": "Compression was stopped.",
+  "Config Issues": "Config Issues",
   "Confirm": "Confirm",
   "Connected": "Connected",
   "Connected in %1 ms": "Connected in %1 ms",
@@ -725,6 +734,7 @@
   "Hermes isn't answering": "Hermes isn't answering",
   "Hermes made the group chat, but its answer couldn’t be read. It will show in your list shortly.": "Hermes made the group chat, but its answer couldn’t be read. It will show in your list shortly.",
   "Hermes no longer accepts connections at the saved address. On the computer running Hermes, check HERMES_DASHBOARD_PUBLIC_URL in ~/.hermes/.env. Lookout keeps trying.": "Hermes no longer accepts connections at the saved address. On the computer running Hermes, check HERMES_DASHBOARD_PUBLIC_URL in ~/.hermes/.env. Lookout keeps trying.",
+  "Hermes read these in config.yaml on your gateway when it started. Fix them there, then restart the gateway.": "Hermes read these in config.yaml on your gateway when it started. Fix them there, then restart the gateway.",
   "Hermes restarts when the update finishes. Bots stop for a moment.": "Hermes restarts when the update finishes. Bots stop for a moment.",
   "Hermes runs in a Docker container here": "Hermes runs in a Docker container here",
   "Hermes says it installed %1, but %2 still reports %3. Restarting Hermes may finish it.": "Hermes says it installed %1, but %2 still reports %3. Restarting Hermes may finish it.",

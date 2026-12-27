@@ -459,6 +459,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         if (m_settings.diagnosticsShown())
             m_diagnostics.refresh();
         if (m_settings.section() == QLatin1String("status")) {
+            m_status.setProfile(m_profile);
             m_status.refresh();
             m_status.loadLogs(m_status.logLevel());
         }

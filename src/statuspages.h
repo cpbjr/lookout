@@ -26,6 +26,8 @@ QString compact(qint64 value);
 QString cost(double value, bool known);
 // Whether a log line was stamped as an error or a warning: "error", "warning" or "".
 QString logLevel(const QString &line);
+// GET /api/config/issues' answer, errors first, with keys and tokens taken out.
+QVariantList configIssues(const QJsonObject &answer);
 } // namespace StatusWords
 
 class StatusPage : public QObject {
@@ -49,6 +51,10 @@ class StatusPage : public QObject {
     Q_PROPERTY(bool actionBusy READ actionBusy NOTIFY actionChanged)
     Q_PROPERTY(bool actionFailed READ actionFailed NOTIFY actionChanged)
     Q_PROPERTY(QStringList actionLines READ actionLines NOTIFY actionChanged)
+    // Hermes 1.0's check of config.yaml at startup, errors first: [{error, message, hint}]. None on an older Hermes.
+    Q_PROPERTY(QVariantList configIssues READ configIssues NOTIFY changed)
+    // "1 error · 2 warnings", or "" with none.
+    Q_PROPERTY(QString configWords READ configWords NOTIFY changed)
 
 public:
     explicit StatusPage(QObject *parent = nullptr);
@@ -56,6 +62,10 @@ public:
     // Tests shorten the wait between reads of a running action, and how long it may go unanswered.
     void setPollInterval(int ms) { m_poll.setInterval(ms); }
     void setPatience(int ms) { m_patience = ms; }
+    // The bot whose config.yaml the issues are read for ("" or "default" is the main one).
+    void setProfile(const QString &profile) { m_profile = profile == QLatin1String("default") ? QString() : profile; }
+    QVariantList configIssues() const { return m_configIssues; }
+    QString configWords() const;
 
     bool loading() const { return m_loading; }
     QString error() const { return m_error; }
@@ -97,6 +107,9 @@ private:
     QString words(const QString &state) const;
 
     QPointer<GatewayClient> m_client;
+    QString m_profile;
+    QVariantList m_configIssues;
+    int m_configGeneration = 0;
     bool m_loading = false;
     QString m_error;
     QString m_version;

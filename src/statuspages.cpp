@@ -128,12 +128,55 @@ StatusPage::StatusPage(QObject *parent) : QObject(parent) {
     connect(&m_poll, &QTimer::timeout, this, &StatusPage::poll);
 }
 
+// Each issue as HQ's ConfigIssue reads it: a message, a severity (warning when none is named) and a hint.
+QVariantList StatusWords::configIssues(const QJsonObject &answer) {
+    QList<QVariantMap> errors, warnings;
+    for (const QJsonValue &value : answer.value("issues").toArray()) {
+        const QJsonObject row = value.toObject();
+        const QString message = Diagnostics::redact(row.value("message").toString().trimmed());
+        if (message.isEmpty())
+            continue;
+        const QString severity = row.value("severity").toString().trimmed().toLower();
+        const bool error = severity == u"error";
+        const QVariantMap issue{{"error", error}, {"message", message}, {"hint", Diagnostics::redact(row.value("hint").toString().trimmed())}};
+        (error ? errors : warnings).append(issue);
+    }
+    QVariantList out;
+    for (const QVariantMap &issue : errors + warnings)
+        out.append(issue);
+    return out;
+}
+
+QString StatusPage::configWords() const {
+    int errors = 0;
+    for (const QVariant &issue : m_configIssues)
+        errors += issue.toMap().value("error").toBool() ? 1 : 0;
+    const int warnings = int(m_configIssues.size()) - errors;
+    QStringList parts;
+    if (errors > 0)
+        parts << tr("%n errors", nullptr, errors);
+    if (warnings > 0)
+        parts << tr("%n warnings", nullptr, warnings);
+    return parts.join(QStringLiteral(" · "));
+}
+
 void StatusPage::refresh() {
     if (!m_client)
         return;
     m_loading = true;
     m_error.clear();
     emit changed();
+    // config.yaml's issues (Hermes 1.0); an older Hermes answers 404 and has none to show.
+    QUrlQuery query;
+    if (!m_profile.isEmpty())
+        query.addQueryItem(QStringLiteral("profile"), m_profile);
+    const int generation = ++m_configGeneration;
+    m_client->get(QStringLiteral("/api/config/issues"), query, [this, generation](int status, const QByteArray &body) {
+        if (generation != m_configGeneration)
+            return;
+        m_configIssues = status == 200 ? StatusWords::configIssues(QJsonDocument::fromJson(body).object()) : QVariantList();
+        emit changed();
+    });
     m_client->get(QStringLiteral("/api/status"), {}, [this](int status, const QByteArray &body) {
         m_loading = false;
         if (status != 200) {

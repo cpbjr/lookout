@@ -117,6 +117,10 @@
     "one": "%n dag",
     "other": "%n dage"
   },
+  "%n errors": {
+    "one": "%n fejl",
+    "other": "%n fejl"
+  },
   "%n jobs": {
     "one": "%n job",
     "other": "%n job"
@@ -172,6 +176,10 @@
   "%n tools": {
     "one": "%n værktøj",
     "other": "%n værktøjer"
+  },
+  "%n warnings": {
+    "one": "%n advarsel",
+    "other": "%n advarsler"
   },
   "(%n attachments)": {
     "one": "(%n vedhæftning)",
@@ -375,6 +383,7 @@
   "Compressing context…": "Komprimerer kontekst…",
   "Compression is still running in the background.": "Komprimeringen kører stadig i baggrunden.",
   "Compression was stopped.": "Komprimeringen blev stoppet.",
+  "Config Issues": "Konfigurationsproblemer",
   "Confirm": "Bekræft",
   "Connected": "Forbundet",
   "Connected in %1 ms": "Forbundet på %1 ms",
@@ -725,6 +734,7 @@
   "Hermes isn't answering": "Hermes svarer ikke",
   "Hermes made the group chat, but its answer couldn’t be read. It will show in your list shortly.": "Hermes oprettede gruppechatten, men svaret kunne ikke læses. Den dukker snart op på din liste.",
   "Hermes no longer accepts connections at the saved address. On the computer running Hermes, check HERMES_DASHBOARD_PUBLIC_URL in ~/.hermes/.env. Lookout keeps trying.": "Hermes tager ikke længere imod forbindelser på den gemte adresse. Tjek HERMES_DASHBOARD_PUBLIC_URL i ~/.hermes/.env på computeren, der kører Hermes. Lookout bliver ved med at prøve.",
+  "Hermes read these in config.yaml on your gateway when it started. Fix them there, then restart the gateway.": "Hermes fandt disse i config.yaml på din gateway, da den startede. Ret dem der, og genstart så gatewayen.",
   "Hermes restarts when the update finishes. Bots stop for a moment.": "Hermes genstarter, når opdateringen er færdig. Bots stopper et øjeblik.",
   "Hermes runs in a Docker container here": "Hermes kører i en Docker-container her",
   "Hermes says it installed %1, but %2 still reports %3. Restarting Hermes may finish it.": "Hermes siger, at den installerede %1, men %2 melder stadig %3. En genstart af Hermes kan gøre det færdigt.",

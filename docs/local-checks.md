@@ -647,6 +647,14 @@ curl -s -X POST http://127.0.0.1:9400/__fixture/process -d '{"processes": [{"ses
 4. Send it again with the window in the background and a new id: an Omarchy "Credits" notification appears. Send `{"type": "notification.clear", "payload": {"key": "credits.depleted"}}` the same way: the notification goes away.
 5. On your own gateway, the same checks work with a task the bot starts in the background and with Hermes' own credit notices.
 
+## O39: Config issues (Phase 4)
+
+Restart the fake gateway first.
+
+1. In Settings, press Status & Maintenance ›. With nothing wrong in the fake's config, there's no Config Issues heading.
+2. Give it some issues: `curl -s -X POST http://127.0.0.1:9400/__fixture/config-issues -d '{"default": [{"severity": "error", "message": "terminal.backend is not one of local, docker, ssh"}, {"severity": "warning", "message": "memory.limit is very low", "hint": "Raise it"}]}'`, then press Check Again. "Config Issues · 1 error · 1 warning" shows, the error first with a red ✕, the warning with an orange ⚠ and "Raise it" under it, then a line saying to fix them in config.yaml and restart the gateway.
+3. On your own gateway, open Status & Maintenance. If Hermes found anything in your config.yaml, it's listed there.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.
