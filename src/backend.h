@@ -7,6 +7,7 @@
 #include <memory>
 #include <QCache>
 #include <QColor>
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -49,6 +50,7 @@
 
 class Notifier;
 class SecretStore;
+class QNetworkAccessManager;
 
 struct GatewayConfig {
     QString name;
@@ -208,6 +210,10 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList models READ models NOTIFY modelsChanged)
     Q_PROPERTY(bool modelsLoading READ modelsLoading NOTIFY modelsChanged)
     Q_PROPERTY(QString modelsError READ modelsError NOTIFY modelsChanged)
+    // Model Prices (HQ's spec 1x-menus): the models.dev list price lookup and the page's revision.
+    Q_PROPERTY(bool modelPricesFallbackBusy READ modelPricesFallbackBusy NOTIFY modelPricesChanged)
+    Q_PROPERTY(bool modelPricesFallbackFailed READ modelPricesFallbackFailed NOTIFY modelPricesChanged)
+    Q_PROPERTY(int modelPricesRevision READ modelPricesRevision NOTIFY modelPricesChanged)
     // Photos and files for the next message (spec 1x-attachments).
     Q_PROPERTY(QObject *tray READ tray CONSTANT)
     // The chats besides the bot's own, or what a search found (spec 02 §9, 3x-sessions).
@@ -299,6 +305,9 @@ public:
     QVariantList models() const { return m_catalog; }
     bool modelsLoading() const { return m_modelsLoading; }
     QString modelsError() const { return m_modelsError; }
+    bool modelPricesFallbackBusy() const { return m_modelsDevBusy; }
+    bool modelPricesFallbackFailed() const { return m_modelsDevFailed; }
+    int modelPricesRevision() const { return m_modelPricesRevision; }
     QStringList favoriteModels() const { return m_favorites; }
     QString sendMode() const { return m_sendMode; }
     void setSendMode(const QString &mode);
@@ -355,6 +364,16 @@ public:
     Q_INVOKABLE void stopReading() { m_reader.stop(); }
     // Reads the gateway's models; kept for 30 seconds unless `refresh`.
     Q_INVOKABLE void loadModels(bool refresh = false);
+    // ⋯ › Model Prices: the sections {id, title, rows, footer}, narrowed by every word typed.
+    Q_INVOKABLE QVariantList modelPriceSections(const QString &query = QString()) const;
+    // Opens the page: reads the catalog again, then models.dev's list prices for providers the gateway can't price.
+    Q_INVOKABLE void refreshModelPrices();
+    Q_INVOKABLE void retryModelPricesFallback();
+    // The chat's model's price, as the panel's Price fact shows it.
+    Q_INVOKABLE QString modelPriceSubtitle() const;
+    // For tests: a stand-in models.dev server and cache file.
+    void setModelsDevUrl(const QUrl &url) { m_modelsDevUrl = url; }
+    void setModelsDevCachePath(const QString &path);
     // What the catalog says the model can do: {fast, reasoning, canDisableReasoning}, each true when unknown.
     Q_INVOKABLE QVariantMap modelCapabilities(const QString &id, const QString &provider) const;
     // The chat's model for its next reply (config.set key=model). `confirmed` resends one the gateway asked
@@ -580,6 +599,7 @@ signals:
     void notice(const QString &text);
     void modelChanged();
     void modelsChanged();
+    void modelPricesChanged();
     void favoriteModelsChanged();
     // The gateway wants a yes before switching to this model, with its words for why.
     void modelNeedsConfirming(const QString &id, const QString &provider, const QString &message);
@@ -775,10 +795,28 @@ private:
     // The pick that token answers for, so a later pick of another model never spends it.
     QString m_confirmTarget;
     QVariantList m_catalog;
+    // The full model.options providers, signed-in or not, with pricing, plan and usage metadata.
+    QVariantList m_catalogRaw;
     bool m_modelsLoading = false;
     QString m_modelsError;
     QElapsedTimer m_catalogRead;
     QStringList m_favorites;
+    // Model Prices: the reduced models.dev catalog, where it came from, and the page's state.
+    QJsonObject m_modelsDevCosts;
+    QDateTime m_modelsDevAt;
+    bool m_modelsDevBusy = false;
+    bool m_modelsDevFailed = false;
+    bool m_priceSheetOpen = false;
+    bool m_pricesAskedAgain = false;
+    int m_modelPricesRevision = 0;
+    QUrl m_modelsDevUrl = QUrl(QStringLiteral("https://models.dev/api.json"));
+    QString m_modelsDevCachePath;
+    QNetworkAccessManager *m_priceNetwork = nullptr;
+    void readModelsDevCache();
+    void loadModelsDev();
+    void storeModelsDevCache();
+    void modelsDevLoaded(const QJsonObject &costs);
+    void noteModelPricesChanged();
 
     AttachmentTray m_tray;
     QString m_attachDir;

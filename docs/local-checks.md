@@ -200,6 +200,9 @@ With the fake gateway, the header shows "Sonnet 5 · Medium ▾" beside the stat
 4. Star a model. It shows under Favorites at the top, and stays there after `systemctl --user restart lookout`.
 5. With Sonnet 5 picked, Reasoning and Fast are at the bottom. Set Reasoning to High: the header reads "· High". Turn Fast on: "· Fast" is added.
 6. While a reply streams (`slow reply`), pick another model: the notice says it "will be used for your next message."
+7. With Sonnet 5 picked, open the model menu. The Price line reads "Price: $3.00 in · $15.00 out ›". Press it: Model Prices opens with Anthropic first, Sonnet 5 marked "✓ This Chat" and "$3.00 in · $15.00 out · $0.30 cached", then ChatGPT or Codex Subscription with "Included" and "Included with your subscription." under it; Anthropic's footer says "Per million tokens.".
+8. Type `gpt` in Search Models: only the GPT rows and their section remain. Clear the search. Right-click a row: the model ID is copied. Press Done.
+9. On the fake gateway, run `curl -s -X POST http://127.0.0.1:9400/__fixture/prices -d '{"mode": "fallback"}'`, press Refresh in the model panel or reopen Model Prices, and (with internet) the Anthropic rows get list prices from models.dev and say "Per million tokens. List prices from models.dev.". With no internet they read "No price listed" and a line above offers "Try Again" after saying "List prices couldn't be reached.". Set the mode back to `{"mode": "gateway"}` afterwards.
 
 ## O12: photos and files (Phase 3)
 
