@@ -24,7 +24,7 @@ Flow {
             required property int index
             objectName: "trayItem-" + index
             readonly property bool failed: uploadState === "failed"
-            width: 96
+            width: kind === "link" || kind === "folder" ? 112 : 96
             height: 96
             radius: theme.radius
             color: theme.colors.selection
@@ -50,7 +50,8 @@ Flow {
                 wrapMode: Text.WrapAnywhere
                 maximumLineCount: 4
                 elide: Text.ElideRight
-                text: "📄\n" + tile.name
+                text: (tile.kind === "link" ? "🔗\n" + backend.linkDisplay(tile.name)
+                       : tile.kind === "folder" ? "📁\n" + tile.name : "📄\n" + tile.name)
             }
             // Where it is on its way up, in words.
             Label {

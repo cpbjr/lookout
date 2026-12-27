@@ -2664,9 +2664,16 @@ def handler(gateway):
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})
                 wanted = self.body_json().get('path', '')
+                resolved = wanted.replace('~', '/home/hermes', 1)
                 with LOCK:
                     STATE['mkdirs'].append(wanted)
-                return self.reply(200, {'ok': True, 'path': wanted.replace('~', '/home/hermes', 1)})
+                    if resolved.startswith('/home/hermes') and '/' in resolved[1:]:
+                        parent, _, name = resolved.rpartition('/')
+                        TREE.setdefault(parent, [])
+                        if name and name not in TREE[parent]:
+                            TREE[parent].append(name)
+                        TREE.setdefault(resolved, [])
+                return self.reply(200, {'ok': True, 'path': resolved})
             if path == '/__fixture/fence':
                 with LOCK:
                     FENCE.update(self.body_json())

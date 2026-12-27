@@ -1108,6 +1108,155 @@ private slots:
         QVERIFY(!Attachments::prepare(dir.path() + "/missing.txt", dir.path() + "/ready", &draft, &error));
         QCOMPARE(error, QString("Lookout can't read “missing.txt”."));
         QVERIFY(!Attachments::prepareImage(QImage(), dir.path(), &draft, &error));
+
+        // Link…: a bare host gets https://, other schemes stay, and only http(s) with a host is a link.
+        QCOMPARE(Attachments::normaliseLink("example.com/post"), QString("https://example.com/post"));
+        QCOMPARE(Attachments::normaliseLink("http://10.0.0.1:8080/x"), QString("http://10.0.0.1:8080/x"));
+        QCOMPARE(Attachments::normaliseLink("hello world"), QString("hello world"));
+        QCOMPARE(Attachments::normaliseLink("mailto:a@b.test"), QString("mailto:a@b.test"));
+        QVERIFY(Attachments::isLink("https://e.com"));
+        QVERIFY(!Attachments::isLink("ftp://e.com"));
+        // A chip in a stored message opens only a web address.
+        QVERIFY(!Attachments::isLink("file:///etc/passwd"));
+        QVERIFY(!Attachments::isLink("javascript:alert(1)"));
+        QCOMPARE(Attachments::linkDisplay("https://example.com/a"), QString("example.com/a"));
+        QCOMPARE(Attachments::formatRef("plain"), QString("plain"));
+        QCOMPARE(Attachments::formatRef("my docs"), QString("`my docs`"));
+        QCOMPARE(Attachments::formatRef("https://e.com/a(b)"), QString("`https://e.com/a(b)`"));
+        QCOMPARE(Attachments::formatRef(QString("a`b")), QString("\"a`b\""));
+        QCOMPARE(Attachments::formatRef(QString("a`\"b")), QString("'a`\"b'"));
+        QCOMPARE(Attachments::urlRef("https://e.com/a(b)"), QString("@url:`https://e.com/a(b)`"));
+        QCOMPARE(Attachments::folderRef("/w/proj/src", "/w/proj"), QString("@folder:src"));
+        QCOMPARE(Attachments::folderRef("/w/proj", "/w/proj"), QString("@folder:."));
+        QCOMPARE(Attachments::folderRef("/home", "/w/proj"), QString("@folder:/home"));
+        QCOMPARE(Attachments::folderRef("/w/my docs", "/w"), QString("@folder:`my docs`"));
+
+        // Links and folders leave the words, and come back as their own rows; relative and quoted refs read.
+        const Attachments::Parsed linked = Attachments::parseUserText(
+            "@url:`https://e.com/a(b)`\n@folder:src\n@file:/w/a.txt\n\nRead this");
+        QCOMPARE(linked.text, QString("Read this"));
+        QCOMPARE(linked.attachments.size(), 3);
+        QCOMPARE(linked.attachments.at(0).toObject().value("kind").toString(), QString("link"));
+        QCOMPARE(linked.attachments.at(0).toObject().value("path").toString(), QString("https://e.com/a(b)"));
+        QCOMPARE(linked.attachments.at(1).toObject().value("kind").toString(), QString("folder"));
+        QCOMPARE(linked.attachments.at(1).toObject().value("name").toString(), QString("src"));
+        QCOMPARE(linked.attachments.at(2).toObject().value("kind").toString(), QString("file"));
+    }
+
+    void linksAndFoldersAttachToMessages() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double now = double(QDateTime::currentSecsSinceEpoch());
+        gateway.post("/__fixture/chats", {
+            {"link-chat", QJsonObject{{"title", "Link chat"}, {"cwd", "/home/hermes/projects/site"},
+                                      {"last_active", now - 30}, {"messages", QJsonArray{
+                                          QJsonObject{{"role", "user"}, {"content", "start"}},
+                                          QJsonObject{{"role", "assistant"}, {"content", "ready"}}}}}}});
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QVERIFY(backend.openChat("default", "link-chat"));
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 5000);
+        auto *tray = qobject_cast<AttachmentTray *>(backend.tray());
+        auto *messages = backend.messages();
+        const int before = messages->count();
+
+        // A link needs no upload; a bare host gains https://, the same URL twice is one chip.
+        QVERIFY(!backend.attachLink("not a link"));
+        QVERIFY(backend.attachLink("example.com/post"));
+        QVERIFY(backend.attachLink("https://example.com/post"));
+        QVERIFY(backend.attachLink("http://10.0.0.1:8080/x"));
+        QCOMPARE(tray->count(), 2);
+        QVERIFY(tray->ready());
+        // Folders are refs too, relative inside the chat's folder and quoted when they hold a space.
+        QVERIFY(backend.attachFolder("/home/hermes/projects/site/src"));
+        QVERIFY(backend.attachFolder("/home/hermes/projects/site/src"));
+        QVERIFY(backend.attachFolder("/home/hermes/projects/my docs"));
+        QCOMPARE(tray->count(), 4);
+        QCOMPARE(tray->items().at(2).refText, QString("@folder:src"));
+        QCOMPARE(tray->items().at(3).refText, QString("@folder:`/home/hermes/projects/my docs`"));
+        QVERIFY(tray->ready());
+
+        QVERIFY(backend.send("hi"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && messages->count() == before + 2, 5000);
+        QCOMPARE(messages->at(before).attachments.size(), 4);
+        QCOMPARE(gateway.state().value("prompts").toArray().last().toObject().value("text").toString(),
+                 QString("@url:https://example.com/post\n@url:http://10.0.0.1:8080/x\n@folder:src\n"
+                         "@folder:`/home/hermes/projects/my docs`\n\nhi"));
+        QCOMPARE(gateway.state().value("attached").toArray().size(), 0);
+        QVERIFY(gateway.state().value("uploads").toArray().isEmpty());
+    }
+
+    void folderPickerListsAndCreatesFolders() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double now = double(QDateTime::currentSecsSinceEpoch());
+        gateway.post("/__fixture/chats", {
+            {"folder-chat", QJsonObject{{"title", "Folder chat"}, {"cwd", "/home/hermes/projects/site"},
+                                        {"last_active", now - 20}, {"messages", QJsonArray{
+                                            QJsonObject{{"role", "user"}, {"content", "start"}},
+                                            QJsonObject{{"role", "assistant"}, {"content", "ready"}}}}}}});
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QVERIFY(backend.openChat("default", "folder-chat"));
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 5000);
+        auto *picker = backend.attachmentFolders();
+
+        // Opens in the chat's own folder, showing folders only.
+        backend.openAttachmentFolderPicker();
+        QTRY_VERIFY_WITH_TIMEOUT(picker->active() && !picker->loading(), 5000);
+        QCOMPARE(picker->dir(), QString("/home/hermes/projects/site"));
+        QStringList names;
+        for (const QVariant &value : picker->folders())
+            names << value.toMap().value("name").toString();
+        QCOMPARE(names, (QStringList{"secret", "src"}));
+        QVERIFY(picker->canSelect());
+        QVERIFY(picker->canGoUp());
+
+        // Up twice reaches the folder with a dot-folder, hidden until Show Hidden.
+        picker->up();
+        QTRY_VERIFY_WITH_TIMEOUT(!picker->loading(), 5000);
+        QCOMPARE(picker->dir(), QString("/home/hermes/projects"));
+        picker->up();
+        QTRY_VERIFY_WITH_TIMEOUT(!picker->loading(), 5000);
+        QCOMPARE(picker->dir(), QString("/home/hermes"));
+        names.clear();
+        for (const QVariant &value : picker->folders())
+            names << value.toMap().value("name").toString();
+        QCOMPARE(names, (QStringList{"projects"}));
+        picker->toggleHidden();
+        names.clear();
+        for (const QVariant &value : picker->folders())
+            names << value.toMap().value("name").toString();
+        QCOMPARE(names, (QStringList{".hermes", "projects"}));
+
+        // A folder the gateway won't open says why and can't be chosen; Try Again reads it again.
+        picker->enter("/home/hermes/projects/site/secret");
+        QTRY_VERIFY_WITH_TIMEOUT(!picker->loading() && !picker->problem().isEmpty(), 5000);
+        QCOMPARE(picker->problem().value("title").toString(), QString("Your Gateway Can’t Open This Folder"));
+        QVERIFY(!picker->canSelect());
+        picker->enter("/home/hermes/projects/site");
+        QTRY_VERIFY_WITH_TIMEOUT(!picker->loading() && picker->problem().isEmpty(), 5000);
+
+        // New Folder checks the name first, then makes it and opens it.
+        QVERIFY(!picker->validFolderName(""));
+        QVERIFY(!picker->validFolderName("."));
+        QVERIFY(!picker->validFolderName("a/b"));
+        QVERIFY(picker->validFolderName("notes"));
+        picker->create("notes");
+        QTRY_VERIFY_WITH_TIMEOUT(!picker->loading() && picker->dir() == "/home/hermes/projects/site/notes", 5000);
+        QCOMPARE(gateway.state().value("mkdirs").toArray().last().toString(), QString("/home/hermes/projects/site/notes"));
+
+        // Selecting a folder puts a folder chip in the tray with its relative ref.
+        auto *tray = qobject_cast<AttachmentTray *>(backend.tray());
+        QVERIFY(backend.attachFolder("/home/hermes/projects/site/src"));
+        QCOMPARE(tray->count(), 1);
+        QCOMPARE(tray->items().at(0).kind, QString("folder"));
+        QCOMPARE(tray->items().at(0).name, QString("src"));
+        QCOMPARE(tray->items().at(0).refText, QString("@folder:src"));
+        picker->stop();
+        QVERIFY(!picker->active());
     }
 
     void filesAndPhotosGoUpAndWithTheMessage() {
@@ -4551,6 +4700,82 @@ private slots:
                  QString("What do you see in this image?"));
         // The bubble shows the photo, from this computer's copy.
         QTRY_VERIFY(item(window->contentItem(), "attachments-0-0"));
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void windowShowsLinkAndFolderDialogs() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+
+        // Link…: a bare host turns into https://, the hint explains a bad URL, and Attach is off until it's a link.
+        auto *linkDialog = window->findChild<QObject *>("linkDialog");
+        QVERIFY(linkDialog);
+        QVERIFY(QMetaObject::invokeMethod(linkDialog, "open"));
+        QTRY_VERIFY(linkDialog->property("opened").toBool());
+        auto *linkContent = qvariant_cast<QQuickItem *>(linkDialog->property("contentItem"));
+        QVERIFY(linkContent);
+        auto *field = item(linkContent, "linkField");
+        auto *linkAttach = item(linkContent, "linkAttach");
+        auto *linkDescription = item(linkContent, "linkDescription");
+        QVERIFY(field && linkAttach && linkDescription);
+        QVERIFY(!linkAttach->isEnabled());
+        field->setProperty("text", "hello world");
+        QTRY_COMPARE(linkDescription->property("text").toString(), QString("Include the full URL, e.g. https://…"));
+        QVERIFY(!linkAttach->isEnabled());
+        field->setProperty("text", "example.com/post");
+        QTRY_VERIFY(linkAttach->isEnabled());
+        QCOMPARE(linkDescription->property("text").toString(),
+                 QString("The page is fetched and included with your next message."));
+        QMetaObject::invokeMethod(linkAttach, "clicked");
+        QTRY_VERIFY(!linkDialog->property("opened").toBool());
+        auto *tray = qobject_cast<AttachmentTray *>(backend.tray());
+        QCOMPARE(tray->count(), 1);
+        QCOMPARE(tray->items().at(0).kind, QString("link"));
+        QCOMPARE(tray->items().at(0).refText, QString("@url:https://example.com/post"));
+
+        // Folder…: opens at the gateway's default folder, lists folders, and Select Folder adds its chip.
+        backend.openAttachmentFolderPicker();
+        auto *folderDialog = window->findChild<QObject *>("folderDialog");
+        QVERIFY(folderDialog);
+        QVERIFY(QMetaObject::invokeMethod(folderDialog, "open"));
+        QTRY_VERIFY(folderDialog->property("opened").toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.attachmentFolders()->loading(), 5000);
+        auto *folderContent = qvariant_cast<QQuickItem *>(folderDialog->property("contentItem"));
+        QVERIFY(folderContent);
+        auto *path = item(folderContent, "folderPickerPath");
+        auto *select = item(folderContent, "folderPickerSelect");
+        QVERIFY(path && select);
+        QTRY_COMPARE(path->property("text").toString(), QString("/home/hermes/projects/site"));
+        QVERIFY(select->isEnabled());
+        QMetaObject::invokeMethod(select, "clicked");
+        QTRY_VERIFY(!folderDialog->property("opened").toBool());
+        QCOMPARE(tray->count(), 2);
+        QCOMPARE(tray->items().at(1).kind, QString("folder"));
+        QCOMPARE(tray->items().at(1).name, QString("site"));
+        QTRY_VERIFY(item(window->contentItem(), "trayItem-1"));
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }
