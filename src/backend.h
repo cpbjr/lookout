@@ -214,8 +214,9 @@ class Backend : public QObject {
     Q_PROPERTY(bool modelPricesFallbackBusy READ modelPricesFallbackBusy NOTIFY modelPricesChanged)
     Q_PROPERTY(bool modelPricesFallbackFailed READ modelPricesFallbackFailed NOTIFY modelPricesChanged)
     Q_PROPERTY(int modelPricesRevision READ modelPricesRevision NOTIFY modelPricesChanged)
-    // Photos and files for the next message (spec 1x-attachments).
+    // Photos, files, folders and links for the next message (spec 1x-attachments, 3x-composer §4–5).
     Q_PROPERTY(QObject *tray READ tray CONSTANT)
+    Q_PROPERTY(AttachmentFolders *attachmentFolders READ attachmentFolders CONSTANT)
     // The chats besides the bot's own, or what a search found (spec 02 §9, 3x-sessions).
     Q_PROPERTY(QObject *sessions READ sessions CONSTANT)
     // Every bot on the gateway, with its head; the one whose chat is open is current.
@@ -297,6 +298,7 @@ public:
     QueueModel *queue() { return &m_queue; }
     ReadAloud *reader() { return &m_reader; }
     AttachmentTray *tray() { return &m_tray; }
+    AttachmentFolders *attachmentFolders() { return &m_attachmentFolders; }
     QString model() const { return m_model; }
     QString modelProvider() const { return m_modelProvider; }
     QString modelName() const;
@@ -385,6 +387,15 @@ public:
     // Photos and files for the next message, made ready and uploaded at once. Gives how many were added;
     // what couldn't be is said in a notice.
     Q_INVOKABLE int attach(const QList<QUrl> &files);
+    // A link from the Link… dialog, or a folder picked on the gateway's computer: no upload, just a ref.
+    Q_INVOKABLE QString normaliseLink(const QString &text) const { return Attachments::normaliseLink(text); }
+    Q_INVOKABLE bool isLink(const QString &text) const { return Attachments::isLink(text); }
+    Q_INVOKABLE QString linkDisplay(const QString &url) const { return Attachments::linkDisplay(url); }
+    // A link chip opens only an http(s) address: a stored message can name any other kind, such as file://.
+    Q_INVOKABLE bool isWebLink(const QString &url) const { return Attachments::isLink(url) && QUrl(url).isValid(); }
+    Q_INVOKABLE bool attachLink(const QString &text);
+    Q_INVOKABLE bool attachFolder(const QString &path);
+    Q_INVOKABLE void openAttachmentFolderPicker();
     // A picture is on the clipboard; with `alone`, and no words with it (so Ctrl+V means the picture).
     Q_INVOKABLE bool canPasteImage(bool alone = false) const;
     Q_INVOKABLE bool pasteImage();
@@ -819,6 +830,7 @@ private:
     void noteModelPricesChanged();
 
     AttachmentTray m_tray;
+    AttachmentFolders m_attachmentFolders;
     QString m_attachDir;
 
     // Sessions: the bots by profile, the list as last read, and a search's state.
@@ -899,6 +911,7 @@ private:
     bool m_groupByProject = false;
     QSet<QString> m_expandedGroups;
     QString m_sessionBotFilter;
+    QString currentChatFolder() const;
     void leaveChat();
     void resumeChat(const QString &stored, int generation);
     QString m_uploadRoot;

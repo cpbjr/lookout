@@ -6,7 +6,13 @@
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QObject>
+#include <QPointer>
 #include <QString>
+#include <QVariantList>
+#include <QVariantMap>
+
+class GatewayClient;
 
 // Photos and files for the next message (HQ's spec 1x-attachments): each is made ready on this computer
 // first (a photo becomes a JPEG of at most 3072 px with no metadata, so no location goes with it), then
@@ -19,11 +25,12 @@ constexpr int MaxPerMessage = 16;
 
 struct Draft {
     QString id;
-    QString kind;       // "image" or "file"
-    QString name;       // the safe name it's uploaded as
+    QString kind;       // "image", "file", "folder" or "link"
+    QString name;       // the safe name it's uploaded as, a folder's name, or a link's URL
     QString localPath;  // the prepared copy on this computer
     QString folder;     // its staging folder's name on the gateway, a fresh UUID
-    QString remotePath; // where the gateway stored it, once uploaded
+    QString remotePath; // where the gateway stored it, or a folder's path or a link's URL
+    QString refText;    // a folder's @folder: or a link's @url: ref, sent before the words
     QString state;      // "uploading", "uploaded", "waiting" (for the connection) or "failed"
     QString error;      // why it failed, in words
     qint64 size = 0;
@@ -42,8 +49,20 @@ bool prepareImage(const QImage &image, const QString &directory, Draft *draft, Q
 // The text a message with attachments sends: the files' refs, a blank line, then the words; photos alone ask
 // what's in them (spec §3.7).
 QString promptText(const QString &typed, const QStringList &fileRefs, bool hasImages);
-// What a stored user row carries: its words, and the photos and files it named with @image:, @file: and
-// [Image attached at: …] lines, which leave the words (spec §7.1).
+// The Link… dialog's rules (spec 3x-composer §4.2): a bare host gets https://, and only http(s) with a
+// character after the slashes is a link.
+QString normaliseLink(const QString &text);
+bool isLink(const QString &text);
+// "https://example.com/a" -> "example.com/a" for the chip.
+QString linkDisplay(const QString &url);
+// A ref value: bare unless it holds whitespace or one of ()[]{}<>"'`; backticks, else double, else single.
+QString formatRef(const QString &value);
+QString urlRef(const QString &url);
+// The @folder: ref for a folder, relative inside the chat's folder ("." for the folder itself), absolute outside.
+QString folderRef(const QString &path, const QString &chatFolder);
+// What a stored user row carries: its words, and the photos, files, folders and links it named with @image:,
+// @file:, @folder:, @url: and [Image attached at: …] lines, which leave the words (spec §7.1).
+
 struct Parsed {
     QString text;
     QJsonArray attachments; // [{kind, name, path}]
@@ -82,4 +101,69 @@ signals:
 
 private:
     QList<Attachments::Draft> m_items;
+};
+
+// Folder… on the + menu (spec 3x-composer §5): folders on the gateway's computer, starting in the chat's own
+// folder, else the gateway's default folder, else /.
+class AttachmentFolders : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(bool active READ active NOTIFY changed)
+    Q_PROPERTY(QString dir READ dir NOTIFY changed)
+    Q_PROPERTY(QString dirShown READ dirShown NOTIFY changed)
+    Q_PROPERTY(QVariantList folders READ folders NOTIFY changed)
+    Q_PROPERTY(bool canGoUp READ canGoUp NOTIFY changed)
+    Q_PROPERTY(bool loading READ loading NOTIFY changed)
+    // {title, body}; empty while the folder loads or shows.
+    Q_PROPERTY(QVariantMap problem READ problem NOTIFY changed)
+    Q_PROPERTY(bool showHidden READ showHidden NOTIFY changed)
+    Q_PROPERTY(bool canSelect READ canSelect NOTIFY changed)
+    Q_PROPERTY(bool mkdirUnsupported READ mkdirUnsupported NOTIFY changed)
+    Q_PROPERTY(QString createError READ createError NOTIFY createErrorChanged)
+
+public:
+    explicit AttachmentFolders(QObject *parent = nullptr) : QObject(parent) {}
+    void setClient(GatewayClient *client);
+    void start(const QString &profile, const QString &chatFolder);
+    Q_INVOKABLE void stop();
+    Q_INVOKABLE void retry();
+    Q_INVOKABLE void enter(const QString &path);
+    Q_INVOKABLE void up();
+    Q_INVOKABLE void toggleHidden();
+    Q_INVOKABLE bool validFolderName(const QString &name) const;
+    Q_INVOKABLE void create(const QString &name);
+    Q_INVOKABLE void clearCreateError();
+
+    bool active() const { return m_active; }
+    QString dir() const { return m_dir; }
+    QString dirShown() const;
+    QVariantList folders() const;
+    bool canGoUp() const;
+    bool loading() const { return m_loading; }
+    QVariantMap problem() const { return m_problem; }
+    bool showHidden() const { return m_showHidden; }
+    bool canSelect() const;
+    bool mkdirUnsupported() const { return m_mkdirUnsupported; }
+    QString createError() const { return m_createError; }
+
+signals:
+    void changed();
+    void createErrorChanged();
+
+private:
+    void readDefault(bool fallbackToRoot, bool fromChat);
+    void readDir(const QString &path);
+    void failRead(int status, const QByteArray &body, bool fromChat);
+
+    QPointer<GatewayClient> m_client;
+    QString m_profile;
+    QString m_chatFolder;
+    QString m_dir;
+    QVariantList m_allFolders;
+    bool m_active = false;
+    bool m_loading = false;
+    bool m_showHidden = false;
+    bool m_mkdirUnsupported = false;
+    QVariantMap m_problem;
+    QString m_createError;
+    int m_generation = 0;
 };
