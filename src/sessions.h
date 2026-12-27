@@ -8,6 +8,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QList>
+#include <QSet>
 #include <QString>
 
 #include "heads.h"
@@ -33,6 +34,8 @@ struct Row {
     bool unread = false;
     bool hidden = false;
     bool hit = false; // found in what was said, not in the listed rows
+    bool more = false; // a Show More row under a capped project group, not a chat
+    QString moreGroup;
 };
 
 // A stored row, or a search hit (`session_id`, `last_active`); nothing without an id.
@@ -63,7 +66,7 @@ class SessionModel : public QAbstractListModel {
 
 public:
     enum Role { IdRole = Qt::UserRole + 1, ProfileRole, TitleRole, LineRole, TimeRole, SectionRole, UnreadRole,
-                PinnedRole, CurrentRole, HitRole, ArchivedRole };
+                PinnedRole, CurrentRole, HitRole, ArchivedRole, MoreRole };
     using QAbstractListModel::QAbstractListModel;
     int rowCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : int(m_rows.size()); }
     QVariant data(const QModelIndex &index, int role) const override;
@@ -72,10 +75,12 @@ public:
 
     // Pinned first, then by date group, newest first, then archived ones; hits after them under "In What Was Said".
     // `groupOf` (chat key -> project label) groups by project instead of by date, in `groupOrder`; `flat` puts the
-    // dated chats in one untitled run newest first.
+    // dated chats in one untitled run newest first. With `groupLimit` over zero, each project group shows that many
+    // chats and a Show More row unless its label is in `expandedGroups`.
     void set(const QList<Sessions::Row> &rows, const QHash<QString, QString> &botNames, const QString &current,
              const QDateTime &now = QDateTime::currentDateTime(),
-             const QHash<QString, QString> &groupOf = {}, const QStringList &groupOrder = {}, bool flat = false);
+             const QHash<QString, QString> &groupOf = {}, const QStringList &groupOrder = {}, bool flat = false,
+             const QSet<QString> &expandedGroups = {}, int groupLimit = 0);
     const QList<Sessions::Row> &rows() const { return m_rows; }
     void setCurrent(const QString &current);
     // Its dot off, in place, so the list doesn't move under the pointer.

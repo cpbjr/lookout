@@ -868,12 +868,16 @@ Rectangle {
                 required property bool current
                 required property bool hit
                 required property bool archived
-                objectName: "sessionRow-" + index
+                required property bool more
+                required property string section
+                objectName: row.more ? "sessionShowMore-" + index : "sessionRow-" + index
                 width: ListView.view.width
                 highlighted: current
                 topPadding: 8
                 bottomPadding: 8
                 function showMenu(x, y) {
+                    if (row.more)
+                        return
                     rowMenu.row = row
                     moveMenu.targets = backend.projects.targets(profile, sessionId)
                     rowMenu.popup(row, x, y)
@@ -883,6 +887,10 @@ Rectangle {
                     onTapped: (point) => row.showMenu(point.position.x, point.position.y)
                 }
                 function open() {
+                    if (row.more) {
+                        backend.showMoreInGroup(section)
+                        return
+                    }
                     // The list may be read again as the chat opens, and this row with it.
                     const list = pane
                     if (backend.openChat(profile, sessionId))
@@ -892,6 +900,7 @@ Rectangle {
                 contentItem: ColumnLayout {
                     spacing: 2
                     RowLayout {
+                        visible: !row.more
                         Layout.fillWidth: true
                         spacing: 6
                         Rectangle {
@@ -915,6 +924,7 @@ Rectangle {
                     }
                     Label {
                         Layout.fillWidth: true
+                        visible: !row.more
                         text: row.hit ? pane.marked(row.line) : row.line
                         textFormat: row.hit ? Text.StyledText : Text.PlainText
                         color: theme.colors.muted
@@ -922,6 +932,14 @@ Rectangle {
                         elide: Text.ElideRight
                         maximumLineCount: row.hit ? 2 : 1
                         wrapMode: row.hit ? Text.Wrap : Text.NoWrap
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        visible: row.more
+                        text: qsTr("Show More")
+                        color: theme.accent
+                        font.pixelSize: 12
+                        font.bold: true
                     }
                 }
             }
