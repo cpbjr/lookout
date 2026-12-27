@@ -11,6 +11,7 @@
 // `lookout gateways`        the saved gateways, the one in use marked
 // `lookout use NAME`        moves to another saved gateway
 // `lookout remove-gateway NAME` forgets a gateway and takes its password out of the keyring
+// `lookout doctor [--json]` checks the install, the keyring and the gateway, with the diagnostics report
 
 #include <QCoreApplication>
 #include <QDir>
@@ -41,6 +42,7 @@
 #include <unistd.h>
 
 #include "backend.h"
+#include "diagnostics.h"
 #include "headprovider.h"
 #include "mediaprovider.h"
 #include "controlserver.h"
@@ -67,7 +69,7 @@ QTextStream &err() {
 
 int usage(int code) {
     (code ? err() : out())
-        << "Usage: lookout [open | --background | approve N | deny N | status [--json] |\n"
+        << "Usage: lookout [open | --background | approve N | deny N | status [--json] | doctor [--json] |\n"
            "               add-gateway NAME URL (USERNAME | --nous) | sign-in NAME | gateways | use NAME |\n"
            "               remove-gateway NAME | setup [--yes] | teardown [--yes] |\n"
            "               --help | --version]\n"
@@ -76,6 +78,7 @@ int usage(int code) {
            "  --background   stay connected with no window; approvals arrive as notifications\n"
            "  approve N      run approval N once     deny N   refuse it\n"
            "  status         the gateway connection and the approvals waiting\n"
+           "  doctor         check the install, keyring and gateway, and print the diagnostics report\n"
            "  add-gateway    save a gateway; type its password on stdin, it goes to the keyring,\n"
            "                 or with --nous, sign in with Nous in your browser\n"
            "  sign-in        sign a saved gateway in again\n"
@@ -296,6 +299,107 @@ int removeGateway(const QStringList &args) {
     return 0;
 }
 
+int doctor(const QStringList &args) {
+    const bool json = args.size() == 3 && args.value(2) == "--json";
+    if (args.size() > 3 || (args.size() == 3 && !json))
+        return usage(2);
+    Diagnostics::DoctorFacts facts;
+    facts.version = QString::fromLatin1(Version);
+    facts.configPath = Backend::configPath();
+    QString error;
+    const QList<GatewayConfig> saved = Backend::readGateways(facts.configPath, &error);
+    facts.configOk = error.isEmpty();
+    facts.configError = error;
+    facts.gatewayCount = int(saved.size());
+    facts.settingsPath = Backend::settingsPath();
+    {
+        QFile settings(facts.settingsPath);
+        if (settings.exists()) {
+            if (!settings.open(QIODevice::ReadOnly)) {
+                facts.settingsOk = false;
+                facts.settingsError = settings.errorString();
+            } else {
+                QJsonParseError parse{};
+                QJsonDocument::fromJson(settings.readAll(), &parse);
+                if (parse.error != QJsonParseError::NoError) {
+                    facts.settingsOk = false;
+                    facts.settingsError = QStringLiteral("isn't valid JSON: ") + parse.errorString();
+                }
+            }
+        }
+    }
+    facts.cacheDir = QFileInfo(Backend::cachePath()).absolutePath();
+    QDir().mkpath(facts.cacheDir);
+    facts.cacheOk = QFileInfo(facts.cacheDir).isWritable();
+    KeyringSecretStore keyring;
+    for (const GatewayConfig &config : saved) {
+        Diagnostics::DoctorFacts::SavedGateway row;
+        row.name = config.name;
+        row.url = config.url.toString();
+        row.kind = config.kind;
+        QString secretError;
+        row.hasSecret = keyring.lookup(config.name, &secretError).has_value();
+        row.secretError = secretError;
+        facts.gateways.append(row);
+    }
+    QString report;
+    if (const auto answer = ControlServer::ask(ControlServer::defaultPath(), {{"command", "doctor"}}, 3000)) {
+        if (answer->value("ok").toBool()) {
+            facts.running = true;
+            facts.activeGateway = answer->value("gateway").toString();
+            facts.status = answer->value("status").toString();
+            facts.statusError = answer->value("error").toString();
+            facts.caughtCrashes = answer->value("caughtCrashes").toInt();
+            facts.mainHangs = answer->value("mainHangs").toInt();
+            facts.longestSeconds = answer->value("longestSeconds").toDouble();
+            report = answer->value("report").toString();
+        }
+    }
+    if (!facts.running) {
+        // Not running: the counts and errors still come from the files beside the transcripts.
+        const QString folder = QDir::cleanPath(QFileInfo(Backend::cachePath()).absolutePath() + QStringLiteral("/../diagnostics"));
+        Diagnostics::Stability &stability = Diagnostics::Stability::instance();
+        stability.setStore(folder + QStringLiteral("/stability.json"), facts.version);
+        facts.caughtCrashes = stability.count(QStringLiteral("caughtCrashes"));
+        facts.mainHangs = stability.count(QStringLiteral("mainHangs"));
+        facts.longestSeconds = stability.longestSeconds();
+        Diagnostics::Log::instance().setStore(folder + QStringLiteral("/errors.json"), facts.version);
+        const QList<Diagnostics::Section> sections{
+            {QObject::tr("App"),
+             {{QObject::tr("Version"), facts.version, {}}, {QStringLiteral("Qt"), QString::fromLatin1(qVersion()), {}}},
+             {}, {}, {}},
+            {QObject::tr("Storage"),
+             {{QObject::tr("Gateways"), facts.configPath, {}},
+              {QObject::tr("Settings"), facts.settingsPath, {}},
+              {QObject::tr("Cache"), facts.cacheDir, {}}},
+             {}, {}, {}},
+            {QObject::tr("Stability, this build"),
+             {{QObject::tr("Crashes caught by Lookout"), QString::number(facts.caughtCrashes), QStringLiteral("caughtCrashes")},
+              {QObject::tr("Lookout stopped responding"), QString::number(facts.mainHangs), QStringLiteral("mainHangs")},
+              {QObject::tr("Longest unresponsive stretch"),
+               QObject::tr("%1 s").arg(QString::number(facts.longestSeconds, 'f', 1)),
+               QStringLiteral("mainHangLongestSeconds")}},
+             {}, {}, {}}};
+        report = Diagnostics::report(sections, Diagnostics::fold(Diagnostics::Log::instance().recent()),
+                                     Diagnostics::Log::instance().earlier(), QDateTime::currentDateTime());
+    }
+    const QList<Diagnostics::Check> checks = Diagnostics::doctorChecks(facts);
+    if (json) {
+        QJsonArray list;
+        for (const Diagnostics::Check &check : checks) {
+            const QString level = check.level == Diagnostics::Check::Level::Ok ? QStringLiteral("ok")
+                                  : check.level == Diagnostics::Check::Level::Warn ? QStringLiteral("warn")
+                                                                                   : QStringLiteral("fail");
+            list.append(QJsonObject{{"level", level}, {"text", Diagnostics::redact(check.text)}});
+        }
+        const QJsonObject answer{{"ok", Diagnostics::doctorOk(checks)}, {"checks", list}, {"report", report}};
+        out() << QJsonDocument(answer).toJson(QJsonDocument::Compact) << "\n" << Qt::flush;
+    } else {
+        out() << Diagnostics::doctorReport(checks, report) << Qt::flush;
+    }
+    return Diagnostics::doctorOk(checks) ? 0 : 1;
+}
+
 int ask(const QJsonObject &request, bool json) {
     QString error;
     const auto answer = ControlServer::ask(ControlServer::defaultPath(), request, 3000, &error);
@@ -402,6 +506,8 @@ int cli(int argc, char *argv[]) {
         return removeGateway(args);
     if (command == "status")
         return ask({{"command", "status"}}, args.value(2) == "--json");
+    if (command == "doctor")
+        return doctor(args);
     if (command == "setup" || command == "teardown") {
         if (args.size() > 3 || (args.size() == 3 && args[2] != "--yes"))
             return usage(2);
@@ -462,6 +568,11 @@ int main(int argc, char *argv[]) {
     Backend backend(&keyring, &notifier);
     backend.setCachePath(Backend::cachePath());
     backend.setSettingsPath(Backend::settingsPath());
+    // A fatal signal writes a marker the next launch counts (HQ's spec 3x-diagnostics §2.4), and a watchdog counts
+    // the times the main thread stops answering.
+    Diagnostics::Stability::instance().installCrashHandler();
+    auto *watchdog = new Diagnostics::Watchdog(&app);
+    watchdog->start();
     // Replies and failures come as notifications while you're not looking at the window.
     backend.setAttentive(!background);
     QObject::connect(&app, &QGuiApplication::applicationStateChanged, &backend,

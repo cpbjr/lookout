@@ -4,12 +4,15 @@
 
 #include <QDateTime>
 #include <QElapsedTimer>
+#include <QHash>
 #include <QList>
 #include <QObject>
 #include <QString>
 #include <QTimer>
 #include <QVariantList>
 #include <functional>
+
+class QThread;
 
 // Diagnostics (HQ's spec 3x-diagnostics §2 to §5): what went wrong and how the connection has done, kept so a bug
 // report can carry it, with passwords, tokens and web-address details taken out first.
@@ -89,6 +92,102 @@ private:
 
 // Records a failure shown to the person, and returns it unchanged to show.
 QString failed(const QString &message);
+
+// Stability, this build (HQ's spec 3x-diagnostics §2.4): crashes Lookout caught in a signal handler and the times
+// its main thread stopped answering, kept per build beside the errors so they last a restart. A marker file holds
+// a crash until the next launch, which picks it up, counts it and removes it.
+class Stability : public QObject {
+    Q_OBJECT
+
+public:
+    static Stability &instance();
+    // Where the counts live, and this version: another version's counts are dropped.
+    void setStore(const QString &path, const QString &build);
+    void record(const QString &name); // e.g. "caughtCrashes", "mainHangs"
+    void recordStretch(double seconds); // the longest pause so far, if longer
+    int count(const QString &name) const;
+    QDateTime lastAt(const QString &name) const;
+    double longestSeconds() const { return m_longestSeconds; }
+    // Fatal signals write the marker before the process dies; false when no store was set.
+    bool installCrashHandler();
+    // For tests: forget everything.
+    void reset();
+
+signals:
+    void changed();
+
+private:
+    Stability() = default;
+    void save();
+
+    struct Tally {
+        int count = 0;
+        QDateTime last;
+    };
+    QString m_path;
+    QString m_build;
+    QString m_marker;
+    QHash<QString, Tally> m_counts;
+    double m_longestSeconds = 0;
+};
+
+// Pings the main thread from a worker thread: a ping still unanswered after the hang threshold counts a hang, and
+// its eventual answer records the pause's length (HQ's spec §8.4 "main.hang"). Runs while Lookout runs.
+class Watchdog : public QObject {
+    Q_OBJECT
+
+public:
+    explicit Watchdog(QObject *parent = nullptr);
+    ~Watchdog() override;
+    // Tests shorten the waits: a ping every pingMs, a hang after hangMs.
+    void setThresholds(int pingMs, int hangMs);
+    void start();
+    void stop();
+
+private:
+    int m_pingMs = 100;
+    int m_hangMs = 2000;
+    QThread *m_thread = nullptr;
+};
+
+// `lookout doctor`: the install's files, the keyring, any running Lookout and the gateway, as check lines followed
+// by the Diagnostics report.
+struct DoctorFacts {
+    QString version;
+    QString configPath;
+    bool configOk = true;
+    QString configError;
+    int gatewayCount = 0;
+    QString settingsPath;
+    bool settingsOk = true;
+    QString settingsError;
+    QString cacheDir;
+    bool cacheOk = true;
+    struct SavedGateway {
+        QString name;
+        QString url;
+        QString kind;
+        bool hasSecret = false;
+        QString secretError;
+    };
+    QList<SavedGateway> gateways;
+    bool running = false;
+    QString activeGateway;
+    QString status;
+    QString statusError;
+    int caughtCrashes = 0;
+    int mainHangs = 0;
+    double longestSeconds = 0;
+};
+struct Check {
+    QString text;
+    enum class Level { Ok, Warn, Fail };
+    Level level = Level::Ok;
+};
+QList<Check> doctorChecks(const DoctorFacts &facts);
+// The copyable text: "✓", "!" or "✗" before each check, then the Diagnostics report when there is one.
+QString doctorReport(const QList<Check> &checks, const QString &report);
+bool doctorOk(const QList<Check> &checks);
 
 // The connection's history since launch (§2.2): tries, how each ended, and the reconnects after the first.
 class Connections {
