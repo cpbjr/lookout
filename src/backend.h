@@ -250,6 +250,8 @@ class Backend : public QObject {
     Q_PROPERTY(bool showArchived READ showArchived WRITE setShowArchived NOTIFY sessionsChanged)
     // Every chat, grouped under its project (Home last) instead of by date.
     Q_PROPERTY(bool groupByProject READ groupByProject WRITE setGroupByProject NOTIFY sessionsChanged)
+    // Only this bot's chats on the Chats side, or every bot's when empty.
+    Q_PROPERTY(QString sessionBotFilter READ sessionBotFilter WRITE setSessionBotFilter NOTIFY sessionsChanged)
     // The chat in the window: its name, unless it's the bot's own chat.
     Q_PROPERTY(QString chatTitle READ chatTitle NOTIFY chatChanged)
     Q_PROPERTY(bool onBotChat READ onBotChat NOTIFY chatChanged)
@@ -456,6 +458,8 @@ public:
     void setShowArchived(bool show);
     bool groupByProject() const { return m_groupByProject; }
     void setGroupByProject(bool group);
+    QString sessionBotFilter() const { return m_sessionBotFilter; }
+    void setSessionBotFilter(const QString &profile);
     SessionModel *sessions() { return &m_sessionModel; }
     bool sessionsLoading() const { return m_sessionsLoading; }
     QString sessionsError() const { return m_sessionsError; }
@@ -478,6 +482,8 @@ public:
     Q_INVOKABLE bool stop();
     // For tests: how long a message sent right after Stop waits for the stopped turn to end.
     void setSettleTimeout(int milliseconds) { m_settleTimer.setInterval(milliseconds); }
+    // For tests: how often a chat's background processes are read.
+    void setProcessPollInterval(int milliseconds) { m_processTimer.setInterval(milliseconds); }
     Q_INVOKABLE bool approve(int number) { return answer(number, QStringLiteral("once")); }
     Q_INVOKABLE bool deny(int number) { return answer(number, QStringLiteral("deny")); }
     // The approval that has waited longest, as the keyboard answers it.
@@ -606,6 +612,10 @@ private:
     void leaveGateway();
     void forgetTurn();
     void onEvent(const QString &type, const QString &sessionId, const QJsonObject &payload);
+    void watchProcesses();
+    void pollProcesses();
+    void onNotificationShow(const QJsonObject &payload);
+    void onNotificationClear(const QJsonObject &payload);
     // The reply in progress, started if the turn hasn't drawn one yet: its steps go on it.
     int liveRow();
     void onStep(const QString &type, const QJsonObject &payload);
@@ -820,6 +830,13 @@ private:
     int m_searchGeneration = 0;
     int m_openGeneration = 0;
     QTimer m_sessionsSoon; // a read soon after a turn, which may have named or added a chat
+    // A chat's background processes, read after turns and while any are known: session key -> process id -> status.
+    QTimer m_processTimer;
+    QHash<QString, QHash<QString, QString>> m_processStates;
+    bool m_processPolling = false;
+    int m_processEmpty = 0;
+    int m_processGeneration = 0;
+    QSet<QString> m_creditSeen; // notification.show ids already raised
     QList<Sessions::Row> projectRows() const;
     bool startChat(const QString &profile, const QString &cwd);
     void showSessions();
@@ -828,6 +845,7 @@ private:
     // Sets the session list from what is already loaded: projects, sort, pins and kept chats applied.
     void paintSessions();
     bool m_groupByProject = false;
+    QString m_sessionBotFilter;
     void leaveChat();
     void resumeChat(const QString &stored, int generation);
     QString m_uploadRoot;

@@ -225,6 +225,7 @@ Your chats are listed on the left when the window is wide enough. With the fake 
 7. Archive takes it out of the list. In ⋯ beside Chats, turn on Show archived chats: it's back under Archived, where Unarchive returns it.
 8. Right-click a reply in any chat and choose Branch in new chat. A new chat opens with everything up to that reply, and shows in the list.
 9. Right-click a chat and choose Delete…. Lookout asks first; Delete removes it from the list and the gateway. If it was open, the bot's own chat takes its place.
+10. With two or more bots on your gateway, a row of bot chips sits between Search chats and the list. Press one bot: only its chats stay. Press All, or the pressed chip again: every chat comes back. With a bot chip pressed, New chat starts a chat with that bot.
 
 ## O14: your bots and their heads (Phase 3)
 
@@ -344,7 +345,7 @@ curl -s -X POST http://127.0.0.1:9400/__fixture/files -d '{"seed": {"/home/u/out
 6. Press gone.txt. A notice says "Couldn’t open gone.txt. This file is no longer on your gateway computer. …".
 7. Press the release page's row. It opens in your browser.
 8. Open the ⋯ on notes.md and choose Copy Path, then paste somewhere: "/home/u/out/notes.md". Open it again and choose Show in Chat: The 2.4 report opens in place of the page.
-9. Press Artifacts, then the chart's tile. A viewer shows it, with Open, Show in Chat and Done. Press Done.
+9. Press Artifacts, then the chart's tile. A viewer shows it, with Open, Show in Chat and Done. With more than one picture in Artifacts, ‹ and › (or the left and right arrow keys) move between them. Press Done.
 10. Type "plan" in Search Artifacts: only plan.pdf shows. Type "zzz": it says No Results for “zzz”. Clear it.
 11. Press gone.txt again. After its notice it leaves the day's list, and "Unavailable (1) ›" shows at the end. Press it: gone.txt is listed under Unavailable (1). Press Hide Unavailable. Press ⟳: gone.txt is back in the day's list, to be tried again.
 12. Open the ⋯ on plan.pdf and choose Remove…. It asks "Remove “plan.pdf”?" and says the file itself isn't deleted. Press Remove Artifact: it goes, and the count drops by one.
@@ -515,6 +516,7 @@ The fake gateway's map has 61 skills in 12 categories, a memory, and two memory 
 6. Press List: skills grouped by category ("Coding · 6" and so on), most used first, then Memory with two notes. The long note shows four lines and Show More; press it to read the rest.
 7. Run `curl -s -X POST http://127.0.0.1:9400/__fixture/graph -d '{"nodes": 2000}'` and press Refresh: the map still moves and zooms smoothly with 2,000 stars. Then `-d '{"nodes": 0}'` and Refresh: "Nothing Learned Yet".
 8. On your own gateway, the clusters match your bot's skills, and the counts match Hermes Desktop's Memory Graph.
+9. Pick List, quit Lookout and open it again, then open Star Map: it still opens as List. Pick Map again and reopen: Map.
 
 ## O31: Import Sessions (Phase 4)
 
@@ -614,6 +616,20 @@ Restart the fake gateway first. Its vault holds a login, My Bank, and an address
 4. Press Unlock… on Bitwarden and type a wrong password: Bitwarden refuses it and says so. Type `open sesame`: "Bitwarden is unlocked." and its line says Unlocked. Press Lock: it's locked again. Turn its switch off: "Off: bots don’t fill logins from it."
 5. Press Delete on Home: "Delete Home?" says bots can't fill it any more. Delete: it's gone.
 6. On your own gateway, open Passwords. Delete nothing you use.
+
+## O38: background tasks and gateway notices (Phase 2)
+
+Update the fake gateway to this build, then start it with a background task on its open chat and reopen Lookout:
+
+```bash
+curl -s -X POST http://127.0.0.1:9400/__fixture/process -d '{"processes": [{"session_id": "proc_1", "command": "npm test", "status": "running"}]}'
+```
+
+1. Move Lookout's window to the background, then run `curl -s -X POST http://127.0.0.1:9400/__fixture/process -d '{"processes": [{"session_id": "proc_1", "command": "npm test", "status": "exited", "exit_code": 1, "output_tail": "2 failed"}]}'` and wait a few seconds: an Omarchy notification says "Background task failed" with "npm test (exit 1)" and the last line of output.
+2. Bring Lookout to the front: the background notification goes away.
+3. Emit a credit notice while Lookout is in front: `curl -s -X POST http://127.0.0.1:9400/__fixture/emit -d '{"type": "notification.show", "payload": {"key": "credits.depleted", "id": "n1", "level": "warn", "text": "You’re out of credits."}}'`. The notice banner shows the text; sending the same id again changes nothing.
+4. Send it again with the window in the background and a new id: an Omarchy "Credits" notification appears. Send `{"type": "notification.clear", "payload": {"key": "credits.depleted"}}` the same way: the notification goes away.
+5. On your own gateway, the same checks work with a task the bot starts in the background and with Hermes' own credit notices.
 
 ## What to send back
 

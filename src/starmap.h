@@ -11,6 +11,7 @@
 #include <QQuickPaintedItem>
 #include <QRectF>
 #include <QVariantList>
+#include <functional>
 
 class GatewayClient;
 
@@ -143,6 +144,8 @@ class StarMapPage : public QObject {
 public:
     explicit StarMapPage(QObject *parent = nullptr) : QObject(parent) {}
     void setClient(GatewayClient *client) { m_client = client; }
+    // Called after the person picks Map or List, so the choice is kept.
+    void setModeSaved(std::function<void()> saved) { m_modeSaved = std::move(saved); }
 
     QString profile() const { return m_profile; }
     bool loading() const { return m_loading; }
@@ -191,6 +194,7 @@ private:
     StarMap::Layout m_layout;
     QVariantMap m_node;
     int m_nodeGeneration = 0;
+    std::function<void()> m_modeSaved;
 };
 
 // The map itself, drawn with QPainter: only what's in view, names of stars above 1.6×. Drag to pan, wheel or pinch

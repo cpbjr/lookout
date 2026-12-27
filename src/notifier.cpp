@@ -124,6 +124,38 @@ void Notifier::failed(const QString &gateway, const QString &bot, const QString 
           messageArguments(m_self, headline, text, tr("Open"), true, false)});
 }
 
+void Notifier::backgroundFinished(const QString &gateway, const QString &command, bool hasExit, int exitCode,
+                                  const QString &outputTail) {
+    const bool failed = hasExit && exitCode != 0;
+    const QString headline = failed ? tr("Background task failed") : tr("Background task finished");
+    QString first = command.section(QLatin1Char('\n'), 0, 0).trimmed();
+    if (first.isEmpty())
+        first = tr("background process");
+    if (hasExit)
+        first += QLatin1Char(' ') + tr("(exit %1)").arg(exitCode);
+    QStringList lines = outputTail.split(QLatin1Char('\n'));
+    while (!lines.isEmpty() && lines.last().trimmed().isEmpty())
+        lines.removeLast();
+    lines = lines.mid(qMax<qsizetype>(0, lines.size() - 3));
+    for (QString &line : lines)
+        line = line.trimmed();
+    QString body = first;
+    if (!lines.isEmpty())
+        body += QLatin1Char('\n') + lines.join(QLatin1Char('\n'));
+    if (body.size() > 240)
+        body = body.left(239) + QChar(0x2026);
+    const QString key = QStringLiteral("background:") + gateway;
+    send(key, {messageArguments(m_self, headline, body, tr("Open"), failed),
+               messageArguments(m_self, headline, body, tr("Open"), failed, false)});
+}
+
+void Notifier::credits(const QString &gateway, const QString &text, bool urgent) {
+    const QString body = preview(text).isEmpty() ? tr("Your credit balance changed") : preview(text);
+    const QString key = QStringLiteral("credits:") + gateway;
+    send(key, {messageArguments(m_self, tr("Credits"), body, tr("Open"), urgent),
+               messageArguments(m_self, tr("Credits"), body, tr("Open"), urgent, false)});
+}
+
 void Notifier::send(const QString &key, const QList<QStringList> &attempts) {
     m_cleared.remove(key);
     m_pending.insert(key);

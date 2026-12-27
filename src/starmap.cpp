@@ -453,6 +453,8 @@ void StarMapPage::setMode(const QString &mode) {
     if (mode == m_mode || (mode != QLatin1String("map") && mode != QLatin1String("list")))
         return;
     m_mode = mode;
+    if (m_modeSaved)
+        m_modeSaved();
     emit changed();
 }
 

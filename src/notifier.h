@@ -52,6 +52,11 @@ public:
     // A reply that finished, or a turn that failed, while you weren't looking at the window.
     void reply(const QString &gateway, const QString &bot, const QString &text);
     void failed(const QString &gateway, const QString &bot, const QString &message);
+    // A background task that finished or failed while you weren't looking at the window.
+    void backgroundFinished(const QString &gateway, const QString &command, bool hasExit, int exitCode,
+                            const QString &outputTail);
+    // A credit balance warning from the gateway.
+    void credits(const QString &gateway, const QString &text, bool urgent);
 
     void clear(const QString &key);
     // Every notification whose key starts with the prefix, such as all replies.
