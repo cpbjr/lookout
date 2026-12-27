@@ -156,8 +156,26 @@ Dialog {
             }
         }
 
+        Label {
+            objectName: "updateCancelError"
+            visible: sheet.update.cancelError.length > 0
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            color: theme.colors.red
+            text: visible ? qsTr("Couldn’t Cancel the Update") + "\n" + sheet.update.cancelError : ""
+        }
+
         RowLayout {
             Layout.alignment: Qt.AlignRight
+            Button {
+                objectName: "updateCancel"
+                visible: sheet.update.canCancelUpdate || sheet.update.cancelling
+                flat: true
+                font.capitalization: Font.MixedCase
+                text: sheet.update.cancelling ? qsTr("Cancelling…") : qsTr("Cancel Update")
+                enabled: !sheet.update.cancelling
+                onClicked: sheet.update.cancelUpdate()
+            }
             Button {
                 objectName: "updateCopyDetails"
                 visible: sheet.update.phase === "ended" && sheet.update.endKind !== "upToDate"
