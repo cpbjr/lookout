@@ -610,7 +610,8 @@ Restart the fake gateway first, so it hasn't been updated yet.
 4. Press Update Hermes… again: "Hermes Is Up to Date".
 5. Restart the fake gateway and make it a Docker install: `curl -s -X POST http://127.0.0.1:9400/__fixture/update -d '{"can_apply": false, "method": "docker", "selectable": false}'`. Update Hermes… says "Fixture Can’t Update Itself", that Hermes runs in a Docker container here, and the command to run, with Copy Command. No channel to choose.
 6. Ctrl+K, type "update": Update Hermes opens Status & Maintenance with the sheet.
-7. On your own gateway, Update Hermes… shows what your Hermes would update to and what's new, and asks before anything changes. Only press Update if you mean to.
+7. Make the next update wait on bots: `curl -s -X POST http://127.0.0.1:9400/__fixture/update -d '{"wait_bots": 5, "bump": true}'`. Restart the fake gateway, press Update Hermes…, then Update. While "Waiting for Bots…" shows, Cancel Update is there. Press it: "Cancelling…", then "Update Cancelled" and "Nothing changed. Fixture stays on its version."; the version stays 0.22.3.
+8. On your own gateway, Update Hermes… shows what your Hermes would update to and what's new, and asks before anything changes. Only press Update if you mean to.
 
 ## O35: Providers (Phase 4)
 

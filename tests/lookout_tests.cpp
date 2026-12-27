@@ -9386,6 +9386,52 @@ private slots:
         sheet->close();
     }
 
+    void updateSheetCancelsWhileWaitingOnBots() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/update", {{"wait_bots", 5.0}});
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        UpdateSheet *sheet = backend.updateSheet();
+        sheet->setPollInterval(50);
+        sheet->setVersionInterval(50);
+        backend.openUpdate();
+        QTRY_COMPARE_WITH_TIMEOUT(sheet->phase(), QString("asking"), 5000);
+        sheet->confirm();
+        QTRY_COMPARE_WITH_TIMEOUT(sheet->phase(), QString("working"), 5000);
+
+        // While bots finish their replies, the sheet offers Cancel Update.
+        QTRY_VERIFY_WITH_TIMEOUT(sheet->canCancelUpdate(), 5000);
+        QVERIFY(!sheet->cancelling());
+        QVERIFY(sheet->cancelError().isEmpty());
+        // A refused cancel says why and leaves Cancel Update there.
+        gateway.post("/__fixture/update", {{"cancel_fail", "Hermes is already installing the update."}});
+        sheet->cancelUpdate();
+        QTRY_COMPARE_WITH_TIMEOUT(sheet->cancelError(), QString("Hermes is already installing the update."), 5000);
+        QVERIFY(sheet->canCancelUpdate());
+        QVERIFY(!sheet->cancelling());
+        QCOMPARE(sheet->phase(), QString("working"));
+        // Cancelling says so, then ends with nothing changed.
+        gateway.post("/__fixture/update", {{"cancel_fail", QString()}});
+        sheet->cancelUpdate();
+        QTRY_VERIFY_WITH_TIMEOUT(sheet->cancelling(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(sheet->phase(), QString("ended"), 10000);
+        QCOMPARE(sheet->endKind(), QString("cancelled"));
+        QCOMPARE(sheet->headline(), QString("Update Cancelled"));
+        QCOMPARE(sheet->line(), QString("Nothing changed. Test gateway stays on its version."));
+        QVERIFY(!sheet->canCancelUpdate());
+        QVERIFY(!sheet->cancelling());
+        QVERIFY(sheet->cancelError().isEmpty());
+        QVERIFY(!sheet->canTryAgain());
+        QVERIFY(gateway.state().value("update_cancels").toArray().size() >= 2);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.hermesVersion(), QString("0.22.3"), 5000);
+        sheet->close();
+    }
+
     void updateSheetSaysWhenHermesCantUpdateItself() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");

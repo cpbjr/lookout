@@ -123,7 +123,7 @@ LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
          'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'mutates': [], 'model_options': [],
-         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'env_writes': [], 'delegation_writes': [], 'vault_calls': [], 'vault_secrets': [], 'config_issue_reads': [], 'auth_checks': [], 'update_channels': [], 'profile_writes': [], 'model_writes': [], 'model_catalog_reads': [], 'skill_hub': [], 'skill_content_reads': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'graph_reads': [], 'node_reads': [], 'foreign': [], 'workspace': [], 'workspace_writes': 0,
+         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'env_writes': [], 'delegation_writes': [], 'vault_calls': [], 'vault_secrets': [], 'config_issue_reads': [], 'auth_checks': [], 'update_channels': [], 'update_cancels': [], 'profile_writes': [], 'model_writes': [], 'model_catalog_reads': [], 'skill_hub': [], 'skill_content_reads': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'graph_reads': [], 'node_reads': [], 'foreign': [], 'workspace': [], 'workspace_writes': 0,
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
          'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': [],
          'process_reads': 0, 'process_params': [], 'compresses': [], 'side_tasks': [], 'inbox_calls': []}
@@ -183,7 +183,8 @@ LOG_LINES = ['2026-12-20 09:15:00,101 INFO gateway.run: started',
 ACTIONS = {}
 UPDATED = [False]
 # The Update Hermes sheet: how Hermes is installed here, its update channel, and whether an update changes the version.
-UPDATE = {'channel': 'stable', 'selectable': True, 'can_apply': True, 'method': 'git', 'bump': True}
+UPDATE = {'channel': 'stable', 'selectable': True, 'can_apply': True, 'method': 'git', 'bump': True,
+          'wait_bots': 0, 'cancel_fail': ''}
 UPDATE_COMMITS = [{'sha': '2bd378e1', 'summary': 'Gateways drain before an update and say who they are waiting on', 'author': 'hermes'},
                   {'sha': '91a0c2f4', 'summary': 'Update receipts name the version installed', 'author': 'hermes'},
                   {'sha': 'e8de2c17', 'summary': 'Faster session lists on large profiles', 'author': 'hermes'}]
@@ -285,8 +286,10 @@ CHANGES = [{'path': 'src/app.py', 'added': 3, 'removed': 1, 'status': 'M', 'stag
 FILES[SITE + '/logo.png'] = b'\x89PNG\r\n\x1a\n' + b'\x00' * 32
 
 
-def begin_action(name, seconds, lines, exit_code=0, then=None):
+def begin_action(name, seconds, lines, exit_code=0, then=None, extra=None):
     ACTIONS[name] = {'started': time.time(), 'seconds': seconds, 'lines': lines, 'exit': exit_code, 'then': then}
+    if extra:
+        ACTIONS[name].update(extra)
     STATE['actions'].append(name)
 
 
@@ -2753,11 +2756,34 @@ def handler(gateway):
                     def updated():
                         UPDATED[0] = True
                     done = '✓ Update complete! (v0.22.3 → v0.23.0)' if UPDATE['bump'] else '✓ Hermes updated'
-                    begin_action('hermes-update', 1.2, [(0, '⚕ Updating Hermes Agent…'),
-                                                        (0.1, '⏳ Waiting up to 1905s for in-flight turns on ai.hermes.gateway, ai.hermes.gateway-research to finish before the update...'),
-                                                        (0.4, '⏸ Paused gateway'), (0.5, '→ Installing dependencies…'),
-                                                        (0.8, 'Restarting gateway'), (1.2, done)], then=updated)
+                    wait = float(UPDATE.get('wait_bots') or 0)
+                    tail = [(0.4, '⏸ Paused gateway'), (0.5, '→ Installing dependencies…'),
+                            (0.8, 'Restarting gateway'), (1.2, done)]
+                    begin_action('hermes-update', 1.2 + wait,
+                                 [(0, '⚕ Updating Hermes Agent…'),
+                                  (0.1, '⏳ Waiting up to 1905s for in-flight turns on ai.hermes.gateway, ai.hermes.gateway-research to finish before the update...')]
+                                 + [(at + wait, text) for at, text in tail], then=updated,
+                                 extra={'wait_bots': wait, 'cancel_at': None, 'action_id': 'update-1'})
                     return self.reply(200, {'ok': True, 'name': 'hermes-update'})
+            if path == '/api/hermes/update/cancel':
+                if not self.session():
+                    self.body_json()
+                    return self.reply(401, {'detail': 'unauthorized'})
+                self.body_json()
+                with LOCK:
+                    STATE['update_cancels'].append(True)
+                    if UPDATE.get('cancel_fail'):
+                        return self.reply(409, {'detail': UPDATE['cancel_fail']})
+                    action = ACTIONS.get('hermes-update')
+                    now = time.time()
+                    if not action or action.get('cancel_at') is not None:
+                        return self.reply(200, {'cancelled': False, 'pending_exit': False})
+                    elapsed = now - action['started']
+                    wait = float(action.get('wait_bots') or 0)
+                    if wait <= 0 or not (0.1 <= elapsed < 0.4 + wait):
+                        return self.reply(200, {'cancelled': False, 'pending_exit': False})
+                    action['cancel_at'] = now
+                    return self.reply(200, {'cancelled': True, 'pending_exit': False})
             if path == '/api/hermes/update/channel':
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})
@@ -3236,14 +3262,54 @@ def handler(gateway):
                         action = ACTIONS.get(name)
                         if not action:
                             return self.reply(200, {'name': name, 'running': False, 'exit_code': None, 'lines': []})
-                        elapsed = time.time() - action['started']
-                        done = elapsed >= action['seconds']
-                        lines = [text for at, text in action['lines'] if at <= elapsed]
-                        then = action.pop('then', None) if done else None
+                        now = time.time()
+                        elapsed = now - action['started']
+                        wait = float(action.get('wait_bots') or 0) if name == 'hermes-update' else 0
+                        cancel_at = action.get('cancel_at') if name == 'hermes-update' else None
+                        waiting = cancelling = cancelled = can_cancel = False
+                        wait_left = None
+                        extra = {}
+                        if name == 'hermes-update':
+                            extra['action_id'] = action.get('action_id', 'update-1')
+                        if cancel_at is not None:
+                            done = now >= cancel_at + 0.05
+                            lines = [text for at, text in action['lines'] if at <= elapsed]
+                            if done:
+                                lines.append('✗ Update cancelled before install.')
+                            cancelling = not done
+                            cancelled = done
+                            exit_code = 1 if done else None
+                            then = None   # a cancelled update never runs its completion hook
+                        elif wait > 0:
+                            wait_end = 0.4 + wait
+                            done = elapsed >= action['seconds']
+                            lines = []
+                            for at, text in action['lines']:
+                                if at >= 0.4:
+                                    if elapsed >= at:
+                                        lines.append(text)
+                                elif elapsed >= at:
+                                    lines.append(text)
+                            waiting = 0.1 <= elapsed < wait_end and not done
+                            can_cancel = waiting
+                            wait_left = int(max(0, wait_end - elapsed)) if waiting else None
+                            exit_code = action['exit'] if done else None
+                            then = action.pop('then', None) if done else None
+                        else:
+                            done = elapsed >= action['seconds']
+                            lines = [text for at, text in action['lines'] if at <= elapsed]
+                            exit_code = action['exit'] if done else None
+                            then = action.pop('then', None) if done else None
+                        if name == 'hermes-update':
+                            extra.update({'waiting_for_idle': waiting, 'can_cancel': can_cancel,
+                                          'cancelling': cancelling, 'cancelled': cancelled,
+                                          'wait_remaining_s': wait_left})
                     if then:
                         then()
-                    return self.reply(200, {'name': name, 'running': not done, 'exit_code': action['exit'] if done else None,
-                                            'lines': [line + '\n' for line in lines]})
+                    answer = {'name': name, 'running': not done, 'exit_code': exit_code,
+                              'lines': [line + '\n' for line in lines]}
+                    answer.update(extra)
+                    return self.reply(200, answer)
                 return self.reply(404, {'detail': 'not found'})
             if NOUS['on'] and path == '/auth/native/authorize':
                 query = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
