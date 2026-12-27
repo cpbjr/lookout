@@ -6885,9 +6885,15 @@ private slots:
         // A command the gateway doesn't know says so, with its words.
         QVERIFY(backend.send("/nope"));
         QTRY_VERIFY_WITH_TIMEOUT(messages->at(messages->count() - 1).text.contains("Couldn’t run /nope: unknown command: /nope"), 5000);
-        // Queue still holds a command as words.
+        // Queue chosen still runs a typed command at once: nothing joins the queue as words.
+        const int promptsBefore = gateway.state().value("prompts").toArray().size();
+        const int beforeStatus = messages->count();
         QVERIFY(backend.send("/status", "queue"));
-        QTRY_VERIFY_WITH_TIMEOUT(gateway.state().value("prompts").toArray().last().toObject().value("text").toString() == "/status", 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(messages->count() > beforeStatus
+                                  && messages->at(messages->count() - 1).kind == QString("slash")
+                                  && messages->at(messages->count() - 1).text.contains("Session: fixture"), 5000);
+        QCOMPARE(gateway.state().value("prompts").toArray().size(), promptsBefore);
+        QCOMPARE(backend.queue()->count(), 0);
     }
 
     void localSlashCommandsAnswerLikeHQs() {
