@@ -566,27 +566,33 @@ The fake gateway has a small made-up folder, /home/hermes/projects/site, with tw
 
 ## O33: Bot Profiles (Phase 4)
 
-Give the fake gateway a second bot first:
+Give the fake gateway a second bot and a richer model catalog first:
 
 ```bash
 curl -s -X POST http://127.0.0.1:9400/__fixture/bots -d '{"writer": {"ui_meta": {"hermes-bots": {"title": "Writer"}}}}'
+curl -s -X POST http://127.0.0.1:9400/__fixture/model -d '{"options": {"writer": [{"slug": "anthropic", "name": "Anthropic", "models": ["claude-sonnet-5", "claude-haiku-4-5", "claude-opus-4-5-20251101"], "authenticated": true}]}}'
 ```
 
 1. In Settings, press Bot Profiles ›. The header says Bot Profiles: Hermes first ("default · … · 3 skills"), then Writer, and "2 profiles" under them. Type "writ" in Search Profiles: only Writer.
 2. Open Hermes: Bot ID, Default Model, Provider, Skills Installed and Folder, with Copy beside the folder. No Rename Bot or Delete Bot; it says "The default profile can’t be renamed or deleted."
-3. Press Instructions ›: "You are Hermes, a helpful assistant." in a monospaced font, read-only. Press Edit: the way back turns into Cancel, and Save stays grey until you type. Type a word, press Cancel: "Discard Changes?" Press Keep Editing, then Save: "Saving…", then "Instructions Saved", and back to reading.
-4. Press Edit, type a word and wait two seconds, then quit Lookout. Open it again and go back to Hermes' Instructions: "Restore Unsaved Changes?" Restore brings your words back.
-5. While editing, change the file behind Lookout's back:
+3. Press Default Model ›: a Default Model sheet says "Applies to Hermes only, the same as Settings › Model. A chat can still switch its own model." and lists Anthropic · Sonnet 5. Cancel.
+4. Back on Writer's page, press Default Model ›: the note says "Applies to Writer only. A chat can still switch its own model." and the sheet lists Anthropic's Sonnet 5, Haiku 4.5 and Opus 4.5. Press Anthropic · Haiku 4.5: the row reads "Switching…", then Haiku 4.5, and Provider stays anthropic. Go back to the list: Writer's line carries Haiku 4.5.
+5. Make the next pick ask first: `curl -s -X POST http://127.0.0.1:9400/__fixture/model -d '{"confirm": true, "confirm_message": "Opus costs more per message. Use it anyway?"}'`. Open Writer's Default Model › and press Opus 4.5: "Use Opus 4.5?" with that message, Cancel and Use It. Cancel changes nothing; pick it again and press Use It: the row reads Opus 4.5.
+6. Make picks fail: `curl -s -X POST http://127.0.0.1:9400/__fixture/model -d '{"confirm": false, "set_fail": {"writer": "Model set is read-only on this computer"}}'`. Pick Sonnet 5: "Couldn’t Change the Model" with the reason and Try Again, and the row stays Opus 4.5. Send `{"set_fail": {}}`, press Try Again: the row reads Sonnet 5.
+7. Make the catalog fail: `curl -s -X POST http://127.0.0.1:9400/__fixture/model -d '{"fail": {"writer": "Model catalog is unavailable"}}'`. Open Default Model ›: "Couldn’t Load Models" with the reason and Try Again. Send `{"fail": {}}` and press Try Again: the list comes back.
+8. Press Instructions ›: "You are Hermes, a helpful assistant." in a monospaced font, read-only. Press Edit: the way back turns into Cancel, and Save stays grey until you type. Type a word, press Cancel: "Discard Changes?" Press Keep Editing, then Save: "Saving…", then "Instructions Saved", and back to reading.
+9. Press Edit, type a word and wait two seconds, then quit Lookout. Open it again and go back to Hermes' Instructions: "Restore Unsaved Changes?" Restore brings your words back.
+10. While editing, change the file behind Lookout's back:
 
    ```bash
    curl -s -X POST http://127.0.0.1:9400/__fixture/soul-edit -d '{"profile": "default", "content": "Changed elsewhere."}'
    ```
 
    Press Save: "Instructions Changed on Your Gateway". Use Their Version shows "Changed elsewhere."
-6. Make saves fail with `curl -s -X POST http://127.0.0.1:9400/__fixture/profiles -d '{"soul": true}'`, edit and Save: "Couldn’t Save Instructions" with the reason and Try Again, and your text stays. Send the same with `false`, press Try Again: saved.
-7. Back on Writer's page, press Rename Bot…: type "Bad Name" and it turns red with Rename off; type "editor" and Rename. The page now says Bot ID editor, and the bot is still called Writer in the bots list.
-8. Press Delete Bot…: "Delete “Writer”?" with "Writer’s memory, skills, settings and chats are deleted from your gateway. This can’t be undone." Delete Bot: it's gone from the list and from the bots, and if its chat was open, Hermes' takes its place.
-9. On your own gateway, Bot Profiles lists your bots with their models; open a bot's Instructions to read its SOUL.md, and change nothing you want to keep.
+11. Make saves fail with `curl -s -X POST http://127.0.0.1:9400/__fixture/profiles -d '{"soul": true}'`, edit and Save: "Couldn’t Save Instructions" with the reason and Try Again, and your text stays. Send the same with `false`, press Try Again: saved.
+12. Back on Writer's page, press Rename Bot…: type "Bad Name" and it turns red with Rename off; type "editor" and Rename. The page now says Bot ID editor, and the bot is still called Writer in the bots list.
+13. Press Delete Bot…: "Delete “Writer”?" with "Writer’s memory, skills, settings and chats are deleted from your gateway. This can’t be undone." Delete Bot: it's gone from the list and from the bots, and if its chat was open, Hermes' takes its place.
+14. On your own gateway, Bot Profiles lists your bots with their models; open a bot's Instructions to read its SOUL.md, and change nothing you want to keep.
 
 ## O34: The Update Hermes sheet (Phase 4)
 

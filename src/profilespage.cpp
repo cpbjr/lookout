@@ -14,6 +14,7 @@
 #include <QSaveFile>
 #include <QSet>
 #include <QUrl>
+#include <QUrlQuery>
 
 #include "gatewayclient.h"
 #include "modelnames.h"
@@ -111,6 +112,34 @@ QString deleteMessage(const QString &name) {
     return QObject::tr("%1’s memory, skills, settings and chats are deleted from your gateway. This can’t be undone.").arg(name);
 }
 
+QList<ModelChoice> modelChoices(const QJsonObject &answer) {
+    QList<ModelChoice> out;
+    QSet<QString> seen;
+    for (const QJsonValue &value : answer.value("providers").toArray()) {
+        const QJsonObject provider = value.toObject();
+        const QString slug = provider.value("slug").toString().trimmed();
+        if (slug.isEmpty())
+            continue;
+        const QString shown = ModelNames::plainProviderName(provider.value("name").toString(slug));
+        const QString providerName = shown.isEmpty() ? slug : shown;
+        for (const QJsonValue &id : provider.value("models").toArray()) {
+            const QString model = id.toString().trimmed();
+            if (model.isEmpty() || seen.contains(slug + QLatin1Char('\n') + model))
+                continue;
+            seen.insert(slug + QLatin1Char('\n') + model);
+            out.append(ModelChoice{slug, providerName, model, ModelNames::displayName(model)});
+        }
+    }
+    return out;
+}
+
+QString modelScope(const QString &title, bool isDefault) {
+    const QString name = title.isEmpty() ? QObject::tr("this bot") : title;
+    return isDefault
+        ? QObject::tr("Applies to %1 only, the same as Settings › Model. A chat can still switch its own model.").arg(name)
+        : QObject::tr("Applies to %1 only. A chat can still switch its own model.").arg(name);
+}
+
 } // namespace BotProfiles
 
 namespace {
@@ -159,6 +188,19 @@ QString ProfilesPage::title(const QString &name) const {
     for (QString &word : words)
         word[0] = word[0].toUpper();
     return words.isEmpty() ? name : words.join(QLatin1Char(' '));
+}
+
+QVariantList ProfilesPage::modelChoicesVariant() const {
+    QVariantList out;
+    for (const BotProfiles::ModelChoice &choice : m_modelChoices)
+        out.append(QVariantMap{{"provider", choice.provider}, {"providerName", choice.providerName},
+                               {"model", choice.model}, {"name", choice.name}});
+    return out;
+}
+
+QString ProfilesPage::modelScopeText() const {
+    const BotProfiles::Row *row = find(m_open);
+    return row ? BotProfiles::modelScope(title(row->name), row->isDefault) : QString();
 }
 
 QVariantList ProfilesPage::rows() const {
@@ -236,12 +278,15 @@ void ProfilesPage::load() {
 void ProfilesPage::openProfile(const QString &name) {
     if (!find(name))
         return;
+    if (!m_modelState.isEmpty())
+        closeModelChooser();
     m_open = name;
     emit changed();
 }
 
 void ProfilesPage::closeProfile() {
     closeSoul();
+    closeModelChooser();
     m_open.clear();
     emit changed();
 }
@@ -535,4 +580,159 @@ void ProfilesPage::endEditing() {
     m_saveError.clear();
     removeDraft(m_open);
     emit soulChanged();
+}
+
+// ---- A bot's own Default Model
+
+void ProfilesPage::openModelChooser() {
+    if (!m_client || !m_online || m_open.isEmpty() || !find(m_open))
+        return;
+    const int generation = ++m_modelGeneration;
+    const QString profile = m_open;
+    m_modelState = QStringLiteral("loading");
+    m_modelError.clear();
+    m_modelChoices.clear();
+    m_modelSaveError.clear();
+    m_modelConfirm.clear();
+    m_modelConfirmTitle.clear();
+    m_switching = false;
+    emit modelChanged();
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), profile);
+    query.addQueryItem(QStringLiteral("explicit_only"), QStringLiteral("1"));
+    m_client->get(QStringLiteral("/api/model/options"), query,
+                  [this, generation, profile](int status, const QByteArray &body) {
+        if (generation != m_modelGeneration || profile != m_open)
+            return;
+        const QJsonObject json = QJsonDocument::fromJson(body).object();
+        if (status != 200 || !json.value("providers").isArray()) {
+            m_modelState = QStringLiteral("failed");
+            const QString detail = json.value("detail").toString().trimmed();
+            m_modelError = !detail.isEmpty() ? detail
+                : status == 200 ? tr("Your gateway’s answer couldn’t be read.") : reason(status, body);
+            emit modelChanged();
+            return;
+        }
+        m_modelChoices = BotProfiles::modelChoices(json);
+        m_modelState = QStringLiteral("shown");
+        emit modelChanged();
+    });
+}
+
+void ProfilesPage::closeModelChooser() {
+    const bool had = !m_modelState.isEmpty() || m_switching || !m_modelConfirm.isEmpty()
+        || !m_modelSaveError.isEmpty();
+    ++m_modelGeneration;
+    m_modelState.clear();
+    m_modelError.clear();
+    m_modelChoices.clear();
+    m_switching = false;
+    m_modelConfirm.clear();
+    m_modelConfirmTitle.clear();
+    m_modelSaveError.clear();
+    m_pendingProvider.clear();
+    m_pendingModel.clear();
+    if (had)
+        emit modelChanged();
+}
+
+void ProfilesPage::chooseModel(const QString &provider, const QString &model) {
+    if (!m_client || !m_online || m_switching || m_modelState != u"shown"
+            || provider.isEmpty() || model.isEmpty() || !find(m_open))
+        return;
+    m_pendingProvider = provider;
+    m_pendingModel = model;
+    m_modelSaveError.clear();
+    m_modelConfirm.clear();
+    m_modelConfirmTitle.clear();
+    m_switching = true;
+    emit modelChanged();
+    postModel(false);
+}
+
+void ProfilesPage::postModel(bool confirmed) {
+    const QString profile = m_open;
+    const int generation = m_modelGeneration;
+    const QString provider = m_pendingProvider;
+    const QString model = m_pendingModel;
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), profile);
+    QJsonObject body{{"scope", QStringLiteral("main")}, {"provider", provider}, {"model", model}};
+    if (confirmed)
+        body.insert(QStringLiteral("confirm_expensive_model"), true);
+    m_client->post(QStringLiteral("/api/model/set"), query, body,
+                   [this, generation, profile, provider, model](int status, const QByteArray &body) {
+        if (generation != m_modelGeneration || profile != m_open)
+            return;
+        const QJsonObject json = QJsonDocument::fromJson(body).object();
+        if (status == 200 && json.value("confirm_required").toBool()) {
+            m_switching = false;
+            m_modelSaveError.clear();
+            const QString asked = json.value("confirm_message").toString().trimmed();
+            m_modelConfirm = asked.isEmpty() ? tr("This model costs more than most. Use it anyway?") : asked;
+            m_modelConfirmTitle = tr("Use %1?").arg(ModelNames::displayName(model));
+            emit modelChanged();
+            return;
+        }
+        if (status != 200 || !json.value("ok").toBool(true)) {
+            m_switching = false;
+            QString why = json.value("detail").toString().trimmed();
+            if (why.isEmpty())
+                why = json.value("message").toString().trimmed();
+            if (why.isEmpty())
+                why = status == 200 ? tr("Your gateway refused the change.") : reason(status, body);
+            m_modelSaveError = why;
+            emit modelChanged();
+            return;
+        }
+        const QString written = field(json, "model", model);
+        const QString writtenProvider = field(json, "provider", provider);
+        for (BotProfiles::Row &row : m_rows)
+            if (row.name == profile) {
+                row.model = written;
+                row.provider = writtenProvider;
+            }
+        m_switching = false;
+        m_modelConfirm.clear();
+        m_modelConfirmTitle.clear();
+        m_modelSaveError.clear();
+        ++m_modelGeneration;
+        m_modelState.clear();
+        m_modelError.clear();
+        m_modelChoices.clear();
+        m_pendingProvider.clear();
+        m_pendingModel.clear();
+        emit modelChanged();
+        emit changed();
+    });
+}
+
+void ProfilesPage::confirmModel() {
+    if (m_modelConfirm.isEmpty() || m_switching)
+        return;
+    m_modelConfirm.clear();
+    m_modelConfirmTitle.clear();
+    m_modelSaveError.clear();
+    m_switching = true;
+    emit modelChanged();
+    postModel(true);
+}
+
+void ProfilesPage::cancelModelConfirm() {
+    if (m_modelConfirm.isEmpty())
+        return;
+    m_modelConfirm.clear();
+    m_modelConfirmTitle.clear();
+    m_pendingProvider.clear();
+    m_pendingModel.clear();
+    emit modelChanged();
+}
+
+void ProfilesPage::retryModel() {
+    if (m_switching || m_modelSaveError.isEmpty() || m_pendingProvider.isEmpty() || m_pendingModel.isEmpty())
+        return;
+    m_modelSaveError.clear();
+    m_switching = true;
+    emit modelChanged();
+    postModel(false);
 }
