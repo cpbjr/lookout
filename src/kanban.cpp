@@ -456,6 +456,15 @@ std::optional<Detail> detailFromJson(const QJsonValue &json) {
             d.runs.append({str(r, "id"), str(r, "profile"), str(r, "status"), str(r, "outcome"), str(r, "summary"),
                            str(r, "error"), seconds(r, "started_at"), seconds(r, "ended_at")});
     }
+    d.hasAttachments = o.contains("attachments") && o.value("attachments").isArray();
+    for (const QJsonValue &v : o.value("attachments").toArray()) {
+        const QJsonObject a = v.toObject();
+        const QString id = str(a, "id");
+        if (id.isEmpty())
+            continue;
+        d.attachments.append({id, str(a, "filename"), str(a, "content_type"), qint64(a.value("size").toDouble(0)),
+                              str(a, "uploaded_by"), str(a, "stored_path"), seconds(a, "created_at")});
+    }
     QHash<QString, Link> linked;
     for (const QJsonValue &v : o.value("link_tasks").toArray()) {
         const QJsonObject l = v.toObject();
@@ -604,6 +613,118 @@ QString statusLine(const Task &task, const QString &worker) {
     if (task.status == u"running" && !worker.isEmpty())
         return QObject::tr("%1 is working on it.").arg(worker);
     return help(task.status);
+}
+
+
+// ---- Attachments and Estimate
+
+QString tooLargeAttachment(int megabytes) {
+    return QObject::tr("This file is larger than %1 MB, the most a task can hold.").arg(qMax(0, megabytes));
+}
+
+QString attachmentSize(qint64 bytes) {
+    if (bytes <= 0)
+        return {};
+    if (bytes >= 1024LL * 1024 * 1024) {
+        QString text = QString::number(double(bytes) / (1024.0 * 1024.0 * 1024.0), 'f', 1);
+        if (text.endsWith(QLatin1String(".0")))
+            text.chop(2);
+        return text + QStringLiteral(" GB");
+    }
+    if (bytes >= 1024LL * 1024) {
+        QString text = QString::number(double(bytes) / (1024.0 * 1024.0), 'f', 1);
+        if (text.endsWith(QLatin1String(".0")))
+            text.chop(2);
+        return text + QStringLiteral(" MB");
+    }
+    if (bytes >= 1024)
+        return QString::number(qRound(double(bytes) / 1024.0)) + QStringLiteral(" KB");
+    return QString::number(bytes) + QStringLiteral(" bytes");
+}
+
+QString attachmentGlyph(const QString &filename) {
+    const QString ext = filename.section(QLatin1Char('.'), -1).toLower();
+    static const QSet<QString> text{"md", "txt", "json", "jsonl", "yaml", "yml", "toml", "py", "js", "ts", "sh", "swift",
+                                    "go", "rs", "c", "h", "cpp", "css", "html", "xml", "sql", "log"};
+    if (QStringList{"png", "jpg", "jpeg", "gif", "heic", "webp", "svg", "bmp"}.contains(ext))
+        return QStringLiteral("🖼");
+    if (ext == u"pdf")
+        return QStringLiteral("📕");
+    if (text.contains(ext))
+        return QStringLiteral("📄");
+    if (ext == u"csv" || ext == u"xlsx" || ext == u"xls" || ext == u"tsv")
+        return QStringLiteral("📊");
+    if (QStringList{"mp3", "wav", "ogg", "opus", "m4a", "flac"}.contains(ext))
+        return QStringLiteral("🎵");
+    if (QStringList{"mp4", "mov", "mkv", "webm", "avi", "m4v"}.contains(ext))
+        return QStringLiteral("🎬");
+    if (QStringList{"zip", "tar", "gz", "tgz", "7z", "rar", "bz2", "xz"}.contains(ext))
+        return QStringLiteral("🗜");
+    return QStringLiteral("📎");
+}
+
+QString attachmentSendName(const QString &name) {
+    QString out = name;
+    out.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    out = out.section(QLatin1Char('/'), -1);
+    QString cleaned;
+    for (const QChar c : std::as_const(out)) {
+        if (c.category() == QChar::Other_Control)
+            continue;
+        cleaned += c == QLatin1Char('"') ? QChar(QLatin1Char('_')) : c;
+    }
+    cleaned = cleaned.trimmed();
+    while (cleaned.startsWith(QLatin1Char('.')))
+        cleaned.remove(0, 1);
+    return cleaned;
+}
+
+AttachmentFailure attachmentFailure(int status, const QByteArray &body) {
+    QJsonObject o = QJsonDocument::fromJson(body).object();
+    const QJsonValue detailValue = o.value("detail");
+    QString detail = detailValue.isString() ? detailValue.toString()
+                    : detailValue.isObject() && detailValue.toObject().value("message").isString()
+                          ? detailValue.toObject().value("message").toString()
+                          : QString();
+    if (status == 413) {
+        static const QRegularExpression mb(QStringLiteral("(\\d+)\\s*MB"), QRegularExpression::CaseInsensitiveOption);
+        const auto match = mb.match(detail);
+        bool ok = false;
+        const int n = match.hasMatch() ? match.captured(1).toInt(&ok) : 0;
+        return {tooLargeAttachment(ok && n > 0 ? n : int(MaxAttachmentBytes / (1024 * 1024))), false};
+    }
+    if (status == 400)
+        return {detail.isEmpty() ? QObject::tr("The gateway couldn’t use this file’s name.") : detail, false};
+    if (status == 404)
+        return {QObject::tr("This task is no longer on the board."), true};
+    if (status == 0)
+        return {QObject::tr("Can’t reach your gateway."), false};
+    return {detail.isEmpty() ? QObject::tr("The gateway couldn’t do that.") : detail, false};
+}
+
+std::optional<QString> estimateWords(const QJsonValue &json, QString *reason) {
+    const QJsonObject o = json.toObject();
+    if (!o.value("ok").toBool(false)) {
+        if (reason)
+            *reason = o.value("reason").toString().isEmpty() ? QObject::tr("Couldn’t estimate this task.")
+                                                             : o.value("reason").toString();
+        return std::nullopt;
+    }
+    const double tokens = o.value("est_tokens").toDouble(0);
+    QString compact;
+    if (tokens >= 1000000.0) {
+        const double value = std::round(tokens / 100000.0) / 10.0;
+        compact = QString::number(value, 'g', 6) + QStringLiteral("M");
+    } else if (tokens >= 1000.0) {
+        const double value = std::round(tokens / 100.0) / 10.0;
+        compact = QString::number(value, 'g', 6) + QStringLiteral("K");
+    } else {
+        compact = QString::number(int(tokens));
+    }
+    const QString complexity = o.value("complexity").toString().trimmed();
+    if (complexity.isEmpty())
+        return QObject::tr("About %1 tokens").arg(compact);
+    return QObject::tr("About %1 tokens · %2").arg(compact, complexity);
 }
 
 } // namespace Kanban

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import QtQuick.Layouts
 
 // A task's sheet (HQ's spec 1x-pages §4.6): its status, the usual next step, who runs it and its priority, what it
@@ -627,6 +628,150 @@ Dialog {
                     font.family: "monospace"
                     font.pixelSize: 12
                     color: theme.foreground
+                }
+            }
+
+            // Attachments: files that go to the bot with the task (spec 3x-morepages §4).
+            ColumnLayout {
+                objectName: "kanbanSheetAttachments"
+                Layout.fillWidth: true
+                Layout.topMargin: 8
+                visible: sheet.d.attachments !== undefined
+                spacing: 6
+                Label { text: qsTr("Attachments"); font.bold: true }
+                Repeater {
+                    model: sheet.d.attachments || []
+                    delegate: ItemDelegate {
+                        id: attRow
+                        required property var modelData
+                        required property int index
+                        objectName: "kanbanSheetAttachment-" + index
+                        Layout.fillWidth: true
+                        enabled: !sheet.busy("attachment-" + modelData.id)
+                        onClicked: sheet.kanban.openAttachment(modelData.id)
+                        contentItem: RowLayout {
+                            spacing: 10
+                            Label {
+                                text: attRow.modelData.glyph
+                                font.pixelSize: 20
+                                Layout.preferredWidth: 26
+                                horizontalAlignment: Text.AlignHCenter
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 0
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: attRow.modelData.filename
+                                    elide: Text.ElideMiddle
+                                    font.bold: true
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    visible: attRow.modelData.size.length > 0
+                                    text: attRow.modelData.size
+                                    color: theme.colors.muted
+                                    font.pixelSize: 12
+                                }
+                            }
+                            BusyIndicator {
+                                visible: sheet.busy("attachment-" + attRow.modelData.id)
+                                running: visible
+                                Layout.preferredWidth: 20
+                                Layout.preferredHeight: 20
+                            }
+                        }
+                    }
+                }
+                Label {
+                    objectName: "kanbanSheetAttachmentsEmpty"
+                    Layout.fillWidth: true
+                    visible: (sheet.d.attachments || []).length === 0
+                    text: qsTr("Files you add here go to the bot with the task.")
+                    color: theme.colors.muted
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                }
+                Button {
+                    id: addAttachmentButton
+                    objectName: "kanbanSheetAddAttachment"
+                    Layout.fillWidth: true
+                    flat: true
+                    visible: backend.status === "connected"
+                    enabled: !sheet.busy("upload")
+                    text: sheet.busy("upload") ? qsTr("Adding…") : qsTr("Add Attachment")
+                    onClicked: attachmentPicker.open()
+                    contentItem: RowLayout {
+                        spacing: 10
+                        Label {
+                            text: "+"
+                            color: theme.colors.green
+                            font.pixelSize: 20
+                            font.bold: true
+                            Layout.preferredWidth: 26
+                            horizontalAlignment: Text.AlignHCenter
+                        }
+                        Label {
+                            text: addAttachmentButton.text
+                            color: theme.accent
+                            font.bold: true
+                            Layout.fillWidth: true
+                        }
+                        BusyIndicator {
+                            visible: sheet.busy("upload")
+                            running: visible
+                            Layout.preferredWidth: 20
+                            Layout.preferredHeight: 20
+                        }
+                    }
+                }
+                FileDialog {
+                    id: attachmentPicker
+                    objectName: "kanbanAttachmentPicker"
+                    title: qsTr("Add Attachment")
+                    fileMode: FileDialog.OpenFile
+                    onAccepted: sheet.kanban.addAttachment(selectedFile)
+                }
+            }
+
+            // Estimate Effort: a model call only on an explicit tap.
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 8
+                spacing: 4
+                Button {
+                    id: estimateButton
+                    objectName: "kanbanSheetEstimate"
+                    Layout.fillWidth: true
+                    flat: true
+                    enabled: !sheet.busy("estimate") && (sheet.d.estimate || "").length === 0
+                    text: (sheet.d.estimate || "").length > 0 ? sheet.d.estimate
+                          : sheet.busy("estimate") ? qsTr("Estimating…") : qsTr("Estimate Effort")
+                    onClicked: sheet.kanban.runEstimate()
+                    contentItem: RowLayout {
+                        spacing: 8
+                        BusyIndicator {
+                            visible: sheet.busy("estimate")
+                            running: visible
+                            Layout.preferredWidth: 18
+                            Layout.preferredHeight: 18
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: estimateButton.text
+                            color: (sheet.d.estimate || "").length > 0 ? theme.foreground : theme.accent
+                            font.bold: true
+                        }
+                    }
+                }
+                Label {
+                    objectName: "kanbanSheetEstimateNote"
+                    Layout.fillWidth: true
+                    visible: (sheet.d.estimate || "").length === 0
+                    text: qsTr("Asks a model for a rough size of the work.")
+                    color: theme.colors.muted
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
                 }
             }
         }
