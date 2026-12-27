@@ -273,6 +273,8 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     m_sessionsSoon.setSingleShot(true);
     m_sessionsSoon.setInterval(1200);
     connect(&m_sessionsSoon, &QTimer::timeout, this, &Backend::loadSessions);
+    m_processTimer.setInterval(5000);
+    connect(&m_processTimer, &QTimer::timeout, this, &Backend::pollProcesses);
     connect(&m_groups, &GroupRooms::failed, this, &Backend::notice);
     // A group chat, Jobs, Kanban and Artifacts each take the place of the chat; one shows at a time.
     connect(&m_groups, &GroupRooms::openChanged, this, [this] {
@@ -381,6 +383,10 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     m_messaging.setClient(&m_client);
     m_palette.setSource([this] { return paletteEntries(); });
     m_starMap.setClient(&m_client);
+    m_starMap.setModeSaved([this] {
+        if (!m_readingSettings)
+            writeSettings();
+    });
     m_import.setClient(&m_client);
     m_workspace.setClient(&m_client);
     connect(&m_workspace, &WorkspacePage::notice, this, &Backend::notice);
@@ -674,6 +680,12 @@ void Backend::start(const GatewayConfig &config) {
 
 void Backend::start(const GatewayConfig &config, const QString &secret) {
     m_client.stop();
+    m_processTimer.stop();
+    m_processPolling = false;
+    m_processEmpty = 0;
+    ++m_processGeneration;
+    m_processStates.clear();
+    m_creditSeen.clear();
     m_config = config;
     m_missing.clear();
     // Before the socket: the last transcript is what the window has to show if this takes a while.
@@ -760,8 +772,9 @@ void Backend::setBusy(bool busy) {
     // The reply ended: the queue's oldest message goes, unless something holds it back.
     if (!busy) {
         drainSoon();
-        // A turn can name a chat or list a new one.
+        // A turn can name a chat or list a new one, and start background processes.
         m_sessionsSoon.start();
+        watchProcesses();
     }
 }
 
@@ -930,6 +943,7 @@ void Backend::resumeChat(const QString &stored, int generation) {
             applyOpenRequests(m_config.name, m_sessionId, result);
             applyInfo(result.value("info").toObject());
             emit chatChanged();
+            watchProcesses();
         }
         readHistory();
         readDisplayConfig();
@@ -1423,6 +1437,14 @@ int Backend::sealReply() {
 }
 
 void Backend::onEvent(const QString &type, const QString &sessionId, const QJsonObject &payload) {
+    if (type == QLatin1String("notification.show")) {
+        onNotificationShow(payload);
+        return;
+    }
+    if (type == QLatin1String("notification.clear")) {
+        onNotificationClear(payload);
+        return;
+    }
     if (type == QLatin1String("cron.changed")) {
         m_jobs.changed(); // the scheduler wrote jobs.json
         return;
@@ -1557,6 +1579,99 @@ void Backend::onEvent(const QString &type, const QString &sessionId, const QJson
     } else {
         onApprovalEvent(m_config.name, type, payload);
     }
+}
+
+void Backend::onNotificationShow(const QJsonObject &payload) {
+    const QString key = payload.value("key").toString();
+    const QString text = payload.value("text").toString().trimmed();
+    const bool credits = key == QLatin1String("credits.depleted") || key == QLatin1String("credits.restored");
+    if (!credits) {
+        if (m_attentive && !text.isEmpty())
+            emit notice(text);
+        return;
+    }
+    const QString id = payload.value("id").toString().isEmpty() ? QString::number(qHash(text))
+                                                                 : payload.value("id").toString();
+    const QString seen = key + QLatin1Char(':') + id;
+    if (m_creditSeen.contains(seen))
+        return;
+    m_creditSeen.insert(seen);
+    const QString words = text.isEmpty() ? tr("Your credit balance changed") : text;
+    if (m_attentive) {
+        emit notice(words);
+    } else if (m_notifier) {
+        const QString level = payload.value("level").toString();
+        m_notifier->credits(m_config.name, words, level == QLatin1String("warn") || level == QLatin1String("error"));
+    }
+}
+
+void Backend::onNotificationClear(const QJsonObject &payload) {
+    const QString key = payload.value("key").toString();
+    if ((key == QLatin1String("credits.depleted") || key == QLatin1String("credits.restored")) && m_notifier)
+        m_notifier->clear(QStringLiteral("credits:") + m_config.name);
+}
+
+void Backend::watchProcesses() {
+    if (m_client.status() != GatewayClient::Status::Connected || m_sessionId.isEmpty())
+        return;
+    m_processEmpty = 0;
+    if (!m_processTimer.isActive())
+        m_processTimer.start();
+    pollProcesses();
+}
+
+void Backend::pollProcesses() {
+    if (m_processPolling)
+        return;
+    if (m_client.status() != GatewayClient::Status::Connected || m_sessionId.isEmpty()) {
+        m_processTimer.stop();
+        return;
+    }
+    const QString gateway = m_config.name;
+    const QString session = m_sessionId;
+    const QString profile = m_profile;
+    const QString key = profile + QLatin1Char('\n') + (m_storedId.isEmpty() ? session : m_storedId);
+    const int generation = m_processGeneration;
+    m_processPolling = true;
+    m_client.call(QStringLiteral("process.list"), QJsonObject{{"session_id", session}, {"profile", profile}},
+                  [this, gateway, session, profile, key, generation](const QJsonValue &result, const QJsonObject &error) {
+        if (generation != m_processGeneration)
+            return;
+        m_processPolling = false;
+        if (gateway != m_config.name || session != m_sessionId || profile != m_profile)
+            return;
+        if (!error.isEmpty()) {
+            // An older gateway has no process.list: stop quietly for the rest of this launch.
+            m_processTimer.stop();
+            return;
+        }
+        const QJsonArray processes = result.toObject().value("processes").toArray();
+        auto &known = m_processStates[key];
+        if (processes.isEmpty()) {
+            if (++m_processEmpty >= 2) {
+                m_processTimer.stop();
+                m_processStates.remove(key);
+            }
+            return;
+        }
+        m_processEmpty = 0;
+        for (const QJsonValue &value : processes) {
+            const QJsonObject process = value.toObject();
+            const QString id = process.value("session_id").toString();
+            if (id.isEmpty())
+                continue;
+            const QString status = process.value("status").toString(QStringLiteral("running"));
+            const auto previous = known.find(id);
+            if (previous != known.end() && previous.value() != QLatin1String("exited") && status == QLatin1String("exited")
+                && m_notifier && !m_attentive) {
+                const QJsonValue exit = process.value("exit_code");
+                const bool hasExit = exit.isDouble();
+                m_notifier->backgroundFinished(gateway, process.value("command").toString(), hasExit,
+                                               hasExit ? exit.toInt() : 0, process.value("output_tail").toString());
+            }
+            known.insert(id, status);
+        }
+    });
 }
 
 // The stopped turn's own end: its last words extend the bubble the stop sealed, and never shrink it.
@@ -1990,6 +2105,8 @@ void Backend::setAttentive(bool attentive) {
     if (attentive && m_notifier) {
         m_notifier->clearAll(QStringLiteral("reply:"));
         m_notifier->clearAll(QStringLiteral("failed:"));
+        m_notifier->clearAll(QStringLiteral("background:"));
+        m_notifier->clearAll(QStringLiteral("credits:"));
     }
 }
 
@@ -2742,6 +2859,9 @@ void Backend::readSettings() {
     m_readingSettings = true;
     m_projects.setSaved(settings.value("projects").toObject());
     m_providersPage.setSaved(settings.value("providers").toObject());
+    const QString starMode = settings.value("starmap_mode").toString();
+    if (starMode == QLatin1String("map") || starMode == QLatin1String("list"))
+        m_starMap.setMode(starMode);
     m_readingSettings = false;
     if (groupingMoved) {
         emit sessionsChanged();
@@ -2807,6 +2927,7 @@ void Backend::writeSettings() {
     else
         settings.insert("projects", projects);
     settings.insert("group_by_project", m_groupByProject);
+    settings.insert("starmap_mode", m_starMap.mode());
     QDir().mkpath(QFileInfo(m_settingsPath).absolutePath());
     QSaveFile file(m_settingsPath);
     if (!file.open(QIODevice::WriteOnly))
@@ -3832,6 +3953,10 @@ void Backend::paintSessions() {
     const QString current = onBotChat() ? QString() : m_storedId;
     const QString selected = m_projects.selected();
     QList<Sessions::Row> listed = projectRows();
+    if (selected.isEmpty() && !m_sessionBotFilter.isEmpty())
+        listed.erase(std::remove_if(listed.begin(), listed.end(), [this](const Sessions::Row &row) {
+            return row.profile != m_sessionBotFilter;
+        }), listed.end());
     // A project's own pins show on its page only.
     if (!selected.isEmpty())
         for (Sessions::Row &row : listed)
@@ -3955,6 +4080,10 @@ void Backend::leaveChat() {
     m_steer = {};
     m_steer.serial = serial;
     m_reader.stop();
+    m_processTimer.stop();
+    m_processPolling = false;
+    m_processEmpty = 0;
+    ++m_processGeneration;
     m_sessionId.clear();
     m_storedId.clear();
     m_chatTitle.clear();
@@ -4071,7 +4200,7 @@ bool Backend::newChatHere(const QString &profile) {
     return startChat(bot, project->root);
 }
 
-bool Backend::newChat() { return startChat(m_profile, {}); }
+bool Backend::newChat() { return startChat(m_sessionBotFilter.isEmpty() ? m_profile : m_sessionBotFilter, {}); }
 
 bool Backend::startChat(const QString &bot, const QString &cwd) {
     if (m_client.status() != GatewayClient::Status::Connected)
@@ -4145,6 +4274,19 @@ void Backend::setGroupByProject(bool group) {
         m_expandedGroups.clear();
     writeSettings();
     showSessions();
+    emit sessionsChanged();
+}
+
+void Backend::setSessionBotFilter(const QString &profile) {
+    if (profile == m_sessionBotFilter)
+        return;
+    if (!profile.isEmpty()) {
+        const BotModel::Bot *bot = m_botModel.find(profile);
+        if (!bot || bot->hidden())
+            return;
+    }
+    m_sessionBotFilter = profile;
+    paintSessions();
     emit sessionsChanged();
 }
 
@@ -4474,6 +4616,14 @@ bool Backend::branchFrom(int key) {
 // ---- Bots (HQ's spec 02 §6 to §8)
 
 void Backend::showBots() {
+    if (!m_sessionBotFilter.isEmpty()) {
+        const BotModel::Bot *picked = m_botModel.find(m_sessionBotFilter);
+        if (!picked || picked->hidden()) {
+            m_sessionBotFilter.clear();
+            paintSessions();
+            emit sessionsChanged();
+        }
+    }
     m_botModel.setCurrent(onBotChat() ? m_profile : QString(), m_busy);
 }
 

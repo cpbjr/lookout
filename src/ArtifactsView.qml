@@ -103,8 +103,10 @@ Item {
         function show(key) {
             viewer.key = key
             viewer.row = artifacts.imageInfo(key)
+            artifacts.preview(key)
             open()
         }
+        onOpened: viewerContent.forceActiveFocus()
         Connections {
             target: page.artifacts.images
             // The picture's preview landed, or failed, while it shows.
@@ -136,6 +138,28 @@ Item {
                 font.bold: true
             }
             Button {
+                objectName: "artifactsViewerPrevious"
+                Layout.topMargin: 8
+                flat: true
+                font.capitalization: Font.MixedCase
+                visible: artifacts.images.count > 1
+                enabled: artifacts.imageNeighbor(viewer.key, -1).length > 0
+                text: "‹"
+                Accessible.name: qsTr("Previous image")
+                onClicked: viewer.show(artifacts.imageNeighbor(viewer.key, -1))
+            }
+            Button {
+                objectName: "artifactsViewerNext"
+                Layout.topMargin: 8
+                flat: true
+                font.capitalization: Font.MixedCase
+                visible: artifacts.images.count > 1
+                enabled: artifacts.imageNeighbor(viewer.key, 1).length > 0
+                text: "›"
+                Accessible.name: qsTr("Next image")
+                onClicked: viewer.show(artifacts.imageNeighbor(viewer.key, 1))
+            }
+            Button {
                 objectName: "artifactsViewerOpen"
                 Layout.topMargin: 8
                 flat: true
@@ -163,6 +187,18 @@ Item {
             }
         }
         contentItem: Item {
+            id: viewerContent
+            focus: true
+            Keys.onLeftPressed: {
+                const previous = artifacts.imageNeighbor(viewer.key, -1)
+                if (previous.length > 0)
+                    viewer.show(previous)
+            }
+            Keys.onRightPressed: {
+                const next = artifacts.imageNeighbor(viewer.key, 1)
+                if (next.length > 0)
+                    viewer.show(next)
+            }
             Image {
                 anchors.fill: parent
                 visible: (viewer.row.source || "").length > 0

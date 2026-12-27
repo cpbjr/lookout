@@ -122,7 +122,8 @@ STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'his
          'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'mutates': [], 'model_options': [],
          'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'env_writes': [], 'delegation_writes': [], 'vault_calls': [], 'vault_secrets': [], 'auth_checks': [], 'update_channels': [], 'profile_writes': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'graph_reads': [], 'node_reads': [], 'foreign': [], 'workspace': [], 'workspace_writes': 0,
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
-         'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': []}
+         'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': [],
+         'process_reads': 0, 'process_params': []}
 QUEUE = {}       # request_id -> entry
 ASKS = {}        # srq id -> Ask, the questions and prompts still waiting
 DISPLAY = {'show_reasoning': True, 'tool_progress': 'all'}   # GET /api/config's display section
@@ -131,6 +132,7 @@ MODE = {}        # set by /__fixture/mode: how the sign-in and ticket answer ins
 NOUS = {'on': False, 'ttl': 300, 'deny': False, 'codes': {}, 'access': {}, 'refresh': {}, 'spent': set(),
         'exchanges': 0, 'refreshes': 0, 'revoked': 0, 'bearer_reads': 0, 'user': 'user_lookout'}
 HISTORY = []     # the open chat's stored rows, as the gateway's database keeps them
+PROCESSES = []   # the open chat's background processes, as process.list reports them (POST /__fixture/process)
 BOT_CHAT = STORED   # the bot's own chat: hidden from Sessions, named by profiles.list
 # Every chat the gateway keeps, by stored id. One is open at a time (session.resume or session.create switches),
 # and HISTORY, SESSION and STORED are that one's. Seeded by POST /__fixture/chats.
@@ -1754,6 +1756,13 @@ def rpc(sock, method, params):
                                'messages': [{'role': 'user', 'content': 'The login page forgets my password.'}]})
             FOREIGN['imported'][row['id']] = stored
             return {'session_id': stored, 'already_imported': False}
+    if method == 'process.list':
+        if set(params) - {'session_id', 'profile'} or not params.get('session_id'):
+            raise RpcError(4000, 'invalid params for process.list')
+        with LOCK:
+            STATE['process_reads'] += 1
+            STATE['process_params'].append(dict(params))
+            return {'processes': list(PROCESSES)}
     if method == 'slash.exec':
         if set(params) - {'session_id', 'command', 'profile', 'ask_owner', 'attachments'} or not params.get('command'):
             raise RpcError(4000, 'invalid params for slash.exec')
@@ -2513,6 +2522,17 @@ def handler(gateway):
                     NOUS['spent'].add(token)
                     NOUS['refreshes'] += 1
                     return self.reply(200, self.mint())
+            if path == '/__fixture/process':
+                body = self.body_json()
+                with LOCK:
+                    PROCESSES[:] = list(body.get('processes', []))
+                return self.reply(200, {'processes': list(PROCESSES)})
+            if path == '/__fixture/emit':
+                body = self.body_json()
+                broadcast({'jsonrpc': '2.0', 'method': 'event',
+                           'params': {'type': body.get('type', ''), 'session_id': body.get('session_id', ''),
+                                      'payload': body.get('payload', {})}})
+                return self.reply(200, {'ok': True})
             if path == '/__fixture/display':
                 body = self.rfile.read(int(self.headers.get('Content-Length') or 0))
                 with LOCK:

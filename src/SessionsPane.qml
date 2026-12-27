@@ -831,6 +831,107 @@ Rectangle {
             }
         }
 
+        // Bot chips (HQ's spec 3x-sessions §7): only this bot's chats, with All first. Shown with two or more bots.
+        Flickable {
+            objectName: "sessionBotChips"
+            Layout.fillWidth: true
+            Layout.preferredHeight: 54
+            visible: pane.side === "chats" && (backend.bots.count - backend.bots.hiddenCount) >= 2
+            contentWidth: chipRow.width
+            contentHeight: height
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            Row {
+                id: chipRow
+                spacing: 10
+                AbstractButton {
+                    id: allChip
+                    objectName: "sessionBotChipAll"
+                    readonly property bool chosen: backend.sessionBotFilter.length === 0
+                    width: 54
+                    height: 52
+                    padding: 2
+                    onClicked: backend.sessionBotFilter = ""
+                    background: null
+                    contentItem: ColumnLayout {
+                        spacing: 2
+                        Rectangle {
+                            Layout.alignment: Qt.AlignHCenter
+                            Layout.preferredWidth: 34
+                            Layout.preferredHeight: 34
+                            radius: 17
+                            color: theme.colors.selection
+                            border.width: allChip.chosen ? 2 : 0
+                            border.color: theme.accent
+                            Label {
+                                anchors.centerIn: parent
+                                text: "▦"
+                                font.pixelSize: 16
+                                color: allChip.chosen ? theme.accent : theme.colors.muted
+                            }
+                        }
+                        Label {
+                            Layout.alignment: Qt.AlignHCenter
+                            Layout.fillWidth: true
+                            text: qsTr("All")
+                            horizontalAlignment: Text.AlignHCenter
+                            font.pixelSize: 10
+                            font.bold: allChip.chosen
+                            color: allChip.chosen ? theme.foreground : theme.colors.muted
+                            elide: Text.ElideRight
+                        }
+                    }
+                }
+                Repeater {
+                    model: backend.bots
+                    delegate: AbstractButton {
+                        id: chip
+                        required property string profile
+                        required property string name
+                        required property string head
+                        required property bool hidden
+                        readonly property bool chosen: backend.sessionBotFilter === profile
+                        objectName: "sessionBotChip-" + profile
+                        visible: !hidden
+                        width: 56
+                        height: 52
+                        padding: 2
+                        onClicked: backend.sessionBotFilter = chosen ? "" : profile
+                        background: null
+                        contentItem: ColumnLayout {
+                            spacing: 2
+                            Rectangle {
+                                Layout.alignment: Qt.AlignHCenter
+                                Layout.preferredWidth: 34
+                                Layout.preferredHeight: 34
+                                radius: 17
+                                color: "transparent"
+                                border.width: chip.chosen ? 2 : 0
+                                border.color: theme.accent
+                                Image {
+                                    anchors.centerIn: parent
+                                    width: 28
+                                    height: 28
+                                    sourceSize: Qt.size(56, 56)
+                                    source: chip.head + (theme.light ? "" : "&dark=1")
+                                }
+                            }
+                            Label {
+                                Layout.alignment: Qt.AlignHCenter
+                                Layout.fillWidth: true
+                                text: chip.name
+                                horizontalAlignment: Text.AlignHCenter
+                                font.pixelSize: 10
+                                font.bold: chip.chosen
+                                color: chip.chosen ? theme.foreground : theme.colors.muted
+                                elide: Text.ElideRight
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         ListView {
             id: list
             objectName: "sessionList"
