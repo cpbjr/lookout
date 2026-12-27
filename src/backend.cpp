@@ -4000,7 +4000,8 @@ void Backend::paintSessions() {
         } else if (selected != Projects::HomeKey && m_projects.sort(selected) == QLatin1String("newest")) {
             flat = true;
         }
-        m_sessionModel.set(listed, m_botNames, current, QDateTime::currentDateTime(), groupOf, groupOrder, flat);
+        m_sessionModel.set(listed, m_botNames, current, QDateTime::currentDateTime(), groupOf, groupOrder, flat,
+                           m_expandedGroups, m_groupByProject && selected.isEmpty() ? 5 : 0);
         return;
     }
     // What's listed first, as you type; then what was said, from the gateway.
@@ -4253,6 +4254,8 @@ void Backend::setGroupByProject(bool group) {
     if (group == m_groupByProject)
         return;
     m_groupByProject = group;
+    if (!group)
+        m_expandedGroups.clear();
     writeSettings();
     showSessions();
     emit sessionsChanged();
@@ -4269,6 +4272,15 @@ void Backend::setSessionBotFilter(const QString &profile) {
     m_sessionBotFilter = profile;
     paintSessions();
     emit sessionsChanged();
+}
+
+void Backend::showMoreInGroup(const QString &group) {
+    if (group.isEmpty() || !m_groupByProject || !m_projects.selected().isEmpty() || !m_sessionQuery.isEmpty())
+        return;
+    if (m_expandedGroups.contains(group))
+        return;
+    m_expandedGroups.insert(group);
+    paintSessions();
 }
 
 void Backend::loadArchived() {

@@ -8285,6 +8285,76 @@ private slots:
                                         "Home · /home/hermes/home", "Docs", "Home"}));
     }
 
+    void groupByProjectCapsAtFiveWithShowMore() {
+        QTemporaryDir dir;
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double now = QDateTime::currentSecsSinceEpoch();
+        const QString site = "/home/hermes/site";
+        const QString docs = "/home/hermes/docs";
+        gateway.post("/__fixture/projects", {{"default", QJsonArray{
+            QJsonObject{{"id", "p_site"}, {"label", "Site"}, {"path", site}},
+            QJsonObject{{"id", "p_docs"}, {"label", "Docs"}, {"path", docs}}}}});
+        QJsonObject chats;
+        const auto chat = [&](const QString &title, const QJsonValue &cwd, double ago) {
+            QJsonObject spec{{"title", title}, {"last_active", now - ago},
+                             {"messages", QJsonArray{QJsonObject{{"role", "user"}, {"content", "hello"}}}}};
+            if (!cwd.isNull())
+                spec.insert("cwd", cwd);
+            return spec;
+        };
+        for (int i = 1; i <= 7; ++i)
+            chats.insert(QString("c-s%1").arg(i), chat(QString("Site %1").arg(i), site, i * 60));
+        for (int i = 1; i <= 2; ++i)
+            chats.insert(QString("c-d%1").arg(i), chat(QString("Docs %1").arg(i), docs, 600 + i * 60));
+        chats.insert("c-other", chat("Home chat", QJsonValue::Null, 780));
+        gateway.post("/__fixture/chats", chats);
+        Backend backend;
+        backend.setSettingsPath(dir.path() + "/settings.json");
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.projects()->model()->count(), 2, 5000);
+        QTRY_COMPARE(backend.sessions()->count(), 10);
+
+        backend.setGroupByProject(true);
+        QTRY_COMPARE(backend.sessions()->count(), 9);
+        auto *list = backend.sessions();
+        const auto at = [list](int row, int role) { return list->data(list->index(row), role); };
+        QStringList sections;
+        for (int i = 0; i < list->count(); ++i)
+            sections << at(i, SessionModel::SectionRole).toString();
+        QCOMPARE(sections, (QStringList{"Site", "Site", "Site", "Site", "Site", "Site", "Docs", "Docs", "Home"}));
+        for (int i = 0; i < 5; ++i) {
+            QCOMPARE(at(i, SessionModel::IdRole).toString(), QString("c-s%1").arg(i + 1));
+            QVERIFY(!at(i, SessionModel::MoreRole).toBool());
+        }
+        QVERIFY(at(5, SessionModel::MoreRole).toBool());
+        QCOMPARE(at(5, SessionModel::TitleRole).toString(), QString("Show More"));
+        QCOMPARE(at(5, SessionModel::IdRole).toString(), QString());
+        QCOMPARE(at(6, SessionModel::IdRole).toString(), QString("c-d1"));
+
+        // Show More expands one group; a project's own page still lists every chat.
+        backend.showMoreInGroup("Site");
+        QTRY_COMPARE(list->count(), 10);
+        for (int i = 0; i < 10; ++i)
+            QVERIFY(!at(i, SessionModel::MoreRole).toBool());
+        for (int i = 0; i < 7; ++i)
+            QCOMPARE(at(i, SessionModel::IdRole).toString(), QString("c-s%1").arg(i + 1));
+        backend.projects()->select(site);
+        QTRY_COMPARE(list->count(), 7);
+        for (int i = 0; i < 7; ++i)
+            QVERIFY(!at(i, SessionModel::MoreRole).toBool());
+        backend.projects()->clearSelection();
+        QTRY_COMPARE(list->count(), 10);
+
+        // Turning Group By Project off and on caps it again.
+        backend.setGroupByProject(false);
+        QCOMPARE(list->count(), 10);
+        backend.setGroupByProject(true);
+        QTRY_COMPARE(list->count(), 9);
+        QVERIFY(at(5, SessionModel::MoreRole).toBool());
+    }
+
     void projectsPinsKeptChatsAndGroupByProject() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
@@ -8618,6 +8688,57 @@ private slots:
         QTRY_VERIFY(backend.groupByProject());
         QTRY_VERIFY(backend.sessions()->count() == 1); // c-other only; Site's chats are kept in the project
         QCOMPARE(backend.sessions()->data(backend.sessions()->index(0), SessionModel::SectionRole).toString(), QString("Home"));
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void windowShowsProjectShowMore() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double now = QDateTime::currentSecsSinceEpoch();
+        const QString site = "/home/hermes/site";
+        gateway.post("/__fixture/projects", {{"default", QJsonArray{
+            QJsonObject{{"id", "p_site"}, {"label", "Site"}, {"path", site}}}}});
+        QJsonObject chats;
+        for (int i = 1; i <= 7; ++i)
+            chats.insert(QString("c-s%1").arg(i),
+                         QJsonObject{{"title", QString("Site %1").arg(i)}, {"last_active", now - i * 60}, {"cwd", site},
+                                     {"messages", QJsonArray{QJsonObject{{"role", "user"}, {"content", "hello"}}}}});
+        gateway.post("/__fixture/chats", chats);
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.projects()->model()->count(), 1, 5000);
+        QTRY_COMPARE(backend.sessions()->count(), 7);
+
+        backend.setGroupByProject(true);
+        QTRY_COMPARE(backend.sessions()->count(), 6);
+        QQuickItem *more = nullptr;
+        QTRY_VERIFY((more = item(window->contentItem(), "sessionShowMore-5")));
+        QTRY_VERIFY(more->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(more, "clicked"));
+        QTRY_COMPARE(backend.sessions()->count(), 7);
+        QTRY_VERIFY(!item(window->contentItem(), "sessionShowMore-5"));
+        QTRY_VERIFY(item(window->contentItem(), "sessionRow-6"));
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 

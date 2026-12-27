@@ -12,6 +12,7 @@
 #include <QJsonObject>
 #include <QList>
 #include <QObject>
+#include <QSet>
 #include <QTimer>
 #include <QUrl>
 
@@ -451,6 +452,8 @@ public:
     Q_INVOKABLE void renameSession(const QString &profile, const QString &id, const QString &title);
     Q_INVOKABLE void setSessionArchived(const QString &profile, const QString &id, bool archived);
     Q_INVOKABLE void deleteSession(const QString &profile, const QString &id);
+    // Group By Project caps each group at five chats with a Show More row; this expands one group.
+    Q_INVOKABLE void showMoreInGroup(const QString &group);
     // Branch in New Chat: a new chat holding this one up to the message, opened.
     Q_INVOKABLE bool canBranch(int key) const;
     Q_INVOKABLE bool branchFrom(int key);
@@ -845,6 +848,7 @@ private:
     // Sets the session list from what is already loaded: projects, sort, pins and kept chats applied.
     void paintSessions();
     bool m_groupByProject = false;
+    QSet<QString> m_expandedGroups;
     QString m_sessionBotFilter;
     void leaveChat();
     void resumeChat(const QString &stored, int generation);

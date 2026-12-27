@@ -177,22 +177,25 @@ QVariant SessionModel::data(const QModelIndex &index, int role) const {
     const Sessions::Row &row = m_rows.at(index.row());
     const QString owner = m_botNames.value(row.profile, row.profile);
     switch (role) {
-    case IdRole: return row.id;
+    case IdRole: return row.more ? QString() : row.id;
     case ProfileRole: return row.profile;
-    case TitleRole: return Sessions::titleOf(row);
+    case TitleRole: return row.more ? QObject::tr("Show More") : Sessions::titleOf(row);
     case LineRole: {
+        if (row.more)
+            return {};
         // The bot's name, then the match in what was said, or the chat's first words.
         const QString more = row.hit ? Sessions::cleanSnippet(row.snippet)
                                      : (!row.title.trimmed().isEmpty() ? row.preview.simplified() : QString());
         return more.isEmpty() ? owner : owner + QStringLiteral(" · ") + more;
     }
-    case TimeRole: return Sessions::timeLabel(row.lastActive, m_now);
+    case TimeRole: return row.more ? QString() : Sessions::timeLabel(row.lastActive, m_now);
     case SectionRole: return m_sections.value(index.row());
     case UnreadRole: return row.unread;
     case PinnedRole: return row.pinned;
-    case CurrentRole: return row.id == m_current;
+    case CurrentRole: return !row.more && row.id == m_current;
     case HitRole: return row.hit;
     case ArchivedRole: return row.archived;
+    case MoreRole: return row.more;
     }
     return {};
 }
@@ -200,12 +203,12 @@ QVariant SessionModel::data(const QModelIndex &index, int role) const {
 QHash<int, QByteArray> SessionModel::roleNames() const {
     return {{IdRole, "sessionId"}, {ProfileRole, "profile"}, {TitleRole, "title"}, {LineRole, "line"}, {TimeRole, "time"},
             {SectionRole, "section"}, {UnreadRole, "unread"}, {PinnedRole, "pinned"}, {CurrentRole, "current"},
-            {HitRole, "hit"}, {ArchivedRole, "archived"}};
+            {HitRole, "hit"}, {ArchivedRole, "archived"}, {MoreRole, "more"}};
 }
 
 void SessionModel::set(const QList<Sessions::Row> &rows, const QHash<QString, QString> &botNames, const QString &current,
                        const QDateTime &now, const QHash<QString, QString> &groupOf, const QStringList &groupOrder,
-                       bool flat) {
+                       bool flat, const QSet<QString> &expandedGroups, int groupLimit) {
     beginResetModel();
     m_now = now;
     m_botNames = botNames;
@@ -231,11 +234,36 @@ void SessionModel::set(const QList<Sessions::Row> &rows, const QHash<QString, QS
     } else {
         std::stable_sort(dated.begin(), dated.end(), newest);
     }
+    if (!groupOf.isEmpty() && groupLimit > 0) {
+        // Each project's group shows its first few chats, then Show More for the rest.
+        QHash<QString, int> total;
+        for (const Sessions::Row &row : std::as_const(dated))
+            ++total[groupOf.value(chatKey(row), QObject::tr("Home"))];
+        QList<Sessions::Row> capped;
+        QHash<QString, int> shown;
+        for (const Sessions::Row &row : std::as_const(dated)) {
+            const QString label = groupOf.value(chatKey(row), QObject::tr("Home"));
+            const bool open = expandedGroups.contains(label);
+            const int at = shown.value(label) + 1;
+            if (!open && at > groupLimit)
+                continue;
+            capped.append(row);
+            shown[label] = at;
+            if (!open && at == groupLimit && total.value(label) > groupLimit) {
+                Sessions::Row more;
+                more.more = true;
+                more.moreGroup = label;
+                capped.append(more);
+            }
+        }
+        dated = capped;
+    }
     std::stable_sort(archived.begin(), archived.end(), newest);
     m_rows = pinned + dated + archived + hits;
     m_sections.clear();
     for (const Sessions::Row &row : std::as_const(m_rows))
         m_sections.append(row.hit ? QObject::tr("In What Was Said")
+                          : row.more ? row.moreGroup
                           : row.archived ? QObject::tr("Archived")
                           : row.pinned ? QObject::tr("Pinned")
                           : !groupOf.isEmpty() ? groupOf.value(chatKey(row), QObject::tr("Home"))
