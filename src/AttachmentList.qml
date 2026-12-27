@@ -79,13 +79,15 @@ Flow {
                     }
                     ToolTip.visible: fileChipHover.hovered && fileChip.isLink
                     ToolTip.text: entry.modelData.path || entry.modelData.name
+                    readonly property string linkUrl: entry.modelData.path || entry.modelData.name
+                    readonly property bool opens: fileChip.isLink ? backend.isWebLink(linkUrl) : !fileChip.isFolder
                     TapHandler {
-                        enabled: !fileChip.isFolder
+                        enabled: fileChip.opens
                         onTapped: fileChip.isLink
-                            ? Qt.openUrlExternally(entry.modelData.path || entry.modelData.name)
+                            ? Qt.openUrlExternally(fileChip.linkUrl)
                             : backend.openAttachment(entry.modelData.path || "", entry.modelData.local || "", entry.modelData.name)
                     }
-                    HoverHandler { id: fileChipHover; cursorShape: fileChip.isFolder ? Qt.ArrowCursor : Qt.PointingHandCursor }
+                    HoverHandler { id: fileChipHover; cursorShape: fileChip.opens ? Qt.PointingHandCursor : Qt.ArrowCursor }
                 }
             }
         }
