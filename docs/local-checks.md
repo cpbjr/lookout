@@ -307,7 +307,7 @@ curl -s -X POST http://127.0.0.1:9400/__fixture/jobs -d '{"trigger_delay": 2, "j
 The fake gateway needs the Kanban plugin turned on for this. With it running:
 
 ```bash
-curl -s -X POST http://127.0.0.1:9400/__fixture/kanban -d '{"on": true, "boards": {"default": {"name": "default", "tasks": [{"id": "t1", "title": "Approve the release notes", "status": "blocked", "assignee": "deploys", "block_kind": "needs_input", "comment_count": 2, "created_at": 1797000000}, {"id": "t2", "title": "Cut the 2.4 branch", "status": "todo", "created_at": 1797000000}, {"id": "t3", "title": "Ship 2.3", "status": "done", "created_at": 1797000000, "completed_at": 1797000000}]}, "client-work": {"name": "Client Work", "tasks": [{"id": "c1", "title": "Call One Truss", "status": "ready", "created_at": 1797000000}]}}, "refuse": {"t2": [409, "Cannot move to the target: blocked by a parent task"]}}'
+curl -s -X POST http://127.0.0.1:9400/__fixture/kanban -d '{"on": true, "boards": {"default": {"name": "default", "tasks": [{"id": "t1", "title": "Approve the release notes", "status": "blocked", "assignee": "deploys", "block_kind": "needs_input", "comment_count": 2, "created_at": 1797000000, "model_override": "claude-opus-4-5-20251101", "reasoning_effort": "high", "workspace_path": "/home/hermes/projects/site"}, {"id": "t2", "title": "Cut the 2.4 branch", "status": "todo", "created_at": 1797000000}, {"id": "t3", "title": "Ship 2.3", "status": "done", "created_at": 1797000000, "completed_at": 1797000000}]}, "client-work": {"name": "Client Work", "tasks": [{"id": "c1", "title": "Call One Truss", "status": "ready", "created_at": 1797000000}]}}, "refuse": {"t2": [409, "Cannot move to the target: blocked by a parent task"]}}'
 ```
 
 Then restart Lookout, or sign in again, so it asks the gateway whether it has Kanban.
@@ -323,7 +323,7 @@ Then restart Lookout, or sign in again, so it asks the gateway whether it has Ka
 9. Type "branch" in Search Tasks. The chip counts follow the search and Todo is picked. Clear it.
 10. Press +. New Task opens with Hermes picked under Who Does It. Type a title, pick Ready under Start In, and press Add. The sheet closes, the Ready chip is picked, and the task is in it.
 11. Press the board button and choose Client Work. Its one task, Call One Truss, shows under Ready.
-12. Press Call One Truss. Its sheet opens with the Ready dot, the title, "The assigned bot picks it up within a minute." and Assigned To.
+12. Press Call One Truss. Its sheet opens with the Ready dot, the title, "The assigned bot picks it up within a minute." and Assigned To. Its details show Model "The bot’s own" and Task ID c1; back on Approve the release notes they show "Opus 4.5 · High", the workspace path (press it to copy the path) and Task ID t1.
 13. In the sheet, press Edit under Description, type a line and press Save. The description shows it. Set Priority to 3.
 14. Type a comment and press ↑. It shows under Comments as You, Just now, and Activity has "Comment from you" at the top.
 15. Open the sheet's status button. Running, Review and Scheduled are greyed. Choose Done: the sheet and the board both show Done.

@@ -761,7 +761,9 @@ QVariantMap KanbanPage::detail() const {
                     {"line", Kanban::statusLine(task, worker)}, {"running", task.status == u"running"},
                     {"assignee", task.assignee}, {"priority", task.priority}, {"body", task.body}, {"result", task.result},
                     {"latestUpdate", Kanban::latestUpdate(task)}, {"lastError", task.lastFailureError},
-                    {"failures", task.consecutiveFailures}};
+                    {"failures", task.consecutiveFailures}, {"model", Kanban::modelWords(task)}};
+    if (!task.workspacePath.trimmed().isEmpty())
+        out.insert("workspace", task.workspacePath);
     if (const auto q = Kanban::quickMove(task.status); q && !Kanban::locked(q->to))
         out.insert("quick", QVariantMap{{"to", q->to}, {"label", q->label}});
     out.insert("wontRun", task.status == u"ready" && task.assignee.isEmpty() && fallback().isEmpty());

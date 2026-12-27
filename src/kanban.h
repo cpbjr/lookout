@@ -31,6 +31,9 @@ struct Task {
     QString latestSummary;
     QString result;
     QString createdBy;
+    QString modelOverride;
+    QString reasoningEffort;
+    QString workspacePath;
     QString lastFailureError;
     int consecutiveFailures = 0;
     // Set by an optimistic edit here, never by the gateway: a failed write puts back only what it left.
@@ -115,6 +118,8 @@ QList<Bit> bits(const Task &task, const QString &fallback, const std::function<Q
                 const QDateTime &now);
 // Who runs a card: its assignee, or the fallback for a Ready task.
 QString runner(const Task &task, const QString &fallback);
+// "Opus 4.5 · High", or "The bot’s own" when the task has no model override (HQ's task sheet details).
+QString modelWords(const Task &task);
 
 // Optimistic edits: the card leaves its column and goes to the top of the target.
 Board moveCard(const Board &board, const QString &id, const QString &to, int token);
