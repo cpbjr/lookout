@@ -472,7 +472,11 @@ ApplicationWindow {
         textMenu.popup()
     }
 
-    ModelPanel { id: modelPanel }
+    ModelPanel {
+        id: modelPanel
+        onOpenPrices: modelPricesSheet.open()
+    }
+    ModelPricesSheet { id: modelPricesSheet }
     Connections {
         target: backend
         // A command handed back words to finish and send.

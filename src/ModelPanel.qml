@@ -20,6 +20,16 @@ Popup {
         border.color: theme.colors.selection
         radius: theme.radius
     }
+    signal openPrices()
+
+    readonly property string priceFact: {
+        backend.models
+        backend.model
+        backend.modelProvider
+        backend.modelPricesRevision
+        return backend.modelPriceSubtitle()
+    }
+
     onOpened: {
         backend.loadModels(false)
         search.text = ""
@@ -109,6 +119,18 @@ Popup {
             color: theme.colors.muted
             text: backend.ready ? qsTr("Applies to this chat only.")
                                 : qsTr("You're offline. Models can be changed when you reconnect.")
+        }
+        Button {
+            objectName: "modelPriceButton"
+            Layout.fillWidth: true
+            flat: true
+            enabled: backend.ready
+            font.capitalization: Font.MixedCase
+            text: qsTr("Price") + ": " + (panel.priceFact.length > 0 ? panel.priceFact : "—") + "  ›"
+            onClicked: {
+                panel.close()
+                panel.openPrices()
+            }
         }
 
         Label {

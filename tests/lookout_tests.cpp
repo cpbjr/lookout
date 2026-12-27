@@ -64,6 +64,7 @@
 #include "headprovider.h"
 #include "mediaprovider.h"
 #include "modelnames.h"
+#include "modelprices.h"
 #include "notifier.h"
 #include "readaloud.h"
 #include "secretstore.h"
@@ -2737,6 +2738,164 @@ private slots:
         QCOMPARE(ModelNames::effortLabel("xhigh"), QString("Extra High"));
         QCOMPARE(ModelNames::effortLabel("none"), QString("Off"));
         QCOMPARE(ModelNames::effortLabel("extra_deep"), QString("Extra Deep"));
+    }
+
+    void modelPricesReadLikeHQs() {
+        QCOMPARE(ModelPrices::Price::format(3.0), QString("$3.00"));
+        QCOMPARE(ModelPrices::Price::format(0.25), QString("$0.25"));
+        QCOMPARE(ModelPrices::Price::format(0.0042), QString("$0.0042"));
+        QCOMPARE(ModelPrices::Price::format(0.0), QString("free"));
+        const ModelPrices::Price sonnet = ModelPrices::Price::parse({{"input", "$3.00"}, {"output", "$15.00"}, {"cache", "$0.30"}});
+        QCOMPARE(sonnet.line(), QString("$3.00 in · $15.00 out · $0.30 cached"));
+        const ModelPrices::Price free = ModelPrices::Price::parse({{"input", "free"}, {"output", "free"}, {"free", true}});
+        QCOMPARE(free.line(), QString("Free"));
+        QVERIFY(sonnet.known());
+        QVERIFY(!ModelPrices::Price().known());
+        QVERIFY(ModelPrices::isSubscription("openai-codex"));
+        QVERIFY(ModelPrices::isSubscription("claude-subscription"));
+        QVERIFY(!ModelPrices::isSubscription("anthropic"));
+        QCOMPARE(ModelPrices::catalogId("gemini"), QString("google"));
+        QCOMPARE(ModelPrices::catalogId("ai-gateway"), QString("vercel"));
+
+        bool ok = false;
+        const QJsonObject md = ModelPrices::parseModelsDev(R"({
+            "deepseek": {"models": {"deepseek-v4": {"cost": {"input": 0.28, "output": 0.42, "cache_read": 0.04},
+                                                     "limit": {"context": 128000}}}},
+            "empty": {"models": {}}
+        })", &ok);
+        QVERIFY(ok);
+        QVERIFY(ModelPrices::hasContextWindows(md));
+        QCOMPARE(md.value("deepseek").toObject().value("deepseek-v4").toObject().value("context").toInt(), 128000);
+        const QHash<QString, ModelPrices::Price> listed = ModelPrices::fallbackPrices(md, "deepseek", {"deepseek-v4", "missing"});
+        QCOMPARE(listed.value("deepseek-v4").line(), QString("$0.28 in · $0.42 out · $0.04 cached"));
+        QVERIFY(!listed.contains("missing"));
+
+        auto provider = [](const QString &slug, const QString &name, const QStringList &models,
+                           const QVariantMap &pricing = {}, bool plan = false, bool pending = false,
+                           const QStringList &aliases = {}, bool signedIn = true) {
+            return QVariantMap{{"slug", slug}, {"name", name}, {"aliases", aliases}, {"models", models},
+                               {"authenticated", signedIn}, {"pricing", pricing}, {"hasPlan", plan},
+                               {"pricingPending", pending}};
+        };
+        const QVariantMap anthropicPricing{
+            {"claude-sonnet-5", QVariantMap{{"input", "$3.00"}, {"output", "$15.00"}, {"cache", "$0.30"}, {"free", false}}},
+            {"claude-haiku-4-5", QVariantMap{{"input", "$0.80"}, {"output", "$4.00"}, {"cache", ""}, {"free", false}}}};
+        const QVariantMap routerPricing{
+            {"moonshotai/kimi-k3", QVariantMap{{"input", "$2.00"}, {"output", "$10.00"}, {"cache", "$0.20"}, {"free", false}}},
+            {"free/model:free", QVariantMap{{"input", "free"}, {"output", "free"}, {"free", true}}}};
+        const QVariantList catalog{
+            provider("anthropic", "Anthropic", {"claude-sonnet-5", "claude-haiku-4-5"}, anthropicPricing),
+            provider("openai-codex", "ChatGPT or Codex Subscription", {"gpt-5.5"}, {}, false, false, {"codex"}),
+            provider("openrouter", "OpenRouter", {"moonshotai/kimi-k3", "free/model:free"}, routerPricing),
+            provider("nous", "Nous Portal", {"hermes-5"}, {}, true),
+            provider("deepseek", "DeepSeek", {"deepseek-v4"}),
+            provider("gemini", "Google AI Studio", {"gemini-3-pro"}, {}, false, false, {}, false)};
+        QVERIFY(ModelPrices::needsFallback(catalog)); // DeepSeek has no gateway prices
+        QVERIFY(!ModelPrices::needsFallback({catalog.at(0), catalog.at(1), catalog.at(2), catalog.at(3)}));
+        QVERIFY(ModelPrices::worthAskingAgain(QVariantList{provider("openrouter", "OpenRouter", {"x"})}));
+
+        // The chat's provider comes first; its model is marked; subscriptions say Included.
+        const QVariantList sections = ModelPrices::sections(catalog, "gpt-5.5", "openai-codex", md);
+        QCOMPARE(sections.size(), 5);
+        QCOMPARE(sections.at(0).toMap().value("title").toString(), QString("ChatGPT or Codex Subscription"));
+        QCOMPARE(sections.at(0).toMap().value("rows").toList().at(0).toMap().value("detail").toString(), QString("Included"));
+        QCOMPARE(sections.at(0).toMap().value("footer").toString(), QString("Included with your subscription."));
+        QVERIFY(sections.at(0).toMap().value("rows").toList().at(0).toMap().value("current").toBool());
+        QCOMPARE(sections.at(1).toMap().value("title").toString(), QString("Anthropic"));
+        const QVariantMap sonnetRow = sections.at(1).toMap().value("rows").toList().at(0).toMap();
+        QCOMPARE(sonnetRow.value("name").toString(), QString("Sonnet 5"));
+        QCOMPARE(sonnetRow.value("detail").toString(), QString("$3.00 in · $15.00 out · $0.30 cached"));
+        QCOMPARE(sections.at(1).toMap().value("footer").toString(), QString("Per million tokens."));
+        const QVariantMap routerSection = sections.at(2).toMap();
+        QCOMPARE(routerSection.value("rows").toList().at(0).toMap().value("detail").toString(),
+                 QString("$2.00 in · $10.00 out · $0.20 cached"));
+        QCOMPARE(routerSection.value("rows").toList().at(1).toMap().value("detail").toString(), QString("Free"));
+        QCOMPARE(sections.at(3).toMap().value("footer").toString(),
+                 QString("Included in your plan’s allowance (see Usage & Limits)."));
+        // A provider with only models.dev prices says so, and a signed-out one is never listed.
+        QCOMPARE(sections.at(4).toMap().value("footer").toString(),
+                 QString("Per million tokens. List prices from models.dev."));
+        QVERIFY(ModelPrices::sections(catalog, "claude-sonnet-5", "anthropic", QJsonObject()).at(4).toMap()
+                    .value("footer").toString().isEmpty());
+        const QVariantList withFallback = ModelPrices::sections(catalog, "claude-sonnet-5", "anthropic", md);
+        const QVariantMap deepseek = withFallback.last().toMap();
+        QCOMPARE(deepseek.value("title").toString(), QString("DeepSeek"));
+        QCOMPARE(deepseek.value("rows").toList().at(0).toMap().value("detail").toString(), QString("$0.28 in · $0.42 out · $0.04 cached"));
+        QCOMPARE(deepseek.value("footer").toString(), QString("Per million tokens. List prices from models.dev."));
+        QVERIFY(!ModelPrices::sections(catalog, "", "", md, false, "gpt").isEmpty());
+        const QVariantList gptOnly = ModelPrices::sections(catalog, "", "", md, false, "gpt");
+        QCOMPARE(gptOnly.size(), 1);
+        QCOMPARE(gptOnly.at(0).toMap().value("title").toString(), QString("ChatGPT or Codex Subscription"));
+        QVERIFY(ModelPrices::sections(catalog, "", "", md, false, "zzzz").isEmpty());
+
+        // A provider the gateway can't price asks models.dev, and says so when it couldn't be reached.
+        const QVariantList bare{provider("deepseek", "DeepSeek", {"deepseek-v4"})};
+        QVERIFY(ModelPrices::needsFallback(bare));
+        const QVariantList failed = ModelPrices::sections(bare, "", "", {}, true);
+        QCOMPARE(failed.at(0).toMap().value("rows").toList().at(0).toMap().value("detail").toString(),
+                 QString("No price listed"));
+        QCOMPARE(failed.at(0).toMap().value("footer").toString(), QString("Couldn’t reach models.dev for list prices."));
+        const QVariantList pending{provider("custom", "Custom", {"llama-3"}, {}, false, true)};
+        QCOMPARE(ModelPrices::sections(pending, "", "", {}).at(0).toMap().value("footer").toString(),
+                 QString("Prices are still loading on your gateway."));
+
+        // The model panel's Price fact: input and output only, or Included / Free / nothing.
+        QCOMPARE(ModelPrices::menuSubtitle(catalog, "claude-sonnet-5", "anthropic", md),
+                 QString("$3.00 in · $15.00 out"));
+        QCOMPARE(ModelPrices::menuSubtitle(catalog, "gpt-5.5", "codex", md), QString("Included"));
+        QCOMPARE(ModelPrices::menuSubtitle(catalog, "free/model:free", "openrouter", md), QString("Free"));
+        QCOMPARE(ModelPrices::menuSubtitle(catalog, "deepseek-v4", "deepseek", md), QString("$0.28 in · $0.42 out"));
+        QVERIFY(ModelPrices::menuSubtitle(catalog, "unknown", "anthropic", md).isEmpty());
+    }
+
+    void modelPricesComeFromGatewayAndModelsDev() {
+        QTemporaryDir dir;
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.setModelsDevCachePath(dir.path() + "/models-dev.json");
+        QUrl modelsDev = gateway.url;
+        modelsDev.setPath("/models.dev.json");
+        backend.setModelsDevUrl(modelsDev);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        backend.refreshModelPrices();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.modelsLoading() && !backend.modelPriceSections().isEmpty(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.modelPriceSubtitle(), QString("$3.00 in · $15.00 out"), 5000);
+        const QVariantList sections = backend.modelPriceSections();
+        QCOMPARE(sections.size(), 2);
+        QCOMPARE(sections.at(0).toMap().value("title").toString(), QString("Anthropic"));
+        const QVariantMap sonnet = sections.at(0).toMap().value("rows").toList().at(0).toMap();
+        QCOMPARE(sonnet.value("name").toString(), QString("Sonnet 5"));
+        QCOMPARE(sonnet.value("detail").toString(), QString("$3.00 in · $15.00 out · $0.30 cached"));
+        QVERIFY(sonnet.value("current").toBool());
+        QCOMPARE(sections.at(0).toMap().value("footer").toString(), QString("Per million tokens."));
+        const QVariantMap codex = sections.at(1).toMap();
+        QCOMPARE(codex.value("title").toString(), QString("ChatGPT or Codex Subscription"));
+        QCOMPARE(codex.value("rows").toList().at(0).toMap().value("detail").toString(), QString("Included"));
+        QCOMPARE(codex.value("footer").toString(), QString("Included with your subscription."));
+
+        // No gateway prices: models.dev's list prices fill them in, and are kept for the next launch.
+        gateway.post("/__fixture/prices", {{"mode", "fallback"}});
+        backend.setModelsDevCachePath(dir.path() + "/models-dev-fallback.json");
+        backend.refreshModelPrices();
+        QTRY_VERIFY_WITH_TIMEOUT(backend.modelPriceSections().at(0).toMap().value("footer").toString()
+                                     == QString("Per million tokens. List prices from models.dev."), 5000);
+        QVERIFY(QFile::exists(dir.path() + "/models-dev-fallback.json"));
+        QCOMPARE(backend.modelPriceSections().at(0).toMap().value("rows").toList().at(0).toMap().value("detail").toString(),
+                 QString("$3.00 in · $15.00 out · $0.30 cached"));
+        QVERIFY(!backend.modelPricesFallbackBusy());
+
+        // A models.dev that can't be reached says so, and leaves the rows without prices.
+        QUrl missing = gateway.url;
+        missing.setPath("/missing-models-dev.json");
+        backend.setModelsDevUrl(missing);
+        backend.setModelsDevCachePath(dir.path() + "/models-dev-missing.json");
+        backend.refreshModelPrices();
+        QTRY_VERIFY_WITH_TIMEOUT(backend.modelPricesFallbackFailed() && !backend.modelPricesFallbackBusy(), 5000);
+        const QVariantMap offlineSection = backend.modelPriceSections().at(0).toMap();
+        QCOMPARE(offlineSection.value("rows").toList().at(0).toMap().value("detail").toString(), QString("No price listed"));
+        QCOMPARE(offlineSection.value("footer").toString(), QString("Couldn’t reach models.dev for list prices."));
     }
 
     void theModelCanBeSeenAndSwitched() {
@@ -6399,6 +6558,69 @@ private slots:
         QTRY_VERIFY(!bgBody->isVisible()); // /bg lands closed
         QMetaObject::invokeMethod(bgHeader, "clicked");
         QTRY_VERIFY(bgBody->isVisible());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void windowShowsModelPrices() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.setModelsDevCachePath(dir.path() + "/models-dev.json");
+        QUrl modelsDev = gateway.url;
+        modelsDev.setPath("/models.dev.json");
+        backend.setModelsDevUrl(modelsDev);
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+
+        auto *modelButton = item(window->contentItem(), "modelButton");
+        QVERIFY(modelButton);
+        window->resize(900, 800);
+        QTRY_VERIFY(QMetaObject::invokeMethod(modelButton, "clicked"));
+        auto *panel = window->findChild<QObject *>("modelPanel");
+        QTRY_VERIFY(panel->property("opened").toBool());
+        auto *priceButton = (QQuickItem *)nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT((priceButton = item(window->contentItem(), "modelPriceButton")) != nullptr, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(priceButton->property("text").toString()
+                                     == QString("Price: $3.00 in · $15.00 out  ›"), 5000);
+        QVERIFY(QMetaObject::invokeMethod(priceButton, "clicked"));
+        QVERIFY(!panel->property("opened").toBool());
+        auto *sheet = window->findChild<QObject *>("modelPricesSheet");
+        QVERIFY(sheet);
+        QTRY_VERIFY_WITH_TIMEOUT(sheet->property("opened").toBool(), 5000);
+        QQuickItem *row = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT((row = item(window->contentItem(), "priceRow-anthropic::claude-sonnet-5")) != nullptr, 5000);
+        QVERIFY(row);
+        QTRY_VERIFY_WITH_TIMEOUT(sheet->property("sections").toList().size() == 2, 5000);
+        auto *search = item(window->contentItem(), "modelPricesSearch");
+        QVERIFY(search);
+        search->setProperty("text", "gpt");
+        QTRY_COMPARE_WITH_TIMEOUT(sheet->property("sections").toList().size(), 1, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "priceRow-openai-codex::gpt-5.5") != nullptr, 5000);
+        QVERIFY(item(window->contentItem(), "priceRow-anthropic::claude-sonnet-5") == nullptr);
+        auto *done = item(window->contentItem(), "modelPricesDone");
+        QVERIFY(done);
+        QVERIFY(QMetaObject::invokeMethod(done, "clicked"));
+        QTRY_VERIFY(!sheet->property("opened").toBool());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }

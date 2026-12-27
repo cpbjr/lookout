@@ -94,6 +94,7 @@ talks to anything but the client on 127.0.0.1.
 """
 import argparse
 import base64
+import copy
 import hashlib
 import importlib.util
 import json
@@ -134,6 +135,7 @@ NOUS = {'on': False, 'ttl': 300, 'deny': False, 'codes': {}, 'access': {}, 'refr
 HISTORY = []     # the open chat's stored rows, as the gateway's database keeps them
 PROCESSES = []   # the open chat's background processes, as process.list reports them (POST /__fixture/process)
 COMPRESS = {'mode': 'ok'}   # POST /__fixture/compress: /compress answers old, error, pending, noop, aborted or ok
+PRICES_MODE = {'mode': 'gateway'}   # POST /__fixture/prices: gateway (pricing in the catalog), fallback (none) or pending
 BOT_CHAT = STORED   # the bot's own chat: hidden from Sessions, named by profiles.list
 # Every chat the gateway keeps, by stored id. One is open at a time (session.resume or session.create switches),
 # and HISTORY, SESSION and STORED are that one's. Seeded by POST /__fixture/chats.
@@ -340,11 +342,35 @@ MODEL = {'model': 'claude-sonnet-5', 'provider': 'anthropic', 'reasoning_effort'
 CATALOG = [   # model.options' providers, as HQ's menus fixture has them
     {'slug': 'anthropic', 'name': 'Anthropic', 'models': ['claude-sonnet-5', 'claude-opus-4-5-20251101', 'claude-haiku-4-5'],
      'is_current': True, 'authenticated': True,
+     'pricing': {'claude-sonnet-5': {'input': '$3.00', 'output': '$15.00', 'cache': '$0.30', 'free': False},
+                 'claude-opus-4-5-20251101': {'input': '$5.00', 'output': '$25.00', 'cache': '', 'free': False},
+                 'claude-haiku-4-5': {'input': '$0.80', 'output': '$4.00', 'cache': '', 'free': False}},
      'capabilities': {'claude-sonnet-5': {'fast': True, 'reasoning': True, 'can_disable_reasoning': True},
                       'claude-haiku-4-5': {'fast': False, 'reasoning': False}}},
     {'slug': 'openai-codex', 'name': 'ChatGPT or Codex Subscription (Experimental)', 'aliases': ['codex'],
      'models': ['gpt-5.5', 'gpt-5.5-fast', 'gpt-5.5-mini'],
      'capabilities': {'gpt-5.5': {'fast': False, 'reasoning': True, 'can_disable_reasoning': False}}}]   # set by /__fixture/speak: what POST /api/audio/speak answers instead of a clip
+
+
+def catalog_answer():
+    cat = copy.deepcopy(CATALOG)
+    mode = PRICES_MODE['mode']
+    for provider in cat:
+        if provider['slug'] == 'openai-codex':
+            continue
+        if mode == 'fallback':
+            provider.pop('pricing', None)
+        elif mode == 'pending':
+            provider.pop('pricing', None)
+            provider['pricing_pending'] = True
+    return cat
+
+
+# models.dev's list prices, as GET https://models.dev/api.json serves them (reduced by Lookout).
+MODELS_DEV = {'anthropic': {'models': {
+    'claude-sonnet-5': {'cost': {'input': 3.0, 'output': 15.0, 'cache_read': 0.3}, 'limit': {'context': 1000000}},
+    'claude-opus-4-5-20251101': {'cost': {'input': 5.0, 'output': 25.0}, 'limit': {'context': 200000}},
+    'claude-haiku-4-5': {'cost': {'input': 0.8, 'output': 4.0}, 'limit': {'context': 200000}}}}}
 
 
 # Settings › Providers: the gateway's keys, the accounts it's signed in to, and your own endpoints.
@@ -1877,7 +1903,7 @@ def rpc(sock, method, params):
             raise ValueError('invalid params for model.options: Extra inputs are not permitted')
         with LOCK:
             STATE['model_options'].append(params)
-            return {'providers': CATALOG, 'model': MODEL['model'], 'provider': MODEL['provider']}
+            return {'providers': catalog_answer(), 'model': MODEL['model'], 'provider': MODEL['provider']}
     if method == 'config.set':
         if set(params) - {'profile', 'key', 'value', 'session_id', 'scope', 'confirm_expensive_model'}:
             raise ValueError('invalid params for config.set: Extra inputs are not permitted')
@@ -2573,6 +2599,11 @@ def handler(gateway):
                 with LOCK:
                     COMPRESS.update(self.body_json())
                     return self.reply(200, dict(COMPRESS))
+            if path == '/__fixture/prices':
+                body = self.body_json()
+                with LOCK:
+                    PRICES_MODE.update(body)
+                    return self.reply(200, dict(PRICES_MODE))
             if path == '/__fixture/display':
                 body = self.rfile.read(int(self.headers.get('Content-Length') or 0))
                 with LOCK:
@@ -2741,6 +2772,8 @@ def handler(gateway):
 
         def do_GET(self):
             path = self.path.split('?')[0]
+            if path == '/models.dev.json':
+                return self.reply(200, MODELS_DEV)
             if is_profiles_path(path):
                 return self.profiles('GET', path)
             if is_providers_path(path):

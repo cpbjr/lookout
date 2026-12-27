@@ -21,6 +21,9 @@
 #include <QQuickTextDocument>
 #include <QTextDocument>
 #include <QNetworkInformation>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
@@ -32,6 +35,7 @@
 
 #include "find.h"
 #include "modelnames.h"
+#include "modelprices.h"
 #include "notifier.h"
 #include "secretstore.h"
 #include "steps.h"
@@ -368,6 +372,8 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         emit notice(Diagnostics::failed(reason.isEmpty() ? title : tr("%1: %2").arg(title, reason)));
     });
     connect(this, &Backend::modelsChanged, this, [this] { m_delegation.setCatalog(m_catalog); });
+    connect(this, &Backend::modelsChanged, this, [this] { noteModelPricesChanged(); });
+    connect(this, &Backend::modelChanged, this, [this] { noteModelPricesChanged(); });
     // Settings › Passwords: the open bot's vault and password managers.
     m_passwords.setClient(&m_client);
     connect(&m_passwords, &PasswordsPage::notice, this, &Backend::notice);
@@ -2833,10 +2839,12 @@ void Backend::leaveGateway() {
     m_fast = false;
     m_switching = false;
     m_catalog.clear();
+    m_catalogRaw.clear();
     m_modelsError.clear();
     m_catalogRead.invalidate();
     emit modelChanged();
     emit modelsChanged();
+    noteModelPricesChanged();
     // Its approvals stay: the gateway is watched from now on, and they can still be answered.
     forgetServerRequests(m_config.name);
     emit botChanged();
@@ -3712,9 +3720,44 @@ void Backend::loadModels(bool refresh) {
         }
         const QJsonObject answer = result.toObject();
         QVariantList providers;
+        QVariantList rawProviders;
         for (const QJsonValue &value : answer.value("providers").toArray()) {
             const QJsonObject provider = value.toObject();
             const QString slug = provider.value("slug").toString();
+            const QString own = m_providersPage.nameOf(slug);
+            const QString title = own.isEmpty() ? ModelNames::plainProviderName(provider.value("name").toString(slug)) : own;
+            QStringList aliases;
+            for (const QJsonValue &alias : provider.value("aliases").toArray())
+                aliases << alias.toString();
+            QStringList rawModels;
+            for (const QJsonValue &id : provider.value("models").toArray()) {
+                const QString model = id.toString();
+                if (!model.isEmpty())
+                    rawModels << model;
+            }
+            // Every provider stays in the raw catalog for Usage & Limits and Model Prices, even when its
+            // switch is off in Settings › Providers (where off only takes it out of the model menus).
+            QVariantMap raw{{"slug", slug}, {"name", title}, {"aliases", aliases}, {"models", rawModels},
+                            {"authenticated", provider.value("authenticated").toBool(true)},
+                            {"pricingPending", provider.value("pricing_pending").toBool(false)},
+                            {"hasPlan", provider.value("plan_usage").isObject()}};
+            QVariantMap pricing;
+            const QJsonObject priceTable = provider.value("pricing").toObject();
+            for (auto it = priceTable.begin(); it != priceTable.end(); ++it) {
+                const QJsonObject p = it.value().toObject();
+                pricing.insert(it.key(), QVariantMap{{"input", p.value("input").toString()},
+                                                     {"output", p.value("output").toString()},
+                                                     {"cache", p.value("cache").toString()},
+                                                     {"free", p.value("free").toBool(false)}});
+            }
+            raw.insert("pricing", pricing);
+            if (provider.value("usage").isObject())
+                raw.insert("usage", provider.value("usage").toObject().toVariantMap());
+            if (provider.value("plan_usage").isObject())
+                raw.insert("planUsage", provider.value("plan_usage").toObject().toVariantMap());
+            if (provider.value("limit").isObject())
+                raw.insert("limit", provider.value("limit").toObject().toVariantMap());
+            rawProviders.append(raw);
             // Turned off in Settings › Providers: in no model menu.
             if (m_providersPage.isOff(slug))
                 continue;
@@ -3733,19 +3776,137 @@ void Backend::loadModels(bool refresh) {
                                           {"reasoning", can.value("reasoning").toBool(true)},
                                           {"canDisableReasoning", can.value("can_disable_reasoning").toBool(true)}});
             }
-            QStringList aliases;
-            for (const QJsonValue &alias : provider.value("aliases").toArray())
-                aliases << alias.toString();
-            const QString own = m_providersPage.nameOf(slug);
-            providers.append(QVariantMap{{"slug", slug}, {"name", own.isEmpty() ? ModelNames::plainProviderName(provider.value("name").toString(slug)) : own},
-                                         {"aliases", aliases}, {"models", models}});
+            providers.append(QVariantMap{{"slug", slug}, {"name", title}, {"aliases", aliases}, {"models", models}});
         }
         m_catalog = providers;
+        m_catalogRaw = rawProviders;
         m_catalogRead.start();
         if (m_model.isEmpty() && !answer.value("model").toString().isEmpty())
             setModelState(answer.value("model").toString(), answer.value("provider").toString());
         emit modelsChanged();
+        if (m_priceSheetOpen) {
+            if (ModelPrices::needsFallback(m_catalogRaw))
+                loadModelsDev();
+            if (!m_pricesAskedAgain && ModelPrices::worthAskingAgain(m_catalogRaw)) {
+                m_pricesAskedAgain = true;
+                // The gateway warms its prices in the background after a read: once, a moment later, what it found.
+                QTimer::singleShot(3000, this, [this] {
+                    if (m_priceSheetOpen)
+                        loadModels(true);
+                });
+            }
+        }
     });
+}
+
+void Backend::noteModelPricesChanged() {
+    ++m_modelPricesRevision;
+    emit modelPricesChanged();
+}
+
+void Backend::setModelsDevCachePath(const QString &path) {
+    m_modelsDevCachePath = path;
+    m_modelsDevCosts = {};
+    m_modelsDevAt = {};
+    m_modelsDevFailed = false;
+    m_modelsDevBusy = false;
+    noteModelPricesChanged();
+}
+
+// The reduced models.dev catalog kept on disk: read without the network when the page opens.
+void Backend::readModelsDevCache() {
+    if (m_modelsDevCachePath.isEmpty() || !m_modelsDevCosts.isEmpty())
+        return;
+    QFile file(m_modelsDevCachePath);
+    if (!file.open(QIODevice::ReadOnly))
+        return;
+    const QJsonObject costs = QJsonDocument::fromJson(file.readAll()).object();
+    if (costs.isEmpty())
+        return;
+    m_modelsDevCosts = costs;
+    m_modelsDevAt = file.fileTime(QFileDevice::FileModificationTime).toUTC();
+}
+
+void Backend::storeModelsDevCache() {
+    if (m_modelsDevCachePath.isEmpty())
+        return;
+    QDir().mkpath(QFileInfo(m_modelsDevCachePath).absolutePath());
+    QSaveFile file(m_modelsDevCachePath);
+    if (!file.open(QIODevice::WriteOnly))
+        return;
+    file.write(QJsonDocument(m_modelsDevCosts).toJson(QJsonDocument::Compact));
+    file.commit();
+}
+
+void Backend::modelsDevLoaded(const QJsonObject &costs) {
+    m_modelsDevCosts = costs;
+    m_modelsDevAt = QDateTime::currentDateTimeUtc();
+    m_modelsDevFailed = false;
+    storeModelsDevCache();
+    noteModelPricesChanged();
+}
+
+void Backend::loadModelsDev() {
+    if (m_modelsDevBusy)
+        return;
+    if (m_modelsDevCachePath.isEmpty())
+        m_modelsDevCachePath = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation)
+                               + QStringLiteral("/lookout/models-dev-prices.json");
+    readModelsDevCache();
+    if (!m_modelsDevCosts.isEmpty() && m_modelsDevAt.isValid()
+        && m_modelsDevAt.secsTo(QDateTime::currentDateTimeUtc()) < 24 * 3600) {
+        m_modelsDevFailed = false;
+        noteModelPricesChanged();
+        return;
+    }
+    m_modelsDevBusy = true;
+    m_modelsDevFailed = false;
+    noteModelPricesChanged();
+    if (!m_priceNetwork)
+        m_priceNetwork = new QNetworkAccessManager(this);
+    QNetworkRequest request(m_modelsDevUrl);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    request.setTransferTimeout(30000);
+    QNetworkReply *reply = m_priceNetwork->get(request);
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        m_modelsDevBusy = false;
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        bool ok = false;
+        const QJsonObject costs = reply->error() == QNetworkReply::NoError && status == 200
+                                      ? ModelPrices::parseModelsDev(reply->readAll(), &ok)
+                                      : QJsonObject();
+        if (ok && !costs.isEmpty()) {
+            modelsDevLoaded(costs);
+        } else {
+            // An old copy answers when a fetch fails; only no copy at all says so.
+            m_modelsDevFailed = m_modelsDevCosts.isEmpty();
+            noteModelPricesChanged();
+        }
+    });
+}
+
+void Backend::refreshModelPrices() {
+    m_priceSheetOpen = true;
+    m_pricesAskedAgain = false;
+    readModelsDevCache();
+    if (ModelPrices::needsFallback(m_catalogRaw))
+        loadModelsDev();
+    loadModels(true);
+    noteModelPricesChanged();
+}
+
+void Backend::retryModelPricesFallback() {
+    m_modelsDevAt = QDateTime(); // ask models.dev again even if the stored copy is still fresh
+    loadModelsDev();
+}
+
+QVariantList Backend::modelPriceSections(const QString &query) const {
+    return ModelPrices::sections(m_catalogRaw, m_model, m_modelProvider, m_modelsDevCosts, m_modelsDevFailed, query);
+}
+
+QString Backend::modelPriceSubtitle() const {
+    return ModelPrices::menuSubtitle(m_catalogRaw, m_model, m_modelProvider, m_modelsDevCosts);
 }
 
 QVariantMap Backend::modelCapabilities(const QString &id, const QString &provider) const {
