@@ -958,10 +958,12 @@ def groups_rpc(method, params):
 # on). Boards hold tasks; the board answer groups them into the workflow's columns, and "slow_boards" holds
 # the next boards read open once (a read that lands after an edit). POST /__fixture/kanban seeds
 # {"on", "boards": {slug: {"name", "tasks": [...]}}, "current", "default_assignee", "resolved_default_assignee",
-# "refuse": {"<task id>": [status, detail]}, "warning"}.
+# "refuse": {"<task id>": [status, detail]}, "warning"}. Tasks may carry "_attachments"; "files" seeds attachment bytes
+# (base64 by id), "estimate"/"estimate_fail" answer Estimate Effort, and "attachment_max_mb" limits an upload.
 KANBAN = {'on': False, 'boards': {}, 'current': 'default', 'default_assignee': '', 'resolved_default_assignee': 'default',
           'slow_boards': 0,
           'refuse': {}, 'warning': None}
+KANBAN_FILES = {}   # attachment id -> bytes (POST /__fixture/kanban {"files": {id: base64}}, or an upload)
 KANBAN_COLUMNS = ['triage', 'todo', 'scheduled', 'ready', 'running', 'blocked', 'review', 'done']
 
 
@@ -974,7 +976,7 @@ def kanban_board(query):
     return slug, KANBAN['boards'].setdefault(slug, {'name': slug, 'tasks': []})
 
 
-def kanban_rest(verb, path, query, body=None):
+def kanban_rest(verb, path, query, body=None, fields=None):
     if not KANBAN['on']:
         return 404, {'detail': 'Not Found'}
     rest = path[len('/api/plugins/kanban/'):]
@@ -990,7 +992,8 @@ def kanban_rest(verb, path, query, body=None):
         time.sleep(slow)
         return 200, answer
     with LOCK:
-        STATE['kanban_calls'].append({'verb': verb, 'path': rest, 'board': query.get('board', ''), 'body': body})
+        STATE['kanban_calls'].append({'verb': verb, 'path': rest, 'board': query.get('board', ''), 'body': body,
+                                      'fields': sorted(fields.keys()) if fields is not None else None})
         if verb == 'GET' and rest == 'profiles':
             return 200, {'profiles': [{'name': 'default', 'is_default': True}, {'name': 'deploys', 'is_default': False}]}
         if verb == 'GET' and rest == 'orchestration':
@@ -1051,7 +1054,8 @@ def kanban_rest(verb, path, query, body=None):
             linked = [{'id': t['id'], 'title': t['title'], 'status': t['status']}
                       for t in board['tasks'] if t['id'] in parents or t['id'] in children]
             return 200, {'task': dict(kanban_public(task), diagnostics=task.get('_diagnostics', [])), 'comments': task.get('_comments', []),
-                         'events': task.get('_events', []), 'attachments': [], 'runs': task.get('_runs', []),
+                         'events': task.get('_events', []), 'attachments': list(task.get('_attachments', [])),
+                         'runs': task.get('_runs', []),
                          'links': {'parents': parents, 'children': children}, 'link_tasks': linked, 'child_results': []}
         if verb == 'GET' and parts[2:] == ['log']:
             content = task.get('_log', '')
@@ -1070,6 +1074,39 @@ def kanban_rest(verb, path, query, body=None):
                                                   'created_at': int(time.time())})
             task['comment_count'] = len(task['_comments'])
             return 200, {'ok': True}
+        if verb == 'POST' and parts[2:] == ['estimate']:
+            if KANBAN.get('estimate_fail'):
+                return 200, {'ok': False, 'reason': KANBAN['estimate_fail']}
+            return 200, KANBAN.get('estimate') or {'ok': True, 'est_tokens': 42000, 'complexity': 'M'}
+        if verb == 'POST' and parts[2:] == ['attachments']:
+            if not fields or 'file' not in fields:
+                return 400, {'detail': 'file is required'}
+            filename, data = fields['file']
+            if (not filename or any(ch in filename for ch in '\r\n"\\/')
+                    or any(ord(ch) < 32 for ch in filename)):
+                return 400, {'detail': 'unsafe attachment filename'}
+            max_mb = int(KANBAN.get('attachment_max_mb') or 25)
+            if len(data) > max_mb * 1024 * 1024:
+                return 413, {'detail': 'attachment exceeds %d MB limit' % max_mb}
+            existing = {a['filename'] for a in task.setdefault('_attachments', [])}
+            name = filename
+            if '.' in name and not name.startswith('.'):
+                stem, ext = name.rsplit('.', 1)
+                ext = '.' + ext
+            else:
+                stem, ext = name, ''
+            n = 1
+            while name in existing:
+                name = '%s (%d)%s' % (stem, n, ext)
+                n += 1
+            ROOM_SEQ[0] += 1
+            aid = 'ka%d' % ROOM_SEQ[0]
+            meta = {'id': aid, 'task_id': task['id'], 'filename': name, 'content_type': 'application/octet-stream',
+                    'size': len(data), 'uploaded_by': 'dashboard',
+                    'stored_path': '/tmp/kanban/%s/%s' % (task['id'], name), 'created_at': int(time.time())}
+            task['_attachments'].append(meta)
+            KANBAN_FILES[aid] = data
+            return 200, {'attachment': dict(meta)}
         if verb == 'POST' and parts[2:] == ['reclaim']:
             if task['status'] != 'running':
                 return 409, {'detail': 'cannot reclaim %s: not in a claimable state' % task['id']}
@@ -2649,11 +2686,21 @@ def handler(gateway):
                     return self.reply(200, dict(UPDATE))
             if path.startswith('/api/cron/jobs'):
                 return self.cron('POST', path, self.body_json())
+            if path.startswith('/api/plugins/kanban/') and path.endswith('/attachments'):
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                query = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
+                fields = self.multipart()
+                status, answer = kanban_rest('POST', path, query, None, fields)
+                return self.reply(status, answer)
             if path.startswith('/api/plugins/kanban/'):
                 return self.kanban('POST', path, self.body_json())
             if path == '/__fixture/kanban':
                 with LOCK:
-                    KANBAN.update(self.body_json())
+                    body = self.body_json()
+                    for aid, data in (body.pop('files', None) or {}).items():
+                        KANBAN_FILES[str(aid)] = base64.b64decode(data)
+                    KANBAN.update(body)
                     return self.reply(200, {'boards': sorted(KANBAN['boards'])})
             if path == '/__fixture/jobs':
                 body = self.body_json()
@@ -2925,6 +2972,23 @@ def handler(gateway):
                     return self.reply(200, {'issues': CONFIG_ISSUES.get(profile, [])})
             if path.startswith('/api/cron/'):
                 return self.cron('GET', path)
+            if path.startswith('/api/plugins/kanban/attachments/'):
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                aid = unquote(path[len('/api/plugins/kanban/attachments/'):])
+                query = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
+                with LOCK:
+                    STATE['kanban_calls'].append({'verb': 'GET', 'path': 'attachments/' + aid,
+                                                  'board': query.get('board', ''), 'body': None, 'fields': None})
+                    data = KANBAN_FILES.get(aid)
+                if data is None:
+                    return self.reply(404, {'detail': 'Attachment not found'})
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/octet-stream')
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
             if path.startswith('/api/plugins/kanban/'):
                 return self.kanban('GET', path)
             if path == '/api/model/options':

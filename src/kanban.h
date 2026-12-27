@@ -158,6 +158,15 @@ struct Link {
     QString title;
     QString status;
 };
+struct Attachment {
+    QString id;
+    QString filename;
+    QString contentType;
+    qint64 size = 0;
+    QString uploadedBy;
+    QString storedPath;
+    double createdAt = 0;
+};
 struct Diagnostic {
     struct Action {
         QString kind;  // "reclaim", "unblock", "cli_hint" or another the plugin adds
@@ -179,6 +188,8 @@ struct Detail {
     QList<Run> runs;
     QList<Link> parents;  // Waiting On
     QList<Link> children; // Holding Up
+    QList<Attachment> attachments;
+    bool hasAttachments = false; // the answer had the key, even when empty
 };
 std::optional<Detail> detailFromJson(const QJsonValue &json);
 
@@ -202,5 +213,21 @@ QString runWords(const Run &run, const std::function<QString(const QString &)> &
 bool runFailed(const Run &run);
 // The help line under a task's title.
 QString statusLine(const Task &task, const QString &worker);
+
+// Attachments (spec 3x-morepages §4): the gateway's limit, a row's size and glyph, a safe multipart name,
+// and a refused upload in words.
+constexpr qint64 MaxAttachmentBytes = 25LL * 1024 * 1024;
+QString attachmentSize(qint64 bytes);
+QString attachmentGlyph(const QString &filename);
+QString attachmentSendName(const QString &name);
+struct AttachmentFailure {
+    QString reason;
+    bool gone = false;
+};
+AttachmentFailure attachmentFailure(int status, const QByteArray &body);
+QString tooLargeAttachment(int megabytes);
+
+// "About 42K tokens · M" from POST tasks/<id>/estimate, or nothing with `reason` set when it refused.
+std::optional<QString> estimateWords(const QJsonValue &json, QString *reason = nullptr);
 
 } // namespace Kanban
