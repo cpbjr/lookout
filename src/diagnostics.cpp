@@ -3,6 +3,7 @@
 #include "diagnostics.h"
 
 #include <QClipboard>
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -13,7 +14,15 @@
 #include <QLocale>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QPointer>
+#include <QThread>
+#include <QTimer>
 #include <QUuid>
+#include <algorithm>
+#include <csignal>
+#include <fcntl.h>
+#include <memory>
+#include <unistd.h>
 
 namespace Diagnostics {
 
@@ -469,6 +478,271 @@ void Connections::note(const QString &text) {
         m_recent.removeLast();
 }
 
+// ---- Stability, this build
+
+namespace {
+char g_crashMarker[4096] = {0};
+
+extern "C" void crashSignalHandler(int signal) {
+    if (g_crashMarker[0]) {
+        const int fd = ::open(g_crashMarker, O_WRONLY | O_CREAT | O_APPEND, 0600);
+        if (fd >= 0) {
+            const char marker[] = "crash\n";
+            [[maybe_unused]] const ssize_t written = ::write(fd, marker, sizeof(marker) - 1);
+            ::close(fd);
+        }
+    }
+    ::signal(signal, SIG_DFL);
+    ::raise(signal);
+}
+} // namespace
+
+Stability &Stability::instance() {
+    static Stability stability;
+    return stability;
+}
+
+void Stability::reset() {
+    m_path.clear();
+    m_build.clear();
+    m_marker.clear();
+    m_counts.clear();
+    m_longestSeconds = 0;
+    g_crashMarker[0] = 0;
+    emit changed();
+}
+
+void Stability::setStore(const QString &path, const QString &build) {
+    m_path = path;
+    m_build = build;
+    m_marker = QFileInfo(path).absolutePath() + QStringLiteral("/crash.marker");
+    m_counts.clear();
+    m_longestSeconds = 0;
+    QFile file(path);
+    if (!path.isEmpty() && file.open(QIODevice::ReadOnly)) {
+        const QJsonObject root = QJsonDocument::fromJson(file.readAll()).object();
+        if (root.value("build").toString() == build) {
+            const QJsonObject counts = root.value("counts").toObject();
+            for (auto it = counts.begin(); it != counts.end(); ++it) {
+                const QJsonObject entry = it.value().toObject();
+                Tally tally;
+                tally.count = entry.value("n").toInt();
+                tally.last = QDateTime::fromMSecsSinceEpoch(qint64(entry.value("lastAt").toDouble()));
+                if (tally.count > 0)
+                    m_counts.insert(it.key(), tally);
+            }
+            m_longestSeconds = root.value("longestSeconds").toDouble();
+        }
+    }
+    // A marker left by the last launch means it died in a signal Lookout catches.
+    if (!m_marker.isEmpty() && QFileInfo::exists(m_marker)) {
+        QFile::remove(m_marker);
+        Tally &caught = m_counts[QStringLiteral("caughtCrashes")];
+        ++caught.count;
+        caught.last = QDateTime::currentDateTime();
+    }
+    save();
+    emit changed();
+}
+
+void Stability::record(const QString &name) {
+    if (name.isEmpty())
+        return;
+    Tally &tally = m_counts[name];
+    ++tally.count;
+    tally.last = QDateTime::currentDateTime();
+    save();
+    emit changed();
+}
+
+void Stability::recordStretch(double seconds) {
+    if (seconds <= m_longestSeconds)
+        return;
+    m_longestSeconds = seconds;
+    save();
+    emit changed();
+}
+
+int Stability::count(const QString &name) const {
+    return m_counts.value(name).count;
+}
+
+QDateTime Stability::lastAt(const QString &name) const {
+    return m_counts.value(name).last;
+}
+
+bool Stability::installCrashHandler() {
+    if (m_marker.isEmpty())
+        return false;
+    const QByteArray bytes = m_marker.toLocal8Bit();
+    if (bytes.size() >= int(sizeof(g_crashMarker)))
+        return false;
+    std::copy(bytes.cbegin(), bytes.cend(), g_crashMarker);
+    g_crashMarker[bytes.size()] = 0;
+    struct sigaction action {};
+    action.sa_handler = crashSignalHandler;
+    sigemptyset(&action.sa_mask);
+    action.sa_flags = SA_RESETHAND;
+    bool installed = true;
+    for (const int signal : {SIGSEGV, SIGABRT, SIGFPE, SIGILL, SIGBUS})
+        installed = ::sigaction(signal, &action, nullptr) == 0 && installed;
+    return installed;
+}
+
+void Stability::save() {
+    if (m_path.isEmpty())
+        return;
+    QJsonObject counts;
+    for (auto it = m_counts.cbegin(); it != m_counts.cend(); ++it)
+        counts.insert(it.key(), QJsonObject{{"n", it.value().count}, {"lastAt", double(it.value().last.toMSecsSinceEpoch())}});
+    QDir().mkpath(QFileInfo(m_path).absolutePath());
+    QSaveFile file(m_path);
+    if (!file.open(QIODevice::WriteOnly))
+        return; // only the counts are lost
+    file.write(QJsonDocument(QJsonObject{{"build", m_build},
+                                         {"counts", counts},
+                                         {"longestSeconds", m_longestSeconds}}).toJson(QJsonDocument::Compact));
+    file.commit();
+}
+
+// ---- Watchdog
+
+Watchdog::Watchdog(QObject *parent) : QObject(parent) {}
+
+Watchdog::~Watchdog() { stop(); }
+
+void Watchdog::setThresholds(int pingMs, int hangMs) {
+    m_pingMs = qMax(1, pingMs);
+    m_hangMs = qMax(1, hangMs);
+}
+
+void Watchdog::start() {
+    if (m_thread)
+        return;
+    m_thread = new QThread;
+    m_thread->setObjectName(QStringLiteral("lookout-watchdog"));
+    auto *worker = new QObject;
+    worker->moveToThread(m_thread);
+    connect(m_thread, &QThread::finished, worker, &QObject::deleteLater);
+    const int pingMs = m_pingMs;
+    const int hangMs = m_hangMs;
+    QObject *mainContext = this;
+    m_thread->start();
+    QPointer<QObject> guard(worker);
+    QMetaObject::invokeMethod(worker, [worker, guard, mainContext, pingMs, hangMs] {
+        struct State {
+            qint64 nextId = 0;
+            qint64 outstanding = 0;
+            QElapsedTimer wait;
+            bool counted = false;
+        };
+        auto state = std::make_shared<State>();
+        auto *timer = new QTimer(worker);
+        timer->setInterval(pingMs);
+        QObject::connect(timer, &QTimer::timeout, worker, [state, guard, mainContext, hangMs] {
+            if (state->outstanding == 0) {
+                const qint64 id = ++state->nextId;
+                state->outstanding = id;
+                state->wait.restart();
+                state->counted = false;
+                QMetaObject::invokeMethod(mainContext, [state, guard, id] {
+                    if (!guard)
+                        return;
+                    QMetaObject::invokeMethod(guard, [state, id] {
+                        if (state->outstanding != id)
+                            return;
+                        const qint64 ms = state->wait.elapsed();
+                        state->outstanding = 0;
+                        if (ms >= 0 && QCoreApplication::instance()) {
+                            QMetaObject::invokeMethod(QCoreApplication::instance(), [ms] {
+                                Diagnostics::Stability::instance().recordStretch(ms / 1000.0);
+                            }, Qt::QueuedConnection);
+                        }
+                    }, Qt::QueuedConnection);
+                }, Qt::QueuedConnection);
+            } else if (!state->counted && state->wait.elapsed() >= hangMs) {
+                state->counted = true;
+                QMetaObject::invokeMethod(mainContext, [] {
+                    Diagnostics::Stability::instance().record(QStringLiteral("mainHangs"));
+                }, Qt::QueuedConnection);
+            }
+        });
+        timer->start();
+    });
+}
+
+void Watchdog::stop() {
+    if (!m_thread)
+        return;
+    m_thread->quit();
+    m_thread->wait();
+    delete m_thread;
+    m_thread = nullptr;
+}
+
+// ---- `lookout doctor`
+
+QList<Check> doctorChecks(const DoctorFacts &facts) {
+    QList<Check> checks;
+    const auto add = [&](Check::Level level, const QString &text) { checks.append(Check{text, level}); };
+    add(Check::Level::Ok, QObject::tr("Lookout %1").arg(facts.version));
+
+    if (facts.configOk)
+        add(Check::Level::Ok, QObject::tr("Gateways file %1: %2 saved").arg(facts.configPath).arg(facts.gatewayCount));
+    else
+        add(Check::Level::Fail, QObject::tr("Gateways file %1: %2").arg(facts.configPath, facts.configError));
+    if (!facts.settingsOk)
+        add(Check::Level::Fail, QObject::tr("Settings file %1: %2").arg(facts.settingsPath, facts.settingsError));
+    if (!facts.cacheOk)
+        add(Check::Level::Fail, QObject::tr("Cache folder %1 can’t be written").arg(facts.cacheDir));
+
+    if (facts.gateways.isEmpty())
+        add(Check::Level::Warn, QObject::tr("No gateways saved — add one with lookout add-gateway NAME URL USERNAME"));
+    for (const DoctorFacts::SavedGateway &gateway : facts.gateways) {
+        const QString what = gateway.kind == QLatin1String("nous") ? QObject::tr("Nous sign-in") : QObject::tr("password");
+        if (gateway.hasSecret)
+            add(Check::Level::Ok, QObject::tr("Gateway %1 (%2): %3 in the keyring").arg(gateway.name, gateway.url, what));
+        else if (!gateway.secretError.isEmpty())
+            add(Check::Level::Fail, QObject::tr("Gateway %1 (%2): the keyring says %3").arg(gateway.name, gateway.url, gateway.secretError));
+        else
+            add(Check::Level::Fail, QObject::tr("Gateway %1 (%2): no %3 in the keyring — sign in again with lookout sign-in %4")
+                                         .arg(gateway.name, gateway.url, what, gateway.name));
+    }
+    if (facts.running) {
+        add(Check::Level::Ok, QObject::tr("Lookout is running"));
+        const QString name = facts.activeGateway.isEmpty() ? QObject::tr("none") : facts.activeGateway;
+        const bool up = facts.status == QLatin1String("connected");
+        QString line = QObject::tr("Active gateway %1: %2").arg(name, facts.status);
+        if (!facts.statusError.isEmpty())
+            line += QStringLiteral(" — ") + facts.statusError;
+        add(up ? Check::Level::Ok : Check::Level::Fail, line);
+    } else {
+        add(Check::Level::Warn, QObject::tr("Lookout isn't running — start it with systemctl --user start lookout"));
+    }
+    add(facts.caughtCrashes > 0 ? Check::Level::Warn : Check::Level::Ok,
+        QObject::tr("Stability this build: %1 caught crashes, %2 hangs, longest pause %3 s")
+            .arg(facts.caughtCrashes).arg(facts.mainHangs).arg(QString::number(facts.longestSeconds, 'f', 1)));
+    return checks;
+}
+
+QString doctorReport(const QList<Check> &checks, const QString &report) {
+    QStringList lines{QStringLiteral("Lookout doctor")};
+    for (const Check &check : checks) {
+        const QString mark = check.level == Check::Level::Ok ? QStringLiteral("✓")
+                             : check.level == Check::Level::Warn ? QStringLiteral("!") : QStringLiteral("✗");
+        lines << mark + u' ' + redact(check.text);
+    }
+    if (!report.trimmed().isEmpty()) {
+        lines << QString();
+        lines << report.trimmed();
+    }
+    return lines.join(QLatin1Char('\n')) + QLatin1Char('\n');
+}
+
+bool doctorOk(const QList<Check> &checks) {
+    return std::none_of(checks.cbegin(), checks.cend(), [](const Check &check) { return check.level == Check::Level::Fail; });
+}
+
 } // namespace Diagnostics
 
 // ---- The page
@@ -481,6 +755,7 @@ DiagnosticsPage::DiagnosticsPage(QObject *parent) : QObject(parent) {
         emit copiedChanged();
     });
     connect(&Diagnostics::Log::instance(), &Diagnostics::Log::changed, this, &DiagnosticsPage::refresh);
+    connect(&Diagnostics::Stability::instance(), &Diagnostics::Stability::changed, this, &DiagnosticsPage::refresh);
 }
 
 void DiagnosticsPage::refresh() {

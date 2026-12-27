@@ -438,8 +438,10 @@ The fake gateway needs nothing extra for this one.
 3. Gateway shows Fixture, its address, Hermes 0.22.3, State Connected, Connection attempts 1 and Reconnects since launch 0. Recent reconnects says "None since launch."
 4. Startup shows Window ready, First connection and Sign-in and connection, each in ms.
 5. Stop the fake gateway for a few seconds and start it again (Ctrl+C, then the same command). Open Diagnostics again: Reconnects since launch is 1, and Recent reconnects lists "Connected in … ms" with its time, under a "Failed: …" line if a try failed while it was down. Recent errors lists the failure to reach Fixture.
-6. Press Copy Diagnostics. It reads ✓ Copied for 2 seconds. Paste it in a text editor: it starts "Lookout diagnostics" with the time, then each section, and no password, cookie or web-address query is in it.
-7. Restart Lookout with `systemctl --user restart lookout` and open its window again. Diagnostics lists that same error under Before the last launch.
+6. Stability, this build shows Crashes caught by Lookout 0; if Lookout stopped answering for more than two seconds it also lists Lookout stopped responding and Longest unresponsive stretch.
+7. Press Copy Diagnostics. It reads ✓ Copied for 2 seconds. Paste it in a text editor: it starts "Lookout diagnostics" with the time, then each section, and no password, cookie or web-address query is in it.
+8. Restart Lookout with `systemctl --user restart lookout` and open its window again. Diagnostics lists that same error under Before the last launch.
+9. In a terminal, run `lookout doctor`. Each check line starts ✓ or ! (✗ if something needs fixing), covering the gateways file, the keyring, whether Lookout is running and the active gateway, with Stability, this build and the diagnostics report under them. `lookout doctor --json` prints the same as JSON.
 
 ## O24: status & maintenance and usage (Phase 4)
 
