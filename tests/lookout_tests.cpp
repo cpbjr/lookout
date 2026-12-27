@@ -6045,6 +6045,13 @@ private slots:
         QVERIFY(plugins.at(1).on);
         QVERIFY(!plugins.at(0).canToggle);
         QCOMPARE(plugins.at(0).why, QString("Update Hermes on your computer to turn this plugin on or off here."));
+        // A skill's provenance, and a SKILL.md body without its front matter.
+        const auto hubSkills = Capabilities::skills(QJsonArray{QJsonObject{{"name", "blender-mcp"}, {"provenance", "hub"}, {"enabled", false}}});
+        QCOMPARE(hubSkills.first().provenance, QString("hub"));
+        QCOMPARE(Capabilities::stripFrontMatter("---\nname: arxiv\ndescription: Papers\n---\n# arXiv\n\nRead the paper."),
+                 QString("# arXiv\n\nRead the paper."));
+        QCOMPARE(Capabilities::stripFrontMatter("# No front matter"), QString("# No front matter"));
+        QCOMPARE(Capabilities::stripFrontMatter("---\nname: broken\n# no closing line"), QString("---\nname: broken\n# no closing line"));
     }
 
     void connectorTurnedOnSaysWhatItWillDo() {
@@ -6151,6 +6158,93 @@ private slots:
         QCOMPARE(caps->botName(), QString("Research"));
     }
 
+    void capabilitiesSkillPageReadsSwitchesAndUninstalls() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/capabilities", {{"default", QJsonObject{
+            {"skills", QJsonArray{
+                QJsonObject{{"name", "arxiv"}, {"description", "Read papers"}, {"category", "research"}, {"enabled", true},
+                            {"usage", 3}, {"provenance", "bundled"},
+                            {"content", "---\nname: arxiv\n---\n# arXiv\n\nRead the paper."}},
+                QJsonObject{{"name", "blender-mcp"}, {"description", "Blender"}, {"category", "creative"}, {"enabled", false},
+                            {"usage", 0}, {"provenance", "hub"},
+                            {"content", "---\nname: blender-mcp\n---\n# Blender MCP\n\nUse Blender."}}}}}}});
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        CapabilitiesPage *caps = backend.capabilities();
+        caps->setActionPollInterval(50);
+        caps->show("default");
+        QTRY_COMPARE_WITH_TIMEOUT(caps->items()->count(), 2, 5000);
+
+        // A skill's page reads its SKILL.md without the front matter, and shows its switch.
+        caps->openSkill("arxiv");
+        QVERIFY(caps->skillOpen());
+        QCOMPARE(caps->skillName(), QString("arxiv"));
+        QCOMPARE(caps->skillState(), QString("loading"));
+        QTRY_COMPARE_WITH_TIMEOUT(caps->skillState(), QString("shown"), 5000);
+        QCOMPARE(caps->skillContent(), QString("# arXiv\n\nRead the paper."));
+        QVERIFY(caps->skillOn());
+        QVERIFY(!caps->skillCanUninstall());
+        const QJsonObject read = gateway.state().value("skill_content_reads").toArray().last().toObject();
+        QCOMPARE(read.value("profile").toString(), QString("default"));
+        QCOMPARE(read.value("name").toString(), QString("arxiv"));
+        // The switch writes one at a time and shows on the page at once.
+        caps->toggle("arxiv", false);
+        QVERIFY(!caps->skillOn());
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("cap_writes").toArray().size(), 1, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->items()->rows().first().on, 5000);
+        QVERIFY(!caps->skillOn());
+        caps->toggle("arxiv", true);
+        QVERIFY(caps->skillOn());
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("cap_writes").toArray().size(), 2, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(caps->items()->rows().first().on, 5000);
+
+        // A skill the gateway no longer has says why; closing goes back to the list.
+        caps->openSkill("gone");
+        QTRY_COMPARE_WITH_TIMEOUT(caps->skillState(), QString("failed"), 5000);
+        QCOMPARE(caps->skillError(), QString("Skill not found"));
+        caps->closeSkill();
+        QVERIFY(!caps->skillOpen());
+
+        // A hub skill can be uninstalled; it asks via the gateway's action and leaves the list when done.
+        caps->openSkill("blender-mcp");
+        QTRY_COMPARE_WITH_TIMEOUT(caps->skillState(), QString("shown"), 5000);
+        QVERIFY(caps->skillCanUninstall());
+        QVERIFY(!caps->skillOn());
+        QCOMPARE(caps->skillContent(), QString("# Blender MCP\n\nUse Blender."));
+        caps->uninstallSkill();
+        QVERIFY(caps->skillUninstalling());
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->skillOpen(), 5000);
+        QVERIFY(!caps->skillUninstalling());
+        QTRY_COMPARE_WITH_TIMEOUT(caps->items()->count(), 1, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->loading(), 5000);
+        QCOMPARE(caps->items()->rows().first().key, QString("arxiv"));
+        const QJsonObject uninstalled = gateway.state().value("skill_hub").toArray().last().toObject();
+        QCOMPARE(uninstalled.value("profile").toString(), QString("default"));
+        QCOMPARE(uninstalled.value("verb").toString(), QString("uninstall"));
+        QCOMPARE(uninstalled.value("name").toString(), QString("blender-mcp"));
+
+        // A refused uninstall says why in place and keeps the page open.
+        gateway.post("/__fixture/capabilities", {{"default", QJsonObject{
+            {"skills", QJsonArray{
+                QJsonObject{{"name", "arxiv"}, {"category", "research"}, {"enabled", true}, {"provenance", "bundled"}},
+                QJsonObject{{"name", "blender-mcp"}, {"category", "creative"}, {"enabled", false}, {"provenance", "hub"}}}}}}});
+        gateway.post("/__fixture/skill-hub", {{"uninstall_refuse", "Blender is in use"}});
+        caps->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(caps->items()->count(), 2, 5000);
+        caps->openSkill("blender-mcp");
+        QTRY_COMPARE_WITH_TIMEOUT(caps->skillState(), QString("shown"), 5000);
+        caps->uninstallSkill();
+        QTRY_COMPARE_WITH_TIMEOUT(caps->skillUninstallError(), QString("Blender is in use"), 5000);
+        QVERIFY(caps->skillOpen());
+        QVERIFY(!caps->skillUninstalling());
+        gateway.post("/__fixture/skill-hub", {{"uninstall_refuse", QString()}});
+    }
+
     void windowShowsCapabilities() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
@@ -6159,7 +6253,11 @@ private slots:
         Gateway gateway;
         QVERIFY(gateway.running());
         gateway.post("/__fixture/capabilities", {{"default", QJsonObject{
-            {"skills", QJsonArray{QJsonObject{{"name", "arxiv"}, {"category", "research"}, {"enabled", true}, {"usage", 3}}}}}}});
+            {"skills", QJsonArray{
+                QJsonObject{{"name", "arxiv"}, {"category", "research"}, {"enabled", true}, {"usage", 3}, {"provenance", "bundled"},
+                            {"content", "---\nname: arxiv\n---\n# arXiv\n\nRead the paper."}},
+                QJsonObject{{"name", "blender-mcp"}, {"category", "creative"}, {"enabled", false}, {"provenance", "hub"},
+                            {"content", "---\nname: blender-mcp\n---\n# Blender MCP\n\nUse Blender."}}}}}}});
         Backend backend;
         QQmlApplicationEngine engine;
         QStringList warnings;
@@ -6192,6 +6290,30 @@ private slots:
         QMetaObject::invokeMethod(toggle, "toggled");
         QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("cap_writes").toArray().size(), 1, 5000);
         QTRY_VERIFY(!toggle->property("checked").toBool());
+
+        // A skill's page shows its content and switch; a hub skill's Uninstall asks first.
+        backend.capabilities()->openSkill("arxiv");
+        QTRY_COMPARE_WITH_TIMEOUT(backend.capabilities()->skillState(), QString("shown"), 5000);
+        QTRY_VERIFY(item(view, "skillContent"));
+        QCOMPARE(item(view, "skillTitle")->property("text").toString(), QString("arxiv"));
+        QCOMPARE(item(view, "skillContent")->property("text").toString().trimmed(), QString("# arXiv\n\nRead the paper."));
+        QVERIFY(!item(view, "skillSwitch")->property("checked").toBool());
+        QVERIFY(!item(view, "skillUninstall")->isVisible());
+        QMetaObject::invokeMethod(item(view, "skillBack"), "clicked");
+        QTRY_VERIFY(!backend.capabilities()->skillOpen());
+        backend.capabilities()->setActionPollInterval(50);
+        backend.capabilities()->openSkill("blender-mcp");
+        QTRY_COMPARE_WITH_TIMEOUT(backend.capabilities()->skillState(), QString("shown"), 5000);
+        QTRY_VERIFY(item(view, "skillUninstall")->isVisible());
+        QMetaObject::invokeMethod(item(view, "skillUninstall"), "clicked");
+        auto *uninstall = window->findChild<QObject *>("skillUninstallDialog");
+        QVERIFY(uninstall);
+        QTRY_VERIFY(uninstall->property("opened").toBool());
+        QCOMPARE(uninstall->property("title").toString(), QString("Uninstall blender-mcp?"));
+        auto *uninstallContent = qvariant_cast<QQuickItem *>(uninstall->property("contentItem"));
+        QMetaObject::invokeMethod(item(uninstallContent, "skillUninstallYes"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.capabilities()->skillOpen(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!item(view, "capabilityRow-1"), 5000);
         QMetaObject::invokeMethod(item(window->contentItem(), "capabilitiesTab-plugins"), "clicked");
         QTRY_COMPARE(backend.capabilities()->tab(), QString("plugins"));
         QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "capabilitiesEmpty")->isVisible(), 5000);
