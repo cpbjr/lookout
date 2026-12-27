@@ -5027,15 +5027,15 @@ private slots:
 
         QMetaObject::invokeMethod(item(window->contentItem(), "capabilitiesPlace"), "clicked");
         QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "capabilityRow-0"), 5000);
-        auto *notice = item(window->contentItem(), "pageNotice");
+        QPointer<QQuickItem> notice = item(window->contentItem(), "pageNotice");
         QVERIFY(notice);
         QVERIFY(!notice->isVisible());
 
         // The page takes the chat's place; its refusal notice has to show over the page, not only in the chat.
-        auto *toggle = item(window->contentItem(), "capabilitySwitch-1");
-        QVERIFY(toggle->property("checked").toBool());
-        QMetaObject::invokeMethod(toggle, "toggle");
-        QMetaObject::invokeMethod(toggle, "toggled");
+        // The rows can be made again while the page settles, so the switch is looked up just before each use.
+        QTRY_VERIFY(item(window->contentItem(), "capabilitySwitch-1") && item(window->contentItem(), "capabilitySwitch-1")->property("checked").toBool());
+        QMetaObject::invokeMethod(item(window->contentItem(), "capabilitySwitch-1"), "toggle");
+        QMetaObject::invokeMethod(item(window->contentItem(), "capabilitySwitch-1"), "toggled");
         QTRY_VERIFY_WITH_TIMEOUT(notice->isVisible(), 5000);
         QVERIFY2(notice->property("text").toString().contains("Couldn’t Change blender"),
                  qPrintable(notice->property("text").toString()));
