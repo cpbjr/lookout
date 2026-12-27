@@ -46,6 +46,18 @@ bool changedOnGateway(const QString &baseHash, bool baseExists, const QString &n
 // Delete Bot's question.
 QString deleteMessage(const QString &name);
 
+// One model the gateway's catalog offers a bot: its provider and the model's id and name.
+struct ModelChoice {
+    QString provider;
+    QString providerName;
+    QString model;
+    QString name;
+};
+// GET /api/model/options' answer: every provider's models, in the gateway's order.
+QList<ModelChoice> modelChoices(const QJsonObject &answer);
+// What picking a default model applies to, in HQ's words.
+QString modelScope(const QString &title, bool isDefault);
+
 } // namespace BotProfiles
 
 class ProfilesPage : public QObject {
@@ -73,6 +85,17 @@ class ProfilesPage : public QObject {
     Q_PROPERTY(bool draftOffered READ draftOffered NOTIFY soulChanged)
     // The file changed on the gateway since it was read: Replace It, Use Their Version or Cancel.
     Q_PROPERTY(bool conflict READ conflict NOTIFY soulChanged)
+    // A profile's own Default Model: "" (closed), "loading", "failed", "shown".
+    Q_PROPERTY(QString modelState READ modelState NOTIFY modelChanged)
+    Q_PROPERTY(QString modelError READ modelError NOTIFY modelChanged)
+    Q_PROPERTY(QVariantList modelChoices READ modelChoicesVariant NOTIFY modelChanged)
+    Q_PROPERTY(QString modelScope READ modelScopeText NOTIFY changed)
+    Q_PROPERTY(bool switching READ switching NOTIFY modelChanged)
+    // The gateway asks first for an expensive model: the question and its title.
+    Q_PROPERTY(QString modelConfirm READ modelConfirm NOTIFY modelChanged)
+    Q_PROPERTY(QString modelConfirmTitle READ modelConfirmTitle NOTIFY modelChanged)
+    // A refused or failed pick, shown with Try Again.
+    Q_PROPERTY(QString modelSaveError READ modelSaveError NOTIFY modelChanged)
 
 public:
     explicit ProfilesPage(QObject *parent = nullptr);
@@ -101,6 +124,14 @@ public:
     QString saveError() const { return m_saveError; }
     bool draftOffered() const { return m_draftOffered; }
     bool conflict() const { return m_conflict; }
+    QString modelState() const { return m_modelState; }
+    QString modelError() const { return m_modelError; }
+    QVariantList modelChoicesVariant() const;
+    QString modelScopeText() const;
+    bool switching() const { return m_switching; }
+    QString modelConfirm() const { return m_modelConfirm; }
+    QString modelConfirmTitle() const { return m_modelConfirmTitle; }
+    QString modelSaveError() const { return m_modelSaveError; }
 
     Q_INVOKABLE void load();
     Q_INVOKABLE void openProfile(const QString &name);
@@ -131,9 +162,18 @@ public:
     // Cancel or Discard Changes: nothing typed is kept.
     Q_INVOKABLE void endEditing();
 
+    // A bot's own Default Model, from that bot's own catalog.
+    Q_INVOKABLE void openModelChooser();
+    Q_INVOKABLE void closeModelChooser();
+    Q_INVOKABLE void chooseModel(const QString &provider, const QString &model);
+    Q_INVOKABLE void confirmModel();
+    Q_INVOKABLE void cancelModelConfirm();
+    Q_INVOKABLE void retryModel();
+
 signals:
     void changed();
     void soulChanged();
+    void modelChanged();
     // The roster has to be read again: a bot was renamed or deleted.
     void rosterChanged();
     void renamed(const QString &from, const QString &to);
@@ -149,6 +189,7 @@ private:
     void writeDraft();
     void removeDraft(const QString &profile);
     void put(const QString &text);
+    void postModel(bool confirmed);
     static QString field(const QJsonObject &json, const char *key, const QString &fallback);
 
     QPointer<GatewayClient> m_client;
@@ -178,4 +219,14 @@ private:
     QString m_theirs; // the gateway's text when a Save found it changed
     bool m_theirsExist = false;
     QTimer m_draftTimer;
+    int m_modelGeneration = 0;
+    QString m_modelState;
+    QString m_modelError;
+    QList<BotProfiles::ModelChoice> m_modelChoices;
+    bool m_switching = false;
+    QString m_modelConfirm;
+    QString m_modelConfirmTitle;
+    QString m_modelSaveError;
+    QString m_pendingProvider;
+    QString m_pendingModel;
 };

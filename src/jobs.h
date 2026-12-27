@@ -4,6 +4,7 @@
 
 #include <QDateTime>
 #include <QHash>
+#include <QMap>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QList>
@@ -149,5 +150,59 @@ QString scheduleFor(const Frequency &frequency);
 Frequency frequencyOf(const QString &expr);
 // The summary under the fields: "Weekdays at 9:00 AM", "Every hour at :05", "At the top of every hour".
 QString frequencyWords(const Frequency &frequency);
+
+// Job templates ("Start from" blueprints, HQ's spec 3x-jobs §6.6): the gateway's catalog from
+// GET /api/cron/blueprints, read leniently.
+struct BlueprintField {
+    QString name;
+    QString type = QStringLiteral("text");
+    QString label;
+    QString defaultValue;
+    QStringList options;
+    bool optional = false;
+    bool strict = true;
+    QString help;
+};
+struct Blueprint {
+    QString key;
+    QString title;
+    QString description;
+    QString category;
+    QList<BlueprintField> fields;
+    QMap<QString, QString> prefill;
+};
+// GET /api/cron/blueprints answers {"blueprints": [...]} or a bare list.
+QList<Blueprint> blueprintsFromJson(const QJsonValue &json);
+
+enum class BlueprintControl { Time, Choice, Deliver, Text };
+// A deliver slot or a time/choice field; a choice with no options and any unknown type are text.
+BlueprintControl blueprintControl(const BlueprintField &field);
+// The field's row label: its own, else its name in title case.
+QString blueprintFieldTitle(const BlueprintField &field);
+// A text default that describes what to type ("a book or a course, …") starts empty.
+bool isExampleDefault(const BlueprintField &field);
+// A time field's "HH:MM" as hour and minute; nothing when it isn't a 24 h time.
+std::optional<QPair<int, int>> blueprintTime(const QString &value);
+QString blueprintTimeValue(int hour, int minute);
+// The form's first values: prefill when given, else the field default; deliver '' or 'origin' becomes 'local';
+// an example default starts empty; a time the catalog left blank or wrote badly is 09:00.
+QMap<QString, QString> seededBlueprintValues(const Blueprint &blueprint);
+// A choice in words: "everyday" → "Every day", "sunday" → "Sunday", a start hour "7" → "7 AM",
+// interval minutes "30" → "Every 30 minutes" ("Every hour" at 60), interval hours → "Every hour" / "Once a day"
+// at 24 / "Every N hours"; anything else keeps its words with a capital.
+QString blueprintOptionLabel(const BlueprintField &field, const QString &option);
+// The hint under a field: a time follows the gateway computer's clock, "(24h)" is dropped, and text fields and
+// the deliver slot have none (text shows its hint as the placeholder).
+QString blueprintFieldHelp(const BlueprintField &field);
+// A text field's placeholder: its help, else its title.
+QString blueprintPlaceholder(const BlueprintField &field);
+// "422: missing required value: time (What time?)" → "missing required value: time (What time?)".
+QString cleanFieldError(const QString &message);
+// The field a gateway refusal names, when it names one of the blueprint's fields.
+QString blueprintFieldNamed(const QString &error, const Blueprint &blueprint);
+// A non-optional field is still blank.
+bool blueprintIncomplete(const Blueprint &blueprint, const QMap<QString, QString> &values);
+// Title or description contains the words (the Blueprints section follows the Jobs search).
+bool blueprintMatches(const Blueprint &blueprint, const QString &words);
 
 } // namespace Jobs

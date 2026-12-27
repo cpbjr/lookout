@@ -856,11 +856,13 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(backend.messages()->count() == 2 && !backend.messages()->at(1).text.isEmpty(), 5000);
             QVERIFY(backend.send("a", "queue"));
             QVERIFY(backend.send("b", "queue"));
-            QVERIFY(backend.send("/help", "queue"));
+            // A command with Queue chosen runs at once, not into the queue.
+            QVERIFY(backend.send("/status", "queue"));
+            QCOMPARE(backend.queue()->count(), 2);
+            QTRY_VERIFY_WITH_TIMEOUT(backend.messages()->at(backend.messages()->count() - 1).kind == QString("slash"), 5000);
             auto *queue = backend.queue();
             const QString a = queue->items().at(0).id;
             const QString b = queue->items().at(1).id;
-            const QString help = queue->items().at(2).id;
 
             // One edit at a time; the words change in place.
             QCOMPARE(backend.editQueued(b), QString("b"));
@@ -870,12 +872,9 @@ private slots:
             QCOMPARE(queue->items().at(1).text, QString("b, changed"));
             QVERIFY(queue->editingId().isEmpty());
 
-            // Send now while it replies steers plain words in; a /command can't go into a reply.
-            QVERIFY(!backend.sendQueuedNow(help));
+            // Send now while it replies steers plain words in.
             QVERIFY(backend.sendQueuedNow(a));
-            QTRY_COMPARE_WITH_TIMEOUT(queue->count(), 2, 5000);
-            backend.deleteQueued(help);
-            QCOMPARE(queue->count(), 1);
+            QTRY_COMPARE_WITH_TIMEOUT(queue->count(), 1, 5000);
             QVERIFY(backend.stop());
             QVERIFY(queue->paused());
         }
@@ -2121,6 +2120,286 @@ private slots:
         QCOMPARE(updates.value("schedule").toString(), QString("15 8 * * 1-5"));
         jobs->open("default|j1");
         QTRY_COMPARE_WITH_TIMEOUT(jobs->detail().value("schedule").toString(), QString("Weekdays at 8:15 AM"), 5000);
+    }
+
+    void jobsStartFromBlueprintsAsHQDoes() {
+        // The catalog read leniently: duplicates and malformed entries dropped, missing bits left out.
+        const QJsonObject catalog{{"blueprints", QJsonArray{
+            QJsonObject{{"key", "morning-brief"}, {"title", "Morning brief"}, {"description", "A short brief"},
+                        {"fields", QJsonArray{
+                            QJsonObject{{"name", "time"}, {"type", "time"}, {"label", "What time?"}, {"default", "08:00"}},
+                            QJsonObject{{"name", "deliver"}, {"type", "enum"}, {"label", "Where to deliver?"}, {"default", "origin"},
+                                        {"options", QJsonArray{"origin", "local", "telegram"}}},
+                            QJsonObject{{"name", "time"}, {"label", "duplicate dropped"}}}}},
+            QJsonObject{{"key", ""}, {"title", "ignored"}},
+            QJsonObject{{"key", "habit-checkin"}, {"description", "A regular check-in"},
+                        {"fields", QJsonArray{
+                            QJsonObject{{"name", "recurrence"}, {"type", "weekdays"}, {"label", "How often?"}, {"default", "everyday"},
+                                        {"options", QJsonArray{"everyday", "weekdays", "weekends"}}},
+                            QJsonObject{{"name", "start_hour"}, {"type", "enum"}, {"label", "Start"},
+                                        {"options", QJsonArray{"0", "7", "12", "23"}}},
+                            QJsonObject{{"name", "interval_min"}, {"type", "enum"}, {"label", "Every"},
+                                        {"options", QJsonArray{"30", "60"}}},
+                            QJsonObject{{"name", "interval_h"}, {"type", "enum"}, {"label", "Hours"},
+                                        {"options", QJsonArray{"1", "6", "24"}}},
+                            QJsonObject{{"name", "kind"}, {"type", "enum"}, {"label", "Kind"}, {"options", QJsonArray{"alpha"}}},
+                            QJsonObject{{"name", "nothing"}, {"type", "enum"}, {"label", "Nothing"}, {"options", QJsonArray{}}}}}},
+            QJsonObject{{"key", "learn-daily"}, {"title", "Daily learning"},
+                        {"fields", QJsonArray{
+                            QJsonObject{{"name", "topic"}, {"type", "text"}, {"label", "What topic?"},
+                                        {"default", "a book or a course, whichever you prefer"},
+                                        {"help", "pick something you want to learn"}},
+                            QJsonObject{{"name", "note"}, {"type", "text"}, {"optional", true}, {"default", ""}}}}},
+            QJsonObject{{"key", "prefilled"}, {"fields", QJsonArray{
+                QJsonObject{{"name", "time"}, {"type", "time"}, {"default", "25:00"}}}}, {"prefill", QJsonObject{{"time", "07:30"}}}},
+            QJsonObject{{"key", "broken-time"}, {"title", "Broken time"}, {"fields", QJsonArray{
+                QJsonObject{{"name", "time"}, {"type", "time"}, {"default", "8am"}}}}},
+            QJsonObject{{"key", "morning-brief"}}}}};
+        const QList<Jobs::Blueprint> list = Jobs::blueprintsFromJson(catalog);
+        QCOMPARE(list.size(), 5);
+        QCOMPARE(list.at(0).key, QString("morning-brief"));
+        QCOMPARE(list.at(0).fields.size(), 2);
+        QCOMPARE(Jobs::blueprintFieldTitle(list.at(0).fields.at(0)), QString("What time?"));
+        Jobs::BlueprintField unnamed;
+        unnamed.name = "what_time";
+        QCOMPARE(Jobs::blueprintFieldTitle(unnamed), QString("What Time"));
+        QCOMPARE(Jobs::blueprintControl(list.at(0).fields.at(0)), Jobs::BlueprintControl::Time);
+        QCOMPARE(Jobs::blueprintControl(list.at(0).fields.at(1)), Jobs::BlueprintControl::Deliver);
+        QCOMPARE(Jobs::blueprintControl(list.at(1).fields.at(0)), Jobs::BlueprintControl::Choice);
+        QCOMPARE(Jobs::blueprintControl(list.at(1).fields.at(5)), Jobs::BlueprintControl::Text); // enum with no options asks text
+        QCOMPARE(Jobs::blueprintControl(list.at(2).fields.at(0)), Jobs::BlueprintControl::Text);
+
+        // First values: deliver origin becomes local, an example default starts empty, time is normalised, prefill wins.
+        const QMap<QString, QString> seeded = Jobs::seededBlueprintValues(list.at(0));
+        QCOMPARE(seeded.value("time"), QString("08:00"));
+        QCOMPARE(seeded.value("deliver"), QString("local"));
+        QMap<QString, QString> learn = Jobs::seededBlueprintValues(list.at(2));
+        QCOMPARE(learn.value("topic"), QString());
+        QCOMPARE(learn.value("note"), QString());
+        QVERIFY(Jobs::blueprintIncomplete(list.at(2), learn));
+        learn["topic"] = "Rust";
+        QVERIFY(!Jobs::blueprintIncomplete(list.at(2), learn)); // optional note can stay empty
+        QCOMPARE(Jobs::seededBlueprintValues(list.at(3)).value("time"), QString("07:30"));
+        QCOMPARE(Jobs::seededBlueprintValues(list.at(4)).value("time"), QString("09:00"));
+        QVERIFY(Jobs::isExampleDefault(list.at(2).fields.at(0)));
+        QVERIFY(!Jobs::isExampleDefault(list.at(0).fields.at(0)));
+        QVERIFY(!Jobs::blueprintTime("25:00"));
+        QVERIFY(!Jobs::blueprintTime("8am"));
+        QCOMPARE(Jobs::blueprintTime("8:05")->first, 8);
+        QCOMPARE(Jobs::blueprintTime("8:05")->second, 5);
+        QCOMPARE(Jobs::blueprintTimeValue(8, 5), QString("08:05"));
+
+        // Choices in words.
+        const Jobs::BlueprintField recurrence = list.at(1).fields.at(0);
+        QCOMPARE(Jobs::blueprintOptionLabel(recurrence, "everyday"), QString("Every day"));
+        QCOMPARE(Jobs::blueprintOptionLabel(recurrence, "weekdays"), QString("Weekdays"));
+        QCOMPARE(Jobs::blueprintOptionLabel(recurrence, "weekends"), QString("Weekends"));
+        QCOMPARE(Jobs::blueprintOptionLabel(recurrence, "sunday"), QString("Sunday"));
+        QCOMPARE(Jobs::blueprintOptionLabel(list.at(1).fields.at(1), "0"), QString("12 AM"));
+        QCOMPARE(Jobs::blueprintOptionLabel(list.at(1).fields.at(1), "7"), QString("7 AM"));
+        QCOMPARE(Jobs::blueprintOptionLabel(list.at(1).fields.at(1), "12"), QString("12 PM"));
+        QCOMPARE(Jobs::blueprintOptionLabel(list.at(1).fields.at(1), "23"), QString("11 PM"));
+        QCOMPARE(Jobs::blueprintOptionLabel(list.at(1).fields.at(2), "30"), QString("Every 30 minutes"));
+        QCOMPARE(Jobs::blueprintOptionLabel(list.at(1).fields.at(2), "60"), QString("Every hour"));
+        QCOMPARE(Jobs::blueprintOptionLabel(list.at(1).fields.at(3), "1"), QString("Every hour"));
+        QCOMPARE(Jobs::blueprintOptionLabel(list.at(1).fields.at(3), "6"), QString("Every 6 hours"));
+        QCOMPARE(Jobs::blueprintOptionLabel(list.at(1).fields.at(3), "24"), QString("Once a day"));
+        QCOMPARE(Jobs::blueprintOptionLabel(list.at(1).fields.at(4), "alpha"), QString("Alpha"));
+        QCOMPARE(Jobs::blueprintOptionLabel(list.at(1).fields.at(4), "Beta"), QString("Beta"));
+
+        // Help and placeholders: a time follows the gateway's clock, "(24h)" drops, text shows its help as the placeholder.
+        QCOMPARE(Jobs::blueprintFieldHelp(list.at(0).fields.at(0)),
+                 QString("Times follow the clock on the computer running Hermes."));
+        QVERIFY(Jobs::blueprintFieldHelp(list.at(0).fields.at(1)).isEmpty());
+        QVERIFY(Jobs::blueprintFieldHelp(list.at(2).fields.at(0)).isEmpty());
+        QCOMPARE(Jobs::blueprintPlaceholder(list.at(2).fields.at(0)), QString("Pick something you want to learn"));
+        Jobs::BlueprintField choiceHelp;
+        choiceHelp.name = "how_often";
+        choiceHelp.type = "weekdays";
+        choiceHelp.options = QStringList{"a"};
+        choiceHelp.help = "local time (24h)";
+        QCOMPARE(Jobs::blueprintFieldHelp(choiceHelp), QString("Local time"));
+
+        // Field errors lose their code, and name the field when the gateway says which.
+        QCOMPARE(Jobs::cleanFieldError("422: missing required value: time (What time?)"),
+                 QString("missing required value: time (What time?)"));
+        QCOMPARE(Jobs::cleanFieldError("missing required value: time (What time?)"),
+                 QString("missing required value: time (What time?)"));
+        QCOMPARE(Jobs::blueprintFieldNamed("missing required value: time (What time?)", list.at(0)), QString("time"));
+        QCOMPARE(Jobs::blueprintFieldNamed("interval_h='9' not allowed", list.at(1)), QString("interval_h"));
+        QCOMPARE(Jobs::blueprintFieldNamed("invalid time '25:00' — use HH:MM (24h)", list.at(0)), QString("time"));
+        QCOMPARE(Jobs::blueprintFieldNamed("unknown recurrence", list.at(1)), QString("recurrence"));
+        Jobs::Blueprint dayBlueprint;
+        Jobs::BlueprintField dayField;
+        dayField.name = "day";
+        dayBlueprint.fields.append(dayField);
+        QCOMPARE(Jobs::blueprintFieldNamed("unknown day", dayBlueprint), QString("day"));
+        QCOMPARE(Jobs::blueprintFieldNamed("something else", list.at(0)), QString());
+        QVERIFY(Jobs::blueprintMatches(list.at(0), "brief"));
+        QVERIFY(Jobs::blueprintMatches(list.at(0), QString()));
+        QVERIFY(!Jobs::blueprintMatches(list.at(0), "hydration"));
+
+        // The Jobs page and New Job against the fixture's catalog.
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/jobs", {{"jobs", QJsonArray{QJsonObject{
+            {"id", "j1"}, {"name", "Daily report"}, {"prompt", "Write it"}, {"enabled", true}, {"state", "scheduled"},
+            {"schedule", QJsonObject{{"kind", "cron"}, {"expr", "0 9 * * *"}}}, {"deliver", "local"}, {"profile", "default"}}}}});
+        Backend backend;
+        auto *jobs = backend.jobs();
+        QSignalSpy notices(&backend, &Backend::notice);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        jobs->show();
+        QTRY_COMPARE_WITH_TIMEOUT(jobs->total(), 1, 5000);
+        const auto lastCall = [&](const QString &verb, const QString &path) {
+            QJsonObject found;
+            for (const QJsonValue &call : gateway.state().value("cron_calls").toArray()) {
+                const QJsonObject o = call.toObject();
+                if (o.value("verb").toString() == verb && (path.isEmpty() || o.value("path").toString() == path))
+                    found = o;
+            }
+            return found;
+        };
+        // Blueprints: the catalog shows on the page and narrows with the title/description search.
+        QTRY_COMPARE_WITH_TIMEOUT(jobs->blueprints().size(), 6, 5000);
+        QCOMPARE(jobs->blueprints().at(0).toMap().value("key").toString(), QString("morning-brief"));
+        QCOMPARE(jobs->blueprints().at(0).toMap().value("title").toString(), QString("Morning brief"));
+        QVERIFY(!jobs->blueprints().at(0).toMap().value("description").toString().isEmpty());
+        jobs->setSearch("water");
+        QCOMPARE(jobs->blueprints().size(), 1);
+        QCOMPARE(jobs->blueprints().first().toMap().value("key").toString(), QString("hydration-move"));
+        jobs->setSearch("weekly");
+        QCOMPARE(jobs->blueprints().size(), 1);
+        QCOMPARE(jobs->blueprints().first().toMap().value("key").toString(), QString("weekly-review"));
+        jobs->setSearch("");
+        QCOMPARE(jobs->blueprints().size(), 6);
+
+        // Start from Morning brief: seeded 08:00 and local, fields with their controls, and Create waits while a
+        // required field is blank.
+        jobs->beginNew("", "morning-brief");
+        QCOMPARE(jobs->editor().value("form").toMap().value("blueprintKey").toString(), QString("morning-brief"));
+        QVariantMap form = jobs->editor().value("form").toMap();
+        QVariantMap slotValues = form.value("slots").toMap();
+        QCOMPARE(slotValues.value("time").toString(), QString("08:00"));
+        QCOMPARE(slotValues.value("deliver").toString(), QString("local"));
+        QTRY_COMPARE_WITH_TIMEOUT(jobs->editor().value("blueprints").toList().size(), 6, 5000);
+        const QVariantMap morning = jobs->editor().value("blueprints").toList().at(0).toMap();
+        QCOMPARE(morning.value("key").toString(), QString("morning-brief"));
+        QCOMPARE(morning.value("description").toString(), QString("A short brief of your day, sent when you ask."));
+        const QVariantList morningFields = morning.value("fields").toList();
+        QCOMPARE(morningFields.size(), 2);
+        QCOMPARE(morningFields.at(0).toMap().value("control").toString(), QString("time"));
+        QCOMPARE(morningFields.at(0).toMap().value("help").toString(),
+                 QString("Times follow the clock on the computer running Hermes."));
+        QCOMPARE(morningFields.at(1).toMap().value("control").toString(), QString("deliver"));
+        QCOMPARE(morning.value("initial").toMap().value("time").toString(), QString("08:00"));
+        QCOMPARE(morning.value("initial").toMap().value("deliver").toString(), QString("local"));
+
+        // Choice labels in words; an optional choice has None; an example default is blank.
+        jobs->beginNew("", "habit-checkin");
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            for (const QVariant &b : jobs->editor().value("blueprints").toList())
+                if (b.toMap().value("key").toString() == "habit-checkin")
+                    return true;
+            return false;
+        }(), 5000);
+        QVariantMap habit;
+        for (const QVariant &b : jobs->editor().value("blueprints").toList())
+            if (b.toMap().value("key").toString() == "habit-checkin")
+                habit = b.toMap();
+        const QVariantList habitChoices = habit.value("fields").toList().at(0).toMap().value("choices").toList();
+        QCOMPARE(habitChoices.size(), 3);
+        QCOMPARE(habitChoices.at(0).toMap().value("value").toString(), QString("everyday"));
+        QCOMPARE(habitChoices.at(0).toMap().value("label").toString(), QString("Every day"));
+        QCOMPARE(habitChoices.at(1).toMap().value("label").toString(), QString("Weekdays"));
+        QCOMPARE(habitChoices.at(2).toMap().value("label").toString(), QString("Weekends"));
+        QCOMPARE(jobs->editor().value("form").toMap().value("slots").toMap().value("recurrence").toString(), QString("everyday"));
+        jobs->beginNew("", "hydration-move");
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            for (const QVariant &b : jobs->editor().value("blueprints").toList())
+                if (b.toMap().value("key").toString() == "hydration-move") {
+                    const QVariantList c = b.toMap().value("fields").toList().at(0).toMap().value("choices").toList();
+                    return c.size() == 2 && c.at(0).toMap().value("label").toString() == "Every 30 minutes"
+                           && c.at(1).toMap().value("label").toString() == "Every hour";
+                }
+            return false;
+        }(), 5000);
+        jobs->beginNew("", "learn-daily");
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            for (const QVariant &b : jobs->editor().value("blueprints").toList())
+                if (b.toMap().value("key").toString() == "learn-daily") {
+                    const QVariantMap f = b.toMap();
+                    return f.value("initial").toMap().value("topic").toString().isEmpty()
+                           && f.value("fields").toList().at(0).toMap().value("placeholder").toString()
+                                  == "Pick something you want to learn";
+                }
+            return false;
+        }(), 5000);
+        QCOMPARE(jobs->editor().value("form").toMap().value("slots").toMap().value("topic").toString(), QString());
+        form = jobs->editor().value("form").toMap();
+        jobs->save(form);
+        QCOMPARE(jobs->editor().value("error").toString(), QString("Fill in every field."));
+        QVERIFY(jobs->editor().value("open").toBool());
+        jobs->endEdit();
+
+        // Create posts {"blueprint": key, "values": {...}} to the instantiate route and closes with Job Created.
+        jobs->beginNew("", "morning-brief");
+        QTRY_COMPARE_WITH_TIMEOUT(jobs->editor().value("blueprints").toList().size(), 6, 5000);
+        form = jobs->editor().value("form").toMap();
+        slotValues = form.value("slots").toMap();
+        slotValues["time"] = "07:30";
+        slotValues["deliver"] = "telegram";
+        form["slots"] = slotValues;
+        jobs->save(form);
+        QTRY_VERIFY_WITH_TIMEOUT(!jobs->editor().value("open").toBool(), 5000);
+        QCOMPARE(notices.last().at(0).toString(), QString("Job Created"));
+        const QJsonObject instantiate = lastCall("POST", "/api/cron/blueprints/instantiate");
+        QCOMPARE(instantiate.value("profile").toString(), QString("default"));
+        QCOMPARE(instantiate.value("body").toObject().value("blueprint").toString(), QString("morning-brief"));
+        const QJsonObject sentValues = instantiate.value("body").toObject().value("values").toObject();
+        QCOMPARE(sentValues.value("time").toString(), QString("07:30"));
+        QCOMPARE(sentValues.value("deliver").toString(), QString("telegram"));
+        QTRY_COMPARE_WITH_TIMEOUT(jobs->total(), 2, 5000);
+
+        // A 422 shows cleaned inline, names its field, and keeps the sheet open with what was chosen.
+        gateway.post("/__fixture/jobs", {{"blueprint_422", "422: missing required value: time (What time?)"}});
+        jobs->beginNew("", "morning-brief");
+        QTRY_COMPARE_WITH_TIMEOUT(jobs->editor().value("blueprints").toList().size(), 6, 5000);
+        jobs->save(jobs->editor().value("form").toMap());
+        QTRY_COMPARE_WITH_TIMEOUT(jobs->editor().value("error").toString(),
+                                  QString("Could not save the job: missing required value: time (What time?)"), 5000);
+        QCOMPARE(jobs->editor().value("failedField").toString(), QString("time"));
+        QVERIFY(jobs->editor().value("open").toBool());
+        gateway.post("/__fixture/jobs", {{"blueprint_422", QJsonValue()}});
+        jobs->endEdit();
+
+        // A blueprint gone from the catalog at save time says so, keeps the sheet and reads the catalog again.
+        gateway.post("/__fixture/jobs", {{"blueprints", QJsonArray{QJsonObject{
+            {"key", "gone"}, {"title", "Gone"}, {"fields", QJsonArray{QJsonObject{{"name", "what"}, {"type", "text"}, {"label", "What?"}, {"default", "x"}}}}}}}});
+        jobs->beginNew("", "gone");
+        QTRY_COMPARE_WITH_TIMEOUT(jobs->editor().value("blueprints").toList().size(), 1, 5000);
+        form = jobs->editor().value("form").toMap();
+        QCOMPARE(form.value("slots").toMap().value("what").toString(), QString("x"));
+        gateway.post("/__fixture/jobs", {{"blueprints_off", true}});
+        const int readsBefore = int(lastCall("GET", "/api/cron/blueprints").isEmpty() ? 0 : 1);
+        jobs->save(form);
+        QTRY_COMPARE_WITH_TIMEOUT(jobs->editor().value("error").toString(), QString("This blueprint is no longer available."), 5000);
+        QVERIFY(jobs->editor().value("open").toBool());
+        QTRY_COMPARE_WITH_TIMEOUT(jobs->editor().value("blueprints").toList().size(), 0, 5000);
+        Q_UNUSED(readsBefore);
+        jobs->endEdit();
+
+        // No blueprints: a blueprint asked for by name goes back to Custom when the catalog arrives, and the page
+        // offers none.
+        jobs->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(jobs->blueprints().size(), 0, 5000);
+        gateway.post("/__fixture/jobs", {{"blueprints_off", false}, {"blueprints", QJsonValue()}});
+        jobs->beginNew("", "ghost");
+        QTRY_COMPARE_WITH_TIMEOUT(jobs->editor().value("blueprints").toList().size(), 6, 5000);
+        QCOMPARE(jobs->editor().value("form").toMap().value("blueprintKey").toString(), QString());
+        QVERIFY(jobs->editor().value("form").toMap().value("slots").toMap().isEmpty());
+        jobs->endEdit();
     }
 
     void jobsAreListedRunPausedAndDeleted() {
@@ -6885,9 +7164,15 @@ private slots:
         // A command the gateway doesn't know says so, with its words.
         QVERIFY(backend.send("/nope"));
         QTRY_VERIFY_WITH_TIMEOUT(messages->at(messages->count() - 1).text.contains("Couldn’t run /nope: unknown command: /nope"), 5000);
-        // Queue still holds a command as words.
+        // Queue chosen still runs a typed command at once: nothing joins the queue as words.
+        const int promptsBefore = gateway.state().value("prompts").toArray().size();
+        const int beforeStatus = messages->count();
         QVERIFY(backend.send("/status", "queue"));
-        QTRY_VERIFY_WITH_TIMEOUT(gateway.state().value("prompts").toArray().last().toObject().value("text").toString() == "/status", 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(messages->count() > beforeStatus
+                                  && messages->at(messages->count() - 1).kind == QString("slash")
+                                  && messages->at(messages->count() - 1).text.contains("Session: fixture"), 5000);
+        QCOMPARE(gateway.state().value("prompts").toArray().size(), promptsBefore);
+        QCOMPARE(backend.queue()->count(), 0);
     }
 
     void localSlashCommandsAnswerLikeHQs() {
@@ -9099,6 +9384,24 @@ private slots:
         QVERIFY(!BotProfiles::changedOnGateway(BotProfiles::hash(""), false, "", false));
         QCOMPARE(BotProfiles::deleteMessage("Writer"),
                  QString("Writer’s memory, skills, settings and chats are deleted from your gateway. This can’t be undone."));
+        // A bot's Default Model choices: each provider's models in words, each once.
+        const QList<BotProfiles::ModelChoice> choices = BotProfiles::modelChoices(QJsonObject{{"providers", QJsonArray{
+            QJsonObject{{"slug", "anthropic"}, {"name", "Anthropic (built-in)"},
+                        {"models", QJsonArray{"claude-sonnet-5", "", "claude-haiku-4-5"}}},
+            QJsonObject{{"slug", "anthropic"}, {"name", "Anthropic"}, {"models", QJsonArray{"claude-sonnet-5"}}},
+            QJsonObject{{"slug", "openai-codex"}, {"name", "ChatGPT or Codex Subscription"}, {"models", QJsonArray{"gpt-5.5"}}}}}});
+        QCOMPARE(choices.size(), 3);
+        QCOMPARE(choices.at(0).provider, QString("anthropic"));
+        QCOMPARE(choices.at(0).providerName, QString("Anthropic"));
+        QCOMPARE(choices.at(0).model, QString("claude-sonnet-5"));
+        QCOMPARE(choices.at(0).name, QString("Sonnet 5"));
+        QCOMPARE(choices.at(1).name, QString("Haiku 4.5"));
+        QCOMPARE(choices.at(2).providerName, QString("ChatGPT or Codex Subscription"));
+        QCOMPARE(choices.at(2).name, QString("GPT-5.5"));
+        QCOMPARE(BotProfiles::modelScope("Writer", false),
+                 QString("Applies to Writer only. A chat can still switch its own model."));
+        QCOMPARE(BotProfiles::modelScope("Hermes", true),
+                 QString("Applies to Hermes only, the same as Settings › Model. A chat can still switch its own model."));
     }
 
     void profilesListRenameDeleteAndInstructions() {
@@ -9226,6 +9529,117 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(backend.botProfile(), QString("default"), 5000);
     }
 
+    void profilesChangeABotsDefaultModel() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/bots", {{"writer", QJsonObject{{"ui_meta", QJsonObject{{"hermes-bots", QJsonObject{{"title", "Writer"}}}}}}},
+                                         {"quiet", QJsonObject{}}});
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        ProfilesPage *profiles = backend.profilesPage();
+        backend.settings()->open("profiles");
+        QTRY_COMPARE_WITH_TIMEOUT(profiles->rows().size(), 3, 5000);
+        const QJsonArray providers = QJsonArray{
+            QJsonObject{{"slug", "anthropic"}, {"name", "Anthropic"},
+                        {"models", QJsonArray{"claude-sonnet-5", "claude-haiku-4-5", "claude-opus-4-5-20251101"}},
+                        {"authenticated", true}},
+            QJsonObject{{"slug", "openai-codex"}, {"name", "ChatGPT or Codex Subscription"},
+                        {"models", QJsonArray{"gpt-5.5"}}, {"authenticated", true}}};
+        gateway.post("/__fixture/model", {{"options", QJsonObject{{"writer", providers}}}});
+
+        // The chooser reads this bot's own catalog, with HQ's scope line.
+        profiles->openProfile("writer");
+        QCOMPARE(profiles->modelScopeText(), QString("Applies to Writer only. A chat can still switch its own model."));
+        profiles->openModelChooser();
+        QCOMPARE(profiles->modelState(), QString("loading"));
+        QTRY_COMPARE_WITH_TIMEOUT(profiles->modelState(), QString("shown"), 5000);
+        QCOMPARE(profiles->modelChoicesVariant().size(), 4);
+        QCOMPARE(profiles->modelChoicesVariant().at(0).toMap().value("name").toString(), QString("Sonnet 5"));
+        QCOMPARE(profiles->modelChoicesVariant().at(1).toMap().value("name").toString(), QString("Haiku 4.5"));
+        QCOMPARE(profiles->modelChoicesVariant().at(2).toMap().value("providerName").toString(), QString("Anthropic"));
+        QCOMPARE(profiles->modelChoicesVariant().at(3).toMap().value("providerName").toString(),
+                 QString("ChatGPT or Codex Subscription"));
+        QCOMPARE(gateway.state().value("model_catalog_reads").toArray().last().toString(), QString("writer"));
+        // A failed read says why; reading again works.
+        gateway.post("/__fixture/model", {{"fail", QJsonObject{{"writer", "Model catalog is unavailable"}}}});
+        profiles->openModelChooser();
+        QTRY_COMPARE_WITH_TIMEOUT(profiles->modelState(), QString("failed"), 5000);
+        QCOMPARE(profiles->modelError(), QString("Model catalog is unavailable"));
+        gateway.post("/__fixture/model", {{"fail", QJsonObject{}}});
+        profiles->openModelChooser();
+        QTRY_COMPARE_WITH_TIMEOUT(profiles->modelState(), QString("shown"), 5000);
+        // A pick shows Switching… until the gateway answers, then the row reads the new model.
+        const auto modelWrites = [&gateway] { return gateway.state().value("model_writes").toArray(); };
+        profiles->chooseModel("anthropic", "claude-haiku-4-5");
+        QVERIFY(profiles->switching());
+        QTRY_COMPARE_WITH_TIMEOUT(profiles->openRow().value("model").toString(), QString("Haiku 4.5"), 5000);
+        QVERIFY(!profiles->switching());
+        QCOMPARE(profiles->modelState(), QString());
+        QCOMPARE(profiles->openRow().value("provider").toString(), QString("anthropic"));
+        QCOMPARE(modelWrites().size(), 1);
+        const QJsonObject first = modelWrites().at(0).toObject();
+        QCOMPARE(first.value("profile").toString(), QString("writer"));
+        QCOMPARE(first.value("body").toObject().value("scope").toString(), QString("main"));
+        QCOMPARE(first.value("body").toObject().value("provider").toString(), QString("anthropic"));
+        QCOMPARE(first.value("body").toObject().value("model").toString(), QString("claude-haiku-4-5"));
+        QVERIFY(!first.value("body").toObject().contains("confirm_expensive_model"));
+        // Written on the gateway too: a fresh list carries it.
+        profiles->load();
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            for (const QVariant &row : profiles->rows())
+                if (row.toMap().value("name").toString() == "writer")
+                    return row.toMap().value("line").toString().contains("Haiku 4.5");
+            return false;
+        }(), 5000);
+        // An expensive model asks first; Cancel writes nothing, Use It writes with the confirm flag.
+        gateway.post("/__fixture/model", {{"confirm", true}, {"confirm_message", "Opus costs more per message. Use it anyway?"}});
+        profiles->openModelChooser();
+        QTRY_COMPARE_WITH_TIMEOUT(profiles->modelState(), QString("shown"), 5000);
+        profiles->chooseModel("anthropic", "claude-opus-4-5-20251101");
+        QTRY_VERIFY_WITH_TIMEOUT(!profiles->modelConfirm().isEmpty(), 5000);
+        QCOMPARE(profiles->modelConfirmTitle(), QString("Use Opus 4.5?"));
+        QCOMPARE(profiles->modelConfirm(), QString("Opus costs more per message. Use it anyway?"));
+        QVERIFY(!profiles->switching());
+        QCOMPARE(modelWrites().size(), 2);
+        profiles->cancelModelConfirm();
+        QVERIFY(profiles->modelConfirm().isEmpty());
+        QCOMPARE(profiles->openRow().value("model").toString(), QString("Haiku 4.5"));
+        profiles->chooseModel("anthropic", "claude-opus-4-5-20251101");
+        QTRY_VERIFY_WITH_TIMEOUT(!profiles->modelConfirm().isEmpty(), 5000);
+        profiles->confirmModel();
+        QTRY_COMPARE_WITH_TIMEOUT(profiles->openRow().value("model").toString(), QString("Opus 4.5"), 5000);
+        QCOMPARE(profiles->modelState(), QString());
+        QCOMPARE(modelWrites().size(), 4);
+        QCOMPARE(modelWrites().at(3).toObject().value("body").toObject().value("confirm_expensive_model").toBool(), true);
+        // A refused pick says why in place; Try Again sends it again.
+        gateway.post("/__fixture/model", {{"confirm", false}, {"set_fail", QJsonObject{{"writer", "Model set is read-only on this computer"}}}});
+        profiles->openModelChooser();
+        QTRY_COMPARE_WITH_TIMEOUT(profiles->modelState(), QString("shown"), 5000);
+        profiles->chooseModel("anthropic", "claude-sonnet-5");
+        QTRY_COMPARE_WITH_TIMEOUT(profiles->modelSaveError(), QString("Model set is read-only on this computer"), 5000);
+        QCOMPARE(profiles->modelState(), QString("shown"));
+        QCOMPARE(profiles->openRow().value("model").toString(), QString("Opus 4.5"));
+        gateway.post("/__fixture/model", {{"set_fail", QJsonObject{}}});
+        profiles->retryModel();
+        QTRY_COMPARE_WITH_TIMEOUT(profiles->openRow().value("model").toString(), QString("Sonnet 5"), 5000);
+        QCOMPARE(profiles->modelState(), QString());
+        QCOMPARE(modelWrites().size(), 6);
+        // On the default profile the scope says it changes Settings › Model too.
+        profiles->closeProfile();
+        profiles->openProfile("default");
+        QCOMPARE(profiles->modelScopeText(),
+                 QString("Applies to Hermes only, the same as Settings › Model. A chat can still switch its own model."));
+        profiles->openModelChooser();
+        QTRY_COMPARE_WITH_TIMEOUT(profiles->modelState(), QString("shown"), 5000);
+        QCOMPARE(profiles->modelChoicesVariant().size(), 1);
+        QCOMPARE(gateway.state().value("model_catalog_reads").toArray().last().toString(), QString("default"));
+        profiles->closeModelChooser();
+    }
+
     void windowShowsTheUpdateSheet() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
@@ -9285,6 +9699,9 @@ private slots:
         Gateway gateway;
         QVERIFY(gateway.running());
         gateway.post("/__fixture/bots", {{"writer", QJsonObject{{"ui_meta", QJsonObject{{"hermes-bots", QJsonObject{{"title", "Writer"}}}}}}}});
+        gateway.post("/__fixture/model", {{"options", QJsonObject{{"writer", QJsonArray{
+            QJsonObject{{"slug", "anthropic"}, {"name", "Anthropic"},
+                        {"models", QJsonArray{"claude-sonnet-5", "claude-haiku-4-5"}}, {"authenticated", true}}}}}}});
         Backend backend;
         QQmlApplicationEngine engine;
         QStringList warnings;
@@ -9327,6 +9744,24 @@ private slots:
         QMetaObject::invokeMethod(item(view, "profileRow-1"), "clicked");
         QTRY_COMPARE(item(view, "profileTitle")->property("text").toString(), QString("Writer"));
         QVERIFY(item(view, "profileRenameButton")->property("enabled").toBool());
+        // Writer's Default Model is picked from its own catalog, with the scope line.
+        QVERIFY(item(view, "profileModel")->property("enabled").toBool());
+        QVERIFY(item(view, "profileModel")->property("text").toString().startsWith("Fixture Model"));
+        QMetaObject::invokeMethod(item(view, "profileModel"), "clicked");
+        auto *modelDialog = window->findChild<QObject *>("profileModelDialog");
+        QVERIFY(modelDialog);
+        QTRY_VERIFY(modelDialog->property("visible").toBool());
+        auto *modelContent = qvariant_cast<QQuickItem *>(modelDialog->property("contentItem"));
+        QCOMPARE(item(modelContent, "profileModelScope")->property("text").toString(),
+                 QString("Applies to Writer only. A chat can still switch its own model."));
+        QTRY_VERIFY_WITH_TIMEOUT(item(modelContent, "profileModelChoice-1"), 5000);
+        QCOMPARE(item(modelContent, "profileModelChoice-1")->property("text").toString(), QString("Anthropic · Haiku 4.5"));
+        QMetaObject::invokeMethod(item(modelContent, "profileModelChoice-1"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(item(view, "profileModel")->property("text").toString().startsWith("Haiku 4.5"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!modelDialog->property("visible").toBool(), 5000);
+        const QJsonArray modelWrites = gateway.state().value("model_writes").toArray();
+        QCOMPARE(modelWrites.size(), 1);
+        QCOMPARE(modelWrites.at(0).toObject().value("profile").toString(), QString("writer"));
         QMetaObject::invokeMethod(item(view, "profileInstructions"), "clicked");
         auto *text = item(view, "soulText");
         QTRY_VERIFY_WITH_TIMEOUT(text->isVisible(), 5000);
@@ -11488,13 +11923,48 @@ private slots:
         QMetaObject::invokeMethod(item(window->contentItem(), "jobBack"), "clicked");
         QTRY_VERIFY(!detail->isVisible());
 
-        // New Job: a prompt and Weekdays, then Create.
-        QMetaObject::invokeMethod(item(window->contentItem(), "newJobButton"), "clicked");
+        // Blueprints sit after the jobs; pressing Morning brief opens New Job with its own fields, and Custom
+        // brings the normal form back.
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "blueprintRow-0"), 5000);
+        QCOMPARE(item(window->contentItem(), "blueprintTitle-0")->property("text").toString(), QString("Morning brief"));
+        QVERIFY(item(window->contentItem(), "blueprintDescription-0")->property("text").toString().startsWith("A short brief"));
+        QMetaObject::invokeMethod(item(window->contentItem(), "blueprintRow-0"), "clicked");
         auto *jobEditor = window->findChild<QObject *>("jobEditor");
         QVERIFY(jobEditor);
         QTRY_VERIFY(jobEditor->property("opened").toBool());
         QCOMPARE(jobEditor->property("title").toString(), QString("New Job"));
         auto *editorItem = qvariant_cast<QQuickItem *>(jobEditor->property("contentItem"));
+        QTRY_VERIFY_WITH_TIMEOUT(item(editorItem, "jobEditorStartFrom"), 5000);
+        QCOMPARE(item(editorItem, "jobEditorStartFrom")->property("displayText").toString(), QString("Morning brief"));
+        QVERIFY(item(editorItem, "jobEditorBlueprintDescription")->isVisible());
+        QVERIFY(!item(editorItem, "jobEditorNormal")->isVisible());
+        QVERIFY(!item(editorItem, "jobEditorPrompt")->isVisible());
+        auto *hourSpin = item(editorItem, "jobEditorSlot-time-hour");
+        QVERIFY(hourSpin);
+        QCOMPARE(hourSpin->property("value").toInt(), 8);
+        hourSpin->setProperty("value", 7);
+        QMetaObject::invokeMethod(hourSpin, "valueModified");
+        QCOMPARE(backend.jobs()->editor().value("form").toMap().value("slots").toMap().value("time").toString(), QString("08:00"));
+        QCOMPARE(item(editorItem, "jobEditorSlot-time-minute")->property("value").toInt(), 0);
+        auto *deliverLocal = item(editorItem, "jobEditorSlot-deliver-local");
+        auto *deliverTelegram = item(editorItem, "jobEditorSlot-deliver-telegram");
+        QVERIFY(deliverLocal && deliverTelegram);
+        QVERIFY(deliverLocal->property("checked").toBool());
+        QMetaObject::invokeMethod(deliverTelegram, "toggle");
+        QMetaObject::invokeMethod(deliverTelegram, "toggled");
+        QTRY_VERIFY(deliverTelegram->property("checked").toBool());
+        QVERIFY(!deliverLocal->property("checked").toBool());
+        // Back to Custom: the normal form returns, with what was typed there kept.
+        QMetaObject::invokeMethod(item(editorItem, "jobEditorStartFrom"), "activated", Q_ARG(int, 0));
+        QTRY_VERIFY(item(editorItem, "jobEditorNormal")->isVisible());
+        QVERIFY(item(editorItem, "jobEditorPrompt")->isVisible());
+        backend.jobs()->endEdit();
+        QTRY_VERIFY(!jobEditor->property("opened").toBool());
+
+        // New Job: a prompt and Weekdays, then Create.
+        QMetaObject::invokeMethod(item(window->contentItem(), "newJobButton"), "clicked");
+        QTRY_VERIFY(jobEditor->property("opened").toBool());
+        QCOMPARE(jobEditor->property("title").toString(), QString("New Job"));
         item(editorItem, "jobEditorPrompt")->setProperty("text", QString("Check the backups"));
         QMetaObject::invokeMethod(item(editorItem, "jobKind-weekdays"), "clicked");
         QCOMPARE(item(editorItem, "jobEditorSummary")->property("text").toString(), QString("Weekdays at 9:00 AM"));

@@ -300,7 +300,10 @@ curl -s -X POST http://127.0.0.1:9400/__fixture/jobs -d '{"trigger_delay": 2, "j
 9. Press + beside the search. New Job asks for a prompt; Create with none says "Prompt is required." Type one, choose Weekly (Mon is already picked), add Thu, set 7:30, and tick Telegram: the summary reads "Mon and Thu at 7:30 AM", and Run History Only clears itself. Slack is greyed with "set a home channel first". Create shows "Job Created" and the job in the list.
 10. Open it and press Edit. The same page opens with what you chose. Change the time to 8:15 and Save: "Job Saved", and Repeats reads "Mon and Thu at 8:15 AM".
 11. In New Job, choose Custom and type "nonsense o'clock". Create keeps the page open with "Could not save the job: Invalid schedule …".
-12. On your own gateway, your real jobs show, with their schedules in your time.
+12. The list ends with Blueprints, six templates from the gateway. Type "water" in the search: only Hydration & movement is left. Clear it.
+13. Press Morning brief. New Job opens with Start from Morning brief and its description under it, a time at 08:00 and deliver on Run History Only; the prompt, schedule and model are gone. Press Create: "Job Created", and the new job is in the list at 8:00 AM daily.
+14. In New Job press Morning brief's time up to 07:30, or pick another blueprint: its fields show their labels, choices in words (habit-check-in's Everyday / Weekdays / Weekends, hydration-move's Every 30 minutes / Every hour) and Daily learning's blank example field with its help as the placeholder; Create stays greyed while a required field is blank.
+15. Choose Custom from Start from: the normal prompt form comes back. On your own gateway, your gateway's blueprints show, and nothing is created unless you press Create.
 
 ## O18: Kanban (Phase 4)
 
@@ -484,9 +487,10 @@ The fake gateway lists a few commands (/new, /retry, /compress, /status, /reason
 10. Send `/nope`: a row says "Couldn’t run /nope: unknown command: /nope". Send `/new`: a new chat with the same bot opens.
 11. On your own gateway, type `/`: your Hermes' own commands and skills are listed. Send `/compress` in a long chat: the row says what Hermes compressed, and the chat carries on from there.
 12. On the fake gateway, send `/profile`: "This chat is with Hermes."; `/profile research`: "To talk to another bot, pick it from Bots."; `/skin`, `/wake`, `/voice`, `/browser`, `/pet`: each answers its own line in a boxed row, with no gateway call.
-13. Send `/btw what's the port?` while a reply runs: the row says "Asking on the side… the answer will show here." and the reply keeps streaming. Run `curl -s -X POST http://127.0.0.1:9400/__fixture/emit -d '{"type": "btw.complete", "payload": {"task_id": "side-1", "text": "**8080**.", "question": "what's the port?"}}'`: the start row becomes "By the way: what's the port?" opened on the Markdown answer. Do the same with `/bg run the tests` and `background.complete` (`side-2`, text `Built.`): its row lands closed as "Background task finished: run the tests".
-14. Send `/resume`: the sidebar opens with Search chats focused. Send `/resume zebra` with a chat named Zebra: that chat opens. Send `/resume qqqq`: "No chat matches “qqqq”.".
-15. In a chat with messages, send `/branch fix`: a copy opens with "fix" as its title (or "(branch)"), and going back to the old chat shows "Branched to a new chat.".
+13. Switch the composer to Queue and send `/status`: it answers at once in its boxed row, and nothing appears in the queue card (nor goes to the bot as words).
+14. Send `/btw what's the port?` while a reply runs: the row says "Asking on the side… the answer will show here." and the reply keeps streaming. Run `curl -s -X POST http://127.0.0.1:9400/__fixture/emit -d '{"type": "btw.complete", "payload": {"task_id": "side-1", "text": "**8080**.", "question": "what's the port?"}}'`: the start row becomes "By the way: what's the port?" opened on the Markdown answer. Do the same with `/bg run the tests` and `background.complete` (`side-2`, text `Built.`): its row lands closed as "Background task finished: run the tests".
+15. Send `/resume`: the sidebar opens with Search chats focused. Send `/resume zebra` with a chat named Zebra: that chat opens. Send `/resume qqqq`: "No chat matches “qqqq”.".
+16. In a chat with messages, send `/branch fix`: a copy opens with "fix" as its title (or "(branch)"), and going back to the old chat shows "Branched to a new chat.".
 
 ## O27: webhooks (Phase 4)
 
@@ -566,27 +570,33 @@ The fake gateway has a small made-up folder, /home/hermes/projects/site, with tw
 
 ## O33: Bot Profiles (Phase 4)
 
-Give the fake gateway a second bot first:
+Give the fake gateway a second bot and a richer model catalog first:
 
 ```bash
 curl -s -X POST http://127.0.0.1:9400/__fixture/bots -d '{"writer": {"ui_meta": {"hermes-bots": {"title": "Writer"}}}}'
+curl -s -X POST http://127.0.0.1:9400/__fixture/model -d '{"options": {"writer": [{"slug": "anthropic", "name": "Anthropic", "models": ["claude-sonnet-5", "claude-haiku-4-5", "claude-opus-4-5-20251101"], "authenticated": true}]}}'
 ```
 
 1. In Settings, press Bot Profiles ›. The header says Bot Profiles: Hermes first ("default · … · 3 skills"), then Writer, and "2 profiles" under them. Type "writ" in Search Profiles: only Writer.
 2. Open Hermes: Bot ID, Default Model, Provider, Skills Installed and Folder, with Copy beside the folder. No Rename Bot or Delete Bot; it says "The default profile can’t be renamed or deleted."
-3. Press Instructions ›: "You are Hermes, a helpful assistant." in a monospaced font, read-only. Press Edit: the way back turns into Cancel, and Save stays grey until you type. Type a word, press Cancel: "Discard Changes?" Press Keep Editing, then Save: "Saving…", then "Instructions Saved", and back to reading.
-4. Press Edit, type a word and wait two seconds, then quit Lookout. Open it again and go back to Hermes' Instructions: "Restore Unsaved Changes?" Restore brings your words back.
-5. While editing, change the file behind Lookout's back:
+3. Press Default Model ›: a Default Model sheet says "Applies to Hermes only, the same as Settings › Model. A chat can still switch its own model." and lists Anthropic · Sonnet 5. Cancel.
+4. Back on Writer's page, press Default Model ›: the note says "Applies to Writer only. A chat can still switch its own model." and the sheet lists Anthropic's Sonnet 5, Haiku 4.5 and Opus 4.5. Press Anthropic · Haiku 4.5: the row reads "Switching…", then Haiku 4.5, and Provider stays anthropic. Go back to the list: Writer's line carries Haiku 4.5.
+5. Make the next pick ask first: `curl -s -X POST http://127.0.0.1:9400/__fixture/model -d '{"confirm": true, "confirm_message": "Opus costs more per message. Use it anyway?"}'`. Open Writer's Default Model › and press Opus 4.5: "Use Opus 4.5?" with that message, Cancel and Use It. Cancel changes nothing; pick it again and press Use It: the row reads Opus 4.5.
+6. Make picks fail: `curl -s -X POST http://127.0.0.1:9400/__fixture/model -d '{"confirm": false, "set_fail": {"writer": "Model set is read-only on this computer"}}'`. Pick Sonnet 5: "Couldn’t Change the Model" with the reason and Try Again, and the row stays Opus 4.5. Send `{"set_fail": {}}`, press Try Again: the row reads Sonnet 5.
+7. Make the catalog fail: `curl -s -X POST http://127.0.0.1:9400/__fixture/model -d '{"fail": {"writer": "Model catalog is unavailable"}}'`. Open Default Model ›: "Couldn’t Load Models" with the reason and Try Again. Send `{"fail": {}}` and press Try Again: the list comes back.
+8. Press Instructions ›: "You are Hermes, a helpful assistant." in a monospaced font, read-only. Press Edit: the way back turns into Cancel, and Save stays grey until you type. Type a word, press Cancel: "Discard Changes?" Press Keep Editing, then Save: "Saving…", then "Instructions Saved", and back to reading.
+9. Press Edit, type a word and wait two seconds, then quit Lookout. Open it again and go back to Hermes' Instructions: "Restore Unsaved Changes?" Restore brings your words back.
+10. While editing, change the file behind Lookout's back:
 
    ```bash
    curl -s -X POST http://127.0.0.1:9400/__fixture/soul-edit -d '{"profile": "default", "content": "Changed elsewhere."}'
    ```
 
    Press Save: "Instructions Changed on Your Gateway". Use Their Version shows "Changed elsewhere."
-6. Make saves fail with `curl -s -X POST http://127.0.0.1:9400/__fixture/profiles -d '{"soul": true}'`, edit and Save: "Couldn’t Save Instructions" with the reason and Try Again, and your text stays. Send the same with `false`, press Try Again: saved.
-7. Back on Writer's page, press Rename Bot…: type "Bad Name" and it turns red with Rename off; type "editor" and Rename. The page now says Bot ID editor, and the bot is still called Writer in the bots list.
-8. Press Delete Bot…: "Delete “Writer”?" with "Writer’s memory, skills, settings and chats are deleted from your gateway. This can’t be undone." Delete Bot: it's gone from the list and from the bots, and if its chat was open, Hermes' takes its place.
-9. On your own gateway, Bot Profiles lists your bots with their models; open a bot's Instructions to read its SOUL.md, and change nothing you want to keep.
+11. Make saves fail with `curl -s -X POST http://127.0.0.1:9400/__fixture/profiles -d '{"soul": true}'`, edit and Save: "Couldn’t Save Instructions" with the reason and Try Again, and your text stays. Send the same with `false`, press Try Again: saved.
+12. Back on Writer's page, press Rename Bot…: type "Bad Name" and it turns red with Rename off; type "editor" and Rename. The page now says Bot ID editor, and the bot is still called Writer in the bots list.
+13. Press Delete Bot…: "Delete “Writer”?" with "Writer’s memory, skills, settings and chats are deleted from your gateway. This can’t be undone." Delete Bot: it's gone from the list and from the bots, and if its chat was open, Hermes' takes its place.
+14. On your own gateway, Bot Profiles lists your bots with their models; open a bot's Instructions to read its SOUL.md, and change nothing you want to keep.
 
 ## O34: The Update Hermes sheet (Phase 4)
 

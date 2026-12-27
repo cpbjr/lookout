@@ -257,6 +257,144 @@ Item {
         }
     }
 
+    // A bot's own Default Model, chosen from that bot's catalog.
+    Dialog {
+        id: modelDialog
+        objectName: "profileModelDialog"
+        visible: page.profiles.modelState !== ""
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(page.width - 48, 520)
+        modal: true
+        closePolicy: page.profiles.switching ? Popup.NoAutoClose : Popup.CloseOnEscape
+        title: qsTr("Default Model")
+        background: Rectangle { color: theme.background; border.color: theme.colors.selection; radius: theme.radius }
+        onClosed: if (page.profiles.modelState !== "") page.profiles.closeModelChooser()
+        contentItem: ColumnLayout {
+            spacing: 8
+            Label {
+                objectName: "profileModelScope"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: theme.colors.muted
+                text: page.profiles.modelScope
+            }
+            Label {
+                objectName: "profileModelLoading"
+                visible: page.profiles.modelState === "loading"
+                text: qsTr("Loading models…")
+                color: theme.colors.muted
+            }
+            Label {
+                objectName: "profileModelSwitching"
+                visible: page.profiles.switching
+                text: qsTr("Switching…")
+                color: theme.colors.muted
+            }
+            Label {
+                objectName: "profileModelError"
+                visible: page.profiles.modelState === "failed"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: theme.colors.red
+                text: qsTr("Couldn’t Load Models") + (page.profiles.modelError.length > 0 ? "\n" + page.profiles.modelError : "")
+            }
+            Button {
+                objectName: "profileModelRetry"
+                visible: page.profiles.modelState === "failed"
+                flat: true
+                font.capitalization: Font.MixedCase
+                text: qsTr("Try Again")
+                onClicked: page.profiles.openModelChooser()
+            }
+            ListView {
+                id: modelList
+                objectName: "profileModelList"
+                visible: page.profiles.modelState === "shown"
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(300, Math.max(48, page.profiles.modelChoices.length * 44))
+                clip: true
+                model: page.profiles.modelChoices
+                delegate: ItemDelegate {
+                    id: modelRow
+                    required property var modelData
+                    required property int index
+                    objectName: "profileModelChoice-" + index
+                    width: ListView.view.width
+                    enabled: !page.profiles.switching
+                    text: modelData.providerName + " · " + modelData.name
+                    onClicked: page.profiles.chooseModel(modelData.provider, modelData.model)
+                }
+            }
+            Label {
+                objectName: "profileModelSaveError"
+                visible: page.profiles.modelSaveError.length > 0
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: theme.colors.red
+                text: visible ? qsTr("Couldn’t Change the Model") + "\n" + page.profiles.modelSaveError : ""
+            }
+            Button {
+                objectName: "profileModelSaveRetry"
+                visible: page.profiles.modelSaveError.length > 0
+                flat: true
+                font.capitalization: Font.MixedCase
+                text: qsTr("Try Again")
+                onClicked: page.profiles.retryModel()
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                Button {
+                    objectName: "profileModelClose"
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Cancel")
+                    enabled: !page.profiles.switching
+                    onClicked: page.profiles.closeModelChooser()
+                }
+            }
+        }
+    }
+
+    // An expensive model asks first.
+    Dialog {
+        id: modelConfirmDialog
+        objectName: "profileModelConfirm"
+        visible: page.profiles.modelConfirm.length > 0
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: 420
+        modal: true
+        closePolicy: Popup.NoAutoClose
+        title: page.profiles.modelConfirmTitle
+        background: Rectangle { color: theme.background; border.color: theme.colors.selection; radius: theme.radius }
+        contentItem: ColumnLayout {
+            spacing: 12
+            Label {
+                objectName: "profileModelConfirmMessage"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: page.profiles.modelConfirm
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                Button {
+                    objectName: "profileModelConfirmCancel"
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Cancel")
+                    onClicked: page.profiles.cancelModelConfirm()
+                }
+                Button {
+                    objectName: "profileModelUseIt"
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Use It")
+                    onClicked: page.profiles.confirmModel()
+                }
+            }
+        }
+    }
+
     // ---- The list
     ColumnLayout {
         anchors.fill: parent
@@ -383,7 +521,24 @@ Item {
                 font.bold: true
             }
             Fact { name: "profileId"; label: qsTr("Bot ID"); value: page.hasOpen ? page.open.name : "" }
-            Fact { name: "profileModel"; label: qsTr("Default Model"); value: page.hasOpen ? page.open.model : "" }
+            RowLayout {
+                visible: page.hasOpen
+                Layout.fillWidth: true
+                Layout.leftMargin: 16
+                Layout.rightMargin: 16
+                spacing: 0
+                Label { text: qsTr("Default Model"); color: theme.colors.muted; Layout.preferredWidth: 140 }
+                Button {
+                    objectName: "profileModel"
+                    Layout.fillWidth: true
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    enabled: page.profiles.online
+                    text: page.profiles.switching ? qsTr("Switching…")
+                        : (page.hasOpen ? page.open.model : "") + (page.profiles.online ? "  ›" : "")
+                    onClicked: page.profiles.openModelChooser()
+                }
+            }
             Fact { name: "profileProvider"; label: qsTr("Provider"); value: page.hasOpen ? page.open.provider : "" }
             Fact { name: "profileSkills"; label: qsTr("Skills Installed"); value: page.hasOpen ? page.open.skills : "" }
             RowLayout {
