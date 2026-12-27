@@ -88,6 +88,8 @@ talks to anything but the client on 127.0.0.1.
   Authorization: Bearer <access>          accepted on REST and the socket ticket until --access-ttl runs out
   GET /__fixture/state                   with --nous, also its exchanges, refreshes, revocations and bearer reads
   GET /__fixture/state                   password posts, prompts, approval answers, interrupts (for the tests)
+  inbox.list / inbox.read                Cron Inbox deliveries; POST /__fixture/inbox {"items", "unsupported", "list_fail",
+                                         "read_fail_ids", "list_delay", "read_delay", "unread_count", "running", "finish"}
 
   python3 tests/fixtures/gateways/chat-gateway.py --port 9400 --credentials /tmp/lookout-fixture.json
   (run again with the same file, it keeps the account it made, so a saved gateway signs in as before)
@@ -124,7 +126,7 @@ STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'his
          'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'env_writes': [], 'delegation_writes': [], 'vault_calls': [], 'vault_secrets': [], 'config_issue_reads': [], 'auth_checks': [], 'update_channels': [], 'profile_writes': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'graph_reads': [], 'node_reads': [], 'foreign': [], 'workspace': [], 'workspace_writes': 0,
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
          'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': [],
-         'process_reads': 0, 'process_params': [], 'compresses': [], 'side_tasks': []}
+         'process_reads': 0, 'process_params': [], 'compresses': [], 'side_tasks': [], 'inbox_calls': []}
 QUEUE = {}       # request_id -> entry
 ASKS = {}        # srq id -> Ask, the questions and prompts still waiting
 DISPLAY = {'show_reasoning': True, 'tool_progress': 'all'}   # GET /api/config's display section
@@ -1135,6 +1137,10 @@ def kanban_rest(verb, path, query, body=None, fields=None):
 JOBS = {}        # "<profile>|<id>" -> job record (with its runs under "_runs")
 CRON = {'trigger_delay': 0.05, 'trigger_status': None}
 
+# Cron Inbox (Hermes v0.23.6): POST /__fixture/inbox seeds items and modes; inbox.list/inbox.read answer from here.
+INBOX = {'items': [], 'unsupported': False, 'list_fail': False, 'read_fail': False, 'read_fail_ids': [],
+         'list_delay': 0.0, 'read_delay': 0.0, 'unread_count': None, 'running': []}
+
 
 def cron_changed():
     broadcast({'jsonrpc': '2.0', 'method': 'event', 'params': {'type': 'cron.changed', 'session_id': '', 'payload': {}}})
@@ -1231,7 +1237,8 @@ def cron_rest(verb, path, query, body=None):
     if verb == 'GET' and path == '/api/cron/delivery-targets':
         return 200, {'targets': [{'id': 'local', 'name': 'Local (save only)', 'home_target_set': True, 'home_env_var': None},
                                  {'id': 'telegram', 'name': 'Telegram', 'home_target_set': True, 'home_env_var': None},
-                                 {'id': 'slack', 'name': 'Slack', 'home_target_set': False, 'home_env_var': 'SLACK_HOME_CHANNEL'}]}
+                                 {'id': 'slack', 'name': 'Slack', 'home_target_set': False, 'home_env_var': 'SLACK_HOME_CHANNEL'},
+                                 {'id': 'inbox', 'name': 'Inbox', 'home_target_set': False, 'home_env_var': None}]}
     if verb == 'POST' and path == '/api/cron/jobs':
         body = body or {}
         if not body.get('prompt') or not body.get('schedule'):
@@ -1748,7 +1755,7 @@ def rpc(sock, method, params):
                 raise RpcError(4041, f'session {wanted} not found')
             switch(wanted)
             STATE['resumes'].append(wanted)
-            info = dict(MODEL, running=RUNNING.is_set())
+            info = dict(MODEL, running=RUNNING.is_set() or wanted in INBOX['running'])
             fences = {'revision': CHATS[STORED].get('revision', 0), 'execution_generation': 1}
         result = {'session_id': SESSION, 'resumed': STORED, 'messages': [], 'status': 'idle', 'running': False,
                   'info': info, **fences}
@@ -1872,6 +1879,47 @@ def rpc(sock, method, params):
             STATE['process_reads'] += 1
             STATE['process_params'].append(dict(params))
             return {'processes': list(PROCESSES)}
+    if method == 'inbox.list':
+        if set(params) - {'limit', 'profile'}:
+            raise RpcError(4000, 'invalid params for inbox.list')
+        with LOCK:
+            STATE['inbox_calls'].append({'method': method, 'params': dict(params)})
+            delay, unsupported, fail = INBOX['list_delay'], INBOX['unsupported'], INBOX['list_fail']
+        if delay:
+            time.sleep(delay)
+        if unsupported:
+            raise RpcError(-32601, 'Method not found: inbox.list')
+        if fail:
+            raise RpcError(5000, 'inbox list failed')
+        profile = params.get('profile')
+        with LOCK:
+            rows = [dict(i) for i in INBOX['items']
+                    if not profile or profile == 'all' or (i.get('profile') or 'default') == profile]
+            for i in rows:
+                if i.get('session_id') in INBOX['running']:
+                    i['running'] = True
+            rows = rows[:int(params.get('limit') or 200)]
+            unread = INBOX['unread_count'] if INBOX['unread_count'] is not None else sum(1 for i in rows if i.get('unread'))
+            return {'items': rows, 'unread_count': unread}
+    if method == 'inbox.read':
+        if set(params) - {'session_id', 'read', 'profile'} or not params.get('session_id'):
+            raise RpcError(4000, 'invalid params for inbox.read')
+        sid = params['session_id']
+        read = params.get('read', True)
+        with LOCK:
+            STATE['inbox_calls'].append({'method': method, 'params': dict(params)})
+            delay = INBOX['read_delay']
+            fail = INBOX['read_fail'] or sid in INBOX['read_fail_ids']
+        if delay:
+            time.sleep(delay)
+        if fail:
+            raise RpcError(-32000, 'disk busy')
+        with LOCK:
+            item = next((i for i in INBOX['items'] if i.get('session_id') == sid), None)
+            if item is None:
+                raise RpcError(4040, f'unknown inbox item {sid}')
+            item['unread'] = not bool(read)
+            return {'session_id': sid, 'unread': not bool(read)}
     if method == 'session.usage':
         if set(params) - {'session_id', 'profile'} or not params.get('session_id'):
             raise RpcError(4000, 'invalid params for session.usage')
@@ -2748,6 +2796,27 @@ def handler(gateway):
                 clip = ('clip:' + (payload.get('text') or '') + '\n').encode()
                 return self.reply(200, {'ok': True, 'mime_type': 'audio/wav',
                                         'data_url': 'data:audio/wav;base64,' + base64.b64encode(clip).decode()})
+            if path == '/__fixture/inbox':
+                body = self.body_json()
+                with LOCK:
+                    if 'finish' in body:
+                        fin = body['finish']
+                        if fin in INBOX['running']:
+                            INBOX['running'].remove(fin)
+                        for item in INBOX['items']:
+                            if item.get('session_id') == fin:
+                                item['running'] = False
+                    for key in ('items', 'unsupported', 'list_fail', 'read_fail', 'read_fail_ids', 'list_delay',
+                                'read_delay', 'unread_count'):
+                        if key in body:
+                            INBOX[key] = body[key]
+                    if 'running' in body:
+                        INBOX['running'] = list(body['running'])
+                    answer = dict(INBOX)
+                if 'finish' in body:
+                    fin = body['finish']
+                    emit('session.info', {'running': False}, chat=fin if fin in CHATS else None)
+                return self.reply(200, answer)
             if path == '/__fixture/chats':
                 with LOCK:
                     for stored, spec in self.body_json().items():

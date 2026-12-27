@@ -657,6 +657,23 @@ Restart the fake gateway first.
 2. Give it some issues: `curl -s -X POST http://127.0.0.1:9400/__fixture/config-issues -d '{"default": [{"severity": "error", "message": "terminal.backend is not one of local, docker, ssh"}, {"severity": "warning", "message": "memory.limit is very low", "hint": "Raise it"}]}'`, then press Check Again. "Config Issues · 1 error · 1 warning" shows, the error first with a red ✕, the warning with an orange ⚠ and "Raise it" under it, then a line saying to fix them in config.yaml and restart the gateway.
 3. On your own gateway, open Status & Maintenance. If Hermes found anything in your config.yaml, it's listed there.
 
+## O40: Cron Inbox (Phase 4)
+
+The fake gateway needs inbox deliveries and a chat to open them into. With it running:
+
+```bash
+NOW=$(date +%s)
+curl -s -X POST http://127.0.0.1:9400/__fixture/chats -d '{"inbox-s1": {"profile": "default", "title": "Morning digest", "hidden": true, "started": '$((NOW-3600))', "last_active": '$((NOW-60))', "messages": [{"role": "user", "content": "Summarize mail"}, {"role": "assistant", "content": "Inbox sorted"}]}, "inbox-s2": {"profile": "default", "title": "Running digest", "hidden": true, "started": '$((NOW-100))', "last_active": '$((NOW-10))', "messages": [{"role": "assistant", "content": "Working…"}]}}'
+curl -s -X POST http://127.0.0.1:9400/__fixture/inbox -d '{"items": [{"session_id": "inbox-s1", "job_id": "j1", "job_name": "Morning digest", "delivered_at": '$((NOW-120))', "preview": "Inbox sorted", "unread": true, "running": false, "profile": "default"}, {"session_id": "inbox-s2", "job_id": "j2", "job_name": "Running digest", "delivered_at": '$((NOW-30))', "preview": "Working…", "unread": false, "running": true, "profile": "default"}], "running": ["inbox-s2"]}'
+```
+
+1. Press Jobs at the top of the chats list, then Inbox beside +: the header reads Inbox, the button reads "Inbox · 1", Morning digest is bold with a dot and "2 min ago", and Running digest carries Running with "Working…" under it.
+2. Press Unread: only Morning digest remains; press All to bring both back.
+3. Right-click Morning digest and choose Mark Read: the dot and the count go at once. Mark Unread puts them back; Mark Read again.
+4. Press Running digest: its chat opens under its job name, and the message field is read-only and says "Scheduled job is still running — you can reply here once it finishes." In another terminal run `curl -s -X POST http://127.0.0.1:9400/__fixture/inbox -d '{"finish": "inbox-s2"}'`: the composer unlocks in place, reads Message, and sends.
+5. Press Jobs in the sidebar and press Inbox again, then press Morning digest: the chat opens with Inbox sorted, and it is marked read in the list.
+6. On your own gateway, Inbox appears in Jobs when the gateway has Cron Inbox: jobs that deliver to Inbox file their runs there, and a running delivery opens view-only until it finishes. An older gateway hides Inbox with no error.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

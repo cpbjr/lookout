@@ -11,6 +11,7 @@ Item {
     objectName: "jobsView"
     readonly property var jobs: backend.jobs
     readonly property bool inDetail: jobs.openKey.length > 0
+    readonly property var inboxRows: jobs.inboxFilter === "unread" ? jobs.inboxItems.filter(i => i.unread) : jobs.inboxItems
 
     function askRun(key) {
         const q = jobs.runQuestion(key)
@@ -61,6 +62,23 @@ Item {
         }
     }
 
+    Menu {
+        id: inboxMenu
+        objectName: "inboxMenu"
+        property string sessionId: ""
+        property bool unread: false
+        function show(from, item, x, y) {
+            sessionId = item.sessionId
+            unread = item.unread
+            popup(from, x, y)
+        }
+        MenuItem {
+            objectName: "inboxMarkRead"
+            text: inboxMenu.unread ? qsTr("Mark Read") : qsTr("Mark Unread")
+            onTriggered: jobs.setInboxItemRead(inboxMenu.sessionId, inboxMenu.unread)
+        }
+    }
+
     Dialog {
         id: jobQuestion
         objectName: "jobQuestion"
@@ -107,7 +125,7 @@ Item {
     // The list.
     ColumnLayout {
         anchors.fill: parent
-        visible: !page.inDetail
+        visible: !page.inDetail && !jobs.inboxShown
         spacing: 8
         RowLayout {
             Layout.fillWidth: true
@@ -118,6 +136,18 @@ Item {
                 placeholderText: qsTr("Search jobs")
                 selectByMouse: true
                 onTextChanged: jobs.search = text
+            }
+            Button {
+                objectName: "jobsInboxButton"
+                visible: jobs.inboxSupported
+                flat: true
+                focusPolicy: Qt.NoFocus
+                text: jobs.inboxUnread > 0 ? qsTr("Inbox · %1").arg(jobs.inboxUnread) : qsTr("Inbox")
+                enabled: backend.status === "connected"
+                Accessible.name: jobs.inboxUnread > 0 ? qsTr("Inbox, %1 unread").arg(jobs.inboxUnread) : qsTr("Inbox")
+                ToolTip.visible: hovered
+                ToolTip.text: Accessible.name
+                onClicked: jobs.openInbox()
             }
             Button {
                 objectName: "newJobButton"
@@ -269,7 +299,7 @@ Item {
         id: detailScroll
         objectName: "jobDetail"
         anchors.fill: parent
-        visible: page.inDetail
+        visible: page.inDetail && !jobs.inboxShown
         contentWidth: availableWidth
         readonly property var d: jobs.detail
         ColumnLayout {
@@ -446,6 +476,197 @@ Item {
                     color: theme.colors.red
                 }
                 onClicked: page.askDelete(jobs.openKey)
+            }
+        }
+    }
+
+    // Cron Inbox (Hermes v0.23.6): scheduled job deliveries, unread first, mark read/unread and open a run.
+    ColumnLayout {
+        id: inboxView
+        objectName: "cronInboxView"
+        anchors.fill: parent
+        visible: jobs.inboxShown
+        spacing: 8
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Button {
+                objectName: "inboxBack"
+                flat: true
+                font.capitalization: Font.MixedCase
+                text: "‹ " + qsTr("Jobs")
+                onClicked: jobs.closeInbox()
+            }
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Inbox")
+                font.bold: true
+                font.pixelSize: 18
+            }
+            Button {
+                objectName: "inboxRefresh"
+                flat: true
+                font.capitalization: Font.MixedCase
+                text: jobs.inboxLoading ? qsTr("Refreshing…") : qsTr("Refresh")
+                enabled: !jobs.inboxLoading
+                onClicked: jobs.refreshInbox()
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Button {
+                objectName: "inboxFilter-all"
+                flat: true
+                checkable: true
+                checked: jobs.inboxFilter === "all"
+                font.capitalization: Font.MixedCase
+                text: qsTr("All")
+                onClicked: jobs.inboxFilter = "all"
+            }
+            Button {
+                objectName: "inboxFilter-unread"
+                flat: true
+                checkable: true
+                checked: jobs.inboxFilter === "unread"
+                font.capitalization: Font.MixedCase
+                text: jobs.inboxUnread > 0 ? qsTr("Unread (%1)").arg(jobs.inboxUnread) : qsTr("Unread")
+                onClicked: jobs.inboxFilter = "unread"
+            }
+            Item { Layout.fillWidth: true }
+            Label {
+                visible: page.inboxRows.length > 0
+                text: qsTr("%n items", "", page.inboxRows.length)
+                color: theme.colors.muted
+            }
+        }
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.topMargin: 16
+            visible: jobs.inboxError.length > 0 && jobs.inboxItems.length === 0 && !jobs.inboxLoading
+            spacing: 6
+            Label {
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignHCenter
+                font.bold: true
+                text: qsTr("Couldn’t Load Inbox")
+            }
+            Label {
+                objectName: "inboxError"
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                color: theme.colors.muted
+                text: jobs.inboxError
+            }
+            Button {
+                objectName: "inboxRetry"
+                Layout.alignment: Qt.AlignHCenter
+                text: qsTr("Try Again")
+                onClicked: jobs.refreshInbox()
+            }
+        }
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.topMargin: 24
+            visible: jobs.inboxItems.length === 0 && jobs.inboxError.length === 0 && !jobs.inboxLoading
+            spacing: 6
+            Label {
+                objectName: "inboxEmptyTitle"
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignHCenter
+                font.bold: true
+                text: jobs.inboxFilter === "unread" ? qsTr("All Caught Up") : qsTr("No Inbox Deliveries Yet")
+            }
+            Label {
+                objectName: "inboxEmptyText"
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                color: theme.colors.muted
+                text: jobs.inboxFilter === "unread"
+                      ? qsTr("You have no unread scheduled job deliveries.")
+                      : qsTr("Scheduled jobs delivering to Inbox will appear here.")
+            }
+        }
+        ListView {
+            id: inboxList
+            objectName: "inboxList"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            model: page.inboxRows
+            ScrollBar.vertical: ScrollBar {}
+            delegate: ItemDelegate {
+                id: inboxRow
+                required property var modelData
+                objectName: "inboxRow-" + modelData.sessionId
+                width: inboxList.width
+                topPadding: 10
+                bottomPadding: 10
+                Accessible.name: modelData.jobName
+                                 + (modelData.unread ? qsTr(", unread") : "")
+                                 + (modelData.running ? qsTr(", running") : "")
+                                 + (modelData.preview.length > 0 ? ", " + modelData.preview : "")
+                onClicked: jobs.openInboxItem(modelData.sessionId)
+                TapHandler {
+                    acceptedButtons: Qt.RightButton
+                    onTapped: (point) => inboxMenu.show(inboxRow, inboxRow.modelData, point.position.x, point.position.y)
+                }
+                contentItem: RowLayout {
+                    spacing: 8
+                    Rectangle {
+                        Layout.alignment: Qt.AlignTop
+                        Layout.topMargin: 5
+                        width: 8
+                        height: 8
+                        radius: 4
+                        color: theme.accent
+                        visible: inboxRow.modelData.unread
+                    }
+                    Item {
+                        visible: !inboxRow.modelData.unread
+                        width: 8
+                        height: 8
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Label {
+                                Layout.fillWidth: true
+                                text: inboxRow.modelData.jobName
+                                font.bold: inboxRow.modelData.unread
+                                elide: Text.ElideRight
+                            }
+                            Label {
+                                visible: inboxRow.modelData.running
+                                text: qsTr("Running")
+                                color: theme.colors.muted
+                                font.pixelSize: 11
+                                font.bold: true
+                            }
+                            Label {
+                                visible: inboxRow.modelData.time.length > 0
+                                text: inboxRow.modelData.time
+                                color: theme.colors.muted
+                                font.pixelSize: 11
+                            }
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            visible: inboxRow.modelData.preview.length > 0
+                            text: inboxRow.modelData.preview
+                            color: theme.colors.muted
+                            font.pixelSize: 12
+                            wrapMode: Text.Wrap
+                            maximumLineCount: 2
+                            elide: Text.ElideRight
+                        }
+                    }
+                }
             }
         }
     }
