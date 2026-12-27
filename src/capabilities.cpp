@@ -70,6 +70,69 @@ QList<Item> skills(const QJsonArray &rows) {
     return out;
 }
 
+QList<Item> officialSkills(const QJsonArray &rows, const QSet<QString> &installed) {
+    QList<Item> out;
+    for (const QJsonValue &value : rows) {
+        const QJsonObject r = value.toObject();
+        Item item;
+        item.title = r.value("name").toString();
+        if (item.title.isEmpty() || r.value("installed").toBool(false) || installed.contains(item.title))
+            continue;
+        item.key = r.value("identifier").toString();
+        if (item.key.isEmpty()) {
+            const QString category = r.value("category").toString();
+            item.key = QStringLiteral("official/") + (category.isEmpty() ? QStringLiteral("general") : category)
+                       + QLatin1Char('/') + item.title;
+        }
+        item.description = r.value("description").toString();
+        item.meta = r.value("category").toString();
+        item.canToggle = false;
+        out << item;
+    }
+    std::sort(out.begin(), out.end(), [](const Item &a, const Item &b) { return a.title.compare(b.title, Qt::CaseInsensitive) < 0; });
+    return out;
+}
+
+ScanBlock scanBlock(const QStringList &lines) {
+    const QString text = lines.join(QLatin1Char('\n'));
+    static const QRegularExpression current(QStringLiteral(R"(Not installed:\s+the security scan found\s+(?:(\d+)\s+)?high-risk\s+pattern)"),
+                                            QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpressionMatch m = current.match(text);
+    if (m.hasMatch()) {
+        ScanBlock out;
+        out.blocked = true;
+        out.findings = m.captured(1).isEmpty() ? 0 : m.captured(1).toInt();
+        static const QRegularExpression unverified(QStringLiteral(R"(never\s+installs\s+unverified)"),
+                                                   QRegularExpression::CaseInsensitiveOption);
+        out.unverified = unverified.match(text).hasMatch();
+        return out;
+    }
+    static const QRegularExpression legacy(QStringLiteral(R"(Installation blocked:.*?\(([a-z_-]+) source \+ ([a-z_]+) verdict, (\d+) findings?\))"),
+                                           QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpressionMatch l = legacy.match(text);
+    if (l.hasMatch()) {
+        ScanBlock out;
+        out.blocked = true;
+        out.findings = l.captured(3).toInt();
+        out.unverified = l.captured(1).compare(QLatin1String("official"), Qt::CaseInsensitive) != 0;
+        return out;
+    }
+    return {};
+}
+
+QString scanBlockWords(const ScanBlock &block) {
+    QString flagged;
+    if (block.findings > 0)
+        flagged = block.unverified
+            ? QObject::tr("The security scan flagged %n items to review and the skill comes from an unverified source.", nullptr, block.findings)
+            : QObject::tr("The security scan flagged %n items to review.", nullptr, block.findings);
+    else
+        flagged = block.unverified
+            ? QObject::tr("The security scan flagged risky patterns to review and the skill comes from an unverified source.")
+            : QObject::tr("The security scan flagged risky patterns to review.");
+    return flagged + QLatin1Char(' ') + QObject::tr("Read the scan before deciding whether to trust the author.");
+}
+
 QList<Item> toolsets(const QJsonArray &rows) {
     static const QSet<QString> hidden{"discord", "discord_admin", "yuanbao", "context_engine", "moa"};
     QList<Item> out;
@@ -262,6 +325,8 @@ CapabilitiesPage::CapabilitiesPage(GatewayClient *client, BotModel *bots, QObjec
     : QObject(parent), m_client(client), m_bots(bots) {
     m_actionPoll.setInterval(1200);
     connect(&m_actionPoll, &QTimer::timeout, this, &CapabilitiesPage::pollUninstall);
+    m_installPoll.setInterval(1200);
+    connect(&m_installPoll, &QTimer::timeout, this, &CapabilitiesPage::pollInstall);
 }
 
 QString CapabilitiesPage::botName() const {
@@ -290,6 +355,19 @@ void CapabilitiesPage::reset() {
     m_actionPoll.stop();
     ++m_actionGeneration;
     m_actionName.clear();
+    m_installPoll.stop();
+    ++m_installGeneration;
+    ++m_noticeGeneration;
+    m_installing = false;
+    m_installingSkill.clear();
+    m_installIdentifier.clear();
+    m_installName.clear();
+    m_installBot.clear();
+    m_installAction.clear();
+    m_installNoticeTitle.clear();
+    m_installNoticeText.clear();
+    m_official.clear();
+    m_available.set({}, {});
     ++m_skillGeneration;
     m_skillOpen = false;
     m_skillName.clear();
@@ -335,6 +413,8 @@ void CapabilitiesPage::pickBot(const QString &bot) {
     m_bot = bot;
     if (!m_lists.contains(slot()))
         load(m_bot, m_tab);
+    else if (m_tab == u"skills" && !m_official.contains(m_bot))
+        loadOfficial(m_bot);
     show_();
 }
 
@@ -347,6 +427,8 @@ void CapabilitiesPage::pickTab(const QString &tab) {
     m_tab = tab;
     if (!m_lists.contains(slot()))
         load(m_bot, m_tab);
+    else if (m_tab == u"skills" && !m_official.contains(m_bot))
+        loadOfficial(m_bot);
     show_();
 }
 
@@ -376,7 +458,35 @@ void CapabilitiesPage::show_() {
         if (key.startsWith(prefix))
             busy.insert(key.mid(prefix.size()));
     m_items.set(rows, busy);
+    // Official skills not installed yet, narrowed by the search.
+    QList<Capabilities::Item> available;
+    if (m_tab == u"skills" && m_official.contains(m_bot)) {
+        QSet<QString> installed;
+        for (const Capabilities::Item &item : m_lists.value(m_bot + QStringLiteral("/skills")))
+            installed.insert(item.key);
+        for (const Capabilities::Item &item : Capabilities::officialSkills(m_official.value(m_bot), installed))
+            if (Capabilities::matches(item, m_search))
+                available << item;
+    }
+    m_available.set(available, {});
     emit changed();
+}
+
+void CapabilitiesPage::loadOfficial(const QString &bot) {
+    if (m_client->status() != GatewayClient::Status::Connected || bot.isEmpty())
+        return;
+    const int generation = m_generation;
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), bot);
+    m_client->get(QStringLiteral("/api/skills/hub/official"), query, [this, bot, generation](int status, const QByteArray &body) {
+        if (generation != m_generation)
+            return;
+        if (status != 200)
+            return; // an older gateway has no official catalog: the Installed list still works
+        const QJsonObject json = QJsonDocument::fromJson(body).object();
+        m_official.insert(bot, json.value("skills").toArray());
+        show_();
+    });
 }
 
 void CapabilitiesPage::load(const QString &bot, const QString &tab) {
@@ -384,6 +494,8 @@ void CapabilitiesPage::load(const QString &bot, const QString &tab) {
         return;
     const QString key = bot + QLatin1Char('/') + tab;
     m_loading.insert(key);
+    if (tab == u"skills")
+        loadOfficial(bot);
     emit changed();
     const int generation = m_generation;
     const auto done = [this, key, generation](const QList<Capabilities::Item> &items, const QString &error) {
@@ -727,4 +839,132 @@ void CapabilitiesPage::finishUninstall(bool ok, const QString &reason) {
         emit notice(Diagnostics::failed(tr("Couldn’t Uninstall %1: %2").arg(title, reason.isEmpty() ? tr("the gateway refused it.") : reason)));
     }
     show_();
+}
+
+// ---- Official skills
+
+void CapabilitiesPage::installSkill(const QString &identifier, const QString &name) {
+    if (!m_client || identifier.isEmpty() || m_installing
+            || m_client->status() != GatewayClient::Status::Connected)
+        return;
+    const QString bot = m_bot;
+    const QString title = name.isEmpty() ? identifier : name;
+    m_installing = true;
+    m_installingSkill = title;
+    m_installIdentifier = identifier;
+    m_installName = title;
+    m_installBot = bot;
+    m_installAction.clear();
+    m_installNoticeTitle.clear();
+    m_installNoticeText.clear();
+    ++m_noticeGeneration;
+    const int generation = m_generation;
+    const int installGeneration = ++m_installGeneration;
+    emit changed();
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), bot);
+    m_client->post(QStringLiteral("/api/skills/hub/install"), query, QJsonObject{{"identifier", identifier}},
+                   [this, generation, installGeneration](int status, const QByteArray &body) {
+        if (generation != m_generation || installGeneration != m_installGeneration || !m_installing)
+            return;
+        const QJsonObject json = QJsonDocument::fromJson(body).object();
+        if (status != 200 || json.value("ok") == QJsonValue(false)) {
+            QString why = json.value("detail").toString().trimmed();
+            if (why.isEmpty())
+                why = status == 0 ? tr("Your gateway didn't answer.") : tr("The gateway answered %1.").arg(status);
+            finishInstall(false, why);
+            return;
+        }
+        m_installAction = json.value("name").toString();
+        if (m_installAction.isEmpty())
+            m_installAction = QStringLiteral("skills-install");
+        m_installPoll.start();
+        pollInstall();
+    });
+}
+
+void CapabilitiesPage::pollInstall() {
+    if (!m_client || m_installAction.isEmpty())
+        return;
+    const int generation = m_installGeneration;
+    const int listGeneration = m_generation;
+    const QString action = m_installAction;
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("lines"), QStringLiteral("200"));
+    query.addQueryItem(QStringLiteral("profile"), m_installBot);
+    m_client->get(QStringLiteral("/api/actions/%1/status").arg(QString::fromLatin1(QUrl::toPercentEncoding(action))), query,
+                  [this, generation, listGeneration, action](int status, const QByteArray &body) {
+        if (generation != m_installGeneration || listGeneration != m_generation
+                || action != m_installAction || !m_installing)
+            return;
+        if (status == 404) {
+            finishInstall(false, tr("The gateway doesn’t have this yet. Update Hermes on the computer running Hermes."));
+            return;
+        }
+        if (status != 200)
+            return; // the link may be down: keep waiting for it to come back
+        const QJsonObject json = QJsonDocument::fromJson(body).object();
+        if (json.value("running").toBool(true))
+            return;
+        const bool ok = json.value("exit_code").isDouble() && json.value("exit_code").toInt() == 0;
+        if (ok) {
+            finishInstall(true, {});
+            return;
+        }
+        QStringList logs;
+        for (const QJsonValue &value : json.value("lines").toArray()) {
+            const QString line = value.toString().trimmed();
+            if (!line.isEmpty() && !line.startsWith(QLatin1String("===")))
+                logs << line;
+        }
+        const Capabilities::ScanBlock blocked = Capabilities::scanBlock(logs);
+        if (blocked.blocked) {
+            finishInstall(false, Capabilities::scanBlockWords(blocked));
+            return;
+        }
+        QString reason = QStringList(logs.mid(qMax(0, int(logs.size()) - 3))).join(QLatin1Char('\n'));
+        if (reason.isEmpty())
+            reason = json.value("exit_code").isDouble()
+                ? tr("Hermes stopped with an error (exit %1).").arg(json.value("exit_code").toInt())
+                : tr("The install didn’t finish.");
+        finishInstall(false, reason);
+    });
+}
+
+void CapabilitiesPage::finishInstall(bool ok, const QString &reason) {
+    m_installPoll.stop();
+    ++m_installGeneration;
+    m_installAction.clear();
+    const QString name = m_installName.isEmpty() ? m_installIdentifier : m_installName;
+    const QString bot = m_installBot;
+    m_installing = false;
+    m_installingSkill.clear();
+    m_installIdentifier.clear();
+    m_installName.clear();
+    m_installBot.clear();
+    if (!ok) {
+        emit notice(Diagnostics::failed(tr("Couldn’t Install %1: %2").arg(name, reason.isEmpty() ? tr("the gateway refused it.") : reason)));
+        emit changed();
+        return;
+    }
+    const BotModel::Bot *b = m_bots->find(bot);
+    const QString who = b && !b->name.isEmpty() ? b->name : bot;
+    m_installNoticeTitle = tr("Installed %1").arg(name);
+    m_installNoticeText = tr("%1 can use it in new chats.").arg(who);
+    const int noticeGeneration = ++m_noticeGeneration;
+    QTimer::singleShot(4000, this, [this, noticeGeneration] {
+        if (noticeGeneration == m_noticeGeneration && !m_installNoticeTitle.isEmpty())
+            dismissInstallNotice();
+    });
+    load(bot, QStringLiteral("skills"));
+    emit changed();
+}
+
+void CapabilitiesPage::dismissInstallNotice() {
+    if (m_installNoticeTitle.isEmpty() && m_installNoticeText.isEmpty())
+        return;
+    ++m_noticeGeneration;
+    m_installNoticeTitle.clear();
+    m_installNoticeText.clear();
+    emit changed();
 }

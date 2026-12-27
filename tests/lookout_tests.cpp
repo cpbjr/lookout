@@ -6051,6 +6051,45 @@ private slots:
                  QString("# arXiv\n\nRead the paper."));
         QCOMPARE(Capabilities::stripFrontMatter("# No front matter"), QString("# No front matter"));
         QCOMPARE(Capabilities::stripFrontMatter("---\nname: broken\n# no closing line"), QString("---\nname: broken\n# no closing line"));
+        // Official skills not installed yet, A–Z; one already installed by name or by the gateway's flag is left out.
+        const auto official = Capabilities::officialSkills(QJsonArray{
+            QJsonObject{{"name", "pdf-tools"}, {"description", "Read PDFs"}, {"category", "productivity"},
+                        {"identifier", "official/productivity/pdf-tools"}, {"installed", false}},
+            QJsonObject{{"name", "ascii-art"}, {"category", "creative"}, {"identifier", "official/creative/ascii-art"}, {"installed", false}},
+            QJsonObject{{"name", "installed-one"}, {"category", "creative"}, {"identifier", "official/creative/installed-one"}, {"installed", true}},
+            QJsonObject{{"name", "arxiv"}, {"category", "research"}, {"identifier", "official/research/arxiv"}, {"installed", false}}},
+            QSet<QString>{"arxiv"});
+        QCOMPARE(official.size(), 2);
+        QCOMPARE(official.at(0).title, QString("ascii-art"));
+        QCOMPARE(official.at(0).key, QString("official/creative/ascii-art"));
+        QCOMPARE(official.at(1).title, QString("pdf-tools"));
+        QCOMPARE(official.at(1).meta, QString("productivity"));
+        QVERIFY(!official.at(0).canToggle);
+        // A failed install held back by the security scan says what it found and whether the source was unverified.
+        const auto current = Capabilities::scanBlock({
+            "Fetching…",
+            "Not installed: the security scan found 2 high-risk pattern(s) in 'x' (listed above).",
+            "Hermes never installs unverified skills with high-risk findings, even with --force."});
+        QVERIFY(current.blocked);
+        QCOMPARE(current.findings, 2);
+        QVERIFY(current.unverified);
+        QCOMPARE(Capabilities::scanBlockWords(current),
+                 QString("The security scan flagged 2 items to review and the skill comes from an unverified source. Read the scan before deciding whether to trust the author."));
+        const auto officialScan = Capabilities::scanBlock({"Not installed: the security scan found 1 high-risk pattern in 'official/x'."});
+        QVERIFY(officialScan.blocked);
+        QCOMPARE(officialScan.findings, 1);
+        QVERIFY(!officialScan.unverified);
+        QCOMPARE(Capabilities::scanBlockWords(officialScan),
+                 QString("The security scan flagged 1 item to review. Read the scan before deciding whether to trust the author."));
+        const auto legacy = Capabilities::scanBlock({"Installation blocked: Blocked (community source + caution verdict, 3 findings). Use --force to override."});
+        QVERIFY(legacy.blocked);
+        QCOMPARE(legacy.findings, 3);
+        QVERIFY(legacy.unverified);
+        const auto legacyOfficial = Capabilities::scanBlock({"Installation blocked: blocked (official source + dangerous verdict, 4 findings)."});
+        QVERIFY(legacyOfficial.blocked);
+        QCOMPARE(legacyOfficial.findings, 4);
+        QVERIFY(!legacyOfficial.unverified);
+        QVERIFY(!Capabilities::scanBlock({"Something else went wrong."}).blocked);
     }
 
     void connectorTurnedOnSaysWhatItWillDo() {
@@ -6244,6 +6283,98 @@ private slots:
         gateway.post("/__fixture/skill-hub", {{"uninstall_refuse", QString()}});
     }
 
+    void capabilitiesInstallAnOfficialSkill() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/capabilities", {{"default", QJsonObject{
+            {"skills", QJsonArray{
+                QJsonObject{{"name", "arxiv"}, {"description", "Read papers"}, {"category", "research"}, {"enabled", true},
+                            {"usage", 3}, {"provenance", "bundled"}}}},
+            {"official", QJsonArray{
+                QJsonObject{{"name", "pdf-tools"}, {"description", "Read PDFs"}, {"category", "productivity"},
+                            {"identifier", "official/productivity/pdf-tools"}, {"installed", false}},
+                QJsonObject{{"name", "ascii-art"}, {"description", "Make art"}, {"category", "creative"},
+                            {"identifier", "official/creative/ascii-art"}, {"installed", false}},
+                QJsonObject{{"name", "arxiv"}, {"category", "research"}, {"identifier", "official/research/arxiv"},
+                            {"installed", false}},
+                QJsonObject{{"name", "already"}, {"category", "creative"}, {"identifier", "official/creative/already"},
+                            {"installed", true}}}}}}});
+        Backend backend;
+        QSignalSpy notices(&backend, &Backend::notice);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        CapabilitiesPage *caps = backend.capabilities();
+        caps->setActionPollInterval(50);
+        caps->show("default");
+        QTRY_COMPARE_WITH_TIMEOUT(caps->items()->count(), 1, 5000);
+        // Available from Hermes: official skills not installed, A–Z, narrowed by the search.
+        QTRY_COMPARE_WITH_TIMEOUT(caps->availableSkills()->count(), 2, 5000);
+        QCOMPARE(caps->availableSkills()->rows().at(0).title, QString("ascii-art"));
+        QCOMPARE(caps->availableSkills()->rows().at(1).title, QString("pdf-tools"));
+        QCOMPARE(caps->availableSkills()->rows().at(1).key, QString("official/productivity/pdf-tools"));
+        caps->setSearch("pdf");
+        QCOMPARE(caps->availableSkills()->count(), 1);
+        QCOMPARE(caps->items()->count(), 0);
+        caps->setSearch("");
+
+        // Install: progress shows, the action is polled, and the skill moves to Installed with a success notice.
+        caps->installSkill("official/productivity/pdf-tools", "pdf-tools");
+        QVERIFY(caps->installing());
+        QCOMPARE(caps->installingSkill(), QString("pdf-tools"));
+        QTRY_COMPARE_WITH_TIMEOUT(caps->items()->count(), 2, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->installing(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(caps->availableSkills()->count(), 1, 5000);
+        QCOMPARE(caps->availableSkills()->rows().first().title, QString("ascii-art"));
+        QCOMPARE(caps->items()->rows().at(0).title, QString("arxiv"));
+        QCOMPARE(caps->items()->rows().at(1).title, QString("pdf-tools"));
+        QVERIFY(caps->items()->rows().at(1).on);
+        QCOMPARE(caps->items()->rows().at(1).provenance, QString("hub"));
+        QCOMPARE(caps->installNoticeTitle(), QString("Installed pdf-tools"));
+        QCOMPARE(caps->installNoticeText(), QString("Hermes can use it in new chats."));
+        const QJsonObject requested = gateway.state().value("skill_hub").toArray().last().toObject();
+        QCOMPARE(requested.value("profile").toString(), QString("default"));
+        QCOMPARE(requested.value("verb").toString(), QString("install"));
+        QCOMPARE(requested.value("identifier").toString(), QString("official/productivity/pdf-tools"));
+        caps->dismissInstallNotice();
+        QVERIFY(caps->installNoticeTitle().isEmpty());
+
+        // A refused install (gateway error) says so and leaves the skill under Available.
+        gateway.post("/__fixture/skill-hub", {{"install_refuse", "The hub is unreachable"}});
+        caps->installSkill("official/creative/ascii-art", "ascii-art");
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->installing(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!notices.isEmpty(), 5000);
+        QCOMPARE(notices.last().first().toString(), QString("Couldn’t Install ascii-art: The hub is unreachable"));
+        QCOMPARE(caps->availableSkills()->count(), 1);
+        gateway.post("/__fixture/skill-hub", {{"install_refuse", QString()}});
+
+        // A security-scan block explains itself from the gateway's log.
+        gateway.post("/__fixture/skill-hub", {{"install_outcomes", QJsonObject{
+            {"official/creative/ascii-art", QJsonObject{{"exit", 1}, {"lines", QJsonArray{
+                "Fetching…",
+                "Not installed: the security scan found 2 high-risk pattern(s) in 'official/creative/ascii-art'.",
+                "Hermes never installs unverified skills with high-risk findings, even with --force."}}}}}}});
+        const int beforeBlock = notices.size();
+        caps->installSkill("official/creative/ascii-art", "ascii-art");
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->installing(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(notices.size(), beforeBlock + 1, 5000);
+        QCOMPARE(notices.last().first().toString(),
+                 QString("Couldn’t Install ascii-art: The security scan flagged 2 items to review and the skill comes from an unverified source. Read the scan before deciding whether to trust the author."));
+        QCOMPARE(caps->items()->count(), 2);
+        QCOMPARE(caps->availableSkills()->count(), 1);
+
+        // Any other failure keeps the last three log lines.
+        gateway.post("/__fixture/skill-hub", {{"install_outcomes", QJsonObject{
+            {"official/creative/ascii-art", QJsonObject{{"exit", 1}, {"lines", QJsonArray{"one", "two", "three", "last"}}}}}}});
+        const int beforeTail = notices.size();
+        caps->installSkill("official/creative/ascii-art", "ascii-art");
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->installing(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(notices.size(), beforeTail + 1, 5000);
+        QCOMPARE(notices.last().first().toString(), QString("Couldn’t Install ascii-art: two\nthree\nlast"));
+    }
+
     void windowShowsCapabilities() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
@@ -6256,7 +6387,12 @@ private slots:
                 QJsonObject{{"name", "arxiv"}, {"category", "research"}, {"enabled", true}, {"usage", 3}, {"provenance", "bundled"},
                             {"content", "---\nname: arxiv\n---\n# arXiv\n\nRead the paper."}},
                 QJsonObject{{"name", "blender-mcp"}, {"category", "creative"}, {"enabled", false}, {"provenance", "hub"},
-                            {"content", "---\nname: blender-mcp\n---\n# Blender MCP\n\nUse Blender."}}}}}}});
+                            {"content", "---\nname: blender-mcp\n---\n# Blender MCP\n\nUse Blender."}}}},
+            {"official", QJsonArray{
+                QJsonObject{{"name", "ascii-art"}, {"description", "Make art"}, {"category", "creative"},
+                            {"identifier", "official/creative/ascii-art"}, {"installed", false}},
+                QJsonObject{{"name", "pdf-tools"}, {"description", "Read PDFs"}, {"category", "productivity"},
+                            {"identifier", "official/productivity/pdf-tools"}, {"installed", false}}}}}}});
         Backend backend;
         QQmlApplicationEngine engine;
         QStringList warnings;
@@ -6313,6 +6449,31 @@ private slots:
         QMetaObject::invokeMethod(item(uninstallContent, "skillUninstallYes"), "clicked");
         QTRY_VERIFY_WITH_TIMEOUT(!backend.capabilities()->skillOpen(), 5000);
         QTRY_VERIFY_WITH_TIMEOUT(!item(view, "capabilityRow-1"), 5000);
+
+        // An official skill's Get asks first, then shows progress and the installed row moves to Installed.
+        QTRY_VERIFY_WITH_TIMEOUT(item(view, "officialSkillRow-0"), 5000);
+        QMetaObject::invokeMethod(item(view, "skillGet-0"), "clicked");
+        auto *install = window->findChild<QObject *>("skillInstallDialog");
+        QVERIFY(install);
+        QTRY_VERIFY(install->property("opened").toBool());
+        QCOMPARE(install->property("title").toString(), QString("Install ascii-art for Hermes?"));
+        auto *installContent = qvariant_cast<QQuickItem *>(install->property("contentItem"));
+        QCOMPARE(item(installContent, "skillInstallDialogMessage")->property("text").toString(),
+                 QString("Hermes can use it in new chats. The gateway downloads it and checks it before it is installed."));
+        QMetaObject::invokeMethod(item(installContent, "skillInstallCancel"), "clicked");
+        QTRY_VERIFY(!install->property("opened").toBool());
+        QVERIFY(backend.capabilities()->availableSkills()->count() == 2);
+        QMetaObject::invokeMethod(item(view, "skillGet-0"), "clicked");
+        QTRY_VERIFY(install->property("opened").toBool());
+        QMetaObject::invokeMethod(item(installContent, "skillInstallYes"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(item(view, "skillInstallProgress")->isVisible(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.capabilities()->installNoticeTitle() == "Installed ascii-art", 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(item(view, "skillInstallNotice")->isVisible(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(item(view, "capabilityRow-1"), 5000);
+        QVERIFY(backend.capabilities()->availableSkills()->count() == 1);
+        QMetaObject::invokeMethod(item(view, "skillInstallNotice"), "clicked");
+        QTRY_VERIFY(!item(view, "skillInstallNotice")->isVisible());
+
         QMetaObject::invokeMethod(item(window->contentItem(), "capabilitiesTab-plugins"), "clicked");
         QTRY_COMPARE(backend.capabilities()->tab(), QString("plugins"));
         QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "capabilitiesEmpty")->isVisible(), 5000);
