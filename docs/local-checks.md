@@ -340,7 +340,9 @@ Then restart Lookout, or sign in again, so it asks the gateway whether it has Ka
     Press the board button, choose Default Board, press the Blocked chip and open Approve the release notes. An orange note reads "Waiting on you ×2" with Unblock and "Copies hermes kanban show t1". Press the copy button and paste somewhere: the command is there. The Log tab shows the two log lines. Press the note's Unblock: the task moves to Ready.
 18. Open the board button. Delete Board… is greyed on the default board. Choose Rename Board…, type "Releases" and press Rename: the button reads "Releases ▾".
 19. Choose Client Work, then Delete Board…. It asks first and says its tasks go with it. Delete Board removes it from the list, and the page moves back to Releases.
-20. On your own gateway, if it has the Kanban plugin, your boards and tasks show. If it doesn't, Kanban isn't in the chats list.
+20. Open a task. Its Attachments section says "Files you add here go to the bot with the task." Press Add Attachment and pick a small file: the row reads "Adding…", then the file lists with its size, and pressing it opens it in your app. Add the same file again: the second is listed as "name (1).ext".
+21. Press Estimate Effort: it reads "Estimating…", then "About 42K tokens · M", and the note under it goes away. Open another task and come back: Estimate Effort is there again.
+22. On your own gateway, if it has the Kanban plugin, your boards and tasks show. If it doesn't, Kanban isn't in the chats list.
 
 ## O19: Artifacts (Phase 4)
 

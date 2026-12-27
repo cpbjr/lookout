@@ -8,6 +8,7 @@
 #include <QObject>
 #include <QSet>
 #include <QTimer>
+#include <QUrl>
 #include <QUrlQuery>
 #include <QVariantMap>
 #include <functional>
@@ -110,7 +111,8 @@ class KanbanPage : public QObject {
     Q_PROPERTY(QVariantMap detail READ detail NOTIFY detailChanged)
     Q_PROPERTY(bool detailLoading READ detailLoading NOTIFY detailChanged)
     Q_PROPERTY(QString detailError READ detailError NOTIFY detailChanged)
-    // The sheet's writes under way, one per kind at a time: "body", "priority", "comment".
+    // The sheet's writes under way, one per kind at a time: "body", "priority", "comment", "upload",
+    // "estimate", or "attachment-<id>" while a file opens.
     Q_PROPERTY(QStringList busy READ busy NOTIFY detailChanged)
     // The open task's worker log: whether there is one, its tail, and whether older lines were cut.
     Q_PROPERTY(bool logExists READ logExists NOTIFY logChanged)
@@ -191,6 +193,11 @@ public:
     // A problem note's action: "reclaim" puts the task back in the queue, "unblock" moves it to Ready, and
     // "cli_hint" copies its command (the page copies; this only says so).
     Q_INVOKABLE void runAction(const QString &kind);
+    // Attachments: upload a file to the task (POST tasks/<id>/attachments), open one through the gateway.
+    Q_INVOKABLE void addAttachment(const QUrl &file);
+    Q_INVOKABLE void openAttachment(const QString &id);
+    // Estimate Effort: POST tasks/<id>/estimate, a model call only on an explicit tap.
+    Q_INVOKABLE void runEstimate();
     // While the sheet's Log tab shows, the log is read every 3 s for a running task and every 15 s otherwise.
     Q_INVOKABLE void watchLog(bool on);
 
@@ -199,6 +206,9 @@ public:
     void reset();
     // For tests: the clock and zone the words are said in, and how long Undo stays.
     void setClock(std::function<QDateTime()> now, const QTimeZone &zone);
+    // For tests: where opened attachments are saved, and how they are handed to the desktop.
+    void setDownloads(const QString &directory) { m_downloads = directory; }
+    void setOpener(std::function<void(const QUrl &)> opener) { m_opener = std::move(opener); }
     void setUndoInterval(int ms) { m_undoTimer.setInterval(ms); }
 
 signals:
@@ -279,6 +289,7 @@ private:
     std::optional<Kanban::Detail> m_detail;
     bool m_detailLoading = false;
     QString m_detailError;
+    QString m_estimate;
     int m_opened = 0; // moves whenever the sheet leaves a task, so a late answer can't show the wrong one
     QSet<QString> m_busy;
     QTimer m_logPoll;
@@ -286,6 +297,8 @@ private:
     bool m_logExists = false;
     bool m_logTruncated = false;
     QString m_log;
+    QString m_downloads;
+    std::function<void(const QUrl &)> m_opener;
     std::function<QDateTime()> m_now;
     QTimeZone m_zone;
 };
