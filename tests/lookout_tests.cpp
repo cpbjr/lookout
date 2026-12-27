@@ -1116,6 +1116,9 @@ private slots:
         QCOMPARE(Attachments::normaliseLink("mailto:a@b.test"), QString("mailto:a@b.test"));
         QVERIFY(Attachments::isLink("https://e.com"));
         QVERIFY(!Attachments::isLink("ftp://e.com"));
+        // A chip in a stored message opens only a web address.
+        QVERIFY(!Attachments::isLink("file:///etc/passwd"));
+        QVERIFY(!Attachments::isLink("javascript:alert(1)"));
         QCOMPARE(Attachments::linkDisplay("https://example.com/a"), QString("example.com/a"));
         QCOMPARE(Attachments::formatRef("plain"), QString("plain"));
         QCOMPARE(Attachments::formatRef("my docs"), QString("`my docs`"));

@@ -372,6 +372,8 @@ public:
     Q_INVOKABLE QString normaliseLink(const QString &text) const { return Attachments::normaliseLink(text); }
     Q_INVOKABLE bool isLink(const QString &text) const { return Attachments::isLink(text); }
     Q_INVOKABLE QString linkDisplay(const QString &url) const { return Attachments::linkDisplay(url); }
+    // A link chip opens only an http(s) address: a stored message can name any other kind, such as file://.
+    Q_INVOKABLE bool isWebLink(const QString &url) const { return Attachments::isLink(url) && QUrl(url).isValid(); }
     Q_INVOKABLE bool attachLink(const QString &text);
     Q_INVOKABLE bool attachFolder(const QString &path);
     Q_INVOKABLE void openAttachmentFolderPicker();
