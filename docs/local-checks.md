@@ -489,9 +489,10 @@ The fake gateway lists a few commands (/new, /retry, /compress, /status, /reason
 10. Send `/nope`: a row says "Couldn’t run /nope: unknown command: /nope". Send `/new`: a new chat with the same bot opens.
 11. On your own gateway, type `/`: your Hermes' own commands and skills are listed. Send `/compress` in a long chat: the row says what Hermes compressed, and the chat carries on from there.
 12. On the fake gateway, send `/profile`: "This chat is with Hermes."; `/profile research`: "To talk to another bot, pick it from Bots."; `/skin`, `/wake`, `/voice`, `/browser`, `/pet`: each answers its own line in a boxed row, with no gateway call.
-13. Send `/btw what's the port?` while a reply runs: the row says "Asking on the side… the answer will show here." and the reply keeps streaming. Run `curl -s -X POST http://127.0.0.1:9400/__fixture/emit -d '{"type": "btw.complete", "payload": {"task_id": "side-1", "text": "**8080**.", "question": "what's the port?"}}'`: the start row becomes "By the way: what's the port?" opened on the Markdown answer. Do the same with `/bg run the tests` and `background.complete` (`side-2`, text `Built.`): its row lands closed as "Background task finished: run the tests".
-14. Send `/resume`: the sidebar opens with Search chats focused. Send `/resume zebra` with a chat named Zebra: that chat opens. Send `/resume qqqq`: "No chat matches “qqqq”.".
-15. In a chat with messages, send `/branch fix`: a copy opens with "fix" as its title (or "(branch)"), and going back to the old chat shows "Branched to a new chat.".
+13. Switch the composer to Queue and send `/status`: it answers at once in its boxed row, and nothing appears in the queue card (nor goes to the bot as words).
+14. Send `/btw what's the port?` while a reply runs: the row says "Asking on the side… the answer will show here." and the reply keeps streaming. Run `curl -s -X POST http://127.0.0.1:9400/__fixture/emit -d '{"type": "btw.complete", "payload": {"task_id": "side-1", "text": "**8080**.", "question": "what's the port?"}}'`: the start row becomes "By the way: what's the port?" opened on the Markdown answer. Do the same with `/bg run the tests` and `background.complete` (`side-2`, text `Built.`): its row lands closed as "Background task finished: run the tests".
+15. Send `/resume`: the sidebar opens with Search chats focused. Send `/resume zebra` with a chat named Zebra: that chat opens. Send `/resume qqqq`: "No chat matches “qqqq”.".
+16. In a chat with messages, send `/branch fix`: a copy opens with "fix" as its title (or "(branch)"), and going back to the old chat shows "Branched to a new chat.".
 
 ## O27: webhooks (Phase 4)
 
@@ -609,7 +610,8 @@ Restart the fake gateway first, so it hasn't been updated yet.
 4. Press Update Hermes… again: "Hermes Is Up to Date".
 5. Restart the fake gateway and make it a Docker install: `curl -s -X POST http://127.0.0.1:9400/__fixture/update -d '{"can_apply": false, "method": "docker", "selectable": false}'`. Update Hermes… says "Fixture Can’t Update Itself", that Hermes runs in a Docker container here, and the command to run, with Copy Command. No channel to choose.
 6. Ctrl+K, type "update": Update Hermes opens Status & Maintenance with the sheet.
-7. On your own gateway, Update Hermes… shows what your Hermes would update to and what's new, and asks before anything changes. Only press Update if you mean to.
+7. Make the next update wait on bots: `curl -s -X POST http://127.0.0.1:9400/__fixture/update -d '{"wait_bots": 5, "bump": true}'`. Restart the fake gateway, press Update Hermes…, then Update. While "Waiting for Bots…" shows, Cancel Update is there. Press it: "Cancelling…", then "Update Cancelled" and "Nothing changed. Fixture stays on its version."; the version stays 0.22.3.
+8. On your own gateway, Update Hermes… shows what your Hermes would update to and what's new, and asks before anything changes. Only press Update if you mean to.
 
 ## O35: Providers (Phase 4)
 

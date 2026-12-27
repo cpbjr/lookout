@@ -80,6 +80,12 @@ struct Progress {
     int exitCode = 0;
     QString outcome; // the receipt's: success, partial, failed, refused, interrupted
     QString owed;    // what the receipt says is still to do
+    // Structured wait and cancel state from GET /api/actions/hermes-update/status.
+    QString actionId;
+    bool waitingForIdle = false;
+    bool canCancel = false;
+    bool cancelling = false;
+    bool cancelled = false;
     QStringList lines;
     // One status answer: its lines, whether it runs, its exit code (if any) and receipt.
     void read(const QJsonObject &status);
@@ -89,6 +95,7 @@ struct Progress {
     // "waiting", "active", "done", "skipped" or "failed", for check, drain, install, restart and confirm.
     QString state(const QString &step) const;
     bool succeeded() const;
+    bool finishedCancelled() const { return finished && cancelled; }
 };
 
 // How a finished update ended: "updated", "unchanged", "unconfirmed" or "failed", with the version or the reason.
@@ -136,6 +143,10 @@ class UpdateSheet : public QObject {
     Q_PROPERTY(QVariantList steps READ steps NOTIFY changed)
     Q_PROPERTY(QStringList output READ output NOTIFY changed)
     Q_PROPERTY(bool canTryAgain READ canTryAgain NOTIFY changed)
+    // Cancel while the update is waiting on bots (before it starts installing).
+    Q_PROPERTY(bool canCancelUpdate READ canCancelUpdate NOTIFY changed)
+    Q_PROPERTY(bool cancelling READ cancelling NOTIFY changed)
+    Q_PROPERTY(QString cancelError READ cancelError NOTIFY changed)
 
 public:
     explicit UpdateSheet(QObject *parent = nullptr);
@@ -163,6 +174,9 @@ public:
     QVariantList steps() const;
     QStringList output() const { return m_progress.lines; }
     bool canTryAgain() const;
+    bool canCancelUpdate() const;
+    bool cancelling() const;
+    QString cancelError() const { return m_cancelError; }
 
     // Opens on "Checking…" for the gateway in use, named so it can't be mistaken.
     Q_INVOKABLE void openFor(const QString &gatewayName);
@@ -170,8 +184,9 @@ public:
     Q_INVOKABLE void close();
     Q_INVOKABLE void checkAgain();
     Q_INVOKABLE void selectChannel(const QString &channel);
-    // Update, after the sheet has asked.
+    // Update, after the sheet has asked, and cancelling while it waits on bots.
     Q_INVOKABLE void confirm();
+    Q_INVOKABLE void cancelUpdate();
     Q_INVOKABLE void copy(const QString &text) const;
     Q_INVOKABLE QString copyDetails() const;
 
@@ -205,6 +220,8 @@ private:
     QString m_channelError;
     QList<HermesUpdate::Commit> m_commits;
     QString m_actionName;
+    bool m_cancelSending = false;
+    QString m_cancelError;
     HermesUpdate::Progress m_progress;
     qint64 m_drainDeadline = 0;
     int m_versionAttempts = 0;

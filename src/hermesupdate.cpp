@@ -224,6 +224,12 @@ QString failure(const QStringList &lines) {
 }
 
 void Progress::read(const QJsonObject &status) {
+    if (status.value("action_id").isString() && !status.value("action_id").toString().isEmpty())
+        actionId = status.value("action_id").toString();
+    waitingForIdle = status.value("waiting_for_idle").toBool();
+    canCancel = status.value("can_cancel").toBool();
+    cancelling = status.value("cancelling").toBool();
+    cancelled = status.value("cancelled").toBool();
     QStringList fresh;
     for (const QJsonValue &value : status.value("lines").toArray()) {
         if (!value.isString())
@@ -254,12 +260,12 @@ void Progress::read(const QJsonObject &status) {
         next = qMax(next, Restarting);
     const bool running = status.value("running").toBool();
     const bool exited = status.value("exit_code").isDouble();
-    if (!running && (exited || (!outcome.isEmpty() && outcome != u"running"))) {
+    if (!running && (exited || cancelled || (!outcome.isEmpty() && outcome != u"running"))) {
         finished = true;
         hasExit = true;
-        exitCode = exited ? status.value("exit_code").toInt() : (succeeded() ? 0 : 1);
-        // A failed run stays on the step it stopped on.
-        if (exitCode == 0 && outcome != u"failed" && outcome != u"interrupted")
+        exitCode = exited ? status.value("exit_code").toInt() : (cancelled ? 1 : (succeeded() ? 0 : 1));
+        // A failed or cancelled run stays on the step it stopped on.
+        if (exitCode == 0 && !cancelled && outcome != u"failed" && outcome != u"interrupted")
             next = Done;
     }
     stage = qMax(stage, next);
@@ -298,6 +304,8 @@ QString Progress::state(const QString &step) const {
 End gatewayEnd(const Progress &progress, const QString &before, const QString &after) {
     if (!after.isEmpty() && !before.isEmpty() && !versionsMatch(after, before))
         return {QStringLiteral("updated"), after, {}};
+    if (progress.finishedCancelled())
+        return {QStringLiteral("cancelled"), {}, {}};
     const bool failedReceipt = progress.outcome == u"failed" || progress.outcome == u"interrupted";
     if (progress.succeeded() && !failedReceipt) {
         if (after.isEmpty() || before.isEmpty())
@@ -410,6 +418,8 @@ void UpdateSheet::runCheck(bool force) {
         return;
     const int generation = ++m_generation;
     m_phase = QStringLiteral("checking");
+    m_cancelSending = false;
+    m_cancelError.clear();
     m_checkFailed = false;
     m_note.clear();
     m_channelError.clear();
@@ -508,6 +518,8 @@ void UpdateSheet::confirm() {
     m_progress = Progress();
     m_drainDeadline = 0;
     m_versionAttempts = 0;
+    m_cancelSending = false;
+    m_cancelError.clear();
     emit changed();
     m_client->send("POST", QStringLiteral("/api/hermes/update"), {}, {}, [this, generation](int status, const QByteArray &body) {
         if (generation != m_generation)
@@ -529,6 +541,52 @@ void UpdateSheet::confirm() {
             return;
         }
         m_actionName = json.value("name").toString(QStringLiteral("hermes-update"));
+        m_poll.start();
+    });
+}
+
+bool UpdateSheet::canCancelUpdate() const {
+    return m_phase == u"working" && m_progress.canCancel && !m_progress.cancelling && !m_cancelSending;
+}
+
+bool UpdateSheet::cancelling() const {
+    return m_cancelSending || m_progress.cancelling;
+}
+
+void UpdateSheet::cancelUpdate() {
+    if (!m_client || !canCancelUpdate())
+        return;
+    const int generation = m_generation;
+    m_cancelSending = true;
+    m_cancelError.clear();
+    emit changed();
+    QJsonObject body;
+    if (!m_progress.actionId.isEmpty())
+        body.insert(QStringLiteral("action_id"), m_progress.actionId);
+    m_client->post(QStringLiteral("/api/hermes/update/cancel"), {}, body,
+                   [this, generation](int status, const QByteArray &body) {
+        if (generation != m_generation || m_phase != u"working")
+            return;
+        m_cancelSending = false;
+        const QJsonObject json = QJsonDocument::fromJson(body).object();
+        const bool cancelled = json.contains("cancelled") ? json.value("cancelled").toBool()
+                                                          : json.value("ok").toBool(false);
+        if (status != 200 || !cancelled) {
+            QString why = json.value("detail").toString().trimmed();
+            if (why.isEmpty())
+                why = json.value("message").toString().trimmed();
+            if (why.isEmpty())
+                why = status == 200 ? tr("Your gateway refused to cancel the update.") : status == 0
+                    ? tr("Your gateway didn’t answer.") : tr("Your gateway answered %1.").arg(status);
+            m_cancelError = why;
+            emit changed();
+            return;
+        }
+        if (json.value("pending_exit").toBool())
+            m_progress.cancelling = true;
+        else
+            m_progress.cancelled = true;
+        emit changed();
         m_poll.start();
     });
 }
@@ -567,7 +625,10 @@ void UpdateSheet::poll() {
         if (m_progress.finished) {
             m_poll.stop();
             m_versionAttempts = 0;
-            readVersion();
+            if (m_progress.finishedCancelled())
+                endWith(QStringLiteral("cancelled"));
+            else
+                readVersion();
         }
         emit changed();
     });
@@ -632,6 +693,8 @@ QString UpdateSheet::headline() const {
         return tr("%1 Can’t Update Itself").arg(m_name);
     if (m_end.kind == u"unchanged")
         return m_end.version.isEmpty() ? tr("Version Unchanged") : tr("Still on %1").arg(normalized(m_end.version));
+    if (m_end.kind == u"cancelled")
+        return tr("Update Cancelled");
     if (m_end.kind == u"unconfirmed")
         return tr("Couldn’t Confirm the Version");
     return m_checkFailed ? tr("Couldn’t Check for Updates") : tr("The Update Didn’t Finish");
@@ -667,6 +730,8 @@ QString UpdateSheet::line() const {
                                    : tr("%1. Run this on %2 to update it:").arg(m_end.reason, m_name);
     if (m_end.kind == u"unchanged")
         return !m_note.isEmpty() ? m_note : tr("The update finished, but %1 still reports the same version.").arg(m_name);
+    if (m_end.kind == u"cancelled")
+        return tr("Nothing changed. %1 stays on its version.").arg(m_name);
     if (m_end.kind == u"unconfirmed")
         return tr("The update finished, but %1 didn’t answer with its version. Check Status & Maintenance in a minute.").arg(m_name);
     return m_end.reason;
