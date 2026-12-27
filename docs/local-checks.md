@@ -380,6 +380,7 @@ Then restart Lookout, or sign in again.
 15. Choose ⋯ › Sort › Newest: Site's chats are one list, newest first, with no date headings. Choose Sort › By Date: the date headings are back.
 16. Turn on Keep Chats in This Project and press ‹, then Chats: Site's chats are gone from the list. Search for Fix the header and the chat still shows. Clear the search; Home still has Plan the trip. Turn Keep Chats in This Project off.
 17. On the Chats side, press ⋯ beside New chat and tick Group by project: chats are grouped under Site and any other project, with Home last. Quit and reopen Lookout: Group by project and the project's choices, sort and pins are still set.
+18. With more than five chats in one project, Group by project shows the first five and a Show More row under that heading. Press Show More: the rest of that project's chats show. Turn Group by project off and on: the cap is back.
 
 ## O21: capabilities (Phase 4)
 
