@@ -300,7 +300,10 @@ curl -s -X POST http://127.0.0.1:9400/__fixture/jobs -d '{"trigger_delay": 2, "j
 9. Press + beside the search. New Job asks for a prompt; Create with none says "Prompt is required." Type one, choose Weekly (Mon is already picked), add Thu, set 7:30, and tick Telegram: the summary reads "Mon and Thu at 7:30 AM", and Run History Only clears itself. Slack is greyed with "set a home channel first". Create shows "Job Created" and the job in the list.
 10. Open it and press Edit. The same page opens with what you chose. Change the time to 8:15 and Save: "Job Saved", and Repeats reads "Mon and Thu at 8:15 AM".
 11. In New Job, choose Custom and type "nonsense o'clock". Create keeps the page open with "Could not save the job: Invalid schedule …".
-12. On your own gateway, your real jobs show, with their schedules in your time.
+12. The list ends with Blueprints, six templates from the gateway. Type "water" in the search: only Hydration & movement is left. Clear it.
+13. Press Morning brief. New Job opens with Start from Morning brief and its description under it, a time at 08:00 and deliver on Run History Only; the prompt, schedule and model are gone. Press Create: "Job Created", and the new job is in the list at 8:00 AM daily.
+14. In New Job press Morning brief's time up to 07:30, or pick another blueprint: its fields show their labels, choices in words (habit-check-in's Everyday / Weekdays / Weekends, hydration-move's Every 30 minutes / Every hour) and Daily learning's blank example field with its help as the placeholder; Create stays greyed while a required field is blank.
+15. Choose Custom from Start from: the normal prompt form comes back. On your own gateway, your gateway's blueprints show, and nothing is created unless you press Create.
 
 ## O18: Kanban (Phase 4)
 

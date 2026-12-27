@@ -8,6 +8,15 @@
 #include <QUrlQuery>
 #include <algorithm>
 
+namespace {
+const Jobs::Blueprint *findBlueprint(const QList<Jobs::Blueprint> &list, const QString &key) {
+    for (const Jobs::Blueprint &blueprint : list)
+        if (blueprint.key == key)
+            return &blueprint;
+    return nullptr;
+}
+} // namespace
+
 #include "gatewayclient.h"
 
 // ---- JobListModel
@@ -141,6 +150,14 @@ int JobsPage::completedCount() const {
                              [&](const Jobs::Job &job) { return Jobs::section(job, now) == Jobs::Section::Completed; }));
 }
 
+QVariantList JobsPage::blueprints() const {
+    QVariantList out;
+    for (const Jobs::Blueprint &blueprint : m_blueprints)
+        if (Jobs::blueprintMatches(blueprint, m_search))
+            out.append(QVariantMap{{"key", blueprint.key}, {"title", blueprint.title}, {"description", blueprint.description}});
+    return out;
+}
+
 void JobsPage::setSearch(const QString &search) {
     if (search == m_search)
         return;
@@ -204,6 +221,8 @@ void JobsPage::reset() {
     ++m_generation;
     ++m_inboxGeneration;
     m_jobs.clear();
+    m_blueprints.clear();
+    m_editorBlueprints.clear();
     m_busy.clear();
     m_open.clear();
     m_error.clear();
@@ -230,6 +249,7 @@ void JobsPage::refresh() {
     m_dirty = false;
     m_loading = true;
     emit stateChanged();
+    loadPageBlueprints();
     QUrlQuery query;
     query.addQueryItem(QStringLiteral("profile"), QStringLiteral("all"));
     const int generation = m_generation;
@@ -560,25 +580,50 @@ void JobsPage::setEditor(const QString &key, const QVariant &value) {
     emit editorChanged();
 }
 
-void JobsPage::beginNew(const QString &profile) {
+void JobsPage::beginNew(const QString &profile, const QString &blueprintKey) {
     const QString bot = profile.isEmpty() ? QStringLiteral("default") : profile;
-    // Another bot picked while making one: what was typed stays, and that bot's places and models are read.
-    if (m_editor.value("open").toBool() && m_editor.value("mode") == QLatin1String("new")) {
+    // Another bot picked while making one: what was typed stays, and that bot's places, models and blueprints
+    // are read; a blueprint from the last bot goes back to Custom.
+    if (m_editor.value("open").toBool() && m_editor.value("mode") == QLatin1String("new") && blueprintKey.isEmpty()) {
         m_editor.insert(QStringLiteral("profile"), bot);
         QVariantMap form = m_editor.value("form").toMap();
         form.insert(QStringLiteral("deliver"), QVariantList{QStringLiteral("local")});
         form.insert(QStringLiteral("model"), QString());
         form.insert(QStringLiteral("provider"), QString());
+        form.insert(QStringLiteral("blueprintKey"), QString());
+        form.insert(QStringLiteral("slots"), QVariantMap());
         m_editor.insert(QStringLiteral("form"), form);
+        m_editor.insert(QStringLiteral("failedField"), QString());
+        m_editor.insert(QStringLiteral("pendingBlueprint"), QString());
+        m_editor.insert(QStringLiteral("blueprintEpoch"), m_editor.value(QStringLiteral("blueprintEpoch")).toInt() + 1);
         emit editorChanged();
         loadEditorChoices(bot);
         return;
     }
+    QVariantMap form{{"name", QString()}, {"prompt", QString()}, {"kind", "daily"}, {"hour", 9}, {"minute", 0},
+                     {"days", QVariantList{1}}, {"dayOfMonth", 1}, {"custom", QString()},
+                     {"deliver", QVariantList{"local"}}, {"model", QString()}, {"provider", QString()},
+                     {"blueprintKey", QString()}, {"slots", QVariantMap()}};
+    QString pending;
+    if (!blueprintKey.isEmpty()) {
+        const Jobs::Blueprint *blueprint = findBlueprint(m_blueprints, blueprintKey);
+        if (!blueprint)
+            blueprint = findBlueprint(m_editorBlueprints, blueprintKey);
+        form.insert(QStringLiteral("blueprintKey"), blueprintKey);
+        if (blueprint) {
+            QVariantMap slotValues;
+            const QMap<QString, QString> seeded = Jobs::seededBlueprintValues(*blueprint);
+            for (auto it = seeded.cbegin(); it != seeded.cend(); ++it)
+                slotValues.insert(it.key(), it.value());
+            form.insert(QStringLiteral("slots"), slotValues);
+        } else {
+            pending = blueprintKey;
+        }
+    }
     m_editor = {{"open", true}, {"mode", "new"}, {"key", QString()}, {"profile", bot}, {"saving", false}, {"error", QString()},
-                {"targets", QVariantList()}, {"models", QVariantList()},
-                {"form", QVariantMap{{"name", QString()}, {"prompt", QString()}, {"kind", "daily"}, {"hour", 9}, {"minute", 0},
-                                     {"days", QVariantList{1}}, {"dayOfMonth", 1}, {"custom", QString()},
-                                     {"deliver", QVariantList{"local"}}, {"model", QString()}, {"provider", QString()}}}};
+                {"failedField", QString()}, {"pendingBlueprint", pending}, {"blueprintEpoch", 0},
+                {"targets", QVariantList()}, {"models", QVariantList()}, {"blueprints", QVariantList()},
+                {"form", form}};
     emit editorChanged();
     loadEditorChoices(bot);
 }
@@ -597,10 +642,12 @@ void JobsPage::beginEdit(const QString &key) {
     if (deliver.isEmpty())
         deliver.append(QStringLiteral("local"));
     m_editor = {{"open", true}, {"mode", "edit"}, {"key", key}, {"profile", job->owner()}, {"saving", false}, {"error", QString()},
-                {"targets", QVariantList()}, {"models", QVariantList()},
+                {"failedField", QString()}, {"pendingBlueprint", QString()}, {"blueprintEpoch", 0},
+                {"targets", QVariantList()}, {"models", QVariantList()}, {"blueprints", QVariantList()},
                 {"form", QVariantMap{{"name", job->name}, {"prompt", job->prompt}, {"kind", f.kind}, {"hour", f.hour},
                                      {"minute", f.minute}, {"days", days}, {"dayOfMonth", f.dayOfMonth}, {"custom", f.custom},
-                                     {"deliver", deliver}, {"model", job->model}, {"provider", job->provider}}}};
+                                     {"deliver", deliver}, {"model", job->model}, {"provider", job->provider},
+                                     {"blueprintKey", QString()}, {"slots", QVariantMap()}}}};
     emit editorChanged();
     loadEditorChoices(job->owner());
 }
@@ -657,11 +704,182 @@ void JobsPage::loadEditorChoices(const QString &profile) {
             }
         setEditor(QStringLiteral("models"), choices);
     });
+    loadEditorBlueprints(profile);
+}
+
+void JobsPage::loadPageBlueprints() {
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), QStringLiteral("default"));
+    const int generation = m_generation;
+    m_client->get(QStringLiteral("/api/cron/blueprints"), query, [this, generation](int status, const QByteArray &body) {
+        if (generation != m_generation)
+            return;
+        // A failed read keeps what was known (nothing, the first time).
+        if (status == 200)
+            m_blueprints = Jobs::blueprintsFromJson(QJsonDocument::fromJson(body).object());
+        emit stateChanged();
+    });
+}
+
+void JobsPage::loadEditorBlueprints(const QString &profile) {
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), profile);
+    const int generation = m_generation;
+    m_client->get(QStringLiteral("/api/cron/blueprints"), query, [this, generation, profile](int status, const QByteArray &body) {
+        if (generation != m_generation || !m_editor.value("open").toBool() || m_editor.value("mode") != QLatin1String("new")
+            || m_editor.value("profile").toString() != profile)
+            return;
+        if (status == 200)
+            m_editorBlueprints = Jobs::blueprintsFromJson(QJsonDocument::fromJson(body).object());
+        else if (m_editorBlueprints.isEmpty())
+            m_editorBlueprints.clear();
+        QVariantMap form = m_editor.value("form").toMap();
+        const QString pending = m_editor.value("pendingBlueprint").toString();
+        const QString key = form.value("blueprintKey").toString();
+        if (!key.isEmpty()) {
+            const Jobs::Blueprint *blueprint = findBlueprint(m_editorBlueprints, key);
+            if (!blueprint) {
+                // A blueprint this bot does not have goes back to Custom.
+                form.insert(QStringLiteral("blueprintKey"), QString());
+                form.insert(QStringLiteral("slots"), QVariantMap());
+                m_editor.insert(QStringLiteral("form"), form);
+                m_editor.insert(QStringLiteral("pendingBlueprint"), QString());
+                m_editor.insert(QStringLiteral("blueprintEpoch"), m_editor.value(QStringLiteral("blueprintEpoch")).toInt() + 1);
+            } else if (!pending.isEmpty() && pending == key) {
+                QVariantMap slotValues;
+                const QMap<QString, QString> seeded = Jobs::seededBlueprintValues(*blueprint);
+                for (auto it = seeded.cbegin(); it != seeded.cend(); ++it)
+                    slotValues.insert(it.key(), it.value());
+                form.insert(QStringLiteral("slots"), slotValues);
+                m_editor.insert(QStringLiteral("form"), form);
+                m_editor.insert(QStringLiteral("pendingBlueprint"), QString());
+            }
+        } else {
+            m_editor.insert(QStringLiteral("pendingBlueprint"), QString());
+        }
+        m_editor.insert(QStringLiteral("blueprints"), serializedBlueprints(m_editorBlueprints));
+        emit editorChanged();
+    });
+}
+
+QVariantMap JobsPage::serializedBlueprint(const Jobs::Blueprint &blueprint) const {
+    QVariantMap out{{"key", blueprint.key}, {"title", blueprint.title}, {"description", blueprint.description}};
+    const QMap<QString, QString> seeded = Jobs::seededBlueprintValues(blueprint);
+    QVariantList fields;
+    for (const Jobs::BlueprintField &field : blueprint.fields) {
+        const Jobs::BlueprintControl kind = Jobs::blueprintControl(field);
+        const QString control = kind == Jobs::BlueprintControl::Time ? QStringLiteral("time")
+                                : kind == Jobs::BlueprintControl::Choice ? QStringLiteral("choice")
+                                : kind == Jobs::BlueprintControl::Deliver ? QStringLiteral("deliver") : QStringLiteral("text");
+        QVariantList choices;
+        if (kind == Jobs::BlueprintControl::Choice) {
+            const QString current = seeded.value(field.name);
+            if (field.optional)
+                choices.append(QVariantMap{{"value", QString()}, {"label", tr("None")}});
+            if (!current.isEmpty() && !field.options.contains(current))
+                choices.append(QVariantMap{{"value", current}, {"label", Jobs::blueprintOptionLabel(field, current)}});
+            for (const QString &option : field.options)
+                choices.append(QVariantMap{{"value", option}, {"label", Jobs::blueprintOptionLabel(field, option)}});
+        }
+        fields.append(QVariantMap{{"name", field.name},
+                                  {"type", field.type},
+                                  {"label", Jobs::blueprintFieldTitle(field)},
+                                  {"control", control},
+                                  {"optional", field.optional},
+                                  {"help", Jobs::blueprintFieldHelp(field)},
+                                  {"placeholder", Jobs::blueprintPlaceholder(field)},
+                                  {"choices", choices}});
+    }
+    out.insert("fields", fields);
+    QVariantMap initial;
+    for (auto it = seeded.cbegin(); it != seeded.cend(); ++it)
+        initial.insert(it.key(), it.value());
+    out.insert("initial", initial);
+    return out;
+}
+
+QVariantList JobsPage::serializedBlueprints(const QList<Jobs::Blueprint> &list) const {
+    QVariantList out;
+    for (const Jobs::Blueprint &blueprint : list)
+        out.append(serializedBlueprint(blueprint));
+    return out;
+}
+
+void JobsPage::saveBlueprint(const QString &key, const QVariantMap &slotValues) {
+    const Jobs::Blueprint *found = findBlueprint(m_editorBlueprints, key);
+    if (!found) {
+        m_editor.insert(QStringLiteral("error"), tr("This blueprint is no longer available."));
+        m_editor.insert(QStringLiteral("failedField"), QString());
+        emit editorChanged();
+        loadEditorBlueprints(m_editor.value("profile").toString());
+        return;
+    }
+    const Jobs::Blueprint blueprint = *found;
+    QMap<QString, QString> values;
+    for (const Jobs::BlueprintField &field : blueprint.fields)
+        values.insert(field.name, slotValues.value(field.name).toString().trimmed());
+    if (Jobs::blueprintIncomplete(blueprint, values)) {
+        m_editor.insert(QStringLiteral("error"), tr("Fill in every field."));
+        m_editor.insert(QStringLiteral("failedField"), QString());
+        emit editorChanged();
+        return;
+    }
+    QJsonObject payloadValues;
+    for (const Jobs::BlueprintField &field : blueprint.fields) {
+        QString value = values.value(field.name);
+        if (field.optional && value.isEmpty())
+            continue;
+        if (Jobs::blueprintControl(field) == Jobs::BlueprintControl::Time) {
+            if (const auto parsed = Jobs::blueprintTime(value))
+                value = Jobs::blueprintTimeValue(parsed->first, parsed->second);
+        }
+        payloadValues.insert(field.name, value);
+    }
+    const QString profile = m_editor.value("profile").toString();
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), profile);
+    m_editor.insert(QStringLiteral("saving"), true);
+    m_editor.insert(QStringLiteral("error"), QString());
+    m_editor.insert(QStringLiteral("failedField"), QString());
+    emit editorChanged();
+    const int generation = m_generation;
+    const QJsonObject body{{"blueprint", blueprint.key}, {"values", payloadValues}};
+    m_client->post(QStringLiteral("/api/cron/blueprints/instantiate"), query, body,
+                   [this, generation, profile, blueprint](int status, const QByteArray &answer) {
+        if (generation != m_generation)
+            return;
+        if (status >= 200 && status < 300) {
+            if (auto saved = Jobs::jobFromJson(QJsonDocument::fromJson(answer).object()))
+                replace(*saved);
+            endEdit();
+            emit notice(tr("Job Created"));
+            refresh();
+            return;
+        }
+        m_editor.insert(QStringLiteral("saving"), false);
+        if (status == 404) {
+            m_editor.insert(QStringLiteral("error"), tr("This blueprint is no longer available."));
+            m_editor.insert(QStringLiteral("failedField"), QString());
+            emit editorChanged();
+            loadEditorBlueprints(profile);
+            return;
+        }
+        const QString why = Jobs::cleanFieldError(reason(status, answer).section(QLatin1Char('\n'), 0, 0).left(200));
+        m_editor.insert(QStringLiteral("error"), tr("Could not save the job: %1").arg(why));
+        m_editor.insert(QStringLiteral("failedField"), Jobs::blueprintFieldNamed(why, blueprint));
+        emit editorChanged();
+    });
 }
 
 void JobsPage::save(const QVariantMap &form) {
     if (!m_editor.value("open").toBool() || m_editor.value("saving").toBool())
         return;
+    const bool editMode = m_editor.value("mode").toString() == QLatin1String("edit");
+    const QString blueprintKey = form.value("blueprintKey").toString();
+    if (!editMode && !blueprintKey.isEmpty()) {
+        saveBlueprint(blueprintKey, form.value("slots").toMap());
+        return;
+    }
     const QString prompt = form.value("prompt").toString().trimmed();
     const QString schedule = Jobs::scheduleFor(frequencyFrom(form));
     const bool edit = m_editor.value("mode").toString() == QLatin1String("edit");

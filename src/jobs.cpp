@@ -984,4 +984,254 @@ QString frequencyWords(const Frequency &f) {
     return describeCron(f.custom);
 }
 
+namespace {
+QString blueprintString(const QJsonValue &value) {
+    if (value.isString())
+        return value.toString();
+    if (value.isDouble())
+        return QString::number(value.toDouble(), 'g', 15);
+    if (value.isBool())
+        return value.toBool() ? QStringLiteral("true") : QStringLiteral("false");
+    return {};
+}
+QString capitalised(const QString &text) {
+    if (text.isEmpty())
+        return text;
+    return text.left(1).toUpper() + text.mid(1);
+}
+} // namespace
+
+namespace {
+std::optional<BlueprintField> blueprintFieldFromJson(const QJsonValue &json) {
+    if (!json.isObject())
+        return std::nullopt;
+    const QJsonObject o = json.toObject();
+    BlueprintField field;
+    field.name = o.value("name").toString().trimmed();
+    if (field.name.isEmpty())
+        return std::nullopt;
+    field.type = o.value("type").toString().trimmed().toLower();
+    if (field.type.isEmpty())
+        field.type = QStringLiteral("text");
+    field.label = o.value("label").toString().trimmed();
+    field.defaultValue = blueprintString(o.value("default"));
+    for (const QJsonValue &v : o.value("options").toArray()) {
+        const QString option = blueprintString(v);
+        if (!option.isNull())
+            field.options.append(option);
+    }
+    field.optional = o.value("optional").toBool(false);
+    field.strict = o.value("strict").toBool(true);
+    field.help = blueprintString(o.value("help"));
+    return field;
+}
+} // namespace
+
+QList<Blueprint> blueprintsFromJson(const QJsonValue &json) {
+    QList<Blueprint> out;
+    const QJsonArray array = json.isArray() ? json.toArray() : json.toObject().value("blueprints").toArray();
+    QSet<QString> seenKeys;
+    for (const QJsonValue &value : array) {
+        if (!value.isObject())
+            continue;
+        const QJsonObject o = value.toObject();
+        Blueprint blueprint;
+        blueprint.key = o.value("key").toString().trimmed();
+        if (blueprint.key.isEmpty() || seenKeys.contains(blueprint.key))
+            continue;
+        seenKeys.insert(blueprint.key);
+        const QString named = o.value("title").toString().trimmed();
+        blueprint.title = named.isEmpty() ? titleCase(blueprint.key) : named;
+        blueprint.description = o.value("description").toString().trimmed();
+        blueprint.category = o.value("category").toString();
+        QSet<QString> seenFields;
+        for (const QJsonValue &f : o.value("fields").toArray()) {
+            const auto field = blueprintFieldFromJson(f);
+            if (field && !seenFields.contains(field->name)) {
+                seenFields.insert(field->name);
+                blueprint.fields.append(*field);
+            }
+        }
+        const QJsonObject prefill = o.value("prefill").toObject();
+        for (auto it = prefill.begin(); it != prefill.end(); ++it) {
+            if (it.value().isString() || it.value().isDouble())
+                blueprint.prefill.insert(it.key(), blueprintString(it.value()));
+        }
+        out.append(blueprint);
+    }
+    return out;
+}
+
+BlueprintControl blueprintControl(const BlueprintField &field) {
+    if (field.name == QLatin1String("deliver"))
+        return BlueprintControl::Deliver;
+    if (field.type == QLatin1String("time"))
+        return BlueprintControl::Time;
+    if (field.type == QLatin1String("enum") || field.type == QLatin1String("weekdays"))
+        return field.options.isEmpty() ? BlueprintControl::Text : BlueprintControl::Choice;
+    return BlueprintControl::Text;
+}
+
+QString blueprintFieldTitle(const BlueprintField &field) {
+    return field.label.isEmpty() ? titleCase(field.name) : field.label;
+}
+
+bool isExampleDefault(const BlueprintField &field) {
+    if (field.type != QLatin1String("text"))
+        return false;
+    static const QRegularExpression example(
+        QStringLiteral(R"(^(?:an?|two or three|one or two|some)\s.*(?:\sor\s|,))"), QRegularExpression::CaseInsensitiveOption);
+    return example.match(field.defaultValue.trimmed()).hasMatch();
+}
+
+std::optional<QPair<int, int>> blueprintTime(const QString &value) {
+    static const QRegularExpression time(QStringLiteral(R"(^(\d{1,2}):(\d{2}))"));
+    const QRegularExpressionMatch m = time.match(value.trimmed());
+    if (!m.hasMatch())
+        return std::nullopt;
+    bool hourOk = false, minuteOk = false;
+    const int hour = m.captured(1).toInt(&hourOk);
+    const int minute = m.captured(2).toInt(&minuteOk);
+    if (!hourOk || !minuteOk || hour < 0 || hour > 23 || minute < 0 || minute > 59)
+        return std::nullopt;
+    return QPair<int, int>{hour, minute};
+}
+
+QString blueprintTimeValue(int hour, int minute) {
+    return QStringLiteral("%1:%2").arg(hour, 2, 10, QLatin1Char('0')).arg(minute, 2, 10, QLatin1Char('0'));
+}
+
+QMap<QString, QString> seededBlueprintValues(const Blueprint &blueprint) {
+    QMap<QString, QString> out;
+    for (const BlueprintField &field : blueprint.fields) {
+        if (blueprint.prefill.contains(field.name)) {
+            const QString prefilled = blueprint.prefill.value(field.name);
+            out.insert(field.name, field.name == QLatin1String("deliver") && (prefilled.isEmpty() || prefilled == QLatin1String("origin"))
+                                       ? QStringLiteral("local") : prefilled);
+            continue;
+        }
+        const QString seeded = field.defaultValue;
+        if (field.name == QLatin1String("deliver") && (seeded.isEmpty() || seeded == QLatin1String("origin")))
+            out.insert(field.name, QStringLiteral("local"));
+        else if (isExampleDefault(field))
+            out.insert(field.name, QString());
+        else
+            out.insert(field.name, seeded);
+    }
+    for (const BlueprintField &field : blueprint.fields) {
+        if (blueprintControl(field) != BlueprintControl::Time)
+            continue;
+        if (const auto parsed = blueprintTime(out.value(field.name)))
+            out.insert(field.name, blueprintTimeValue(parsed->first, parsed->second));
+        else
+            out.insert(field.name, blueprintTimeValue(9, 0));
+    }
+    return out;
+}
+
+QString blueprintOptionLabel(const BlueprintField &field, const QString &option) {
+    const QString value = option.trimmed();
+    const QString lower = value.toLower();
+    if (lower == QLatin1String("everyday"))
+        return QObject::tr("Every day");
+    if (lower == QLatin1String("weekdays"))
+        return QObject::tr("Weekdays");
+    if (lower == QLatin1String("weekends"))
+        return QObject::tr("Weekends");
+    if (lower == QLatin1String("sunday"))
+        return QObject::tr("Sunday");
+    if (lower == QLatin1String("monday"))
+        return QObject::tr("Monday");
+    if (lower == QLatin1String("tuesday"))
+        return QObject::tr("Tuesday");
+    if (lower == QLatin1String("wednesday"))
+        return QObject::tr("Wednesday");
+    if (lower == QLatin1String("thursday"))
+        return QObject::tr("Thursday");
+    if (lower == QLatin1String("friday"))
+        return QObject::tr("Friday");
+    if (lower == QLatin1String("saturday"))
+        return QObject::tr("Saturday");
+    bool number = false;
+    const int n = value.toInt(&number);
+    if (number) {
+        if (field.name.endsWith(QLatin1String("_hour")) && n <= 23) {
+            const int twelve = n % 12 == 0 ? 12 : n % 12;
+            return QStringLiteral("%1 %2").arg(twelve).arg(n < 12 ? QStringLiteral("AM") : QStringLiteral("PM"));
+        }
+        static const QRegularExpression minutes(QStringLiteral(R"(^interval_(?:min|minutes)$)"));
+        if (minutes.match(field.name).hasMatch())
+            return n == 60 ? QObject::tr("Every hour") : QObject::tr("Every %1 minutes").arg(n);
+        static const QRegularExpression hours(QStringLiteral(R"(^interval_(?:h|hours)$)"));
+        if (hours.match(field.name).hasMatch())
+            return n == 1 ? QObject::tr("Every hour") : (n == 24 ? QObject::tr("Once a day") : QObject::tr("Every %1 hours").arg(n));
+        return value;
+    }
+    return capitalised(value);
+}
+
+QString blueprintFieldHelp(const BlueprintField &field) {
+    if (field.name == QLatin1String("deliver"))
+        return {};
+    if (field.type == QLatin1String("time"))
+        return QObject::tr("Times follow the clock on the computer running Hermes.");
+    if (blueprintControl(field) == BlueprintControl::Text)
+        return {};
+    QString text = field.help;
+    static const QRegularExpression hours(QStringLiteral(R"(\s*\(24h\))"), QRegularExpression::CaseInsensitiveOption);
+    text.remove(hours);
+    text = text.trimmed();
+    return text.isEmpty() ? QString() : capitalised(text);
+}
+
+QString blueprintPlaceholder(const BlueprintField &field) {
+    const QString help = field.help.trimmed();
+    return help.isEmpty() ? blueprintFieldTitle(field) : capitalised(help);
+}
+
+QString cleanFieldError(const QString &message) {
+    static const QRegularExpression code(QStringLiteral(R"(^\d+:\s*)"));
+    QString out = message;
+    out.remove(code);
+    return out;
+}
+
+QString blueprintFieldNamed(const QString &error, const Blueprint &blueprint) {
+    QStringList names;
+    for (const BlueprintField &field : blueprint.fields)
+        names << field.name;
+    static const QRegularExpression missing(QStringLiteral(R"(missing required value:\s*([\w-]+))"));
+    if (const auto match = missing.match(error); match.hasMatch() && names.contains(match.captured(1)))
+        return match.captured(1);
+    static const QRegularExpression assigned(QStringLiteral(R"(^([\w-]+)=)"));
+    if (const auto match = assigned.match(error); match.hasMatch() && names.contains(match.captured(1)))
+        return match.captured(1);
+    static const QRegularExpression time(QStringLiteral(R"(invalid time|a time is required)"), QRegularExpression::CaseInsensitiveOption);
+    if (time.match(error).hasMatch()) {
+        for (const BlueprintField &field : blueprint.fields)
+            if (field.type == QLatin1String("time"))
+                return field.name;
+    }
+    static const QRegularExpression recurrence(QStringLiteral(R"(unknown recurrence)"), QRegularExpression::CaseInsensitiveOption);
+    if (recurrence.match(error).hasMatch() && names.contains(QLatin1String("recurrence")))
+        return QStringLiteral("recurrence");
+    static const QRegularExpression day(QStringLiteral(R"(unknown day)"), QRegularExpression::CaseInsensitiveOption);
+    if (day.match(error).hasMatch() && names.contains(QLatin1String("day")))
+        return QStringLiteral("day");
+    return {};
+}
+
+bool blueprintIncomplete(const Blueprint &blueprint, const QMap<QString, QString> &values) {
+    for (const BlueprintField &field : blueprint.fields)
+        if (!field.optional && values.value(field.name).trimmed().isEmpty())
+            return true;
+    return false;
+}
+
+bool blueprintMatches(const Blueprint &blueprint, const QString &words) {
+    const QString query = words.trimmed();
+    return query.isEmpty() || blueprint.title.contains(query, Qt::CaseInsensitive)
+           || blueprint.description.contains(query, Qt::CaseInsensitive);
+}
+
 } // namespace Jobs
