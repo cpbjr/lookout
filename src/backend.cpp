@@ -1200,8 +1200,9 @@ bool Backend::send(const QString &text, const QString &mode) {
         touchThreads();
         return startThread(trimmed, anchor);
     }
-    // A typed /command runs on the gateway at once, not as a message to the bot. Queue still holds it as words.
-    if (!withFiles && QueueModel::isSlashCommand(trimmed) && normalMode(mode.isEmpty() ? m_sendMode : mode) != QLatin1String("queue")) {
+    // A typed /command runs on the gateway at once, not as a message to the bot, whatever mode is chosen:
+    // nothing joins the queue as words (HQ's spec 3x-composer, §8.4).
+    if (!withFiles && QueueModel::isSlashCommand(trimmed)) {
         runSlash(trimmed);
         return true;
     }
@@ -3108,9 +3109,14 @@ void Backend::drainHead() {
         deliverWithAttachments(item.text, drafts, true);
         return;
     }
-    const QString text = m_queue.takeFirst().text;
+    const QueueModel::Item item = m_queue.takeFirst();
+    // A command left in the queue by an older Lookout runs as a command, not as words to the bot.
+    if (item.attachments.isEmpty() && QueueModel::isSlashCommand(item.text)) {
+        runSlash(item.text);
+        return;
+    }
     // queued: it waits for any turn still ending on the gateway rather than correcting it.
-    deliver(text, false, true);
+    deliver(item.text, false, true);
 }
 
 bool Backend::sendQueuedNow(const QString &id) {

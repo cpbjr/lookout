@@ -856,11 +856,13 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(backend.messages()->count() == 2 && !backend.messages()->at(1).text.isEmpty(), 5000);
             QVERIFY(backend.send("a", "queue"));
             QVERIFY(backend.send("b", "queue"));
-            QVERIFY(backend.send("/help", "queue"));
+            // A command with Queue chosen runs at once, not into the queue.
+            QVERIFY(backend.send("/status", "queue"));
+            QCOMPARE(backend.queue()->count(), 2);
+            QTRY_VERIFY_WITH_TIMEOUT(backend.messages()->at(backend.messages()->count() - 1).kind == QString("slash"), 5000);
             auto *queue = backend.queue();
             const QString a = queue->items().at(0).id;
             const QString b = queue->items().at(1).id;
-            const QString help = queue->items().at(2).id;
 
             // One edit at a time; the words change in place.
             QCOMPARE(backend.editQueued(b), QString("b"));
@@ -870,12 +872,9 @@ private slots:
             QCOMPARE(queue->items().at(1).text, QString("b, changed"));
             QVERIFY(queue->editingId().isEmpty());
 
-            // Send now while it replies steers plain words in; a /command can't go into a reply.
-            QVERIFY(!backend.sendQueuedNow(help));
+            // Send now while it replies steers plain words in.
             QVERIFY(backend.sendQueuedNow(a));
-            QTRY_COMPARE_WITH_TIMEOUT(queue->count(), 2, 5000);
-            backend.deleteQueued(help);
-            QCOMPARE(queue->count(), 1);
+            QTRY_COMPARE_WITH_TIMEOUT(queue->count(), 1, 5000);
             QVERIFY(backend.stop());
             QVERIFY(queue->paused());
         }
@@ -7165,9 +7164,15 @@ private slots:
         // A command the gateway doesn't know says so, with its words.
         QVERIFY(backend.send("/nope"));
         QTRY_VERIFY_WITH_TIMEOUT(messages->at(messages->count() - 1).text.contains("Couldn’t run /nope: unknown command: /nope"), 5000);
-        // Queue still holds a command as words.
+        // Queue chosen still runs a typed command at once: nothing joins the queue as words.
+        const int promptsBefore = gateway.state().value("prompts").toArray().size();
+        const int beforeStatus = messages->count();
         QVERIFY(backend.send("/status", "queue"));
-        QTRY_VERIFY_WITH_TIMEOUT(gateway.state().value("prompts").toArray().last().toObject().value("text").toString() == "/status", 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(messages->count() > beforeStatus
+                                  && messages->at(messages->count() - 1).kind == QString("slash")
+                                  && messages->at(messages->count() - 1).text.contains("Session: fixture"), 5000);
+        QCOMPARE(gateway.state().value("prompts").toArray().size(), promptsBefore);
+        QCOMPARE(backend.queue()->count(), 0);
     }
 
     void localSlashCommandsAnswerLikeHQs() {
