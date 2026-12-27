@@ -54,6 +54,7 @@
 #include "messaging.h"
 #include "palette.h"
 #include "starmap.h"
+#include "tables.h"
 #include "importsessions.h"
 #include "workspace.h"
 #include "profilespage.h"
@@ -3717,6 +3718,77 @@ private slots:
         QCOMPARE(call(4), QStringList{"-p"} + Notifier::messageArguments("/usr/bin/lookout", "Hermes",
                                                                           "Couldn't finish: The model provider is out of credits.",
                                                                           "Open", true));
+    }
+
+    void markdownTablesAreParsedLikeHQs() {
+        const QString markdown = QStringLiteral(
+            "Intro\n\nRep by rep (minimum 40 orders):\n\n"
+            "| Store | Orders | Growth |\n"
+            "| --- | ---: | ---: |\n"
+            "| A | 10 | 14.3% (1 booked) |\n"
+            "| B | 20 | 20% |\n\n"
+            "```\n| not | a table |\n| --- | --- |\n```\n");
+        const QList<Tables::Table> tables = Tables::parse(markdown);
+        QCOMPARE(tables.size(), 1);
+        const Tables::Table &table = tables.first();
+        QCOMPARE(table.title, QString("Rep by rep"));
+        QCOMPARE(table.headers, QStringList({"Store", "Orders", "Growth"}));
+        QCOMPARE(table.rows.size(), 2);
+        QCOMPARE(table.rows.at(0).at(2), QString("14.3% (1 booked)"));
+        QCOMPARE(Tables::numericColumns(table), QList<bool>({false, true, true}));
+        QCOMPARE(Tables::plain(table), QString("Store\tOrders\tGrowth\nA\t10\t14.3% (1 booked)\nB\t20\t20%"));
+    }
+
+    void windowShowsTableSheet() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double now = QDateTime::currentSecsSinceEpoch();
+        gateway.post("/__fixture/chats", {
+            {"s-table", QJsonObject{{"title", "Table chat"}, {"last_active", now - 60}, {"messages", QJsonArray{
+                QJsonObject{{"role", "user"}, {"content", "show a table"}},
+                QJsonObject{{"role", "assistant"}, {"content",
+                    "Rep by rep:\n\n| Store | Orders |\n| --- | ---: |\n| A | 10 |\n| B | 20 |"}}}}}}});
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QVERIFY(backend.openChat("default", "s-table"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.messages()->count(), 2, 5000);
+        QQuickItem *expand = nullptr;
+        QTRY_VERIFY((expand = item(window->contentItem(), "tableExpand-1-0")) && expand->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(expand, "clicked"));
+        auto *sheet = window->findChild<QObject *>("tableSheet");
+        QTRY_VERIFY(sheet && sheet->property("opened").toBool());
+        QCOMPARE(sheet->property("title").toString(), QString("Table"));
+        auto *content = qvariant_cast<QQuickItem *>(sheet->property("contentItem"));
+        QCOMPARE(item(content, "tableSheetTitle")->property("text").toString(), QString("Rep by rep"));
+        QCOMPARE(item(content, "tableCell-1-1")->property("text").toString(), QString("10"));
+        QGuiApplication::clipboard()->clear();
+        QVERIFY(QMetaObject::invokeMethod(item(content, "tableCopyText"), "clicked"));
+        QCOMPARE(QGuiApplication::clipboard()->text(), QString("Store\tOrders\nA\t10\nB\t20"));
+        QCOMPARE(item(content, "tableCopyText")->property("text").toString(), QString("Copied"));
+        QVERIFY(QMetaObject::invokeMethod(item(content, "tableDone"), "clicked"));
+        QTRY_VERIFY(!sheet->property("opened").toBool());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
     void aReplyCanBeCopiedFromTheChat() {

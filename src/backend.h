@@ -326,6 +326,8 @@ public:
     // A message's menu (HQ's spec 1x-menus, §9, and the Mac's chat actions). Each works on a message by
     // its key, and only while no reply runs.
     Q_INVOKABLE void copyText(const QString &text) const;
+    // Markdown tables in a reply, as [{title, rows (header first), numeric, plain}] for the Table sheet.
+    Q_INVOKABLE QVariantList markdownTables(const QString &markdown) const;
     // Your stored message, so it can be edited or rewound to.
     Q_INVOKABLE bool canRewind(int key) const;
     // A message of yours comes after it, which an edit or a rewind removes too.

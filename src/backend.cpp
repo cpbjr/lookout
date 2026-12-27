@@ -2,6 +2,7 @@
 // Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
 #include "diagnostics.h"
 #include "backend.h"
+#include "tables.h"
 
 #include "botnames.h"
 
@@ -2820,6 +2821,21 @@ void Backend::writeSettings() {
 void Backend::copyText(const QString &text) const {
     if (QClipboard *clipboard = QGuiApplication::clipboard())
         clipboard->setText(text);
+}
+
+QVariantList Backend::markdownTables(const QString &markdown) const {
+    QVariantList out;
+    for (const Tables::Table &table : Tables::parse(markdown)) {
+        QVariantList rows;
+        rows.append(table.headers);
+        for (const QStringList &row : table.rows)
+            rows.append(row);
+        QVariantList numeric;
+        for (const bool number : Tables::numericColumns(table))
+            numeric.append(number);
+        out.append(QVariantMap{{"title", table.title}, {"rows", rows}, {"numeric", numeric}, {"plain", Tables::plain(table)}});
+    }
+    return out;
 }
 
 bool Backend::canRewind(int key) const {
