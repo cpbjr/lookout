@@ -12,6 +12,8 @@ Item {
     readonly property var caps: backend.capabilities
 
     ColumnLayout {
+        id: mainColumn
+        visible: !page.caps.skillOpen
         anchors.fill: parent
         spacing: 8
 
@@ -177,6 +179,7 @@ Item {
                 required property bool busy
                 objectName: "capabilityRow-" + index
                 width: list.width
+                onClicked: if (page.caps.tab === "skills") page.caps.openSkill(row.key)
                 topPadding: 10
                 bottomPadding: 10
                 hoverEnabled: false
@@ -240,4 +243,140 @@ Item {
             }
         }
     }
+    // ---- A skill's page: its SKILL.md body, its switch, and Uninstall for a hub skill.
+    ColumnLayout {
+        objectName: "skillPage"
+        visible: page.caps.skillOpen
+        anchors.fill: parent
+        spacing: 8
+
+        Button {
+            objectName: "skillBack"
+            Layout.leftMargin: 8
+            Layout.topMargin: 8
+            flat: true
+            font.capitalization: Font.MixedCase
+            text: "‹  " + qsTr("Skills")
+            onClicked: page.caps.closeSkill()
+        }
+        Label {
+            objectName: "skillTitle"
+            Layout.leftMargin: 16
+            text: page.caps.skillName
+            font.pixelSize: 18
+            font.bold: true
+        }
+        RowLayout {
+            visible: page.caps.skillState === "shown"
+            Layout.fillWidth: true
+            Layout.leftMargin: 16
+            Layout.rightMargin: 16
+            Label { text: qsTr("Turned On"); Layout.fillWidth: true }
+            Switch {
+                objectName: "skillSwitch"
+                checked: page.caps.skillOn
+                enabled: backend.status === "connected"
+                Accessible.name: qsTr("Turned On")
+                onToggled: {
+                    const want = checked
+                    checked = Qt.binding(() => page.caps.skillOn)
+                    page.caps.toggle(page.caps.skillName, want)
+                }
+            }
+        }
+        Label {
+            objectName: "skillLoading"
+            visible: page.caps.skillState === "loading"
+            Layout.leftMargin: 16
+            text: qsTr("Loading skill…")
+            color: theme.colors.muted
+        }
+        Label {
+            objectName: "skillError"
+            visible: page.caps.skillState === "failed"
+            Layout.leftMargin: 16
+            Layout.rightMargin: 16
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            color: theme.colors.red
+            text: qsTr("Couldn’t load this skill") + (page.caps.skillError.length > 0 ? "\n" + page.caps.skillError : "")
+        }
+        Button {
+            objectName: "skillRetry"
+            visible: page.caps.skillState === "failed"
+            Layout.leftMargin: 8
+            flat: true
+            font.capitalization: Font.MixedCase
+            text: qsTr("Try Again")
+            onClicked: page.caps.retrySkill()
+        }
+        ScrollView {
+            visible: page.caps.skillState === "shown"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            TextArea {
+                objectName: "skillContent"
+                readOnly: true
+                selectByMouse: true
+                wrapMode: TextEdit.Wrap
+                textFormat: TextEdit.MarkdownText
+                text: page.caps.skillContent
+                background: null
+            }
+        }
+        Label {
+            objectName: "skillUninstallError"
+            visible: page.caps.skillUninstallError.length > 0
+            Layout.leftMargin: 16
+            Layout.rightMargin: 16
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            color: theme.colors.red
+            text: visible ? qsTr("Couldn’t Uninstall %1: %2").arg(page.caps.skillName, page.caps.skillUninstallError) : ""
+        }
+        Button {
+            objectName: "skillUninstall"
+            visible: page.caps.skillCanUninstall && page.caps.skillState === "shown"
+            Layout.leftMargin: 8
+            Layout.bottomMargin: 8
+            flat: true
+            font.capitalization: Font.MixedCase
+            text: page.caps.skillUninstalling ? qsTr("Uninstalling…") : qsTr("Uninstall")
+            enabled: !page.caps.skillUninstalling && backend.status === "connected"
+            palette.buttonText: theme.colors.red
+            onClicked: uninstallDialog.open()
+        }
+    }
+
+    Dialog {
+        id: uninstallDialog
+        objectName: "skillUninstallDialog"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: 400
+        modal: true
+        title: qsTr("Uninstall %1?").arg(page.caps.skillName)
+        background: Rectangle { color: theme.background; border.color: theme.colors.selection; radius: theme.radius }
+        contentItem: RowLayout {
+            spacing: 8
+            Button {
+                flat: true
+                font.capitalization: Font.MixedCase
+                text: qsTr("Cancel")
+                onClicked: uninstallDialog.close()
+            }
+            Button {
+                objectName: "skillUninstallYes"
+                font.capitalization: Font.MixedCase
+                text: qsTr("Uninstall")
+                palette.buttonText: theme.colors.red
+                onClicked: {
+                    uninstallDialog.close()
+                    page.caps.uninstallSkill()
+                }
+            }
+        }
+    }
+
 }

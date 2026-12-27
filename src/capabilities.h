@@ -12,6 +12,7 @@
 #include <QString>
 #include <QStringList>
 #include <QVariantMap>
+#include <QTimer>
 
 class BotModel;
 class GatewayClient;
@@ -31,6 +32,7 @@ struct Item {
     QString why;         // when it can't be switched here, why
     QString status;      // a connector's status, kept so a switch can reword its line without a reload
     int tools = 0;       // a connector's tool count, for the same
+    QString provenance;  // a skill's origin: "hub" can be uninstalled here
 };
 
 // Installed skills, most used first, then by name: "<category> · used 12×".
@@ -49,6 +51,8 @@ QString stripLabel(const QString &label);
 QString statusWords(const QString &status, int tools);
 // Whether the rows hold every word of `query` in their title, description or meta.
 bool matches(const Item &item, const QString &query);
+// A SKILL.md body without its leading YAML front matter.
+QString stripFrontMatter(const QString &text);
 
 } // namespace Capabilities
 
@@ -90,6 +94,17 @@ class CapabilitiesPage : public QObject {
     Q_PROPERTY(QString emptyText READ emptyText NOTIFY changed)
     Q_PROPERTY(QString footer READ footer NOTIFY changed)
     Q_PROPERTY(CapabilityModel *items READ items CONSTANT)
+    // A skill's page: its SKILL.md body, its switch, and Uninstall for a hub skill.
+    Q_PROPERTY(bool skillOpen READ skillOpen NOTIFY changed)
+    Q_PROPERTY(QString skillName READ skillName NOTIFY changed)
+    // "" (closed), "loading", "failed", "shown".
+    Q_PROPERTY(QString skillState READ skillState NOTIFY changed)
+    Q_PROPERTY(QString skillContent READ skillContent NOTIFY changed)
+    Q_PROPERTY(QString skillError READ skillError NOTIFY changed)
+    Q_PROPERTY(bool skillOn READ skillOn NOTIFY changed)
+    Q_PROPERTY(bool skillCanUninstall READ skillCanUninstall NOTIFY changed)
+    Q_PROPERTY(bool skillUninstalling READ skillUninstalling NOTIFY changed)
+    Q_PROPERTY(QString skillUninstallError READ skillUninstallError NOTIFY changed)
 
 public:
     CapabilitiesPage(GatewayClient *client, BotModel *bots, QObject *parent = nullptr);
@@ -105,6 +120,17 @@ public:
     QString emptyText() const;
     QString footer() const;
     CapabilityModel *items() { return &m_items; }
+    bool skillOpen() const { return m_skillOpen; }
+    QString skillName() const { return m_skillName; }
+    QString skillState() const { return m_skillState; }
+    QString skillContent() const { return m_skillContent; }
+    QString skillError() const { return m_skillError; }
+    bool skillOn() const { return m_skillOn; }
+    bool skillCanUninstall() const { return m_skillCanUninstall; }
+    bool skillUninstalling() const { return m_skillUninstalling; }
+    QString skillUninstallError() const { return m_skillUninstallError; }
+    // Tests shorten the wait between action status reads.
+    void setActionPollInterval(int ms) { m_actionPoll.setInterval(ms); }
 
     // Shows the page for this bot (the one in use, when the page first opens).
     Q_INVOKABLE void show(const QString &bot = {});
@@ -114,6 +140,11 @@ public:
     Q_INVOKABLE void refresh();
     // On or off for the bot shown: drawn at once, written one at a time per bot, put back if refused.
     Q_INVOKABLE void toggle(const QString &key, bool on);
+    // A skill's page: read its SKILL.md, switch it, or uninstall a hub skill.
+    Q_INVOKABLE void openSkill(const QString &key);
+    Q_INVOKABLE void closeSkill();
+    Q_INVOKABLE void retrySkill();
+    Q_INVOKABLE void uninstallSkill();
 
     void reset();
 
@@ -134,6 +165,8 @@ private:
     void show_();
     void next();
     void written(const Write &write, bool ok, const QString &reason, bool restart);
+    void pollUninstall();
+    void finishUninstall(bool ok, const QString &reason);
 
     GatewayClient *m_client;
     BotModel *m_bots;
@@ -149,4 +182,20 @@ private:
     bool m_writing = false;
     QSet<QString> m_busy; // "<bot>/<tab>/<key>" being written
     int m_generation = 0;
+    bool m_skillOpen = false;
+    QString m_skillName;
+    QString m_skillState;
+    QString m_skillContent;
+    QString m_skillError;
+    bool m_skillOn = false;
+    bool m_skillCanUninstall = false;
+    bool m_skillUninstalling = false;
+    QString m_skillUninstallError;
+    int m_skillGeneration = 0;
+    QTimer m_actionPoll;
+    int m_actionGeneration = 0;
+    QString m_actionName;
+    QString m_actionBot;
+    QString m_actionKey;
+    QString m_actionTitle;
 };

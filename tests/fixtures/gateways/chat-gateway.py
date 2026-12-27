@@ -123,7 +123,7 @@ LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
          'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'mutates': [], 'model_options': [],
-         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'env_writes': [], 'delegation_writes': [], 'vault_calls': [], 'vault_secrets': [], 'config_issue_reads': [], 'auth_checks': [], 'update_channels': [], 'update_cancels': [], 'profile_writes': [], 'model_writes': [], 'model_catalog_reads': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'graph_reads': [], 'node_reads': [], 'foreign': [], 'workspace': [], 'workspace_writes': 0,
+         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'env_writes': [], 'delegation_writes': [], 'vault_calls': [], 'vault_secrets': [], 'config_issue_reads': [], 'auth_checks': [], 'update_channels': [], 'update_cancels': [], 'profile_writes': [], 'model_writes': [], 'model_catalog_reads': [], 'skill_hub': [], 'skill_content_reads': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'graph_reads': [], 'node_reads': [], 'foreign': [], 'workspace': [], 'workspace_writes': 0,
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
          'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': [],
          'process_reads': 0, 'process_params': [], 'compresses': [], 'side_tasks': [], 'inbox_calls': []}
@@ -170,6 +170,7 @@ PROJECTS_OFF = set()
 # "servers": [...] (with "status"), "plugins": [...]}, and "refuse": {name: [status, detail]} to refuse a write.
 CAPS = {}
 CAPS_REFUSE = {}
+SKILL_HUB = {'uninstall_refuse': ''}   # POST /__fixture/skill-hub {uninstall_refuse: "..."} refuses an uninstall
 DEFAULT_PROFILE = {'description': ''}  # the default bot's description (profiles.configure)
 
 
@@ -3006,6 +3007,32 @@ def handler(gateway):
                         for kind, rows in kinds.items():
                             mine[kind] = list(rows)
                     return self.reply(200, {'profiles': sorted(CAPS)})
+            if path == '/__fixture/skill-hub':
+                body = self.body_json()
+                with LOCK:
+                    SKILL_HUB.update(body)
+                    return self.reply(200, dict(SKILL_HUB))
+            if path == '/api/skills/hub/uninstall':
+                if not self.session():
+                    self.body_json()
+                    return self.reply(401, {'detail': 'unauthorized'})
+                body = self.body_json()
+                profile = parse_qs(urlsplit(self.path).query).get('profile', ['default'])[0]
+                with LOCK:
+                    STATE['skill_hub'].append({'profile': profile, 'verb': 'uninstall', 'name': body.get('name')})
+                    if SKILL_HUB.get('uninstall_refuse'):
+                        return self.reply(409, {'detail': SKILL_HUB['uninstall_refuse']})
+                    name = body.get('name') or ''
+                    rows = caps_of(profile)['skills']
+                    if not any(row.get('name') == name for row in rows):
+                        return self.reply(404, {'detail': 'Skill not found'})
+                    action = 'skills-uninstall-' + re.sub(r'[^a-z0-9]+', '-', name.lower()) + '-1a2b3c4d'
+                    def removed(profile=profile, name=name):
+                        mine = caps_of(profile)['skills']
+                        mine[:] = [row for row in mine if row.get('name') != name]
+                    begin_action(action, 0.25, [(0, 'Fetching…'), (0.25, 'Uninstalled ' + name)],
+                                 exit_code=0, then=removed)
+                    return self.reply(200, {'ok': True, 'pid': 4242, 'name': action})
             if path == '/__fixture/projects':
                 body = self.body_json()
                 with LOCK:
@@ -3229,7 +3256,7 @@ def handler(gateway):
                     return self.reply(200, usage_of(days))
                 if path.startswith('/api/actions/') and path.endswith('/status'):
                     name = path[len('/api/actions/'):-len('/status')]
-                    if name not in ('gateway-restart', 'hermes-update', 'doctor', 'security-audit', 'backup'):
+                    if name not in ('gateway-restart', 'hermes-update', 'doctor', 'security-audit', 'backup') and not name.startswith('skills-'):
                         return self.reply(404, {'detail': f'Unknown action: {name}'})
                     with LOCK:
                         action = ACTIONS.get(name)
@@ -3378,6 +3405,23 @@ def handler(gateway):
                 kind = {'png': 'image/png', 'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'gif': 'image/gif',
                         'webp': 'image/webp'}.get(wanted.rsplit('.', 1)[-1].lower(), 'application/octet-stream')
                 return self.reply(200, {'dataUrl': f'data:{kind};base64,' + base64.b64encode(data).decode()})
+            if path == '/api/skills/content':
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                query = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
+                profile = query.get('profile', 'default')
+                name = query.get('name', '')
+                with LOCK:
+                    STATE['skill_content_reads'].append({'profile': profile, 'name': name})
+                    row = next((r for r in caps_of(profile)['skills'] if r.get('name') == name), None)
+                if row is None:
+                    return self.reply(404, {'detail': 'Skill not found'})
+                content = row.get('content')
+                if not content:
+                    content = ('---\nname: %s\ndescription: %s\n---\n# %s\n\nHow to do %s, step by step.\n'
+                               % (name, row.get('description', ''), name, name))
+                return self.reply(200, {'name': name, 'content': content,
+                                        'path': f'/home/hermes/.hermes/skills/{name}/SKILL.md'})
             if path in ('/api/skills', '/api/tools/toolsets'):
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})

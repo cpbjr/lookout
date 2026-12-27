@@ -48,6 +48,7 @@ QList<Item> skills(const QJsonArray &rows) {
         row.item.title = row.item.key;
         row.item.description = r.value("description").toString();
         row.item.on = r.value("enabled").toBool(true);
+        row.item.provenance = r.value("provenance").toString();
         row.usage = r.value("usage").toInteger();
         const QString category = r.value("category").toString();
         QStringList meta;
@@ -199,6 +200,17 @@ bool matches(const Item &item, const QString &query) {
     return true;
 }
 
+QString stripFrontMatter(const QString &text) {
+    if (!text.startsWith(QLatin1String("---")))
+        return text;
+    const int first = int(text.indexOf(QLatin1Char('\n')));
+    if (first < 0 || text.left(first).trimmed() != QLatin1String("---"))
+        return text;
+    static const QRegularExpression close(QStringLiteral("(?:^|\\n)---[ \\t]*(?:\\r?\\n|$)"));
+    const QRegularExpressionMatch match = close.match(text, first);
+    return match.hasMatch() ? text.mid(match.capturedEnd()) : text;
+}
+
 } // namespace Capabilities
 
 // ---- CapabilityModel
@@ -247,7 +259,10 @@ void CapabilityModel::set(const QList<Capabilities::Item> &rows, const QSet<QStr
 // ---- CapabilitiesPage
 
 CapabilitiesPage::CapabilitiesPage(GatewayClient *client, BotModel *bots, QObject *parent)
-    : QObject(parent), m_client(client), m_bots(bots) {}
+    : QObject(parent), m_client(client), m_bots(bots) {
+    m_actionPoll.setInterval(1200);
+    connect(&m_actionPoll, &QTimer::timeout, this, &CapabilitiesPage::pollUninstall);
+}
 
 QString CapabilitiesPage::botName() const {
     const BotModel::Bot *bot = m_bots->find(m_bot);
@@ -272,6 +287,19 @@ QString CapabilitiesPage::footer() const {
 
 void CapabilitiesPage::reset() {
     ++m_generation;
+    m_actionPoll.stop();
+    ++m_actionGeneration;
+    m_actionName.clear();
+    ++m_skillGeneration;
+    m_skillOpen = false;
+    m_skillName.clear();
+    m_skillState.clear();
+    m_skillContent.clear();
+    m_skillError.clear();
+    m_skillOn = false;
+    m_skillCanUninstall = false;
+    m_skillUninstalling = false;
+    m_skillUninstallError.clear();
     m_lists.clear();
     m_loading.clear();
     m_errors.clear();
@@ -302,6 +330,8 @@ void CapabilitiesPage::hide() {
 void CapabilitiesPage::pickBot(const QString &bot) {
     if (bot.isEmpty() || bot == m_bot)
         return;
+    if (m_skillOpen)
+        closeSkill();
     m_bot = bot;
     if (!m_lists.contains(slot()))
         load(m_bot, m_tab);
@@ -312,6 +342,8 @@ void CapabilitiesPage::pickTab(const QString &tab) {
     static const QStringList known{"skills", "tools", "connectors", "plugins"};
     if (!known.contains(tab) || tab == m_tab)
         return;
+    if (m_skillOpen)
+        closeSkill();
     m_tab = tab;
     if (!m_lists.contains(slot()))
         load(m_bot, m_tab);
@@ -427,6 +459,8 @@ void CapabilitiesPage::toggle(const QString &key, bool on) {
     if (it == list.end() || !it->canToggle || m_client->status() != GatewayClient::Status::Connected)
         return;
     m_queue << Write{m_bot, m_tab, key, on};
+    if (m_tab == u"skills" && m_skillOpen && key == m_skillName)
+        m_skillOn = on;
     show_();
     next();
 }
@@ -498,6 +532,12 @@ void CapabilitiesPage::written(const Write &w, bool ok, const QString &reason, b
                 }
             }
         }
+    if (w.tab == u"skills" && m_skillOpen && w.bot == m_bot && w.key == m_skillName)
+        for (const Capabilities::Item &item : list)
+            if (item.key == w.key) {
+                m_skillOn = item.on;
+                break;
+            }
     if (!ok)
         emit notice(Diagnostics::failed(tr("Couldn’t Change %1: %2").arg(title, reason.isEmpty() ? tr("the gateway refused it.") : reason)));
     else if (restart)
@@ -505,4 +545,186 @@ void CapabilitiesPage::written(const Write &w, bool ok, const QString &reason, b
                          : tr("%1 is off. Restart your gateway to apply it.").arg(title));
     show_();
     next();
+}
+
+// ---- A skill's page
+
+void CapabilitiesPage::openSkill(const QString &key) {
+    if (!m_client || key.isEmpty())
+        return;
+    ++m_skillGeneration;
+    m_skillOpen = true;
+    m_skillName = key;
+    m_skillState = QStringLiteral("loading");
+    m_skillContent.clear();
+    m_skillError.clear();
+    m_skillUninstallError.clear();
+    m_skillUninstalling = false;
+    bool on = false;
+    bool canUninstall = false;
+    for (const Capabilities::Item &item : m_lists.value(m_bot + QStringLiteral("/skills")))
+        if (item.key == key) {
+            on = item.on;
+            canUninstall = item.provenance == u"hub";
+            break;
+        }
+    m_skillOn = on;
+    m_skillCanUninstall = canUninstall;
+    emit changed();
+    const int generation = m_skillGeneration;
+    const QString bot = m_bot;
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), bot);
+    query.addQueryItem(QStringLiteral("name"), key);
+    m_client->get(QStringLiteral("/api/skills/content"), query, [this, generation, bot, key](int status, const QByteArray &body) {
+        if (generation != m_skillGeneration || !m_skillOpen || m_skillName != key || m_bot != bot)
+            return;
+        const QJsonObject json = QJsonDocument::fromJson(body).object();
+        if (status != 200 || !json.value("content").isString()) {
+            m_skillState = QStringLiteral("failed");
+            const QString detail = json.value("detail").toString().trimmed();
+            m_skillError = !detail.isEmpty() ? detail
+                : status == 0 ? tr("Your gateway didn't answer.")
+                : status == 404 ? tr("This skill isn’t on your gateway any more.")
+                : tr("The gateway answered %1.").arg(status);
+            emit changed();
+            return;
+        }
+        m_skillContent = Capabilities::stripFrontMatter(json.value("content").toString());
+        m_skillState = QStringLiteral("shown");
+        emit changed();
+    });
+}
+
+void CapabilitiesPage::closeSkill() {
+    if (!m_skillOpen && m_skillState.isEmpty())
+        return;
+    ++m_skillGeneration;
+    m_skillOpen = false;
+    m_skillName.clear();
+    m_skillState.clear();
+    m_skillContent.clear();
+    m_skillError.clear();
+    m_skillOn = false;
+    m_skillCanUninstall = false;
+    m_skillUninstalling = false;
+    m_skillUninstallError.clear();
+    emit changed();
+}
+
+void CapabilitiesPage::retrySkill() {
+    if (m_skillOpen && !m_skillName.isEmpty())
+        openSkill(m_skillName);
+}
+
+void CapabilitiesPage::uninstallSkill() {
+    if (!m_client || !m_skillOpen || !m_skillCanUninstall || m_skillUninstalling
+            || m_client->status() != GatewayClient::Status::Connected)
+        return;
+    const QString bot = m_bot;
+    const QString key = m_skillName;
+    const QString title = key;
+    m_skillUninstalling = true;
+    m_skillUninstallError.clear();
+    emit changed();
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), bot);
+    m_client->post(QStringLiteral("/api/skills/hub/uninstall"), query, QJsonObject{{"name", key}},
+                   [this, bot, key, title](int status, const QByteArray &body) {
+        const QJsonObject json = QJsonDocument::fromJson(body).object();
+        if (status != 200 || json.value("ok") == QJsonValue(false)) {
+            QString why = json.value("detail").toString().trimmed();
+            if (why.isEmpty())
+                why = status == 0 ? tr("Your gateway didn't answer.") : tr("The gateway answered %1.").arg(status);
+            m_skillUninstalling = false;
+            if (m_skillOpen && m_bot == bot && m_skillName == key)
+                m_skillUninstallError = why;
+            emit notice(Diagnostics::failed(tr("Couldn’t Uninstall %1: %2").arg(title, why)));
+            emit changed();
+            return;
+        }
+        m_actionName = json.value("name").toString(QStringLiteral("skills-uninstall-") + key);
+        m_actionBot = bot;
+        m_actionKey = key;
+        m_actionTitle = title;
+        ++m_actionGeneration;
+        pollUninstall();
+        m_actionPoll.start();
+    });
+}
+
+void CapabilitiesPage::pollUninstall() {
+    if (!m_client || m_actionName.isEmpty())
+        return;
+    const int generation = m_actionGeneration;
+    const QString name = m_actionName;
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("lines"), QStringLiteral("200"));
+    query.addQueryItem(QStringLiteral("profile"), m_actionBot);
+    m_client->get(QStringLiteral("/api/actions/%1/status").arg(QString::fromLatin1(QUrl::toPercentEncoding(name))), query,
+                  [this, generation, name](int status, const QByteArray &body) {
+        if (generation != m_actionGeneration || name != m_actionName)
+            return;
+        if (status == 404) {
+            finishUninstall(false, tr("The gateway doesn’t have this yet. Update Hermes on the computer running Hermes."));
+            return;
+        }
+        if (status != 200)
+            return; // the link may be down: keep waiting for it to come back
+        const QJsonObject json = QJsonDocument::fromJson(body).object();
+        if (json.value("running").toBool(true))
+            return;
+        const bool ok = json.value("exit_code").isDouble() && json.value("exit_code").toInt() == 0;
+        QString reason;
+        if (!ok) {
+            const QJsonArray lines = json.value("lines").toArray();
+            for (int i = int(lines.size()) - 1; i >= 0; --i) {
+                const QString line = lines.at(i).toString().trimmed();
+                if (!line.isEmpty() && !line.startsWith(QLatin1String("==="))) {
+                    reason = line;
+                    break;
+                }
+            }
+            if (reason.isEmpty())
+                reason = json.value("exit_code").isDouble()
+                    ? tr("Hermes stopped with an error (exit %1).").arg(json.value("exit_code").toInt())
+                    : tr("The uninstall didn’t finish.");
+        }
+        finishUninstall(ok, reason);
+    });
+}
+
+void CapabilitiesPage::finishUninstall(bool ok, const QString &reason) {
+    m_actionPoll.stop();
+    m_actionName.clear();
+    ++m_actionGeneration;
+    const QString bot = m_actionBot, key = m_actionKey, title = m_actionTitle;
+    m_actionBot.clear();
+    m_actionKey.clear();
+    m_actionTitle.clear();
+    const bool onPage = m_skillOpen && m_bot == bot && m_skillName == key;
+    if (onPage) {
+        m_skillUninstalling = false;
+        if (!ok)
+            m_skillUninstallError = reason;
+    }
+    if (ok) {
+        QList<Capabilities::Item> &list = m_lists[bot + QStringLiteral("/skills")];
+        list.erase(std::remove_if(list.begin(), list.end(), [&](const Capabilities::Item &item) { return item.key == key; }), list.end());
+        if (onPage) {
+            ++m_skillGeneration;
+            m_skillOpen = false;
+            m_skillName.clear();
+            m_skillState.clear();
+            m_skillContent.clear();
+            m_skillError.clear();
+            m_skillOn = false;
+            m_skillCanUninstall = false;
+            m_skillUninstallError.clear();
+        }
+        load(bot, QStringLiteral("skills"));
+    } else {
+        emit notice(Diagnostics::failed(tr("Couldn’t Uninstall %1: %2").arg(title, reason.isEmpty() ? tr("the gateway refused it.") : reason)));
+    }
+    show_();
 }
