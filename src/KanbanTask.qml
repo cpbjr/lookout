@@ -349,6 +349,44 @@ Dialog {
                 Label { visible: !!sheet.d.createdBy; text: sheet.d.createdBy || "" }
                 Label { visible: (sheet.d.failures || 0) > 0; text: qsTr("Failed Runs in a Row"); color: theme.colors.muted }
                 Label { visible: (sheet.d.failures || 0) > 0; text: sheet.d.failures || 0; color: theme.colors.red }
+                Label { text: qsTr("Model"); color: theme.colors.muted }
+                Label {
+                    objectName: "kanbanSheetModel"
+                    Layout.fillWidth: true
+                    text: sheet.d.model || ""
+                    wrapMode: Text.Wrap
+                }
+                Label { visible: !!(sheet.d.workspace || ""); text: qsTr("Workspace"); color: theme.colors.muted }
+                Button {
+                    objectName: "kanbanSheetWorkspace"
+                    visible: !!(sheet.d.workspace || "")
+                    flat: true
+                    Layout.fillWidth: true
+                    Accessible.name: qsTr("Workspace: %1. Copies the path").arg(sheet.d.workspace || "")
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Copies the path")
+                    onClicked: backend.copyText(sheet.d.workspace)
+                    contentItem: Label {
+                        text: sheet.d.workspace || ""
+                        font.family: "monospace"
+                        font.pixelSize: 12
+                        wrapMode: Text.WrapAnywhere
+                        horizontalAlignment: Text.AlignLeft
+                        color: theme.foreground
+                    }
+                }
+                Label { text: qsTr("Task ID"); color: theme.colors.muted }
+                TextEdit {
+                    objectName: "kanbanSheetTaskId"
+                    Layout.fillWidth: true
+                    readOnly: true
+                    selectByMouse: true
+                    text: sheet.d.id || ""
+                    color: theme.colors.muted
+                    font.family: "monospace"
+                    font.pixelSize: 12
+                    wrapMode: TextEdit.WrapAnywhere
+                }
             }
 
             // What it waits on, and what waits on it; each opens in this sheet.
