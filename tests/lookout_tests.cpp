@@ -10859,6 +10859,13 @@ private slots:
         QCOMPARE(Kanban::filter(board, "BRANCH").count("todo"), 1);
         QCOMPARE(Kanban::filter(board, "t3").count("ready"), 1);
         QCOMPARE(Kanban::deleteMessage("Ship it"), QString("“Ship it” is deleted for every bot and device. This can’t be undone."));
+        // The task sheet's details: the model override in words, else the bot's own.
+        Kanban::Task withModel;
+        QCOMPARE(Kanban::modelWords(withModel), QString("The bot’s own"));
+        withModel.modelOverride = "claude-opus-4-5-20251101";
+        QCOMPARE(Kanban::modelWords(withModel), QString("Opus 4.5"));
+        withModel.reasoningEffort = "high";
+        QCOMPARE(Kanban::modelWords(withModel), QString("Opus 4.5 · High"));
 
         // Attachments and Estimate Effort (spec 1x-pages §4.6, 3x-morepages §4).
         QCOMPARE(Kanban::attachmentSize(0), QString());
@@ -11084,6 +11091,8 @@ private slots:
         gateway.post("/__fixture/kanban", {{"on", true}, {"boards", QJsonObject{{"default", QJsonObject{{"name", "default"}, {"tasks", QJsonArray{
             QJsonObject{{"id", "t1"}, {"title", "Cut the 2.4 branch"}, {"status", "todo"}, {"created_at", at}, {"created_by", "default"},
                         {"body", "Cut it from main."}, {"_parents", QJsonArray{"t2"}}, {"_log", "step 1\nstep 2\n"},
+                        {"model_override", "claude-opus-4-5-20251101"}, {"reasoning_effort", "high"},
+                        {"workspace_path", "/home/u/projects/site"},
                         {"_diagnostics", QJsonArray{QJsonObject{{"kind", "needs_input"}, {"severity", "warning"}, {"title", "Waiting on you"},
                             {"detail", "The worker asked a question it cannot answer itself."}, {"count", 2},
                             {"actions", QJsonArray{QJsonObject{{"kind", "unblock"}, {"label", "Unblock"}},
@@ -11118,6 +11127,9 @@ private slots:
         QCOMPARE(d.value("assigneeName").toString(), QString("No One"));
         QCOMPARE(d.value("priorityWords").toString(), QString("None"));
         QCOMPARE(d.value("createdBy").toString(), QString("Hermes"));
+        QCOMPARE(d.value("id").toString(), QString("t1"));
+        QCOMPARE(d.value("model").toString(), QString("Opus 4.5 · High"));
+        QCOMPARE(d.value("workspace").toString(), QString("/home/u/projects/site"));
         QCOMPARE(d.value("waitingOn").toList().first().toMap().value("title").toString(), QString("Approve the notes"));
         QCOMPARE(d.value("activity").toList().first().toMap().value("label").toString(), QString("Progress update"));
         QCOMPARE(d.value("activity").toList().first().toMap().value("detail").toString(), QString("Looking"));
@@ -11248,6 +11260,8 @@ private slots:
         // A linked task opens in the same sheet; on a running one, Post and Start Over starts it again.
         kanban->openTaskSheet("t2");
         QTRY_COMPARE_WITH_TIMEOUT(kanban->detail().value("title").toString(), QString("Approve the notes"), 5000);
+        QCOMPARE(kanban->detail().value("model").toString(), QString("The bot’s own"));
+        QVERIFY(!kanban->detail().contains("workspace"));
         QVERIFY(kanban->detail().value("estimate").toString().isEmpty());
         gateway.post("/__fixture/kanban", {{"estimate_fail", "No model is configured"}});
         kanban->runEstimate();
@@ -11354,6 +11368,8 @@ private slots:
             {"default", QJsonObject{{"name", "default"}, {"tasks", QJsonArray{
                 QJsonObject{{"id", "t1"}, {"title", "Approve the release notes"}, {"status", "blocked"}, {"assignee", "deploys"},
                             {"block_kind", "needs_input"}, {"created_at", now - 7200},
+                            {"model_override", "claude-opus-4-5-20251101"}, {"reasoning_effort", "high"},
+                            {"workspace_path", "/home/u/projects/site"},
                             {"_attachments", QJsonArray{QJsonObject{{"id", "7"}, {"task_id", "t1"}, {"filename", "brief.pdf"},
                                                                      {"content_type", "application/pdf"}, {"size", 48211},
                                                                      {"uploaded_by", "desktop"}, {"stored_path", "/tmp/brief.pdf"},
@@ -11404,6 +11420,13 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(item(sheetBody, "kanbanSheetTitle")->property("text").toString(), QString("Approve the release notes"), 5000);
         QCOMPARE(item(sheetBody, "kanbanSheetLine")->property("text").toString(), QString("Needs your input."));
         QCOMPARE(item(sheetBody, "kanbanSheetQuick")->property("text").toString(), QString("Unblock"));
+        // The details foot: the model in words, the workspace copied on press, and the task's id.
+        QCOMPARE(item(sheetBody, "kanbanSheetModel")->property("text").toString(), QString("Opus 4.5 · High"));
+        auto *workspace = item(sheetBody, "kanbanSheetWorkspace");
+        QVERIFY(workspace->isVisible());
+        QMetaObject::invokeMethod(workspace, "clicked");
+        QCOMPARE(QGuiApplication::clipboard()->text(), QString("/home/u/projects/site"));
+        QCOMPARE(item(sheetBody, "kanbanSheetTaskId")->property("text").toString(), QString("t1"));
 
         // Its attachment opens, Add Attachment is there, and Estimate Effort asks and shows its words.
         QTRY_VERIFY_WITH_TIMEOUT(item(sheetBody, "kanbanSheetAttachment-0"), 5000);

@@ -2,6 +2,8 @@
 // Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
 #include "kanban.h"
 
+#include "modelnames.h"
+
 #include <QObject>
 #include <QRegularExpression>
 #include <QHash>
@@ -108,6 +110,9 @@ std::optional<Task> taskFromJson(const QJsonValue &json) {
     task.latestSummary = str(o, "latest_summary");
     task.result = str(o, "result");
     task.createdBy = str(o, "created_by");
+    task.modelOverride = str(o, "model_override");
+    task.reasoningEffort = str(o, "reasoning_effort");
+    task.workspacePath = str(o, "workspace_path");
     task.lastFailureError = str(o, "last_failure_error");
     task.consecutiveFailures = whole(o, "consecutive_failures");
     return task;
@@ -320,6 +325,17 @@ QString runner(const Task &task, const QString &fallback) {
     if (!task.assignee.isEmpty())
         return task.assignee;
     return task.status == u"ready" ? fallback : QString();
+}
+
+QString modelWords(const Task &task) {
+    const QString override = task.modelOverride.trimmed();
+    if (override.isEmpty())
+        return QObject::tr("The bot’s own");
+    QString words = ModelNames::displayName(override);
+    const QString effort = task.reasoningEffort.trimmed();
+    if (!effort.isEmpty())
+        words += QStringLiteral(" · ") + ModelNames::effortLabel(effort);
+    return words;
 }
 
 QList<Bit> bits(const Task &task, const QString &fallback, const std::function<QString(const QString &)> &botName,
