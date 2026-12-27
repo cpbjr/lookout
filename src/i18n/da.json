@@ -93,6 +93,10 @@
     "one": "%n kategori",
     "other": "%n kategorier"
   },
+  "%n columns": {
+    "one": "%n kolonne",
+    "other": "%n kolonner"
+  },
   "%n comments": {
     "one": "%n kommentar",
     "other": "%n kommentarer"
@@ -128,6 +132,10 @@
   "%n queued · send after this reply": {
     "one": "%n i kø · sendes efter dette svar",
     "other": "%n i kø · sendes efter dette svar"
+  },
+  "%n rows": {
+    "one": "%n række",
+    "other": "%n rækker"
   },
   "%n sessions": {
     "one": "%n session",
@@ -352,6 +360,7 @@
   "Copy Task ID": "Kopiér opgave-id",
   "Copy Title": "Kopiér titel",
   "Copy URL": "Kopiér URL",
+  "Copy as Text": "Kopiér som tekst",
   "Copy message": "Kopiér beskeden",
   "Copy the secret now. It is only shown once.": "Kopiér hemmeligheden nu. Den vises kun én gang.",
   "Copy this and send it with a bug report. Passwords, tokens, cookies and web-address details are removed, but error text is included, so read it before you share it.": "Kopiér dette og send det med en fejlrapport. Adgangskoder, tokens, cookies og detaljer fra webadresser er fjernet, men fejltekst er med, så læs det, før du deler det.",
@@ -571,6 +580,8 @@
   "Everything after this message is removed from the chat, and it runs again from here.": "Alt efter denne besked fjernes fra chatten, og den kører igen herfra.",
   "Everything after this message is removed from the chat, and it runs again from your edit.": "Alt efter denne besked fjernes fra chatten, og den kører igen fra din rettelse.",
   "Exit code": "Afslutningskode",
+  "Expand": "Udvid",
+  "Expand table": "Udvid tabel",
   "Expiry (MM/YY)": "Udløb (MM/ÅÅ)",
   "Explored %1": "Udforskede %1",
   "Explored %n files": {
@@ -1220,6 +1231,7 @@
   "Switch to another gateway": "Skift til en anden gateway",
   "Switching to %1…": "Skifter til %1…",
   "System": "System",
+  "Table": "Tabel",
   "Task": "Opgave",
   "Taught by You": "Lært af dig",
   "Test Connection": "Test forbindelse",

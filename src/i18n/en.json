@@ -93,6 +93,10 @@
     "one": "%n category",
     "other": "%n categories"
   },
+  "%n columns": {
+    "one": "%n column",
+    "other": "%n columns"
+  },
   "%n comments": {
     "one": "%n comment",
     "other": "%n comments"
@@ -128,6 +132,10 @@
   "%n queued · send after this reply": {
     "one": "%n queued · sends after this reply",
     "other": "%n queued · send after this reply"
+  },
+  "%n rows": {
+    "one": "%n row",
+    "other": "%n rows"
   },
   "%n sessions": {
     "one": "%n session",
@@ -352,6 +360,7 @@
   "Copy Task ID": "Copy Task ID",
   "Copy Title": "Copy Title",
   "Copy URL": "Copy URL",
+  "Copy as Text": "Copy as Text",
   "Copy message": "Copy message",
   "Copy the secret now. It is only shown once.": "Copy the secret now. It is only shown once.",
   "Copy this and send it with a bug report. Passwords, tokens, cookies and web-address details are removed, but error text is included, so read it before you share it.": "Copy this and send it with a bug report. Passwords, tokens, cookies and web-address details are removed, but error text is included, so read it before you share it.",
@@ -571,6 +580,8 @@
   "Everything after this message is removed from the chat, and it runs again from here.": "Everything after this message is removed from the chat, and it runs again from here.",
   "Everything after this message is removed from the chat, and it runs again from your edit.": "Everything after this message is removed from the chat, and it runs again from your edit.",
   "Exit code": "Exit code",
+  "Expand": "Expand",
+  "Expand table": "Expand table",
   "Expiry (MM/YY)": "Expiry (MM/YY)",
   "Explored %1": "Explored %1",
   "Explored %n files": {
@@ -1220,6 +1231,7 @@
   "Switch to another gateway": "Switch to another gateway",
   "Switching to %1…": "Switching to %1…",
   "System": "System",
+  "Table": "Table",
   "Task": "Task",
   "Taught by You": "Taught by You",
   "Test Connection": "Test Connection",

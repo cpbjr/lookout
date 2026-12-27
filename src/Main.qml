@@ -80,6 +80,11 @@ ApplicationWindow {
     readonly property font monoFont: Qt.font({family: "monospace", pointSize: win.font.pointSize})
     // The slash menu's chosen row, -1 for none: no row is chosen when it opens, so Enter sends what's typed.
     property int slashIndex: -1
+    function openTable(table) {
+        tableSheet.table = table
+        tableSheet.copied = false
+        tableSheet.open()
+    }
     function showSlashRow() {
         const rows = backend.slash.rows
         for (let i = 0; i < rows.length; ++i)
@@ -940,6 +945,8 @@ ApplicationWindow {
                         required property var reactions
                         // Photos and files it carried: {kind, name, path, local, url}.
                         required property var attachments
+                        // Markdown tables in a reply, for the Expand buttons and Table sheet.
+                        readonly property var tables: kind === "assistant" && markdown.length > 0 ? backend.markdownTables(markdown) : []
                         readonly property bool stepped: parts.length > 0
                         readonly property bool hasMedia: attachments.length > 0
                         // A message that was only photos or files has no words to draw.
@@ -1087,6 +1094,7 @@ ApplicationWindow {
                             anchors.horizontalCenter: notice ? parent.horizontalCenter : undefined
                             width: row.stepped ? row.width * 0.8 : Math.min(body.implicitWidth + 24, row.width * 0.8)
                             height: (row.stepped ? pieces.implicitHeight : body.implicitHeight) + 16
+                                    + (row.tables.length > 0 ? 28 : 0)
                             radius: theme.radius
                             color: mine ? theme.colors.selection : "transparent"
                             // A command's answer sits in a box of its own, apart from what the bot said.
@@ -1118,6 +1126,7 @@ ApplicationWindow {
                                 anchors.margins: 8
                                 anchors.leftMargin: 12
                                 anchors.rightMargin: 12
+                                anchors.bottomMargin: row.tables.length > 0 ? 36 : 8
                                 spacing: 4
                                 Repeater {
                                     model: row.stepped ? row.parts : []
@@ -1200,6 +1209,7 @@ ApplicationWindow {
                                 anchors.margins: 8
                                 anchors.leftMargin: 12
                                 anchors.rightMargin: 12
+                                anchors.bottomMargin: row.tables.length > 0 ? 36 : 8
                                 // Replies are Markdown, drawn by Qt's GitHub-flavoured renderer; what you typed stays as typed.
                                 readonly property bool rich: row.kind === "assistant" && row.text.length > 0
                                 text: rich ? row.markdown : (row.text.length > 0 ? row.text : (row.streaming ? "…" : ""))
@@ -1238,6 +1248,37 @@ ApplicationWindow {
                                 selectedTextColor: theme.accentForeground
                                 // A command's answer is set as the gateway wrote it, in columns.
                                 font: row.kind === "slash" ? win.monoFont : win.font
+                            }
+
+                            // A table opens in its own sheet, as HQ's does.
+                            Row {
+                                id: tableBar
+                                objectName: "tableButtons-" + row.index
+                                visible: row.tables.length > 0
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.bottom: parent.bottom
+                                anchors.leftMargin: 12
+                                anchors.rightMargin: 12
+                                anchors.bottomMargin: 4
+                                height: 26
+                                spacing: 4
+                                Repeater {
+                                    model: row.tables
+                                    delegate: Button {
+                                        id: tableExpand
+                                        required property var modelData
+                                        required property int index
+                                        objectName: "tableExpand-" + row.index + "-" + index
+                                        flat: true
+                                        font.capitalization: Font.MixedCase
+                                        text: "⤢  " + qsTr("Expand")
+                                        Accessible.name: qsTr("Expand table")
+                                        ToolTip.visible: hovered
+                                        ToolTip.text: modelData.title || qsTr("Table")
+                                        onClicked: win.openTable(modelData)
+                                    }
+                                }
                             }
                         }
                     }
@@ -1821,6 +1862,127 @@ ApplicationWindow {
         color: theme.colors.muted
         text: noticeLabel.text
         z: 10
+    }
+
+    // A Markdown table in a reply, opened as a grid with Copy as Text (HQ's spec 3x-transcript §3.4).
+    Dialog {
+        id: tableSheet
+        objectName: "tableSheet"
+        property var table: ({})
+        property bool copied: false
+        function columnCount() {
+            const rows = table.rows || []
+            return rows.length > 0 ? rows[0].length : 0
+        }
+        title: qsTr("Table")
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        width: Math.min(parent ? parent.width - 48 : 900, 900)
+        height: Math.min(parent ? parent.height - 48 : 700, 700)
+        padding: 16
+        onClosed: copied = false
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        contentItem: ColumnLayout {
+            spacing: 10
+            Label {
+                objectName: "tableSheetTitle"
+                Layout.fillWidth: true
+                visible: (tableSheet.table.title || "").length > 0
+                text: tableSheet.table.title || ""
+                font.bold: true
+                font.pixelSize: 18
+                elide: Text.ElideRight
+            }
+            Label {
+                objectName: "tableSheetSubtitle"
+                Layout.fillWidth: true
+                color: theme.colors.muted
+                font.pixelSize: 12
+                text: qsTr("%n rows", "", Math.max(0, (tableSheet.table.rows || []).length - 1)) + " · "
+                      + qsTr("%n columns", "", tableSheet.columnCount())
+            }
+            ScrollView {
+                id: tableScroll
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                contentWidth: tableGrid.implicitWidth
+                contentHeight: tableGrid.implicitHeight
+                ScrollBar.horizontal: ScrollBar {}
+                ScrollBar.vertical: ScrollBar {}
+                Column {
+                    id: tableGrid
+                    spacing: 0
+                    Repeater {
+                        model: tableSheet.table.rows || []
+                        delegate: Row {
+                            id: tableRow
+                            required property var modelData
+                            required property int index
+                            spacing: 0
+                            Repeater {
+                                model: tableRow.modelData
+                                delegate: Rectangle {
+                                    id: tableCell
+                                    required property var modelData
+                                    required property int index
+                                    width: Math.min(320, Math.max(80, String(modelData).length * 7 + 16))
+                                    height: Math.max(32, cellLabel.implicitHeight + 14)
+                                    color: tableRow.index === 0 ? theme.colors.selection : "transparent"
+                                    border.width: 1
+                                    border.color: theme.colors.selection
+                                    Label {
+                                        id: cellLabel
+                                        objectName: "tableCell-" + tableRow.index + "-" + tableCell.index
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 8
+                                        anchors.rightMargin: 8
+                                        anchors.topMargin: 6
+                                        anchors.bottomMargin: 6
+                                        text: String(modelData)
+                                        wrapMode: Text.Wrap
+                                        font.bold: tableRow.index === 0
+                                        horizontalAlignment: (tableSheet.table.numeric || [])[tableCell.index]
+                                                             ? Text.AlignRight : Text.AlignLeft
+                                        verticalAlignment: Text.AlignVCenter
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Button {
+                    objectName: "tableCopyText"
+                    font.capitalization: Font.MixedCase
+                    text: tableSheet.copied ? qsTr("Copied") : qsTr("Copy as Text")
+                    onClicked: {
+                        backend.copyText(tableSheet.table.plain || "")
+                        tableSheet.copied = true
+                        copiedTimer.restart()
+                    }
+                }
+                Item { Layout.fillWidth: true }
+                Button {
+                    objectName: "tableDone"
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Done")
+                    onClicked: tableSheet.close()
+                }
+            }
+            Timer {
+                id: copiedTimer
+                interval: 2000
+                onTriggered: tableSheet.copied = false
+            }
+        }
     }
 
     // A step's details: its command or input, what it printed, and how it ended (spec 03, §8.8).
