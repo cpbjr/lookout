@@ -6160,6 +6160,23 @@ private slots:
         QCOMPARE(Capabilities::pluginRefCheck("abc123"),
                  QString("Must be a full 40-character commit SHA (branches and tags are not accepted)."));
         QVERIFY(Capabilities::pluginRefCheck(QString(40, 'a')).isEmpty());
+        // Add a Connector's name, URL and secret-key rules.
+        QVERIFY(Capabilities::connectorNameCheck("notes", {}).isEmpty());
+        QCOMPARE(Capabilities::connectorNameCheck("bad name", {}),
+                 QString("Names use 1-64 letters, digits, dots, dashes, or underscores."));
+        QCOMPARE(Capabilities::connectorNameCheck(QString(65, 'a'), {}),
+                 QString("Names use 1-64 letters, digits, dots, dashes, or underscores."));
+        QCOMPARE(Capabilities::connectorNameCheck("GitHub", QStringList{"github"}),
+                 QString("That name is already used."));
+        QVERIFY(Capabilities::connectorUrlValid("https://notes.example/mcp"));
+        QVERIFY(Capabilities::connectorUrlValid("http://127.0.0.1:10010/__mcp/notes"));
+        QVERIFY(!Capabilities::connectorUrlValid("ftp://notes.example/mcp"));
+        QVERIFY(!Capabilities::connectorUrlValid("notes.example/mcp"));
+        QVERIFY(Capabilities::mcpSecretKey("Authorization"));
+        QVERIFY(Capabilities::mcpSecretKey("X-Api-Key"));
+        QVERIFY(Capabilities::mcpSecretKey("GITHUB_TOKEN"));
+        QVERIFY(!Capabilities::mcpSecretKey("X-Trace"));
+        QVERIFY(!Capabilities::mcpSecretKey("ROOT"));
         // A skill's provenance, and a SKILL.md body without its front matter.
         const auto hubSkills = Capabilities::skills(QJsonArray{QJsonObject{{"name", "blender-mcp"}, {"provenance", "hub"}, {"enabled", false}}});
         QCOMPARE(hubSkills.first().provenance, QString("hub"));
@@ -6964,6 +6981,178 @@ private slots:
         QVERIFY(!caps->connectorOpen());
     }
 
+    void capabilitiesAddAConnector() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/capabilities", {{"default", QJsonObject{{"servers", QJsonArray{}}}}});
+        Backend backend;
+        QSignalSpy notices(&backend, &Backend::notice);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        CapabilitiesPage *caps = backend.capabilities();
+        caps->show("default");
+        caps->pickTab("connectors");
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->loading(), 5000);
+        QCOMPARE(caps->items()->count(), 0);
+        QCOMPARE(caps->emptyText(), QString("No connectors yet."));
+        QCOMPARE(caps->footer(), QString("Add an MCP server Hermes can use."));
+
+        QJsonObject githubServer{{"name", "github"}, {"url", "https://api.github.example/mcp"}, {"enabled", true},
+                                 {"status", "ok"}, {"tools", 3}};
+        QJsonObject kanbanServer{{"name", "kanban"}, {"source", "plugin"}, {"plugin", "kanban"}, {"enabled", true},
+                                 {"status", "ok"}, {"tools", 4}};
+        QJsonObject withServers{{"servers", QJsonArray{githubServer, kanbanServer}}};
+        gateway.post("/__fixture/capabilities", {{"default", withServers}});
+        caps->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(caps->items()->count(), 2, 5000);
+
+        // The form validates as it's typed: a bad name or a started pair without a key keeps Add off.
+        caps->openConnectorAdd();
+        QVERIFY(caps->connectorAddOpen());
+        QCOMPARE(caps->connectorAddType(), QString("web"));
+        QCOMPARE(caps->connectorAddAuth(), QString("none"));
+        QVERIFY(!caps->connectorAddCanGo());
+        QVERIFY(!caps->connectorAddDirty());
+        caps->setConnectorAddName("Bad Name");
+        QCOMPARE(caps->connectorAddNameError(),
+                 QString("Names use 1-64 letters, digits, dots, dashes, or underscores."));
+        QVERIFY(caps->connectorAddDirty());
+        caps->setConnectorAddName("Kanban");
+        QCOMPARE(caps->connectorAddNameError(), QString("That name is already used."));
+        QVERIFY(!caps->connectorAddCanGo());
+        caps->setConnectorAddName("notes");
+        QVERIFY(caps->connectorAddNameError().isEmpty());
+        caps->setConnectorAddUrl("ftp://notes.example/mcp");
+        QVERIFY(!caps->connectorAddCanGo());
+        caps->setConnectorAddUrl("http://127.0.0.1:10010/__mcp/notes");
+        QVERIFY(caps->connectorAddCanGo());
+        caps->setConnectorAddHeaders({QVariantMap{{"key", ""}, {"value", "x"}}});
+        QVERIFY(!caps->connectorAddCanGo());
+        caps->setConnectorAddHeaders({QVariantMap{{"key", "X-Trace"}, {"value", "1"}}});
+        QVERIFY(caps->connectorAddCanGo());
+
+        // A Bearer token goes in bearer_token, never in config; Add closes, the page opens, the notice is kept.
+        caps->setConnectorAddAuth("bearer");
+        caps->setConnectorAddToken("test-token-123");
+        const int reloadsBefore = gateway.state().value("reloads").toInt();
+        caps->submitConnectorAdd();
+        QVERIFY(caps->connectorAddBusy());
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->connectorAddBusy(), 5000);
+        QVERIFY(!caps->connectorAddOpen());
+        QCOMPARE(caps->connectorNoticeText(), QString("Saved. Its tools load in new chats."));
+        QTRY_VERIFY_WITH_TIMEOUT(caps->connectorOpen(), 5000);
+        QCOMPARE(caps->connectorName(), QString("notes"));
+        QCOMPARE(caps->connectorState(), QString("ok"));
+        QCOMPARE(caps->connectorStatusWords(), QString("Connected · 3 tools"));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("reloads").toInt(), reloadsBefore + 1, 5000);
+        QJsonObject add = gateway.state().value("mcp_adds").toArray().last().toObject();
+        QCOMPARE(add.value("profile").toString(), QString("default"));
+        QCOMPARE(add.value("name").toString(), QString("notes"));
+        QCOMPARE(add.value("bearer_token").toString(), QString("test-token-123"));
+        QJsonObject config = add.value("config").toObject();
+        QVERIFY(!config.contains("bearer_token"));
+        QVERIFY(!config.contains("auth"));
+        QCOMPARE(config.value("url").toString(), QString("http://127.0.0.1:10010/__mcp/notes"));
+        QCOMPARE(config.value("headers").toObject(), (QJsonObject{{"X-Trace", "1"}}));
+        caps->dismissConnectorNotice();
+        QCOMPARE(caps->connectorNoticeText(), QString());
+        caps->closeConnector();
+
+        // A name the gateway says already exists (4090) is the inline caption, with no notice.
+        gateway.post("/__fixture/connector-add", {{"refuse", "server 'ghost' already exists"}, {"code", 4090}});
+        const int noticeCount = notices.size();
+        caps->openConnectorAdd();
+        caps->setConnectorAddName("ghost");
+        caps->setConnectorAddUrl("https://ghost.example/mcp");
+        QVERIFY(caps->connectorAddCanGo());
+        caps->submitConnectorAdd();
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->connectorAddBusy(), 5000);
+        QVERIFY(caps->connectorAddOpen());
+        QCOMPARE(caps->connectorAddNameError(), QString("That name is already used."));
+        QVERIFY(!caps->connectorAddCanGo());
+        QTest::qWait(100);
+        QCOMPARE(notices.size(), noticeCount);
+        caps->closeConnectorAdd();
+        QVERIFY(!caps->connectorAddDirty());
+
+        // A plugin's name and the gateway's other refusals say why and keep the form open.
+        gateway.post("/__fixture/connector-add", {{"reset", true}});
+        gateway.post("/__fixture/connector-add", {{"refuse", "server 'taken' is provided by plugin 'p' and cannot be modified"}});
+        caps->openConnectorAdd();
+        caps->setConnectorAddName("taken");
+        caps->setConnectorAddUrl("https://taken.example/mcp");
+        caps->submitConnectorAdd();
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->connectorAddBusy(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(notices.last().first().toString(),
+                                  QString("Couldn’t Add taken: A plugin already provides a connector with this name."), 5000);
+        QVERIFY(caps->connectorAddOpen());
+        caps->closeConnectorAdd();
+
+        gateway.post("/__fixture/connector-add", {{"reset", true}, {"refuse", "config must specify a 'url' or a 'command'"}, {"code", 4063}});
+        caps->openConnectorAdd();
+        caps->setConnectorAddName("broken");
+        caps->setConnectorAddUrl("https://broken.example/mcp");
+        caps->submitConnectorAdd();
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->connectorAddBusy(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(notices.last().first().toString(),
+                                  QString("Couldn’t Add broken: Enter a web address or a command."), 5000);
+        caps->closeConnectorAdd();
+
+        gateway.post("/__fixture/connector-add", {{"reset", true},
+                                                  {"refuse", "server 'cmdx' rejected: suspicious command/args configuration"},
+                                                  {"code", 4001}});
+        caps->openConnectorAdd();
+        caps->setConnectorAddName("cmdx");
+        caps->setConnectorAddType("command");
+        QCOMPARE(caps->connectorAddType(), QString("command"));
+        caps->setConnectorAddCommand("npx");
+        caps->setConnectorAddArgs({"-y", "@x/files"});
+        caps->submitConnectorAdd();
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->connectorAddBusy(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(notices.last().first().toString(),
+                                  QString("Couldn’t Add cmdx: Your gateway refused this command because it looks unsafe. Check the command and its arguments."), 5000);
+        caps->closeConnectorAdd();
+
+        // A Command server: args, env and cwd; a started env row without a key keeps Add off; a failed reload is no alert.
+        gateway.post("/__fixture/connector-add", {{"reset", true}, {"reload_fail", true}});
+        caps->openConnectorAdd();
+        caps->setConnectorAddName("files");
+        caps->setConnectorAddType("command");
+        caps->setConnectorAddCommand("npx");
+        caps->setConnectorAddArgs({"-y", "@x/files"});
+        caps->setConnectorAddEnv({QVariantMap{{"key", ""}, {"value", "/srv"}}});
+        QVERIFY(!caps->connectorAddCanGo());
+        caps->setConnectorAddEnv({QVariantMap{{"key", "ROOT"}, {"value", "/srv"}}});
+        caps->setConnectorAddCwd("/srv");
+        QVERIFY(caps->connectorAddCanGo());
+        const int reloadsBeforeCommand = gateway.state().value("reloads").toInt();
+        const int noticesBeforeCommand = notices.size();
+        caps->submitConnectorAdd();
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->connectorAddBusy(), 5000);
+        QVERIFY(!caps->connectorAddOpen());
+        QCOMPARE(caps->connectorNoticeText(), QString("Saved. Its tools load in new chats."));
+        QTRY_VERIFY_WITH_TIMEOUT(caps->connectorOpen(), 5000);
+        QCOMPARE(caps->connectorName(), QString("files"));
+        QCOMPARE(caps->connectorState(), QString("ok"));
+        QCOMPARE(caps->connectorStatusWords(), QString("Connected · 2 tools"));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("reloads").toInt(), reloadsBeforeCommand + 1, 5000);
+        add = gateway.state().value("mcp_adds").toArray().last().toObject();
+        QCOMPARE(add.value("name").toString(), QString("files"));
+        QVERIFY(!add.contains("bearer_token"));
+        config = add.value("config").toObject();
+        QCOMPARE(config.value("command").toString(), QString("npx"));
+        QCOMPARE(config.value("args").toArray(), (QJsonArray{"-y", "@x/files"}));
+        QCOMPARE(config.value("env").toObject(), (QJsonObject{{"ROOT", "/srv"}}));
+        QCOMPARE(config.value("cwd").toString(), QString("/srv"));
+        QTest::qWait(100);
+        QCOMPARE(notices.size(), noticesBeforeCommand);
+        caps->closeConnector();
+        gateway.post("/__fixture/connector-add", {{"reset", true}});
+    }
+
     void windowShowsCapabilities() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
@@ -7160,6 +7349,44 @@ private slots:
         QTRY_VERIFY(!connectorDialog->property("opened").toBool());
         QMetaObject::invokeMethod(item(view, "connectorBack"), "clicked");
         QTRY_VERIFY(!backend.capabilities()->connectorOpen());
+
+        // Add Your Own opens the Add a Connector form; Cancel with content asks before discarding.
+        QTRY_VERIFY(item(view, "connectorAdd")->isVisible());
+        QMetaObject::invokeMethod(item(view, "connectorAdd"), "clicked");
+        QTRY_VERIFY(backend.capabilities()->connectorAddOpen());
+        QTRY_VERIFY(item(view, "connectorAddPage")->isVisible());
+        QCOMPARE(item(view, "connectorAddTitle")->property("text").toString(), QString("Add a Connector"));
+        QCOMPARE(item(view, "connectorAddTypeNote")->property("text").toString(), QString("A service on the internet."));
+        QMetaObject::invokeMethod(item(view, "connectorAddHeaderAdd"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(item(view, "connectorAddHeaderKey-0"), 5000);
+        QMetaObject::invokeMethod(item(view, "connectorAddTypeCommand"), "clicked");
+        QTRY_COMPARE(backend.capabilities()->connectorAddType(), QString("command"));
+        QTRY_COMPARE(item(view, "connectorAddTypeNote")->property("text").toString(),
+                     QString("A program on the computer running Hermes."));
+        QMetaObject::invokeMethod(item(view, "connectorAddArgAdd"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(item(view, "connectorAddArg-0"), 5000);
+        QMetaObject::invokeMethod(item(view, "connectorAddEnvAdd"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(item(view, "connectorAddEnvKey-0"), 5000);
+        QMetaObject::invokeMethod(item(view, "connectorAddTypeWeb"), "clicked");
+        QTRY_COMPARE(backend.capabilities()->connectorAddType(), QString("web"));
+        backend.capabilities()->setConnectorAddName("Bad Name");
+        QTRY_VERIFY(item(view, "connectorAddNameError")->isVisible());
+        QCOMPARE(item(view, "connectorAddNameError")->property("text").toString(),
+                 QString("Names use 1-64 letters, digits, dots, dashes, or underscores."));
+        QVERIFY(!item(view, "connectorAddSubmit")->property("enabled").toBool());
+        QMetaObject::invokeMethod(item(view, "connectorAddCancel"), "clicked");
+        auto *discard = window->findChild<QObject *>("connectorAddDiscardDialog");
+        QVERIFY(discard);
+        QTRY_VERIFY(discard->property("opened").toBool());
+        QCOMPARE(discard->property("title").toString(), QString("Discard this connector?"));
+        auto *discardContent = qvariant_cast<QQuickItem *>(discard->property("contentItem"));
+        QMetaObject::invokeMethod(item(discardContent, "connectorAddKeepEditing"), "clicked");
+        QTRY_VERIFY(!discard->property("opened").toBool());
+        QVERIFY(backend.capabilities()->connectorAddOpen());
+        QMetaObject::invokeMethod(item(view, "connectorAddCancel"), "clicked");
+        QTRY_VERIFY(discard->property("opened").toBool());
+        QMetaObject::invokeMethod(item(discardContent, "connectorAddDiscardYes"), "clicked");
+        QTRY_VERIFY(!backend.capabilities()->connectorAddOpen());
         QMetaObject::invokeMethod(item(window->contentItem(), "jobsPlace"), "clicked");
         QTRY_VERIFY(!view->isVisible());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));

@@ -228,6 +228,33 @@ QString pluginRefCheck(const QString &ref) {
     return {};
 }
 
+QString connectorNameCheck(const QString &name, const QStringList &taken) {
+    static const QRegularExpression allowed(QStringLiteral("^[A-Za-z0-9._-]{1,64}$"));
+    if (name.isEmpty() || !allowed.match(name).hasMatch())
+        return QObject::tr("Names use 1-64 letters, digits, dots, dashes, or underscores.");
+    for (const QString &other : taken)
+        if (other.compare(name, Qt::CaseInsensitive) == 0)
+            return QObject::tr("That name is already used.");
+    return {};
+}
+
+bool connectorUrlValid(const QString &url) {
+    const QString text = url.trimmed();
+    static const QRegularExpression whitespace(QStringLiteral("\\s"));
+    if (text.isEmpty() || text.contains(whitespace))
+        return false;
+    const QUrl parsed(text, QUrl::StrictMode);
+    return parsed.isValid() && (parsed.scheme() == u"http" || parsed.scheme() == u"https")
+           && !parsed.host().isEmpty();
+}
+
+bool mcpSecretKey(const QString &key) {
+    static const QRegularExpression secret(QStringLiteral(
+        "(?i)(?:^|[-_.])(?:authorization|proxy[-_]?authorization|cookie|set[-_]?cookie|token|secret|password|passwd|"
+        "api[-_]?key|apikey|access[-_]?key|private[-_]?key|credential|credentials|auth|key)(?:$|[-_.])"));
+    return secret.match(key.trimmed()).hasMatch();
+}
+
 QList<Item> toolsets(const QJsonArray &rows) {
     static const QSet<QString> hidden{"discord", "discord_admin", "yuanbao", "context_engine", "moa"};
     QList<Item> out;
@@ -619,12 +646,16 @@ QString CapabilitiesPage::emptyText() const {
     if (m_tab == u"tools")
         return tr("No tools on this gateway.");
     if (m_tab == u"connectors")
-        return tr("%1 has no connectors yet.").arg(botName());
+        return tr("No connectors yet.");
     return tr("No plugins for %1.").arg(botName());
 }
 
 QString CapabilitiesPage::footer() const {
-    return m_tab == u"plugins" ? tr("Plugin changes take effect after your gateway restarts.") : tr("Changes apply to new chats.");
+    if (m_tab == u"plugins")
+        return tr("Plugin changes take effect after your gateway restarts.");
+    if (m_tab == u"connectors" && m_lists.value(slot()).isEmpty())
+        return tr("Add an MCP server %1 can use.").arg(botName());
+    return tr("Changes apply to new chats.");
 }
 
 void CapabilitiesPage::reset() {
@@ -702,6 +733,9 @@ void CapabilitiesPage::reset() {
     m_connectorPlugin.clear();
     m_connectorChecking = false;
     m_connectorRemoving = false;
+    resetConnectorAdd();
+    m_pendingConnectorName.clear();
+    m_connectorNoticeText.clear();
     ++m_skillGeneration;
     m_skillOpen = false;
     m_skillName.clear();
@@ -750,6 +784,10 @@ void CapabilitiesPage::pickBot(const QString &bot) {
         closePluginInstall();
     if (m_connectorOpen)
         closeConnector();
+    if (m_connectorAddOpen)
+        closeConnectorAdd();
+    m_pendingConnectorName.clear();
+    m_connectorNoticeText.clear();
     m_pluginNoticeTitle.clear();
     m_pluginNoticeText.clear();
     m_pluginNoticeSetupKey.clear();
@@ -773,6 +811,9 @@ void CapabilitiesPage::pickTab(const QString &tab) {
         closePluginInstall();
     if (m_connectorOpen)
         closeConnector();
+    if (m_connectorAddOpen)
+        closeConnectorAdd();
+    m_pendingConnectorName.clear();
     m_tab = tab;
     if (!m_lists.contains(slot()))
         load(m_bot, m_tab);
@@ -794,6 +835,7 @@ void CapabilitiesPage::refresh() {
         m_pluginNoticeText.clear();
         m_pluginNoticeSetupKey.clear();
     }
+    m_connectorNoticeText.clear();
     load(m_bot, m_tab);
 }
 
@@ -863,10 +905,24 @@ void CapabilitiesPage::load(const QString &bot, const QString &tab) {
             m_errors.remove(key);
             if (key == slot() && m_tab == u"plugins")
                 syncPluginPage();
-            if (key == slot() && m_tab == u"connectors")
-                syncConnectorPage();
+            if (key == slot() && m_tab == u"connectors") {
+                if (!m_pendingConnectorName.isEmpty()) {
+                    const QString pending = m_pendingConnectorName;
+                    m_pendingConnectorName.clear();
+                    const bool found = std::any_of(items.begin(), items.end(),
+                                                   [&](const Capabilities::Item &i) { return i.key == pending; });
+                    if (found)
+                        openConnector(pending);
+                    else
+                        syncConnectorPage();
+                } else {
+                    syncConnectorPage();
+                }
+            }
         } else {
             m_errors.insert(key, error);
+            if (key == slot() && m_tab == u"connectors")
+                m_pendingConnectorName.clear();
         }
         show_();
     };
@@ -2066,4 +2122,282 @@ void CapabilitiesPage::removeConnector() {
         load(bot, QStringLiteral("connectors"));
         emit changed();
     });
+}
+
+// ---- Add a connector
+
+void CapabilitiesPage::resetConnectorAdd() {
+    ++m_connectorAddGeneration;
+    m_connectorAddOpen = false;
+    m_connectorAddName.clear();
+    m_connectorAddType = QStringLiteral("web");
+    m_connectorAddUrl.clear();
+    m_connectorAddAuth = QStringLiteral("none");
+    m_connectorAddToken.clear();
+    m_connectorAddHeaders.clear();
+    m_connectorAddCommand.clear();
+    m_connectorAddArgs.clear();
+    m_connectorAddEnv.clear();
+    m_connectorAddCwd.clear();
+    m_connectorAddBusy = false;
+    m_connectorAddTaken = false;
+}
+
+void CapabilitiesPage::setConnectorAddName(const QString &name) {
+    if (name == m_connectorAddName)
+        return;
+    m_connectorAddName = name;
+    m_connectorAddTaken = false;
+    emit changed();
+}
+
+QString CapabilitiesPage::connectorAddNameError() const {
+    if (!m_connectorAddOpen)
+        return {};
+    if (m_connectorAddTaken)
+        return tr("That name is already used.");
+    if (m_connectorAddName.isEmpty())
+        return {};
+    QStringList taken;
+    for (const Capabilities::Item &row : m_lists.value(slot()))
+        taken << row.key;
+    return Capabilities::connectorNameCheck(m_connectorAddName, taken);
+}
+
+void CapabilitiesPage::setConnectorAddType(const QString &type) {
+    if ((type != u"web" && type != u"command") || type == m_connectorAddType)
+        return;
+    m_connectorAddType = type;
+    emit changed();
+}
+
+void CapabilitiesPage::setConnectorAddUrl(const QString &url) {
+    if (url == m_connectorAddUrl)
+        return;
+    m_connectorAddUrl = url;
+    emit changed();
+}
+
+void CapabilitiesPage::setConnectorAddAuth(const QString &auth) {
+    if ((auth != u"none" && auth != u"oauth" && auth != u"bearer") || auth == m_connectorAddAuth)
+        return;
+    m_connectorAddAuth = auth;
+    emit changed();
+}
+
+void CapabilitiesPage::setConnectorAddToken(const QString &token) {
+    if (token == m_connectorAddToken)
+        return;
+    m_connectorAddToken = token;
+    emit changed();
+}
+
+QVariantList CapabilitiesPage::connectorAddHeaders() const {
+    QVariantList out;
+    for (const auto &row : m_connectorAddHeaders)
+        out << QVariantMap{{"key", row.first}, {"value", row.second}};
+    return out;
+}
+
+void CapabilitiesPage::setConnectorAddHeaders(const QVariantList &rows) {
+    QList<QPair<QString, QString>> next;
+    for (const QVariant &value : rows) {
+        const QVariantMap map = value.toMap();
+        next << qMakePair(map.value("key").toString(), map.value("value").toString());
+    }
+    if (next == m_connectorAddHeaders)
+        return;
+    m_connectorAddHeaders = next;
+    emit changed();
+}
+
+void CapabilitiesPage::setConnectorAddCommand(const QString &command) {
+    if (command == m_connectorAddCommand)
+        return;
+    m_connectorAddCommand = command;
+    emit changed();
+}
+
+void CapabilitiesPage::setConnectorAddArgs(const QStringList &args) {
+    if (args == m_connectorAddArgs)
+        return;
+    m_connectorAddArgs = args;
+    emit changed();
+}
+
+QVariantList CapabilitiesPage::connectorAddEnv() const {
+    QVariantList out;
+    for (const auto &row : m_connectorAddEnv)
+        out << QVariantMap{{"key", row.first}, {"value", row.second}};
+    return out;
+}
+
+void CapabilitiesPage::setConnectorAddEnv(const QVariantList &rows) {
+    QList<QPair<QString, QString>> next;
+    for (const QVariant &value : rows) {
+        const QVariantMap map = value.toMap();
+        next << qMakePair(map.value("key").toString(), map.value("value").toString());
+    }
+    if (next == m_connectorAddEnv)
+        return;
+    m_connectorAddEnv = next;
+    emit changed();
+}
+
+void CapabilitiesPage::setConnectorAddCwd(const QString &cwd) {
+    if (cwd == m_connectorAddCwd)
+        return;
+    m_connectorAddCwd = cwd;
+    emit changed();
+}
+
+bool CapabilitiesPage::connectorAddDirty() const {
+    if (!m_connectorAddName.isEmpty() || !m_connectorAddUrl.isEmpty() || !m_connectorAddToken.isEmpty()
+            || !m_connectorAddCommand.isEmpty() || !m_connectorAddCwd.isEmpty()
+            || m_connectorAddType != u"web" || m_connectorAddAuth != u"none"
+            || !m_connectorAddArgs.isEmpty())
+        return true;
+    for (const auto &row : m_connectorAddHeaders)
+        if (!row.first.isEmpty() || !row.second.isEmpty())
+            return true;
+    for (const auto &row : m_connectorAddEnv)
+        if (!row.first.isEmpty() || !row.second.isEmpty())
+            return true;
+    return false;
+}
+
+bool CapabilitiesPage::connectorAddCanGo() const {
+    if (!m_connectorAddOpen || m_connectorAddBusy || !m_client
+            || m_client->status() != GatewayClient::Status::Connected)
+        return false;
+    if (m_connectorAddName.isEmpty() || !connectorAddNameError().isEmpty())
+        return false;
+    if (m_connectorAddType == u"web") {
+        if (!Capabilities::connectorUrlValid(m_connectorAddUrl))
+            return false;
+    } else if (m_connectorAddType == u"command") {
+        if (m_connectorAddCommand.trimmed().isEmpty())
+            return false;
+    } else {
+        return false;
+    }
+    const auto pairsOk = [](const QList<QPair<QString, QString>> &rows) {
+        for (const auto &row : rows)
+            if (row.first.trimmed().isEmpty() && !row.second.isEmpty())
+                return false;
+        return true;
+    };
+    return pairsOk(m_connectorAddHeaders) && pairsOk(m_connectorAddEnv);
+}
+
+void CapabilitiesPage::openConnectorAdd() {
+    if (m_connectorAddBusy)
+        return;
+    resetConnectorAdd();
+    m_connectorAddOpen = true;
+    emit changed();
+}
+
+void CapabilitiesPage::closeConnectorAdd() {
+    if (!m_connectorAddOpen && !m_connectorAddBusy)
+        return;
+    resetConnectorAdd();
+    emit changed();
+}
+
+void CapabilitiesPage::submitConnectorAdd() {
+    if (!connectorAddCanGo())
+        return;
+    const QString bot = m_bot;
+    const QString name = m_connectorAddName;
+    QJsonObject config;
+    if (m_connectorAddType == u"web") {
+        config.insert(QStringLiteral("url"), m_connectorAddUrl.trimmed());
+        if (m_connectorAddAuth == u"oauth")
+            config.insert(QStringLiteral("auth"), QStringLiteral("oauth"));
+        QJsonObject headers;
+        for (const auto &row : std::as_const(m_connectorAddHeaders)) {
+            const QString key = row.first.trimmed();
+            if (!key.isEmpty())
+                headers.insert(key, row.second);
+        }
+        if (!headers.isEmpty())
+            config.insert(QStringLiteral("headers"), headers);
+    } else {
+        config.insert(QStringLiteral("command"), m_connectorAddCommand.trimmed());
+        QStringList args;
+        for (const QString &arg : std::as_const(m_connectorAddArgs))
+            if (!arg.trimmed().isEmpty())
+                args << arg;
+        if (!args.isEmpty())
+            config.insert(QStringLiteral("args"), QJsonArray::fromStringList(args));
+        QJsonObject env;
+        for (const auto &row : std::as_const(m_connectorAddEnv)) {
+            const QString key = row.first.trimmed();
+            if (!key.isEmpty())
+                env.insert(key, row.second);
+        }
+        if (!env.isEmpty())
+            config.insert(QStringLiteral("env"), env);
+        if (!m_connectorAddCwd.trimmed().isEmpty())
+            config.insert(QStringLiteral("cwd"), m_connectorAddCwd.trimmed());
+    }
+    QJsonObject params{{"profile", bot}, {"name", name}, {"config", config}};
+    if (m_connectorAddType == u"web" && m_connectorAddAuth == u"bearer"
+            && !m_connectorAddToken.trimmed().isEmpty())
+        params.insert(QStringLiteral("bearer_token"), m_connectorAddToken.trimmed());
+    m_connectorAddBusy = true;
+    m_connectorAddTaken = false;
+    const int generation = ++m_connectorAddGeneration;
+    emit changed();
+    m_client->call(QStringLiteral("mcp.servers.add"), params,
+                   [this, generation, bot, name](const QJsonValue &result, const QJsonObject &error) {
+        if (generation != m_connectorAddGeneration)
+            return;
+        m_connectorAddBusy = false;
+        if (!error.isEmpty()) {
+            finishConnectorAddFail(name, error.value("code").toInt(), error.value("message").toString().trimmed());
+            return;
+        }
+        const QJsonObject answer = result.toObject();
+        if (answer.value("ok") == QJsonValue(false)) {
+            QString why = answer.value("detail").toString().trimmed();
+            if (why.isEmpty())
+                why = answer.value("error").toString().trimmed();
+            finishConnectorAddFail(name, 0, why);
+            return;
+        }
+        resetConnectorAdd();
+        m_connectorNoticeText = tr("Saved. Its tools load in new chats.");
+        m_pendingConnectorName = name;
+        emit changed();
+        m_client->call(QStringLiteral("reload.mcp"), QJsonObject{{"confirm", true}});
+        load(bot, QStringLiteral("connectors"));
+    });
+}
+
+void CapabilitiesPage::finishConnectorAddFail(const QString &name, int code, const QString &message) {
+    if (code == 4090 && message.contains(QLatin1String("already exists"), Qt::CaseInsensitive)) {
+        m_connectorAddTaken = true;
+        emit changed();
+        return;
+    }
+    QString why;
+    if (code == 4090 && message.contains(QLatin1String("provided by plugin"), Qt::CaseInsensitive))
+        why = tr("A plugin already provides a connector with this name.");
+    else if (code == 4063)
+        why = tr("Enter a web address or a command.");
+    else if (code == 4001 && message.contains(QLatin1String("suspicious"), Qt::CaseInsensitive))
+        why = tr("Your gateway refused this command because it looks unsafe. Check the command and its arguments.");
+    else
+        why = message.trimmed().isEmpty() ? tr("the gateway refused it.") : message.trimmed();
+    emit notice(Diagnostics::failed(tr("Couldn’t Add %1: %2").arg(name, why)));
+    emit changed();
+}
+
+void CapabilitiesPage::dismissConnectorNotice() {
+    if (m_connectorNoticeText.isEmpty())
+        return;
+    m_connectorNoticeText.clear();
+    emit changed();
 }

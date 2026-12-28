@@ -51,6 +51,44 @@ Item {
         pluginSettingsError = page.caps.savePluginSettings(pluginSettingsDraft)
     }
 
+    ListModel { id: connectorAddHeaderModel }
+    ListModel { id: connectorAddArgModel }
+    ListModel { id: connectorAddEnvModel }
+
+    function clearConnectorAddRows() {
+        connectorAddHeaderModel.clear()
+        connectorAddArgModel.clear()
+        connectorAddEnvModel.clear()
+    }
+    function syncConnectorAddHeaders() {
+        var rows = []
+        for (var i = 0; i < connectorAddHeaderModel.count; ++i) {
+            var r = connectorAddHeaderModel.get(i)
+            rows.push({ "key": r.fieldKey, "value": r.fieldValue })
+        }
+        page.caps.setConnectorAddHeaders(rows)
+    }
+    function syncConnectorAddArgs() {
+        var rows = []
+        for (var i = 0; i < connectorAddArgModel.count; ++i)
+            rows.push(connectorAddArgModel.get(i).fieldValue)
+        page.caps.setConnectorAddArgs(rows)
+    }
+    function syncConnectorAddEnv() {
+        var rows = []
+        for (var i = 0; i < connectorAddEnvModel.count; ++i) {
+            var r = connectorAddEnvModel.get(i)
+            rows.push({ "key": r.fieldKey, "value": r.fieldValue })
+        }
+        page.caps.setConnectorAddEnv(rows)
+    }
+    function requestCloseConnectorAdd() {
+        if (page.caps.connectorAddDirty)
+            connectorAddDiscardDialog.open()
+        else
+            page.caps.closeConnectorAdd()
+    }
+
     Connections {
         target: page.caps
         function onChanged() {
@@ -62,6 +100,7 @@ Item {
     ColumnLayout {
         id: mainColumn
         visible: !page.caps.skillOpen && !page.caps.pluginOpen && !page.caps.pluginInstallOpen && !page.caps.connectorOpen
+            && !page.caps.connectorAddOpen
         anchors.fill: parent
         spacing: 8
 
@@ -205,6 +244,37 @@ Item {
                 }
             }
         }
+        // A connector was just saved: the list keeps a short notice until dismissed or refreshed.
+        Rectangle {
+            objectName: "connectorNotice"
+            visible: page.caps.tab === "connectors" && page.caps.connectorNoticeText.length > 0
+            Layout.fillWidth: true
+            Layout.leftMargin: 16
+            Layout.rightMargin: 16
+            Layout.topMargin: 4
+            color: theme.colors.selection
+            radius: theme.radius
+            implicitHeight: connectorNoticeRow.implicitHeight + 12
+            RowLayout {
+                id: connectorNoticeRow
+                anchors.fill: parent
+                anchors.margins: 8
+                spacing: 8
+                Label {
+                    objectName: "connectorNoticeText"
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    text: page.caps.connectorNoticeText
+                }
+                Button {
+                    objectName: "connectorNoticeDismiss"
+                    flat: true
+                    text: "×"
+                    Accessible.name: qsTr("Dismiss")
+                    onClicked: page.caps.dismissConnectorNotice()
+                }
+            }
+        }
         BusyIndicator {
             objectName: "capabilitiesLoading"
             Layout.alignment: Qt.AlignHCenter
@@ -247,6 +317,15 @@ Item {
             visible: !page.caps.loading && list.count === 0 && page.caps.error.length === 0 && !page.hasOfficialSection
             color: theme.colors.muted
             text: page.caps.emptyText
+        }
+        Label {
+            objectName: "connectorEmptyFooter"
+            Layout.alignment: Qt.AlignHCenter
+            visible: !page.caps.loading && list.count === 0 && page.caps.error.length === 0
+                && !page.hasOfficialSection && page.caps.tab === "connectors"
+            color: theme.colors.muted
+            font.pixelSize: 12
+            text: page.caps.footer
         }
 
         ListView {
@@ -512,6 +591,19 @@ Item {
             font.capitalization: Font.MixedCase
             text: "+  " + qsTr("Install from Git")
             onClicked: page.caps.openPluginInstall()
+        }
+        Button {
+            objectName: "connectorAdd"
+            visible: page.caps.tab === "connectors" && !page.caps.loading && page.caps.error.length === 0
+            Layout.leftMargin: 8
+            Layout.bottomMargin: 4
+            flat: true
+            font.capitalization: Font.MixedCase
+            text: "+  " + (page.caps.items.count > 0 ? qsTr("Add Your Own…") : qsTr("Add Your Own"))
+            onClicked: {
+                page.clearConnectorAddRows()
+                page.caps.openConnectorAdd()
+            }
         }
     }
     // ---- A skill's page: its SKILL.md body, its switch, and Uninstall for a hub skill.
@@ -1259,7 +1351,7 @@ Item {
     // ---- A connector's page: its status in words and why, its switch, Try Again/Check Now and Remove.
     ColumnLayout {
         objectName: "connectorPage"
-        visible: page.caps.connectorOpen
+        visible: page.caps.connectorOpen && !page.caps.connectorAddOpen
         anchors.fill: parent
         spacing: 8
 
@@ -1426,6 +1518,512 @@ Item {
                     onClicked: {
                         connectorRemoveDialog.close()
                         page.caps.removeConnector()
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- Add a Connector: the draft form from HQ's spec 3x-capabilities §5.2.
+    ColumnLayout {
+        objectName: "connectorAddPage"
+        visible: page.caps.connectorAddOpen
+        anchors.fill: parent
+        spacing: 8
+
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.leftMargin: 8
+            Layout.rightMargin: 8
+            Layout.topMargin: 8
+            Button {
+                objectName: "connectorAddBack"
+                flat: true
+                enabled: !page.caps.connectorAddBusy
+                font.capitalization: Font.MixedCase
+                text: "‹  " + qsTr("Connectors")
+                onClicked: page.requestCloseConnectorAdd()
+            }
+            Label {
+                objectName: "connectorAddTitle"
+                Layout.fillWidth: true
+                text: qsTr("Add a Connector")
+                font.pixelSize: 18
+                font.bold: true
+            }
+        }
+        ScrollView {
+            id: connectorAddScroll
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            ColumnLayout {
+                width: connectorAddScroll.availableWidth
+                spacing: 8
+
+                Label {
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    color: theme.colors.muted
+                    text: qsTr("Add an MCP server to the selected profile on your gateway.")
+                }
+
+                Label {
+                    Layout.leftMargin: 16
+                    Layout.topMargin: 8
+                    text: qsTr("Name")
+                    font.bold: true
+                }
+                TextField {
+                    objectName: "connectorAddName"
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    enabled: !page.caps.connectorAddBusy
+                    selectByMouse: true
+                    inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                    text: page.caps.connectorAddName
+                    onTextEdited: page.caps.connectorAddName = text
+                }
+                Label {
+                    objectName: "connectorAddNameError"
+                    visible: page.caps.connectorAddNameError.length > 0
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    color: theme.colors.red
+                    font.pixelSize: 12
+                    text: page.caps.connectorAddNameError
+                }
+
+                Label {
+                    Layout.leftMargin: 16
+                    Layout.topMargin: 8
+                    text: qsTr("Type")
+                    font.bold: true
+                }
+                RowLayout {
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    spacing: 8
+                    Button {
+                        objectName: "connectorAddTypeWeb"
+                        enabled: !page.caps.connectorAddBusy
+                        checkable: true
+                        checked: page.caps.connectorAddType === "web"
+                        font.capitalization: Font.MixedCase
+                        text: qsTr("Web Address")
+                        onClicked: page.caps.connectorAddType = "web"
+                    }
+                    Button {
+                        objectName: "connectorAddTypeCommand"
+                        enabled: !page.caps.connectorAddBusy
+                        checkable: true
+                        checked: page.caps.connectorAddType === "command"
+                        font.capitalization: Font.MixedCase
+                        text: qsTr("Command")
+                        onClicked: page.caps.connectorAddType = "command"
+                    }
+                }
+                Label {
+                    objectName: "connectorAddTypeNote"
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    color: theme.colors.muted
+                    font.pixelSize: 12
+                    text: page.caps.connectorAddType === "web"
+                        ? qsTr("A service on the internet.")
+                        : qsTr("A program on the computer running Hermes.")
+                }
+
+                // ---- Web Address
+                Label {
+                    visible: page.caps.connectorAddType === "web"
+                    Layout.leftMargin: 16
+                    Layout.topMargin: 8
+                    text: qsTr("URL")
+                    font.bold: true
+                }
+                TextField {
+                    objectName: "connectorAddUrl"
+                    visible: page.caps.connectorAddType === "web"
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    enabled: !page.caps.connectorAddBusy
+                    selectByMouse: true
+                    placeholderText: "https://example.com/mcp"
+                    text: page.caps.connectorAddUrl
+                    onTextEdited: page.caps.connectorAddUrl = text
+                }
+                Label {
+                    visible: page.caps.connectorAddType === "web"
+                    Layout.leftMargin: 16
+                    Layout.topMargin: 4
+                    text: qsTr("Sign-In")
+                    font.bold: true
+                }
+                ComboBox {
+                    objectName: "connectorAddAuth"
+                    visible: page.caps.connectorAddType === "web"
+                    Layout.leftMargin: 16
+                    Layout.preferredWidth: 220
+                    enabled: !page.caps.connectorAddBusy
+                    model: [qsTr("None"), qsTr("OAuth"), qsTr("Bearer Token")]
+                    currentIndex: page.caps.connectorAddAuth === "oauth" ? 1
+                        : page.caps.connectorAddAuth === "bearer" ? 2 : 0
+                    onActivated: page.caps.connectorAddAuth = currentIndex === 1 ? "oauth"
+                        : currentIndex === 2 ? "bearer" : "none"
+                }
+                Label {
+                    visible: page.caps.connectorAddType === "web" && page.caps.connectorAddAuth === "bearer"
+                    Layout.leftMargin: 16
+                    Layout.topMargin: 4
+                    text: qsTr("Token")
+                    font.bold: true
+                }
+                RowLayout {
+                    visible: page.caps.connectorAddType === "web" && page.caps.connectorAddAuth === "bearer"
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    spacing: 8
+                    TextField {
+                        id: connectorAddTokenField
+                        objectName: "connectorAddToken"
+                        Layout.fillWidth: true
+                        enabled: !page.caps.connectorAddBusy
+                        selectByMouse: true
+                        echoMode: TextInput.Password
+                        text: page.caps.connectorAddToken
+                        onTextEdited: page.caps.connectorAddToken = text
+                    }
+                    Button {
+                        objectName: "connectorAddTokenPaste"
+                        enabled: !page.caps.connectorAddBusy
+                        flat: true
+                        font.capitalization: Font.MixedCase
+                        text: qsTr("Paste")
+                        onClicked: {
+                            connectorAddTokenField.paste()
+                            page.caps.connectorAddToken = connectorAddTokenField.text
+                        }
+                    }
+                }
+                Label {
+                    visible: page.caps.connectorAddType === "web"
+                    Layout.leftMargin: 16
+                    Layout.topMargin: 8
+                    text: qsTr("Headers")
+                    font.bold: true
+                }
+                ColumnLayout {
+                    visible: page.caps.connectorAddType === "web"
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    spacing: 6
+                    Repeater {
+                        model: connectorAddHeaderModel
+                        delegate: RowLayout {
+                            id: headerRow
+                            required property int index
+                            required property string fieldKey
+                            required property string fieldValue
+                            Layout.fillWidth: true
+                            spacing: 6
+                            TextField {
+                                objectName: "connectorAddHeaderKey-" + headerRow.index
+                                Layout.preferredWidth: 170
+                                enabled: !page.caps.connectorAddBusy
+                                selectByMouse: true
+                                placeholderText: qsTr("KEY")
+                                text: headerRow.fieldKey
+                                onTextEdited: {
+                                    connectorAddHeaderModel.setProperty(headerRow.index, "fieldKey", text)
+                                    page.syncConnectorAddHeaders()
+                                }
+                            }
+                            TextField {
+                                objectName: "connectorAddHeaderValue-" + headerRow.index
+                                Layout.fillWidth: true
+                                enabled: !page.caps.connectorAddBusy
+                                selectByMouse: true
+                                echoMode: page.caps.mcpSecretKeyFor(headerRow.fieldKey) ? TextInput.Password : TextInput.Normal
+                                text: headerRow.fieldValue
+                                onTextEdited: {
+                                    connectorAddHeaderModel.setProperty(headerRow.index, "fieldValue", text)
+                                    page.syncConnectorAddHeaders()
+                                }
+                            }
+                            Button {
+                                objectName: "connectorAddHeaderRemove-" + headerRow.index
+                                enabled: !page.caps.connectorAddBusy
+                                flat: true
+                                text: "×"
+                                Accessible.name: qsTr("Remove")
+                                onClicked: {
+                                    connectorAddHeaderModel.remove(headerRow.index)
+                                    page.syncConnectorAddHeaders()
+                                }
+                            }
+                        }
+                    }
+                    Button {
+                        objectName: "connectorAddHeaderAdd"
+                        enabled: !page.caps.connectorAddBusy
+                        flat: true
+                        font.capitalization: Font.MixedCase
+                        text: "+  " + qsTr("Add Header")
+                        onClicked: {
+                            connectorAddHeaderModel.append({ "fieldKey": "", "fieldValue": "" })
+                            page.syncConnectorAddHeaders()
+                        }
+                    }
+                }
+
+                // ---- Command
+                Label {
+                    visible: page.caps.connectorAddType === "command"
+                    Layout.leftMargin: 16
+                    Layout.topMargin: 8
+                    text: qsTr("Command")
+                    font.bold: true
+                }
+                TextField {
+                    objectName: "connectorAddCommand"
+                    visible: page.caps.connectorAddType === "command"
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    enabled: !page.caps.connectorAddBusy
+                    selectByMouse: true
+                    text: page.caps.connectorAddCommand
+                    onTextEdited: page.caps.connectorAddCommand = text
+                }
+                Label {
+                    visible: page.caps.connectorAddType === "command"
+                    Layout.leftMargin: 16
+                    Layout.topMargin: 8
+                    text: qsTr("Arguments")
+                    font.bold: true
+                }
+                ColumnLayout {
+                    visible: page.caps.connectorAddType === "command"
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    spacing: 6
+                    Repeater {
+                        model: connectorAddArgModel
+                        delegate: RowLayout {
+                            id: argRow
+                            required property int index
+                            required property string fieldValue
+                            Layout.fillWidth: true
+                            spacing: 6
+                            TextField {
+                                objectName: "connectorAddArg-" + argRow.index
+                                Layout.fillWidth: true
+                                enabled: !page.caps.connectorAddBusy
+                                selectByMouse: true
+                                text: argRow.fieldValue
+                                onTextEdited: {
+                                    connectorAddArgModel.setProperty(argRow.index, "fieldValue", text)
+                                    page.syncConnectorAddArgs()
+                                }
+                            }
+                            Button {
+                                objectName: "connectorAddArgRemove-" + argRow.index
+                                enabled: !page.caps.connectorAddBusy
+                                flat: true
+                                text: "×"
+                                Accessible.name: qsTr("Remove")
+                                onClicked: {
+                                    connectorAddArgModel.remove(argRow.index)
+                                    page.syncConnectorAddArgs()
+                                }
+                            }
+                        }
+                    }
+                    Button {
+                        objectName: "connectorAddArgAdd"
+                        enabled: !page.caps.connectorAddBusy
+                        flat: true
+                        font.capitalization: Font.MixedCase
+                        text: "+  " + qsTr("Add Argument")
+                        onClicked: {
+                            connectorAddArgModel.append({ "fieldValue": "" })
+                            page.syncConnectorAddArgs()
+                        }
+                    }
+                }
+                Label {
+                    visible: page.caps.connectorAddType === "command"
+                    Layout.leftMargin: 16
+                    Layout.topMargin: 8
+                    text: qsTr("Environment Variables")
+                    font.bold: true
+                }
+                ColumnLayout {
+                    visible: page.caps.connectorAddType === "command"
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    spacing: 6
+                    Repeater {
+                        model: connectorAddEnvModel
+                        delegate: RowLayout {
+                            id: envRow
+                            required property int index
+                            required property string fieldKey
+                            required property string fieldValue
+                            Layout.fillWidth: true
+                            spacing: 6
+                            TextField {
+                                objectName: "connectorAddEnvKey-" + envRow.index
+                                Layout.preferredWidth: 170
+                                enabled: !page.caps.connectorAddBusy
+                                selectByMouse: true
+                                placeholderText: qsTr("KEY")
+                                text: envRow.fieldKey
+                                onTextEdited: {
+                                    connectorAddEnvModel.setProperty(envRow.index, "fieldKey", text)
+                                    page.syncConnectorAddEnv()
+                                }
+                            }
+                            TextField {
+                                objectName: "connectorAddEnvValue-" + envRow.index
+                                Layout.fillWidth: true
+                                enabled: !page.caps.connectorAddBusy
+                                selectByMouse: true
+                                echoMode: page.caps.mcpSecretKeyFor(envRow.fieldKey) ? TextInput.Password : TextInput.Normal
+                                text: envRow.fieldValue
+                                onTextEdited: {
+                                    connectorAddEnvModel.setProperty(envRow.index, "fieldValue", text)
+                                    page.syncConnectorAddEnv()
+                                }
+                            }
+                            Button {
+                                objectName: "connectorAddEnvRemove-" + envRow.index
+                                enabled: !page.caps.connectorAddBusy
+                                flat: true
+                                text: "×"
+                                Accessible.name: qsTr("Remove")
+                                onClicked: {
+                                    connectorAddEnvModel.remove(envRow.index)
+                                    page.syncConnectorAddEnv()
+                                }
+                            }
+                        }
+                    }
+                    Button {
+                        objectName: "connectorAddEnvAdd"
+                        enabled: !page.caps.connectorAddBusy
+                        flat: true
+                        font.capitalization: Font.MixedCase
+                        text: "+  " + qsTr("Add Environment Variable")
+                        onClicked: {
+                            connectorAddEnvModel.append({ "fieldKey": "", "fieldValue": "" })
+                            page.syncConnectorAddEnv()
+                        }
+                    }
+                }
+                Label {
+                    visible: page.caps.connectorAddType === "command"
+                    Layout.leftMargin: 16
+                    Layout.topMargin: 8
+                    text: qsTr("Working Directory")
+                    font.bold: true
+                }
+                TextField {
+                    objectName: "connectorAddCwd"
+                    visible: page.caps.connectorAddType === "command"
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    enabled: !page.caps.connectorAddBusy
+                    selectByMouse: true
+                    text: page.caps.connectorAddCwd
+                    onTextEdited: page.caps.connectorAddCwd = text
+                }
+                Label {
+                    visible: page.caps.connectorAddType === "command"
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    color: theme.colors.muted
+                    font.pixelSize: 12
+                    text: qsTr("(optional)")
+                }
+
+                RowLayout {
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.topMargin: 12
+                    Layout.bottomMargin: 16
+                    spacing: 8
+                    Button {
+                        objectName: "connectorAddCancel"
+                        enabled: !page.caps.connectorAddBusy
+                        flat: true
+                        font.capitalization: Font.MixedCase
+                        text: qsTr("Cancel")
+                        onClicked: page.requestCloseConnectorAdd()
+                    }
+                    Item { Layout.fillWidth: true }
+                    Button {
+                        objectName: "connectorAddSubmit"
+                        font.capitalization: Font.MixedCase
+                        text: page.caps.connectorAddBusy ? qsTr("Adding…") : qsTr("Add")
+                        enabled: page.caps.connectorAddCanGo
+                        onClicked: page.caps.submitConnectorAdd()
+                    }
+                    BusyIndicator {
+                        objectName: "connectorAddBusy"
+                        visible: page.caps.connectorAddBusy
+                        running: visible
+                    }
+                }
+            }
+        }
+    }
+
+    Dialog {
+        id: connectorAddDiscardDialog
+        objectName: "connectorAddDiscardDialog"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: 400
+        modal: true
+        title: qsTr("Discard this connector?")
+        background: Rectangle { color: theme.background; border.color: theme.colors.selection; radius: theme.radius }
+        contentItem: ColumnLayout {
+            spacing: 12
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 8
+                Button {
+                    objectName: "connectorAddKeepEditing"
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Keep Editing")
+                    onClicked: connectorAddDiscardDialog.close()
+                }
+                Button {
+                    objectName: "connectorAddDiscardYes"
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Discard")
+                    palette.buttonText: theme.colors.red
+                    onClicked: {
+                        connectorAddDiscardDialog.close()
+                        page.caps.closeConnectorAdd()
                     }
                 }
             }
