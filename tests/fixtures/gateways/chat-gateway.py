@@ -485,7 +485,11 @@ ENV = {'ANTHROPIC_API_KEY': {'description': 'Anthropic API key', 'category': 'pr
 ENV_FIXTURE = {'fail_put': False}   # POST /__fixture/env {fail_put: true} fails every PUT /api/env
 OAUTH = [{'id': 'openai-codex', 'name': 'ChatGPT or Codex Subscription', 'logged_in': True, 'account': 'Pro plan',
           'disconnectable': True, 'flow': 'device_code'},
-         {'id': 'nous', 'name': 'Nous Portal', 'logged_in': False, 'flow': 'device_code'}]
+         {'id': 'nous', 'name': 'Nous Portal', 'logged_in': False, 'flow': 'device_code'},
+         {'id': 'claude-pro', 'name': 'Claude Pro', 'logged_in': False, 'flow': 'pkce', 'disconnectable': True},
+         {'id': 'copilot', 'name': 'GitHub Copilot', 'logged_in': False, 'flow': 'external', 'cli_command': 'hermes auth add copilot'}]
+# Provider sign-ins under way: session id -> {provider, status}. POST /__fixture/oauth {approve: provider} approves one.
+SIGNINS = {}
 AUTH_HEALTH = {'openai-codex': {'status': 'healthy', 'renews': True}}   # provider.auth.status; POST /__fixture/auth-health
 ENDPOINTS = [{'id': 'home-server', 'name': 'Home Server', 'base_url': 'http://192.168.1.5:8080/v1', 'model': 'llama-3',
               'models': ['llama-3', 'qwen-2.5'], 'has_api_key': False, 'is_current': False, 'source': 'providers'}]
@@ -521,6 +525,46 @@ def providers_rest(verb, path, body, profile='default'):
             return 200, {'ok': True}
     if path == '/api/providers/oauth' and verb == 'GET':
         return 200, {'providers': OAUTH}
+    if path.startswith('/api/providers/oauth/sessions/') and verb == 'DELETE':
+        ident = unquote(path[len('/api/providers/oauth/sessions/'):])
+        STATE['env_writes'].append({'verb': 'CANCEL_SIGNIN', 'key': ident})
+        SIGNINS.pop(ident, None)
+        return 200, {'ok': True}
+    if path.startswith('/api/providers/oauth/') and verb in ('POST', 'GET') and ('/start' in path or '/poll/' in path or path.endswith('/submit')):
+        rest = path[len('/api/providers/oauth/'):]
+        ident = unquote(rest.split('/')[0])
+        row = next((r for r in OAUTH if r['id'] == ident), None)
+        if row is None:
+            return 404, {'detail': 'Unknown provider'}
+        if rest.endswith('/start'):
+            if row.get('flow') not in ('pkce', 'device_code'):
+                return 400, {'detail': f"{row['name']} signs in on the gateway's computer"}
+            sid = f'sess-{ident}-{len(SIGNINS) + 1}'
+            SIGNINS[sid] = {'provider': ident, 'status': 'pending'}
+            STATE['env_writes'].append({'verb': 'START_SIGNIN', 'key': ident})
+            answer = {'session_id': sid, 'flow': row['flow'], 'expires_in': 600}
+            if row['flow'] == 'pkce':
+                answer['auth_url'] = 'https://login.example/authorize?client=hermes'
+            else:
+                answer['verification_uri'] = 'https://portal.example/device'
+                answer['user_code'] = 'ABCD-1234'
+            return 200, answer
+        if '/poll/' in rest:
+            sid = unquote(rest.split('/poll/')[1])
+            signin = SIGNINS.get(sid)
+            if signin is None:
+                return 404, {'status': 'expired', 'message': 'This sign-in has expired. Start again.'}
+            return 200, {'status': signin['status']}
+        body = body or {}
+        signin = SIGNINS.get(body.get('session_id') or '')
+        if signin is None:
+            return 404, {'status': 'expired', 'message': 'This sign-in has expired. Start again.'}
+        if (body.get('code') or '').strip() != 'good-code':
+            return 200, {'status': 'error', 'message': 'That code wasn’t accepted.'}
+        signin['status'] = 'approved'
+        row['logged_in'] = True
+        row['account'] = 'Max plan'
+        return 200, {'status': 'approved'}
     if path.startswith('/api/providers/oauth/') and verb == 'DELETE':
         ident = unquote(path[len('/api/providers/oauth/'):])
         for row in OAUTH:
@@ -3051,6 +3095,18 @@ def handler(gateway):
                 body = self.body_json()
                 status, answer = toolset_rest('POST', path, profile, query, body)
                 return self.reply(status, answer)
+            if path.startswith('/api/providers/oauth/'):
+                return self.providers('POST', path, self.body_json())
+            if path == '/__fixture/oauth':
+                with LOCK:
+                    ident = self.body_json().get('approve')
+                    for signin in SIGNINS.values():
+                        if signin['provider'] == ident:
+                            signin['status'] = 'approved'
+                    for row in OAUTH:
+                        if row['id'] == ident:
+                            row['logged_in'] = True
+                    return self.reply(200, {'ok': True})
             if path == '/__fixture/model':
                 body = self.body_json()
                 with LOCK:

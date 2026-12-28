@@ -89,9 +89,24 @@ QList<Account> accounts(const QJsonObject &answer) {
         if (a.detail.isEmpty())
             a.detail = text(status.value("account_tier"));
         a.canSignOut = a.connected && o.value("disconnectable").toBool();
+        a.flow = text(o.value("flow")).toLower();
+        if (a.flow.isEmpty())
+            a.flow = QStringLiteral("external");
+        a.cliCommand = text(o.value("cli_command"));
         out << a;
     }
     return out;
+}
+
+QString safeLink(const QString &raw) {
+    const QString trimmed = raw.trimmed();
+    for (const QChar c : trimmed)
+        if (c.unicode() < 0x20 || c.unicode() == 0x7f)
+            return {};
+    const QUrl url(trimmed, QUrl::StrictMode);
+    if (!url.isValid() || url.scheme().toLower() != u"https" || url.host().isEmpty() || !url.userInfo().isEmpty())
+        return {};
+    return url.toString();
 }
 
 QList<Endpoint> endpoints(const QJsonObject &answer) {
@@ -642,4 +657,145 @@ void ProvidersPage::recheck(const QString &id) {
 void ProvidersPage::copy(const QString &text) const {
     if (auto *clipboard = QGuiApplication::clipboard())
         clipboard->setText(text);
+}
+
+ProvidersPage::ProvidersPage(QObject *parent) : QObject(parent) {
+    m_signInPoll.setInterval(2000);
+    connect(&m_signInPoll, &QTimer::timeout, this, &ProvidersPage::pollSignIn);
+}
+
+QVariantList ProvidersPage::signIns() const {
+    QVariantList out;
+    for (const Account &a : m_accounts)
+        if (!a.connected)
+            out.append(QVariantMap{{"id", a.id}, {"name", a.name}, {"flow", a.flow}, {"cli", a.cliCommand}});
+    std::sort(out.begin(), out.end(), [](const QVariant &x, const QVariant &y) {
+        return x.toMap().value("name").toString().compare(y.toMap().value("name").toString(), Qt::CaseInsensitive) < 0;
+    });
+    return out;
+}
+
+namespace {
+QString encoded(const QString &segment) {
+    return QString::fromLatin1(QUrl::toPercentEncoding(segment));
+}
+QString reasonOf(const QJsonObject &answer, const QString &fallback) {
+    for (const char *key : {"message", "detail", "error"})
+        if (!answer.value(QLatin1String(key)).toString().trimmed().isEmpty())
+            return answer.value(QLatin1String(key)).toString().trimmed();
+    return fallback;
+}
+} // namespace
+
+void ProvidersPage::startSignIn(const QString &id) {
+    if (!m_client)
+        return;
+    const auto found = std::find_if(m_accounts.cbegin(), m_accounts.cend(), [&](const Account &a) { return a.id == id; });
+    if (found == m_accounts.cend() || found->connected || (found->flow != u"pkce" && found->flow != u"device_code"))
+        return;
+    if (!m_signIn.session.isEmpty())
+        cancelSignIn();
+    const int generation = ++m_signInGeneration;
+    m_signIn = {found->id, found->name, {}, QStringLiteral("starting"), found->flow, {}, {}, {}};
+    emit signInChanged();
+    m_client->post(QStringLiteral("/api/providers/oauth/") + encoded(id) + QStringLiteral("/start"), {}, {},
+                   [this, generation](int status, const QByteArray &body) {
+        if (generation != m_signInGeneration)
+            return;
+        const QJsonObject answer = QJsonDocument::fromJson(body).object();
+        const QString session = answer.value("session_id").toString().trimmed();
+        QString raw = answer.value("auth_url").toString();
+        if (raw.trimmed().isEmpty())
+            raw = answer.value("verification_uri_complete").toString();
+        if (raw.trimmed().isEmpty())
+            raw = answer.value("verification_uri").toString();
+        const QString link = safeLink(raw);
+        if (status != 200 || session.isEmpty() || (!raw.trimmed().isEmpty() && link.isEmpty())) {
+            m_signIn.phase = QStringLiteral("failed");
+            m_signIn.error = status == 200 ? tr("Hermes sent a sign-in page Lookout won’t open.")
+                                           : reasonOf(answer, status == 0 ? tr("Your gateway didn’t answer.") : tr("Your gateway answered %1.").arg(status));
+            emit signInChanged();
+            return;
+        }
+        m_signIn.session = session;
+        m_signIn.flow = answer.value("flow").toString(m_signIn.flow).toLower();
+        m_signIn.link = link;
+        m_signIn.userCode = answer.value("user_code").toString().trimmed();
+        m_signIn.phase = QStringLiteral("waiting");
+        emit signInChanged();
+        m_signInPoll.start();
+    });
+}
+
+void ProvidersPage::pollSignIn() {
+    if (!m_client || m_signIn.session.isEmpty() || m_signIn.phase != u"waiting") {
+        m_signInPoll.stop();
+        return;
+    }
+    const int generation = m_signInGeneration;
+    m_client->get(QStringLiteral("/api/providers/oauth/") + encoded(m_signIn.provider) + QStringLiteral("/poll/") + encoded(m_signIn.session), {},
+                  [this, generation](int status, const QByteArray &body) {
+        if (generation != m_signInGeneration || m_signIn.phase != u"waiting")
+            return;
+        const QJsonObject answer = QJsonDocument::fromJson(body).object();
+        const QString state = answer.value("status").toString().trimmed().toLower();
+        if (state == u"approved" || state == u"ok" || (state.isEmpty() && answer.value("ok").toBool())) {
+            signInDone();
+            return;
+        }
+        if (status == 0 || state == u"pending")
+            return; // still waiting, or a dropped answer: the next check asks again
+        m_signInPoll.stop();
+        m_signIn.phase = QStringLiteral("failed");
+        m_signIn.error = reasonOf(answer, tr("The sign-in didn’t go through."));
+        emit signInChanged();
+    });
+}
+
+void ProvidersPage::submitSignInCode(const QString &code) {
+    const QString trimmed = code.trimmed();
+    if (!m_client || trimmed.isEmpty() || m_signIn.session.isEmpty() || m_signIn.phase == u"submitting")
+        return;
+    const int generation = m_signInGeneration;
+    m_signIn.phase = QStringLiteral("submitting");
+    m_signIn.error.clear();
+    emit signInChanged();
+    m_client->post(QStringLiteral("/api/providers/oauth/") + encoded(m_signIn.provider) + QStringLiteral("/submit"), {},
+                   QJsonObject{{"session_id", m_signIn.session}, {"code", trimmed}}, [this, generation](int status, const QByteArray &body) {
+        if (generation != m_signInGeneration)
+            return;
+        const QJsonObject answer = QJsonDocument::fromJson(body).object();
+        const QString state = answer.value("status").toString().trimmed().toLower();
+        if (status == 200 && (state == u"approved" || state == u"ok" || (state.isEmpty() && answer.value("ok").toBool()))) {
+            signInDone();
+            return;
+        }
+        // A code that wasn't taken leaves the sign-in waiting, so another can be pasted.
+        m_signIn.phase = state == u"expired" || status == 404 ? QStringLiteral("failed") : QStringLiteral("waiting");
+        m_signIn.error = reasonOf(answer, tr("That code wasn’t accepted."));
+        emit signInChanged();
+    });
+}
+
+void ProvidersPage::signInDone() {
+    m_signInPoll.stop();
+    const QString name = m_signIn.name;
+    ++m_signInGeneration;
+    m_signIn = {};
+    emit signInChanged();
+    emit notice(tr("Signed in to %1").arg(name));
+    emit signedIn(name);
+    emit catalogChanged();
+    load();
+}
+
+void ProvidersPage::cancelSignIn() {
+    m_signInPoll.stop();
+    ++m_signInGeneration;
+    const bool open = !m_signIn.session.isEmpty() && m_signIn.phase != u"failed";
+    const QString session = m_signIn.session;
+    m_signIn = {};
+    emit signInChanged();
+    if (open && m_client)
+        m_client->send("DELETE", QStringLiteral("/api/providers/oauth/sessions/") + encoded(session), {}, {}, [](int, const QByteArray &) {});
 }
