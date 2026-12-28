@@ -14,6 +14,9 @@
 #include <QVariantList>
 #include <QVariantMap>
 #include <QTimer>
+#include <QTcpServer>
+#include <functional>
+#include <QUrl>
 
 class BotModel;
 class GatewayClient;
@@ -41,10 +44,13 @@ struct Item {
     QString updateTo;
     bool canUninstall = false;
     QJsonArray settingsSchema;
-    // A connector's failure detail, and the plugin that provides it (which can't be removed here).
+    // A connector's failure detail, the plugin that provides it (which can't be removed here), and sign-in facts.
     QString detail;
     QString plugin;
     bool fromPlugin = false;
+    QString auth;
+    bool hasHeaders = false;
+    bool isUrl = false;
 };
 
 // Installed skills, most used first, then by name: "<category> · used 12×".
@@ -211,6 +217,8 @@ class CapabilitiesPage : public QObject {
     Q_PROPERTY(bool connectorRemoving READ connectorRemoving NOTIFY changed)
     Q_PROPERTY(bool connectorCanRemove READ connectorCanRemove NOTIFY changed)
     Q_PROPERTY(QString connectorPlugin READ connectorPlugin NOTIFY changed)
+    Q_PROPERTY(bool connectorSigningIn READ connectorSigningIn NOTIFY changed)
+    Q_PROPERTY(bool connectorCanSignIn READ connectorCanSignIn NOTIFY changed)
     // Add a Connector: the form, its draft and validation, and the Connectors-tab notice row after a save.
     Q_PROPERTY(bool connectorAddOpen READ connectorAddOpen NOTIFY changed)
     Q_PROPERTY(QString connectorAddName READ connectorAddName WRITE setConnectorAddName NOTIFY changed)
@@ -301,8 +309,10 @@ public:
     bool connectorOn() const { return m_connectorOn; }
     bool connectorChecking() const { return m_connectorChecking; }
     bool connectorRemoving() const { return m_connectorRemoving; }
-    bool connectorCanRemove() const { return m_connectorOpen && !m_connectorFromPlugin && !m_connectorRemoving && !m_connectorChecking; }
+    bool connectorCanRemove() const { return m_connectorOpen && !m_connectorFromPlugin && !m_connectorRemoving && !m_connectorChecking && !m_connectorSigningIn; }
     QString connectorPlugin() const { return m_connectorPlugin; }
+    bool connectorSigningIn() const { return m_connectorSigningIn; }
+    bool connectorCanSignIn() const;
     bool connectorAddOpen() const { return m_connectorAddOpen; }
     QString connectorAddName() const { return m_connectorAddName; }
     void setConnectorAddName(const QString &name);
@@ -337,6 +347,10 @@ public:
         m_pluginInstallCooldown.setInterval(cooldownMs);
     }
     void setConnectorTestTimeout(int ms) { m_connectorTestTimeout.setInterval(ms); }
+    void setOAuthPollInterval(int ms) { m_mcpOAuthPoll.setInterval(ms); }
+    void setOAuthTimeout(int ms) { m_mcpOAuthTimeout.setInterval(ms); }
+    // Tests capture the sign-in page instead of opening a browser; false means the browser failed to open.
+    void setBrowserOpener(std::function<bool(const QUrl &)> opener) { m_browserOpener = std::move(opener); }
 
     // Shows the page for this bot (the one in use, when the page first opens).
     Q_INVOKABLE void show(const QString &bot = {});
@@ -373,6 +387,7 @@ public:
     Q_INVOKABLE void closeConnector();
     Q_INVOKABLE void testConnector();
     Q_INVOKABLE void removeConnector();
+    Q_INVOKABLE void signInConnector();
     // Add a Connector: open the form, send it, and dismiss the Connectors-tab notice.
     Q_INVOKABLE void openConnectorAdd();
     Q_INVOKABLE void closeConnectorAdd();
@@ -415,6 +430,13 @@ private:
     void timeoutPluginInstall();
     void syncConnectorPage();
     void timeoutConnectorTest();
+    void cancelConnectorSignIn(bool tellGateway);
+    void mcpOAuthListen();
+    void onMcpOAuthConnection();
+    void mcpOAuthRelayCallback(const QString &code, const QString &error, const QString &state, const QString &iss);
+    void mcpOAuthPoll();
+    void failConnectorSignIn(const QString &why);
+    void finishConnectorSignIn();
     void resetConnectorAdd();
     void finishConnectorAddFail(const QString &name, int code, const QString &message);
 
@@ -515,10 +537,28 @@ private:
     bool m_connectorOn = false;
     bool m_connectorFromPlugin = false;
     QString m_connectorPlugin;
+    QString m_connectorAuth;
+    bool m_connectorHasHeaders = false;
+    bool m_connectorIsUrl = false;
     bool m_connectorChecking = false;
     bool m_connectorRemoving = false;
     int m_connectorGeneration = 0;
     QTimer m_connectorTestTimeout;
+    bool m_connectorSigningIn = false;
+    QString m_mcpOAuthSession;
+    QString m_mcpOAuthRedirect;
+    QString m_mcpOAuthBot;
+    QString m_mcpOAuthKey;
+    QString m_mcpOAuthName;
+    QString m_mcpOAuthAuthUrl;
+    bool m_mcpOAuthCallbackSent = false;
+    int m_mcpOAuthPollsFailed = 0;
+    int m_mcpOAuthConnections = 0;
+    int m_mcpOAuthGeneration = 0;
+    QTcpServer m_mcpOAuthServer;
+    QTimer m_mcpOAuthPoll;
+    QTimer m_mcpOAuthTimeout;
+    std::function<bool(const QUrl &)> m_browserOpener;
     bool m_connectorAddOpen = false;
     QString m_connectorAddName;
     QString m_connectorAddType = QStringLiteral("web");

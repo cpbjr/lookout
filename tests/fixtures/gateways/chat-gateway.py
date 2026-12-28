@@ -111,7 +111,7 @@ import threading
 import time
 import uuid
 from http.server import ThreadingHTTPServer
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 _spec = importlib.util.spec_from_file_location('fake_gateway', pathlib.Path(__file__).with_name('fake-gateway.py'))
 auth = importlib.util.module_from_spec(_spec)
@@ -123,7 +123,8 @@ LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
          'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'mutates': [], 'model_options': [],
-         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'env_writes': [], 'delegation_writes': [], 'vault_calls': [], 'vault_secrets': [], 'config_issue_reads': [], 'auth_checks': [], 'update_channels': [], 'update_cancels': [], 'profile_writes': [], 'model_writes': [], 'model_catalog_reads': [], 'skill_hub': [], 'skill_content_reads': [], 'mcp_tests': [], 'mcp_removes': [], 'mcp_adds': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'graph_reads': [], 'node_reads': [], 'foreign': [], 'workspace': [], 'workspace_writes': 0,
+         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'env_writes': [], 'delegation_writes': [], 'vault_calls': [], 'vault_secrets': [], 'config_issue_reads': [], 'auth_checks': [], 'update_channels': [], 'update_cancels': [], 'profile_writes': [], 'model_writes': [], 'model_catalog_reads': [], 'skill_hub': [], 'skill_content_reads': [], 'mcp_tests': [], 'mcp_removes': [], 'mcp_adds': [], 'oauth_starts': [], 'oauth_callbacks': [],
+         'oauth_polls': [], 'oauth_cancels': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'graph_reads': [], 'node_reads': [], 'foreign': [], 'workspace': [], 'workspace_writes': 0,
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
          'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': [],
          'process_reads': 0, 'process_params': [], 'compresses': [], 'side_tasks': [], 'inbox_calls': []}
@@ -178,6 +179,10 @@ PLUGIN_INSTALL = {'missing_env': [], 'restart_required': True, 'warnings': [], '
                   'refuse': '', 'delay': 0.0}
 # POST /__fixture/connector-add: refuse the next mcp.servers.add with a code/sentence, or make reload.mcp fail.
 CONNECTOR_ADD = {'refuse': '', 'code': 4090, 'reload_fail': False}
+# POST /__fixture/connector-oauth: how mcp.servers.oauth.* answers (redirect check, denial, polling failures).
+CONNECTOR_OAUTH = {'old_redirect': False, 'approve': True, 'error_message': '', 'tools': 4, 'pending_polls': 0,
+                   'start_refuse': '', 'start_code': 4001, 'poll_fail': False}
+OAUTH_SESSIONS = {}
 DEFAULT_PROFILE = {'description': ''}  # the default bot's description (profiles.configure)
 
 
@@ -1740,10 +1745,15 @@ def rpc(sock, method, params):
         with LOCK:
             return {'ok': not BOTS.get(params.get('profile'), {}).get('_no_model', False)}
     if method in ('mcp.servers.list', 'mcp.servers.status', 'mcp.servers.test', 'mcp.servers.remove',
-                  'mcp.servers.add', 'reload.mcp', 'plugins.manage'):
+                  'mcp.servers.add', 'mcp.servers.oauth.start', 'mcp.servers.oauth.callback',
+                  'mcp.servers.oauth.poll', 'mcp.servers.oauth.cancel', 'reload.mcp', 'plugins.manage'):
         allowed = {'mcp.servers.list': {'profile'}, 'mcp.servers.status': {'profile'}, 'reload.mcp': {'confirm'},
                    'mcp.servers.test': {'profile', 'name'}, 'mcp.servers.remove': {'profile', 'name'},
                    'mcp.servers.add': {'profile', 'name', 'config', 'bearer_token'},
+                   'mcp.servers.oauth.start': {'profile', 'name', 'client_redirect_uri'},
+                   'mcp.servers.oauth.callback': {'profile', 'name', 'session_id', 'code', 'state', 'error', 'iss'},
+                   'mcp.servers.oauth.poll': {'profile', 'name', 'session_id'},
+                   'mcp.servers.oauth.cancel': {'profile', 'name', 'session_id'},
                    'plugins.manage': {'action', 'profile', 'key', 'enable', 'name', 'accept_capabilities', 'values',
                                       'identifier', 'force', 'ref'}}[method]
         if set(params) - allowed:
@@ -1801,6 +1811,65 @@ def rpc(sock, method, params):
                     raise RpcError(refused[0], refused[1])
                 mine['servers'][:] = [s for s in mine['servers'] if s.get('name') != name]
                 return {'ok': True, 'removed': True}
+            if method == 'mcp.servers.oauth.start':
+                STATE['oauth_starts'].append(params)
+                if CONNECTOR_OAUTH.get('start_refuse'):
+                    raise RpcError(CONNECTOR_OAUTH.get('start_code', 4001), CONNECTOR_OAUTH['start_refuse'])
+                sid = f"oa_{len(OAUTH_SESSIONS) + 1}"
+                redirect = params.get('client_redirect_uri') or ''
+                target = 'https://gateway.example/oauth/callback' if CONNECTOR_OAUTH.get('old_redirect') else redirect
+                auth_url = ('https://github.example/authorize?client_id=fixture&response_type=code&state=xyz&redirect_uri='
+                            + quote(target, safe=''))
+                OAUTH_SESSIONS[sid] = {'profile': params.get('profile'), 'name': params.get('name'),
+                                       'redirect_uri': redirect, 'callback': None,
+                                       'pending': int(CONNECTOR_OAUTH.get('pending_polls', 0)), 'auth_url': auth_url}
+                return {'ok': True, 'session_id': sid, 'auth_url': auth_url, 'flow': 'loopback'}
+            if method == 'mcp.servers.oauth.callback':
+                STATE['oauth_callbacks'].append(params)
+                sess = OAUTH_SESSIONS.get(params.get('session_id'))
+                if sess is None:
+                    raise RpcError(4064, 'unknown sign-in session')
+                sess['callback'] = dict(params)
+                return {'ok': True}
+            if method == 'mcp.servers.oauth.poll':
+                STATE['oauth_polls'].append(params)
+                if CONNECTOR_OAUTH.get('poll_fail'):
+                    raise RpcError(5000, 'poll failed')
+                sess = OAUTH_SESSIONS.get(params.get('session_id'))
+                if sess is None:
+                    raise RpcError(4064, 'unknown sign-in session')
+                if sess.get('approved'):
+                    return {'ok': True, 'status': 'approved', 'session_id': params['session_id'],
+                            'error_message': '', 'auth_url': sess['auth_url'], 'tools': sess.get('tools', [])}
+                cb = sess.get('callback')
+                if not cb:
+                    return {'ok': True, 'status': 'pending', 'session_id': params['session_id'],
+                            'error_message': '', 'auth_url': sess['auth_url'], 'tools': []}
+                if cb.get('error') or not CONNECTOR_OAUTH.get('approve', True):
+                    msg = (CONNECTOR_OAUTH.get('error_message') or cb.get('error')
+                           or 'The sign-in didn’t finish. Try again.')
+                    return {'ok': True, 'status': 'error', 'session_id': params['session_id'],
+                            'error_message': msg, 'auth_url': sess['auth_url'], 'tools': []}
+                if sess['pending'] > 0:
+                    sess['pending'] -= 1
+                    return {'ok': True, 'status': 'pending', 'session_id': params['session_id'],
+                            'error_message': '', 'auth_url': sess['auth_url'], 'tools': []}
+                mine_profile = caps_of(sess.get('profile'))
+                row = next((s for s in mine_profile['servers'] if s.get('name') == sess.get('name')), None)
+                tools = [{'name': f'tool{i + 1}', 'description': 'A fixture tool.'}
+                         for i in range(int(CONNECTOR_OAUTH.get('tools', 4)))]
+                if row is not None:
+                    row['status'] = 'ok'
+                    row['tools'] = len(tools)
+                    row['auth'] = 'oauth'
+                sess['approved'] = True
+                sess['tools'] = tools
+                return {'ok': True, 'status': 'approved', 'session_id': params['session_id'],
+                        'error_message': '', 'auth_url': sess['auth_url'], 'tools': tools}
+            if method == 'mcp.servers.oauth.cancel':
+                STATE['oauth_cancels'].append(params)
+                OAUTH_SESSIONS.pop(params.get('session_id'), None)
+                return {'ok': True}
             if method == 'mcp.servers.add':
                 STATE['mcp_adds'].append(params)
                 name = params.get('name') or ''
@@ -3173,6 +3242,16 @@ def handler(gateway):
                 with LOCK:
                     SKILL_HUB.update(body)
                     return self.reply(200, dict(SKILL_HUB))
+            if path == '/__fixture/connector-oauth':
+                body = self.body_json()
+                with LOCK:
+                    if body.pop('reset', False):
+                        CONNECTOR_OAUTH.update({'old_redirect': False, 'approve': True, 'error_message': '',
+                                                'tools': 4, 'pending_polls': 0, 'start_refuse': '',
+                                                'start_code': 4001, 'poll_fail': False})
+                        OAUTH_SESSIONS.clear()
+                    CONNECTOR_OAUTH.update(body)
+                    return self.reply(200, dict(CONNECTOR_OAUTH))
             if path == '/__fixture/connector-add':
                 body = self.body_json()
                 with LOCK:

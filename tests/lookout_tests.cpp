@@ -24,10 +24,13 @@
 #include <QtTest>
 #include <QTimeZone>
 
+#include <QEventLoop>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QProcess>
 #include <QTcpServer>
+#include <QUrl>
+#include <QUrlQuery>
 
 #include <csignal>
 #include <sys/prctl.h>
@@ -7153,6 +7156,214 @@ private slots:
         gateway.post("/__fixture/connector-add", {{"reset", true}});
     }
 
+    void capabilitiesSignInToAConnector() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        QJsonObject githubServer{{"name", "github"}, {"url", "https://api.github.example/mcp"}, {"auth", "oauth"},
+                                 {"enabled", true}, {"status", "needs-auth"}, {"tools", 0}};
+        QJsonObject apiServer{{"name", "api"}, {"url", "https://api.example/mcp"},
+                              {"enabled", true}, {"status", "needs-auth"}, {"tools", 0}};
+        QJsonObject customServer{{"name", "custom"}, {"url", "https://custom.example/mcp"},
+                                 {"headers", QJsonArray{"Authorization"}}, {"auth", "oauth"},
+                                 {"enabled", true}, {"status", "needs-auth"}, {"tools", 0}};
+        QJsonObject localServer{{"name", "local"}, {"command", "npx"}, {"args", QJsonArray{}},
+                                {"enabled", true}, {"status", "needs-auth"}, {"tools", 0}};
+        QJsonObject brokenServer{{"name", "broken"}, {"url", "https://broken.example/mcp"}, {"auth", "oauth"},
+                                 {"enabled", true}, {"status", "failed"}, {"detail", "The server refused the connection."},
+                                 {"tools", 0}};
+        QJsonObject servers{{"servers", QJsonArray{githubServer, apiServer, customServer, localServer, brokenServer}}};
+        gateway.post("/__fixture/capabilities", {{"default", servers}});
+        Backend backend;
+        QSignalSpy notices(&backend, &Backend::notice);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        CapabilitiesPage *caps = backend.capabilities();
+        caps->show("default");
+        caps->pickTab("connectors");
+        QTRY_COMPARE_WITH_TIMEOUT(caps->items()->count(), 5, 5000);
+
+        QUrl openedUrl;
+        int opens = 0;
+        caps->setBrowserOpener([&](const QUrl &url) { openedUrl = url; ++opens; return true; });
+        caps->setOAuthPollInterval(30);
+        caps->setOAuthTimeout(2000);
+
+        // Sign In is offered only for a URL server with no custom headers that needs sign-in (or errored with OAuth).
+        caps->openConnector("custom");
+        QVERIFY(!caps->connectorCanSignIn());
+        caps->openConnector("local");
+        QVERIFY(!caps->connectorCanSignIn());
+        caps->openConnector("broken");
+        QCOMPARE(caps->connectorState(), QString("error"));
+        QVERIFY(caps->connectorCanSignIn());
+        caps->openConnector("github");
+        QCOMPARE(caps->connectorState(), QString("needs-auth"));
+        QCOMPARE(caps->connectorStatusWords(), QString("Needs sign-in"));
+        QCOMPARE(caps->connectorStatusDetail(), QString("Sign in to let this server answer."));
+        QVERIFY(caps->connectorCanSignIn());
+        QVERIFY(!caps->connectorSigningIn());
+
+        // Start listens on loopback, opens the gateway's authorize page, relays the callback, and polls until approved.
+        QNetworkAccessManager net;
+        auto httpGet = [&](const QUrl &url) {
+            QNetworkReply *reply = net.get(QNetworkRequest(url));
+            QEventLoop loop;
+            QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+            if (!reply->isFinished())
+                loop.exec();
+            const QByteArray body = reply->readAll();
+            reply->deleteLater();
+            return body;
+        };
+        gateway.post("/__fixture/connector-oauth", {{"reset", true}, {"pending_polls", 2}});
+        const int reloadsBefore = gateway.state().value("reloads").toInt();
+        caps->signInConnector();
+        QVERIFY(caps->connectorSigningIn());
+        QTRY_VERIFY_WITH_TIMEOUT(opens == 1, 5000);
+        const QUrl authUrl = openedUrl;
+        const QUrlQuery authQuery(authUrl);
+        const QString redirectText = authQuery.queryItemValue(QStringLiteral("redirect_uri"), QUrl::FullyDecoded);
+        QVERIFY(redirectText.startsWith("http://127.0.0.1:"));
+        QVERIFY(redirectText.endsWith("/callback"));
+        const QJsonObject start = gateway.state().value("oauth_starts").toArray().last().toObject();
+        QCOMPARE(start.value("profile").toString(), QString("default"));
+        QCOMPARE(start.value("name").toString(), QString("github"));
+        QCOMPARE(start.value("client_redirect_uri").toString(), redirectText);
+        QUrl callbackUrl(redirectText);
+        callbackUrl.setQuery(QStringLiteral("code=abc&state=xyz&iss=https%3A%2F%2Fissuer.example"));
+        QVERIFY(httpGet(callbackUrl).contains("Signed in"));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("oauth_callbacks").toArray().size(), 1, 5000);
+        const QJsonObject callback = gateway.state().value("oauth_callbacks").toArray().last().toObject();
+        QCOMPARE(callback.value("profile").toString(), QString("default"));
+        QCOMPARE(callback.value("name").toString(), QString("github"));
+        QCOMPARE(callback.value("code").toString(), QString("abc"));
+        QCOMPARE(callback.value("state").toString(), QString("xyz"));
+        QVERIFY(!callback.contains("error"));
+        QCOMPARE(callback.value("iss").toString(), QString("https://issuer.example"));
+        const QString session = callback.value("session_id").toString();
+        QVERIFY(!session.isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(caps->connectorState(), QString("ok"), 5000);
+        QCOMPARE(caps->connectorStatusWords(), QString("Connected · 4 tools"));
+        QVERIFY(!caps->connectorSigningIn());
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("reloads").toInt(), reloadsBefore + 1, 5000);
+        QVERIFY(gateway.state().value("oauth_polls").toArray().size() >= 3);
+        for (const QJsonValue &value : gateway.state().value("oauth_polls").toArray())
+            QCOMPARE(value.toObject().value("session_id").toString(), session);
+        QVERIFY(gateway.state().value("oauth_cancels").toArray().isEmpty());
+        caps->closeConnector();
+
+        // A poll error says why, cancels on the gateway, and keeps the page in needs-auth.
+        gateway.post("/__fixture/connector-oauth", {{"reset", true}, {"approve", false},
+                                                    {"error_message", "Access was denied."}});
+        caps->openConnector("api");
+        QVERIFY(caps->connectorCanSignIn());
+        caps->signInConnector();
+        QTRY_VERIFY_WITH_TIMEOUT(opens == 2, 5000);
+        QUrl apiCallback(authQuery.queryItemValue(QStringLiteral("redirect_uri"), QUrl::FullyDecoded));
+        // The new listener has its own port; use its auth_url redirect instead.
+        apiCallback = QUrl(QUrlQuery(openedUrl).queryItemValue(QStringLiteral("redirect_uri"), QUrl::FullyDecoded));
+        apiCallback.setQuery(QStringLiteral("code=abc&state=xyz"));
+        QVERIFY(httpGet(apiCallback).contains("Signed in"));
+        QTRY_VERIFY_WITH_TIMEOUT(!notices.isEmpty() && notices.last().first().toString() == "Couldn’t Sign In to api: Access was denied.", 5000);
+        QVERIFY(!caps->connectorSigningIn());
+        QCOMPARE(caps->connectorState(), QString("needs-auth"));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("oauth_cancels").toArray().size(), 1, 5000);
+        QCOMPARE(gateway.state().value("oauth_cancels").toArray().last().toObject().value("name").toString(), QString("api"));
+        caps->closeConnector();
+
+        // A denial on the provider's page sends error to the callback, and the gateway's message is the notice.
+        gateway.post("/__fixture/connector-oauth", {{"reset", true}, {"error_message", "The user denied access."}});
+        caps->openConnector("api");
+        caps->signInConnector();
+        QTRY_VERIFY_WITH_TIMEOUT(opens == 3, 5000);
+        QUrl denied(QUrlQuery(openedUrl).queryItemValue(QStringLiteral("redirect_uri"), QUrl::FullyDecoded));
+        denied.setQuery(QStringLiteral("error=access_denied&state=xyz"));
+        QVERIFY(httpGet(denied).contains("Signed in"));
+        QTRY_VERIFY_WITH_TIMEOUT(!notices.isEmpty() && notices.last().first().toString() == "Couldn’t Sign In to api: The user denied access.", 5000);
+        const QJsonObject deniedCallback = gateway.state().value("oauth_callbacks").toArray().last().toObject();
+        QCOMPARE(deniedCallback.value("error").toString(), QString("access_denied"));
+        QVERIFY(!deniedCallback.contains("code"));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("oauth_cancels").toArray().size(), 2, 5000);
+        caps->closeConnector();
+
+        // An older gateway whose auth_url carries its own redirect is refused before any browser opens.
+        gateway.post("/__fixture/connector-oauth", {{"reset", true}, {"old_redirect", true}});
+        caps->openConnector("api");
+        caps->signInConnector();
+        QTRY_VERIFY_WITH_TIMEOUT(!notices.isEmpty() && notices.last().first().toString() == QString("Couldn’t Sign In to api: This gateway’s Hermes is too old to sign in to connectors from Lookout. Update Hermes on your computer, or sign in there."), 5000);
+        QVERIFY(!caps->connectorSigningIn());
+        QCOMPARE(opens, 3);
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("oauth_cancels").toArray().size(), 3, 5000);
+        caps->closeConnector();
+
+        // A refused start shows the gateway's sentence, with no browser and no cancel.
+        gateway.post("/__fixture/connector-oauth", {{"reset", true},
+                                                    {"start_refuse", "stdio servers authenticate via env keys, not OAuth"},
+                                                    {"start_code", 4001}});
+        caps->openConnector("api");
+        caps->signInConnector();
+        QTRY_VERIFY_WITH_TIMEOUT(!notices.isEmpty() && notices.last().first().toString() == "Couldn’t Sign In to api: stdio servers authenticate via env keys, not OAuth", 5000);
+        QVERIFY(!caps->connectorSigningIn());
+        QCOMPARE(opens, 3);
+        QCOMPARE(gateway.state().value("oauth_cancels").toArray().size(), 3);
+        caps->closeConnector();
+
+        // Three failed polls in a row give up with the lost-gateway sentence and cancel.
+        gateway.post("/__fixture/connector-oauth", {{"reset", true}, {"poll_fail", true}});
+        caps->setOAuthPollInterval(20);
+        caps->openConnector("api");
+        caps->signInConnector();
+        QTRY_VERIFY_WITH_TIMEOUT(opens == 4, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!notices.isEmpty() && notices.last().first().toString() == "Couldn’t Sign In to api: Lost the gateway while signing in. Try again.", 5000);
+        QVERIFY(!caps->connectorSigningIn());
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("oauth_cancels").toArray().size(), 4, 5000);
+        caps->closeConnector();
+
+        // A sign-in that never finishes times out, after cancelling its session.
+        gateway.post("/__fixture/connector-oauth", {{"reset", true}});
+        caps->setOAuthPollInterval(5000);
+        caps->setOAuthTimeout(120);
+        caps->openConnector("api");
+        caps->signInConnector();
+        QTRY_VERIFY_WITH_TIMEOUT(opens == 5, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!notices.isEmpty() && notices.last().first().toString() == "Couldn’t Sign In to api: The sign-in took too long. Try again.", 5000);
+        QVERIFY(!caps->connectorSigningIn());
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("oauth_cancels").toArray().size(), 5, 5000);
+        caps->closeConnector();
+
+        // If the browser doesn't open, the flow says so and cancels.
+        caps->setOAuthTimeout(5000);
+        caps->setBrowserOpener([&](const QUrl &) { return false; });
+        caps->openConnector("api");
+        caps->signInConnector();
+        QTRY_VERIFY_WITH_TIMEOUT(!notices.isEmpty() && notices.last().first().toString() == "Couldn’t Sign In to api: Couldn’t open the sign-in sheet. Try again.", 5000);
+        QVERIFY(!caps->connectorSigningIn());
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("oauth_cancels").toArray().size(), 6, 5000);
+        caps->closeConnector();
+
+        // Leaving the page cancels the sign-in and sends oauth.cancel; switching tabs does the same.
+        caps->setBrowserOpener([&](const QUrl &url) { openedUrl = url; ++opens; return true; });
+        caps->openConnector("api");
+        caps->signInConnector();
+        QTRY_VERIFY_WITH_TIMEOUT(opens == 6, 5000);
+        QVERIFY(caps->connectorSigningIn());
+        caps->closeConnector();
+        QVERIFY(!caps->connectorOpen());
+        QVERIFY(!caps->connectorSigningIn());
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("oauth_cancels").toArray().size(), 7, 5000);
+        caps->openConnector("api");
+        caps->signInConnector();
+        QTRY_VERIFY_WITH_TIMEOUT(opens == 7, 5000);
+        caps->pickTab("skills");
+        QVERIFY(!caps->connectorSigningIn());
+        QVERIFY(!caps->connectorOpen());
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("oauth_cancels").toArray().size(), 8, 5000);
+        gateway.post("/__fixture/connector-oauth", {{"reset", true}});
+    }
+
     void windowShowsCapabilities() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
@@ -7387,6 +7598,34 @@ private slots:
         QTRY_VERIFY(discard->property("opened").toBool());
         QMetaObject::invokeMethod(item(discardContent, "connectorAddDiscardYes"), "clicked");
         QTRY_VERIFY(!backend.capabilities()->connectorAddOpen());
+
+        // A URL connector needing sign-in offers Sign In; while it runs the button says Signing in…, and Back cancels.
+        backend.capabilities()->setOAuthPollInterval(5000);
+        backend.capabilities()->setOAuthTimeout(5000);
+        QUrl opened;
+        backend.capabilities()->setBrowserOpener([&](const QUrl &url) { opened = url; return true; });
+        gateway.post("/__fixture/connector-oauth", {{"reset", true}});
+        QJsonObject oauthServer{{"name", "github"}, {"url", "https://api.github.example/mcp"}, {"auth", "oauth"},
+                                {"enabled", true}, {"status", "needs-auth"}, {"tools", 0}};
+        gateway.post("/__fixture/capabilities",
+                     {{"default", QJsonObject{{"servers", QJsonArray{oauthServer}}}}});
+        QMetaObject::invokeMethod(item(window->contentItem(), "capabilitiesRefresh"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(backend.capabilities()->items()->count(), 1, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "capabilityRow-0"), 5000);
+        QMetaObject::invokeMethod(item(window->contentItem(), "capabilityRow-0"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(backend.capabilities()->connectorOpen(), 5000);
+        QTRY_VERIFY(item(view, "connectorSignIn")->isVisible());
+        QCOMPARE(item(view, "connectorSignIn")->property("text").toString(), QString("Sign In"));
+        QMetaObject::invokeMethod(item(view, "connectorSignIn"), "clicked");
+        QTRY_VERIFY(backend.capabilities()->connectorSigningIn());
+        QTRY_VERIFY_WITH_TIMEOUT(!opened.isEmpty(), 5000);
+        QTRY_COMPARE(item(view, "connectorSignIn")->property("text").toString(), QString("Signing in…"));
+        QVERIFY(!item(view, "connectorSignIn")->property("enabled").toBool());
+        const int cancelsBefore = gateway.state().value("oauth_cancels").toArray().size();
+        QMetaObject::invokeMethod(item(view, "connectorBack"), "clicked");
+        QTRY_VERIFY(!backend.capabilities()->connectorOpen());
+        QTRY_VERIFY(!backend.capabilities()->connectorSigningIn());
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("oauth_cancels").toArray().size(), cancelsBefore + 1, 5000);
         QMetaObject::invokeMethod(item(window->contentItem(), "jobsPlace"), "clicked");
         QTRY_VERIFY(!view->isVisible());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
