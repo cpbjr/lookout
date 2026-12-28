@@ -3563,8 +3563,8 @@ def handler(gateway):
                             if query.get('file') == 'mcp':
                                 lines = list(CONNECTOR_CONFIG.get('logs_mcp') or [])
                             else:
-                                search = (query.get('search') or '').lower()
-                                lines = [l for l in (CONNECTOR_CONFIG.get('logs_agent') or []) if search in l.lower()]
+                                needle = (query.get('search') or '').lower()
+                                lines = [l for l in (CONNECTOR_CONFIG.get('logs_agent') or []) if needle in l.lower()]
                             return self.reply(200, {'file': query.get('file'), 'lines': [l + '\n' for l in lines]})
                     level = query.get('level')
                     keep = {'ERROR': ('ERROR',), 'WARNING': ('ERROR', 'WARNING')}.get(level)
