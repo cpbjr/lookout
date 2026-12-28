@@ -6044,6 +6044,39 @@ private slots:
         QVERIFY(plugins.at(1).on);
         QVERIFY(!plugins.at(0).canToggle);
         QCOMPARE(plugins.at(0).why, QString("Update Hermes on your computer to turn this plugin on or off here."));
+        // A plugin's page facts: its source words, what an update moves it to, and whether it can be removed here.
+        const auto pluginRows = Capabilities::plugins(QJsonArray{
+            QJsonObject{{"name", "web-clipper"}, {"key", "catalog:web-clipper"}, {"version", "1.4.0"}, {"source", "catalog"},
+                        {"status", "disabled"}, {"update_available", true}, {"catalog_version", "1.5.0"},
+                        {"catalog_sha", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}},
+            QJsonObject{{"name", "git-plugin"}, {"key", "git:git-plugin"}, {"version", "0.2.0"}, {"source", "git"},
+                        {"status", "enabled"}, {"update_available", true},
+                        {"catalog_sha", "1234567890abcdef1234567890abcdef12345678"}},
+            QJsonObject{{"name", "user-plugin"}, {"key", "user:user-plugin"}, {"version", "0.1.0"}, {"source", "user"},
+                        {"status", "enabled"}, {"update_available", true},
+                        {"update_target", "abcdefabcdefabcdefabcdefabcdefabcdefabcd"}},
+            QJsonObject{{"name", "bundled-plugin"}, {"key", "bundled:bundled"}, {"version", "0.9.0"}, {"source", "bundled"},
+                        {"status", "enabled"}}});
+        QCOMPARE(pluginRows.size(), 4);
+        QCOMPARE(pluginRows.at(0).title, QString("bundled-plugin"));
+        QVERIFY(!pluginRows.at(0).canUninstall);
+        QVERIFY(!pluginRows.at(0).updateAvailable);
+        QCOMPARE(pluginRows.at(1).title, QString("git-plugin"));
+        QCOMPARE(pluginRows.at(1).version, QString("0.2.0"));
+        QCOMPARE(pluginRows.at(1).updateTo, QString("12345678"));
+        QVERIFY(pluginRows.at(1).canUninstall);
+        QCOMPARE(pluginRows.at(2).title, QString("user-plugin"));
+        QCOMPARE(pluginRows.at(2).updateTo, QString("abcdefab"));
+        QVERIFY(pluginRows.at(2).canUninstall);
+        QCOMPARE(pluginRows.at(3).title, QString("web-clipper"));
+        QCOMPARE(pluginRows.at(3).updateTo, QString("1.5.0"));
+        QVERIFY(pluginRows.at(3).updateAvailable);
+        QVERIFY(!pluginRows.at(3).canUninstall);
+        QCOMPARE(Capabilities::pluginSourceWords("bundled"), QString("Comes with Hermes"));
+        QCOMPARE(Capabilities::pluginSourceWords("catalog"), QString("From the Hermes catalog"));
+        QCOMPARE(Capabilities::pluginSourceWords("git"), QString("Installed from Git"));
+        QCOMPARE(Capabilities::pluginSourceWords("user"), QString("Installed by hand"));
+        QCOMPARE(Capabilities::pluginSourceWords("other"), QString("other"));
         // A skill's provenance, and a SKILL.md body without its front matter.
         const auto hubSkills = Capabilities::skills(QJsonArray{QJsonObject{{"name", "blender-mcp"}, {"provenance", "hub"}, {"enabled", false}}});
         QCOMPARE(hubSkills.first().provenance, QString("hub"));
@@ -6375,6 +6408,125 @@ private slots:
         QCOMPARE(notices.last().first().toString(), QString("Couldn’t Install ascii-art: two\nthree\nlast"));
     }
 
+    void capabilitiesOpenAPluginPageAndUpdateOrRemoveIt() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/capabilities", {
+            {"default", QJsonObject{
+                {"plugins", QJsonArray{
+                    QJsonObject{{"name", "web-clipper"}, {"key", "catalog:web-clipper"}, {"version", "1.4.0"},
+                                {"description", "Save pages to notes"}, {"source", "catalog"}, {"status", "disabled"},
+                                {"catalog_version", "1.5.0"},
+                                {"catalog_sha", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+                                {"update_available", true},
+                                {"consent_delta", QJsonArray{"+ tool: clip_page", "+ hook: on_session_start"}}},
+                    QJsonObject{{"name", "git-plugin"}, {"key", "git:git-plugin"}, {"version", "0.2.0"},
+                                {"description", "From git"}, {"source", "git"}, {"status", "enabled"}},
+                    QJsonObject{{"name", "user-plugin"}, {"key", "user:user-plugin"}, {"version", "0.1.0"},
+                                {"description", "By hand"}, {"source", "user"}, {"status", "enabled"}},
+                    QJsonObject{{"name", "bad-plugin"}, {"key", "catalog:bad-plugin"}, {"version", "1.0.0"},
+                                {"description", "Fails"}, {"source", "catalog"}, {"status", "enabled"},
+                                {"catalog_version", "2.0.0"}, {"update_available", true}}}}}},
+            {"refuse", QJsonObject{{"git-plugin", QJsonArray{409, "Plugin is in use"}},
+                                   {"bad-plugin", QJsonArray{500, "Network down"}}}}});
+        Backend backend;
+        QSignalSpy notices(&backend, &Backend::notice);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        CapabilitiesPage *caps = backend.capabilities();
+        caps->show("default");
+        caps->pickTab("plugins");
+        QTRY_COMPARE_WITH_TIMEOUT(caps->items()->count(), 4, 5000);
+
+        // A plugin's page shows its facts, its switch, Update to the catalog version, and no Uninstall for catalog.
+        caps->openPlugin("catalog:web-clipper");
+        QVERIFY(caps->pluginOpen());
+        QCOMPARE(caps->pluginKey(), QString("catalog:web-clipper"));
+        QCOMPARE(caps->pluginName(), QString("web-clipper"));
+        QCOMPARE(caps->pluginDescription(), QString("Save pages to notes"));
+        QCOMPARE(caps->pluginVersion(), QString("1.4.0"));
+        QCOMPARE(caps->pluginSource(), QString("From the Hermes catalog"));
+        QVERIFY(!caps->pluginOn());
+        QVERIFY(caps->pluginCanToggle());
+        QVERIFY(caps->pluginUpdateAvailable());
+        QCOMPARE(caps->pluginUpdateTo(), QString("1.5.0"));
+        QVERIFY(!caps->pluginCanUninstall());
+        // Its switch flips at once and writes through the same per-bot queue.
+        caps->toggle("catalog:web-clipper", true);
+        QVERIFY(caps->pluginOn());
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("cap_writes").toArray().size(), 1, 5000);
+        QCOMPARE(gateway.state().value("cap_writes").toArray().last().toObject().value("action").toString(), QString("toggle"));
+
+        // Update asks consent first; Cancel changes nothing and the second try applies it.
+        caps->updatePlugin();
+        QVERIFY(caps->pluginUpdating());
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->pluginUpdateConfirm().isEmpty(), 5000);
+        QCOMPARE(caps->pluginUpdateConfirmTitle(), QString("web-clipper asks for more"));
+        QCOMPARE(caps->pluginUpdateConfirm(),
+                 QString("The new version adds things the installed one does not have. Apply it only if you trust them:\n+ tool: clip_page\n+ hook: on_session_start"));
+        const int updatesBeforeCancel = gateway.state().value("cap_writes").toArray().size();
+        caps->cancelPluginUpdate();
+        QVERIFY(caps->pluginUpdateConfirm().isEmpty());
+        QCOMPARE(gateway.state().value("cap_writes").toArray().size(), updatesBeforeCancel);
+        caps->updatePlugin();
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->pluginUpdateConfirm().isEmpty(), 5000);
+        const int noticesBeforeUpdate = notices.size();
+        caps->confirmPluginUpdate();
+        QVERIFY(caps->pluginUpdateConfirm().isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->pluginUpdating(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(notices.size(), noticesBeforeUpdate + 1, 5000);
+        QCOMPARE(notices.last().first().toString(), QString("web-clipper updated. Restart your gateway to apply."));
+        QTRY_COMPARE_WITH_TIMEOUT(caps->pluginVersion(), QString("1.5.0"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->pluginUpdateAvailable(), 5000);
+        const QJsonArray writes = gateway.state().value("cap_writes").toArray();
+        QCOMPARE(writes.last().toObject().value("action").toString(), QString("update"));
+        QCOMPARE(writes.last().toObject().value("name").toString(), QString("web-clipper"));
+        QVERIFY(writes.last().toObject().value("accept_capabilities").toBool());
+        const QJsonObject firstUpdate = writes.at(writes.size() - 2).toObject();
+        QCOMPARE(firstUpdate.value("action").toString(), QString("update"));
+        QVERIFY(!firstUpdate.value("accept_capabilities").toBool());
+
+        // A failed update says why and keeps the page as it was.
+        caps->closePlugin();
+        QVERIFY(!caps->pluginOpen());
+        caps->openPlugin("catalog:bad-plugin");
+        QTRY_VERIFY_WITH_TIMEOUT(caps->pluginUpdateAvailable(), 5000);
+        caps->updatePlugin();
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->pluginUpdating(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!notices.isEmpty() && notices.last().first().toString() == "Couldn’t Update bad-plugin: Network down", 5000);
+        QVERIFY(caps->pluginOpen());
+        QVERIFY(caps->pluginUpdateAvailable());
+
+        // A refused uninstall says why and stays open.
+        caps->closePlugin();
+        caps->openPlugin("git:git-plugin");
+        QCOMPARE(caps->pluginSource(), QString("Installed from Git"));
+        QVERIFY(caps->pluginCanUninstall());
+        caps->uninstallPlugin();
+        QVERIFY(caps->pluginRemoving());
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->pluginRemoving(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!notices.isEmpty() && notices.last().first().toString() == "Couldn’t Uninstall git-plugin: Plugin is in use", 5000);
+        QVERIFY(caps->pluginOpen());
+        QVERIFY(caps->pluginCanUninstall());
+
+        // A hand-installed plugin uninstalls, closes its page, and leaves the list.
+        caps->closePlugin();
+        caps->openPlugin("user:user-plugin");
+        QCOMPARE(caps->pluginSource(), QString("Installed by hand"));
+        QVERIFY(caps->pluginCanUninstall());
+        caps->uninstallPlugin();
+        QVERIFY(caps->pluginRemoving());
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->pluginOpen(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(notices.last().first().toString() == "user-plugin uninstalled. Restart your gateway to unload it.", 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(caps->items()->count(), 3, 5000);
+        const QJsonObject removed = gateway.state().value("cap_writes").toArray().last().toObject();
+        QCOMPARE(removed.value("action").toString(), QString("remove"));
+        QCOMPARE(removed.value("name").toString(), QString("user-plugin"));
+    }
+
     void windowShowsCapabilities() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
@@ -6478,6 +6630,39 @@ private slots:
         QTRY_COMPARE(backend.capabilities()->tab(), QString("plugins"));
         QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "capabilitiesEmpty")->isVisible(), 5000);
         QCOMPARE(item(window->contentItem(), "capabilitiesEmpty")->property("text").toString(), QString("No plugins for Hermes."));
+
+        // A plugin row opens its page; Update asks consent and then the version moves.
+        gateway.post("/__fixture/capabilities", {{"default", QJsonObject{
+            {"plugins", QJsonArray{
+                QJsonObject{{"name", "web-clipper"}, {"key", "catalog:web-clipper"}, {"version", "1.4.0"},
+                            {"description", "Save pages to notes"}, {"source", "catalog"}, {"status", "disabled"},
+                            {"catalog_version", "1.5.0"}, {"update_available", true},
+                            {"consent_delta", QJsonArray{"+ tool: clip_page"}}}}}}}});
+        QMetaObject::invokeMethod(item(window->contentItem(), "capabilitiesRefresh"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "capabilityRow-0"), 5000);
+        QMetaObject::invokeMethod(item(window->contentItem(), "capabilityRow-0"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(backend.capabilities()->pluginOpen(), 5000);
+        QTRY_VERIFY(item(view, "pluginPage")->isVisible());
+        QCOMPARE(item(view, "pluginTitle")->property("text").toString(), QString("web-clipper"));
+        QCOMPARE(item(view, "pluginVersion")->property("text").toString(), QString("Version 1.4.0"));
+        QCOMPARE(item(view, "pluginSource")->property("text").toString(), QString("From the Hermes catalog"));
+        QVERIFY(item(view, "pluginUpdate")->isVisible());
+        QVERIFY(!item(view, "pluginUninstall")->isVisible());
+        QVERIFY(!item(view, "pluginSwitch")->property("checked").toBool());
+        QMetaObject::invokeMethod(item(view, "pluginUpdate"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(backend.capabilities()->pluginUpdateConfirm().length() > 0, 5000);
+        auto *updateDialog = window->findChild<QObject *>("pluginUpdateDialog");
+        QVERIFY(updateDialog);
+        QTRY_VERIFY(updateDialog->property("visible").toBool());
+        QCOMPARE(updateDialog->property("title").toString(), QString("web-clipper asks for more"));
+        auto *updateContent = qvariant_cast<QQuickItem *>(updateDialog->property("contentItem"));
+        QCOMPARE(item(updateContent, "pluginUpdateConfirmMessage")->property("text").toString(),
+                 QString("The new version adds things the installed one does not have. Apply it only if you trust them:\n+ tool: clip_page"));
+        QMetaObject::invokeMethod(item(updateContent, "pluginUpdateApply"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(backend.capabilities()->pluginVersion(), QString("1.5.0"), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(item(view, "pluginVersion")->property("text").toString(), QString("Version 1.5.0"), 5000);
+        QMetaObject::invokeMethod(item(view, "pluginBack"), "clicked");
+        QTRY_VERIFY(!backend.capabilities()->pluginOpen());
         QMetaObject::invokeMethod(item(window->contentItem(), "jobsPlace"), "clicked");
         QTRY_VERIFY(!view->isVisible());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));

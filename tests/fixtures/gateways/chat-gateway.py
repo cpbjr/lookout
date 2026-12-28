@@ -1729,7 +1729,7 @@ def rpc(sock, method, params):
             return {'ok': not BOTS.get(params.get('profile'), {}).get('_no_model', False)}
     if method in ('mcp.servers.list', 'mcp.servers.status', 'reload.mcp', 'plugins.manage'):
         allowed = {'mcp.servers.list': {'profile'}, 'mcp.servers.status': {'profile'}, 'reload.mcp': {'confirm'},
-                   'plugins.manage': {'action', 'profile', 'key', 'enable', 'name'}}[method]
+                   'plugins.manage': {'action', 'profile', 'key', 'enable', 'name', 'accept_capabilities'}}[method]
         if set(params) - allowed:
             raise RpcError(4000, f'invalid params for {method}')
         with LOCK:
@@ -1755,6 +1755,36 @@ def rpc(sock, method, params):
                     if plugin.get('key') == params.get('key'):
                         plugin['status'] = 'enabled' if params.get('enable') else 'disabled'
                 return {'ok': True, 'restart_required': True, 'gateway_reloaded': False, 'missing_env': [], 'warnings': []}
+            if params.get('action') == 'update':
+                STATE['cap_writes'].append({'kind': 'plugin', **params})
+                name = params.get('name')
+                refused = CAPS_REFUSE.get(name)
+                if refused:
+                    raise RpcError(refused[0], refused[1])
+                for plugin in mine['plugins']:
+                    if plugin.get('name') == name:
+                        delta = plugin.get('consent_delta') or []
+                        if delta and not params.get('accept_capabilities'):
+                            return {'ok': False, 'consent_required': True, 'sha': plugin.get('catalog_sha', ''),
+                                    'delta_lines': list(delta)}
+                        plugin['update_available'] = False
+                        if plugin.get('catalog_version'):
+                            plugin['version'] = plugin['catalog_version']
+                        plugin['consent_delta'] = []
+                        return {'ok': True, 'sha': plugin.get('catalog_sha', ''), 'restart_required': True,
+                                'gateway_reloaded': False}
+                raise RpcError(4004, f'{name} not found')
+            if params.get('action') == 'remove':
+                STATE['cap_writes'].append({'kind': 'plugin', **params})
+                name = params.get('name')
+                refused = CAPS_REFUSE.get(name)
+                if refused:
+                    raise RpcError(refused[0], refused[1])
+                before = len(mine['plugins'])
+                mine['plugins'][:] = [plugin for plugin in mine['plugins'] if plugin.get('name') != name]
+                if len(mine['plugins']) == before:
+                    raise RpcError(4004, f'{name} not found')
+                return {'ok': True, 'name': name}
             raise RpcError(4063, 'unknown action')
     if method.startswith('projects.') or method == 'session.workspace.move':
         allowed = {'projects.tree': {'preview_limit', 'session_limit', 'profile'},

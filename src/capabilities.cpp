@@ -230,9 +230,23 @@ QList<Item> plugins(const QJsonArray &rows) {
             continue;
         item.key = r.value("key").toString();
         item.description = r.value("description").toString();
-        item.meta = r.value("version").toString();
+        item.version = r.value("version").toString();
+        item.meta = item.version;
+        item.source = r.value("source").toString();
         item.on = r.value("status").toString() == u"enabled";
         item.canToggle = !item.key.isEmpty();
+        item.updateAvailable = r.value("update_available").toBool();
+        const QString catalogVersion = r.value("catalog_version").toString();
+        const QString catalogSha = r.value("catalog_sha").toString();
+        QString target = r.value("update_target").toString();
+        if (catalogVersion.isEmpty() && !catalogSha.isEmpty()) {
+            target = catalogSha.left(8);
+        } else if (catalogVersion.isEmpty() && !target.isEmpty()
+                   && QRegularExpression(QStringLiteral("^[0-9a-fA-F]{40}$")).match(target).hasMatch()) {
+            target = target.left(8);
+        }
+        item.updateTo = catalogVersion.isEmpty() ? target : catalogVersion;
+        item.canUninstall = item.source == u"git" || item.source == u"user";
         if (!item.canToggle) {
             item.key = QStringLiteral("name:") + item.title;
             item.why = QObject::tr("Update Hermes on your computer to turn this plugin on or off here.");
@@ -253,6 +267,14 @@ QList<Item> plugins(const QJsonArray &rows) {
     }
     std::sort(out.begin(), out.end(), [](const Item &a, const Item &b) { return a.title.compare(b.title, Qt::CaseInsensitive) < 0; });
     return out;
+}
+
+QString pluginSourceWords(const QString &source) {
+    if (source == u"bundled") return QObject::tr("Comes with Hermes");
+    if (source == u"catalog") return QObject::tr("From the Hermes catalog");
+    if (source == u"git") return QObject::tr("Installed from Git");
+    if (source == u"user") return QObject::tr("Installed by hand");
+    return source;
 }
 
 bool matches(const Item &item, const QString &query) {
@@ -368,6 +390,23 @@ void CapabilitiesPage::reset() {
     m_installNoticeText.clear();
     m_official.clear();
     m_available.set({}, {});
+    ++m_pluginGeneration;
+    m_pluginOpen = false;
+    m_pluginKey.clear();
+    m_pluginName.clear();
+    m_pluginDescription.clear();
+    m_pluginVersion.clear();
+    m_pluginSource.clear();
+    m_pluginOn = false;
+    m_pluginCanToggle = true;
+    m_pluginWhy.clear();
+    m_pluginUpdateAvailable = false;
+    m_pluginUpdateTo.clear();
+    m_pluginCanUninstall = false;
+    m_pluginUpdating = false;
+    m_pluginRemoving = false;
+    m_pluginUpdateConfirm.clear();
+    m_pluginUpdateConfirmTitle.clear();
     ++m_skillGeneration;
     m_skillOpen = false;
     m_skillName.clear();
@@ -410,6 +449,8 @@ void CapabilitiesPage::pickBot(const QString &bot) {
         return;
     if (m_skillOpen)
         closeSkill();
+    if (m_pluginOpen)
+        closePlugin();
     m_bot = bot;
     if (!m_lists.contains(slot()))
         load(m_bot, m_tab);
@@ -424,6 +465,8 @@ void CapabilitiesPage::pickTab(const QString &tab) {
         return;
     if (m_skillOpen)
         closeSkill();
+    if (m_pluginOpen)
+        closePlugin();
     m_tab = tab;
     if (!m_lists.contains(slot()))
         load(m_bot, m_tab);
@@ -505,6 +548,8 @@ void CapabilitiesPage::load(const QString &bot, const QString &tab) {
         if (error.isEmpty()) {
             m_lists.insert(key, items);
             m_errors.remove(key);
+            if (key == slot() && m_tab == u"plugins")
+                syncPluginPage();
         } else {
             m_errors.insert(key, error);
         }
@@ -573,6 +618,8 @@ void CapabilitiesPage::toggle(const QString &key, bool on) {
     m_queue << Write{m_bot, m_tab, key, on};
     if (m_tab == u"skills" && m_skillOpen && key == m_skillName)
         m_skillOn = on;
+    if (m_tab == u"plugins" && m_pluginOpen && key == m_pluginKey)
+        m_pluginOn = on;
     show_();
     next();
 }
@@ -648,6 +695,12 @@ void CapabilitiesPage::written(const Write &w, bool ok, const QString &reason, b
         for (const Capabilities::Item &item : list)
             if (item.key == w.key) {
                 m_skillOn = item.on;
+                break;
+            }
+    if (w.tab == u"plugins" && m_pluginOpen && w.bot == m_bot && w.key == m_pluginKey)
+        for (const Capabilities::Item &item : list)
+            if (item.key == w.key) {
+                m_pluginOn = item.on;
                 break;
             }
     if (!ok)
@@ -967,4 +1020,198 @@ void CapabilitiesPage::dismissInstallNotice() {
     m_installNoticeTitle.clear();
     m_installNoticeText.clear();
     emit changed();
+}
+
+// ---- A plugin's page
+
+void CapabilitiesPage::openPlugin(const QString &key) {
+    if (key.isEmpty())
+        return;
+    const QList<Capabilities::Item> list = m_lists.value(slot());
+    const auto it = std::find_if(list.begin(), list.end(), [&](const Capabilities::Item &i) { return i.key == key; });
+    if (it == list.end())
+        return;
+    ++m_pluginGeneration;
+    m_pluginOpen = true;
+    m_pluginKey = it->key;
+    m_pluginUpdating = false;
+    m_pluginRemoving = false;
+    m_pluginUpdateConfirm.clear();
+    m_pluginUpdateConfirmTitle.clear();
+    syncPluginPage();
+    emit changed();
+}
+
+void CapabilitiesPage::closePlugin() {
+    if (!m_pluginOpen && m_pluginUpdateConfirm.isEmpty())
+        return;
+    ++m_pluginGeneration;
+    m_pluginOpen = false;
+    m_pluginKey.clear();
+    m_pluginName.clear();
+    m_pluginDescription.clear();
+    m_pluginVersion.clear();
+    m_pluginSource.clear();
+    m_pluginOn = false;
+    m_pluginCanToggle = true;
+    m_pluginWhy.clear();
+    m_pluginUpdateAvailable = false;
+    m_pluginUpdateTo.clear();
+    m_pluginCanUninstall = false;
+    m_pluginUpdating = false;
+    m_pluginRemoving = false;
+    m_pluginUpdateConfirm.clear();
+    m_pluginUpdateConfirmTitle.clear();
+    emit changed();
+}
+
+void CapabilitiesPage::syncPluginPage() {
+    if (!m_pluginOpen)
+        return;
+    for (const Capabilities::Item &item : m_lists.value(slot())) {
+        if (item.key != m_pluginKey)
+            continue;
+        m_pluginName = item.title;
+        m_pluginDescription = item.description;
+        m_pluginVersion = item.version;
+        m_pluginSource = Capabilities::pluginSourceWords(item.source);
+        m_pluginOn = item.on;
+        m_pluginCanToggle = item.canToggle;
+        m_pluginWhy = item.why;
+        m_pluginUpdateAvailable = item.updateAvailable;
+        m_pluginUpdateTo = item.updateTo;
+        m_pluginCanUninstall = item.canUninstall;
+        break;
+    }
+}
+
+void CapabilitiesPage::updatePlugin() {
+    if (!m_client || !m_pluginOpen || !m_pluginUpdateAvailable || m_pluginUpdating || m_pluginRemoving
+            || m_client->status() != GatewayClient::Status::Connected)
+        return;
+    m_pluginUpdateConfirm.clear();
+    m_pluginUpdateConfirmTitle.clear();
+    runPluginUpdate(false);
+}
+
+void CapabilitiesPage::runPluginUpdate(bool accept) {
+    if (!m_client || !m_pluginOpen)
+        return;
+    m_pluginUpdating = true;
+    const int generation = m_pluginGeneration;
+    const QString bot = m_bot;
+    const QString name = m_pluginName;
+    emit changed();
+    QJsonObject params{{"action", "update"}, {"profile", bot}, {"name", name}};
+    if (accept)
+        params.insert("accept_capabilities", true);
+    m_client->call(QStringLiteral("plugins.manage"), params,
+                   [this, generation, bot, name](const QJsonValue &result, const QJsonObject &error) {
+        if (generation != m_pluginGeneration || !m_pluginOpen)
+            return;
+        m_pluginUpdating = false;
+        const QJsonObject answer = result.toObject();
+        if (!error.isEmpty()) {
+            const QString why = error.value("message").toString().trimmed();
+            emit notice(Diagnostics::failed(tr("Couldn’t Update %1: %2").arg(name, why.isEmpty() ? tr("the gateway refused it.") : why)));
+            emit changed();
+            return;
+        }
+        if (answer.value("ok").toBool(false)) {
+            emit notice(tr("%1 updated. Restart your gateway to apply.").arg(name));
+            load(bot, QStringLiteral("plugins"));
+            emit changed();
+            return;
+        }
+        if (answer.value("consent_required").toBool(false)) {
+            QStringList delta;
+            for (const QJsonValue &value : answer.value("delta_lines").toArray())
+                delta << value.toString();
+            const int max = 12;
+            QString text = delta.mid(0, max).join(QLatin1Char('\n'));
+            if (delta.size() > max)
+                text += QLatin1Char('\n') + tr("and %1 more").arg(delta.size() - max);
+            m_pluginUpdateConfirm = tr("The new version adds things the installed one does not have. Apply it only if you trust them:")
+                + (text.isEmpty() ? QString() : QLatin1Char('\n') + text);
+            m_pluginUpdateConfirmTitle = tr("%1 asks for more").arg(name);
+            emit changed();
+            return;
+        }
+        QString why = answer.value("detail").toString().trimmed();
+        if (why.isEmpty())
+            why = answer.value("error").toString().trimmed();
+        if (why.isEmpty())
+            why = tr("the gateway refused it.");
+        emit notice(Diagnostics::failed(tr("Couldn’t Update %1: %2").arg(name, why)));
+        emit changed();
+    });
+}
+
+void CapabilitiesPage::confirmPluginUpdate() {
+    if (m_pluginUpdateConfirm.isEmpty() || m_pluginUpdating || m_pluginRemoving)
+        return;
+    m_pluginUpdateConfirm.clear();
+    m_pluginUpdateConfirmTitle.clear();
+    runPluginUpdate(true);
+}
+
+void CapabilitiesPage::cancelPluginUpdate() {
+    if (m_pluginUpdateConfirm.isEmpty())
+        return;
+    m_pluginUpdateConfirm.clear();
+    m_pluginUpdateConfirmTitle.clear();
+    emit changed();
+}
+
+void CapabilitiesPage::uninstallPlugin() {
+    if (!m_client || !m_pluginOpen || !m_pluginCanUninstall || m_pluginUpdating || m_pluginRemoving
+            || m_client->status() != GatewayClient::Status::Connected)
+        return;
+    m_pluginRemoving = true;
+    const int generation = m_pluginGeneration;
+    const QString bot = m_bot;
+    const QString key = m_pluginKey;
+    const QString name = m_pluginName;
+    emit changed();
+    m_client->call(QStringLiteral("plugins.manage"), QJsonObject{{"action", "remove"}, {"profile", bot}, {"name", name}},
+                   [this, generation, bot, key, name](const QJsonValue &result, const QJsonObject &error) {
+        if (generation != m_pluginGeneration || !m_pluginOpen)
+            return;
+        m_pluginRemoving = false;
+        const QJsonObject answer = result.toObject();
+        if (error.isEmpty() && answer.value("ok").toBool(true)) {
+            emit notice(tr("%1 uninstalled. Restart your gateway to unload it.").arg(name));
+            ++m_pluginGeneration;
+            m_pluginOpen = false;
+            m_pluginKey.clear();
+            m_pluginName.clear();
+            m_pluginDescription.clear();
+            m_pluginVersion.clear();
+            m_pluginSource.clear();
+            m_pluginOn = false;
+            m_pluginCanToggle = true;
+            m_pluginWhy.clear();
+            m_pluginUpdateAvailable = false;
+            m_pluginUpdateTo.clear();
+            m_pluginCanUninstall = false;
+            m_pluginUpdateConfirm.clear();
+            m_pluginUpdateConfirmTitle.clear();
+            QList<Capabilities::Item> &list = m_lists[bot + QStringLiteral("/plugins")];
+            list.erase(std::remove_if(list.begin(), list.end(), [&](const Capabilities::Item &item) {
+                return item.key == key || item.title == name;
+            }), list.end());
+            load(bot, QStringLiteral("plugins"));
+            emit changed();
+            return;
+        }
+        QString why = error.value("message").toString().trimmed();
+        if (why.isEmpty())
+            why = answer.value("detail").toString().trimmed();
+        if (why.isEmpty())
+            why = answer.value("error").toString().trimmed();
+        if (why.isEmpty())
+            why = tr("the gateway refused it.");
+        emit notice(Diagnostics::failed(tr("Couldn’t Uninstall %1: %2").arg(name, why)));
+        emit changed();
+    });
 }
