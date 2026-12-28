@@ -99,6 +99,11 @@ QString connectorNameCheck(const QString &name, const QStringList &taken);
 bool connectorUrlValid(const QString &url);
 // A header or env key whose value is a credential (the mask's secret-key rule).
 bool mcpSecretKey(const QString &key);
+// Hide credentials in a connector's configuration entry and in log lines (the phone mask's rules).
+QJsonObject maskMcpEntry(const QJsonObject &entry);
+QString maskMcpText(const QString &text);
+// The lines of one stdio MCP server's section: after its last start marker, up to the next server's.
+QStringList mcpLogSection(const QStringList &lines, const QString &server);
 // "1.2K", "12K", "1.5M".
 QString compact(qint64 n);
 // A toolset's label without the emoji in front of it.
@@ -219,6 +224,15 @@ class CapabilitiesPage : public QObject {
     Q_PROPERTY(QString connectorPlugin READ connectorPlugin NOTIFY changed)
     Q_PROPERTY(bool connectorSigningIn READ connectorSigningIn NOTIFY changed)
     Q_PROPERTY(bool connectorCanSignIn READ connectorCanSignIn NOTIFY changed)
+    // A connector's Advanced page: read-only configuration with credentials hidden, and masked logs.
+    Q_PROPERTY(bool connectorAdvancedOpen READ connectorAdvancedOpen NOTIFY changed)
+    Q_PROPERTY(QString connectorConfigState READ connectorConfigState NOTIFY changed)
+    Q_PROPERTY(QString connectorConfigText READ connectorConfigText NOTIFY changed)
+    Q_PROPERTY(QString connectorConfigMissing READ connectorConfigMissing NOTIFY changed)
+    Q_PROPERTY(bool connectorLogsOpen READ connectorLogsOpen NOTIFY changed)
+    Q_PROPERTY(QStringList connectorLogsLines READ connectorLogsLines NOTIFY changed)
+    Q_PROPERTY(QString connectorLogsState READ connectorLogsState NOTIFY changed)
+    Q_PROPERTY(bool connectorLogsStale READ connectorLogsStale NOTIFY changed)
     // Add a Connector: the form, its draft and validation, and the Connectors-tab notice row after a save.
     Q_PROPERTY(bool connectorAddOpen READ connectorAddOpen NOTIFY changed)
     Q_PROPERTY(QString connectorAddName READ connectorAddName WRITE setConnectorAddName NOTIFY changed)
@@ -313,6 +327,14 @@ public:
     QString connectorPlugin() const { return m_connectorPlugin; }
     bool connectorSigningIn() const { return m_connectorSigningIn; }
     bool connectorCanSignIn() const;
+    bool connectorAdvancedOpen() const { return m_connectorAdvancedOpen; }
+    QString connectorConfigState() const { return m_connectorConfigState; }
+    QString connectorConfigText() const { return m_connectorConfigText; }
+    QString connectorConfigMissing() const;
+    bool connectorLogsOpen() const { return m_connectorLogsOpen; }
+    QStringList connectorLogsLines() const { return m_connectorLogsLines; }
+    QString connectorLogsState() const { return m_connectorLogsState; }
+    bool connectorLogsStale() const { return m_connectorLogsStale; }
     bool connectorAddOpen() const { return m_connectorAddOpen; }
     QString connectorAddName() const { return m_connectorAddName; }
     void setConnectorAddName(const QString &name);
@@ -349,6 +371,11 @@ public:
     void setConnectorTestTimeout(int ms) { m_connectorTestTimeout.setInterval(ms); }
     void setOAuthPollInterval(int ms) { m_mcpOAuthPoll.setInterval(ms); }
     void setOAuthTimeout(int ms) { m_mcpOAuthTimeout.setInterval(ms); }
+    void setConnectorLogsIntervals(int normalMs, int slowMs) {
+        m_connectorLogsNormalMs = normalMs;
+        m_connectorLogsSlowMs = slowMs;
+        m_connectorLogsPoll.setInterval(normalMs);
+    }
     // Tests capture the sign-in page instead of opening a browser; false means the browser failed to open.
     void setBrowserOpener(std::function<bool(const QUrl &)> opener) { m_browserOpener = std::move(opener); }
 
@@ -388,6 +415,15 @@ public:
     Q_INVOKABLE void testConnector();
     Q_INVOKABLE void removeConnector();
     Q_INVOKABLE void signInConnector();
+    // A connector's Advanced page: configuration, then logs.
+    Q_INVOKABLE void openConnectorAdvanced();
+    Q_INVOKABLE void closeConnectorAdvanced();
+    Q_INVOKABLE void retryConnectorConfig();
+    Q_INVOKABLE void copyConnectorConfig();
+    Q_INVOKABLE void openConnectorLogs();
+    Q_INVOKABLE void closeConnectorLogs();
+    Q_INVOKABLE void retryConnectorLogs();
+    Q_INVOKABLE void copyConnectorLogs();
     // Add a Connector: open the form, send it, and dismiss the Connectors-tab notice.
     Q_INVOKABLE void openConnectorAdd();
     Q_INVOKABLE void closeConnectorAdd();
@@ -437,6 +473,11 @@ private:
     void mcpOAuthPoll();
     void failConnectorSignIn(const QString &why);
     void finishConnectorSignIn();
+    void loadConnectorConfig();
+    void loadConnectorLogs();
+    void loadConnectorLogsFrom(const QString &file, bool agent);
+    void applyConnectorLogs(int status, const QByteArray &body, bool agent);
+    void stopConnectorLogs();
     void resetConnectorAdd();
     void finishConnectorAddFail(const QString &name, int code, const QString &message);
 
@@ -559,6 +600,23 @@ private:
     QTimer m_mcpOAuthPoll;
     QTimer m_mcpOAuthTimeout;
     std::function<bool(const QUrl &)> m_browserOpener;
+    bool m_connectorAdvancedOpen = false;
+    QString m_connectorConfigState;
+    QString m_connectorConfigText;
+    int m_connectorConfigGeneration = 0;
+    bool m_connectorLogsOpen = false;
+    QStringList m_connectorLogsLines;
+    QString m_connectorLogsState;
+    bool m_connectorLogsStale = false;
+    bool m_connectorLogsInFlight = false;
+    bool m_connectorLogsIsStdio = false;
+    int m_connectorLogsFailures = 0;
+    int m_connectorLogsGeneration = 0;
+    int m_connectorLogsNormalMs = 2000;
+    int m_connectorLogsSlowMs = 10000;
+    QString m_connectorLogsBot;
+    QString m_connectorLogsName;
+    QTimer m_connectorLogsPoll;
     bool m_connectorAddOpen = false;
     QString m_connectorAddName;
     QString m_connectorAddType = QStringLiteral("web");
