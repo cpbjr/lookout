@@ -61,7 +61,7 @@ Item {
 
     ColumnLayout {
         id: mainColumn
-        visible: !page.caps.skillOpen && !page.caps.pluginOpen
+        visible: !page.caps.skillOpen && !page.caps.pluginOpen && !page.caps.pluginInstallOpen
         anchors.fill: parent
         spacing: 8
 
@@ -151,6 +151,60 @@ Item {
             }
         }
 
+        // The result of the last Install from Git on the Plugins tab, until refreshed or dismissed.
+        Rectangle {
+            objectName: "pluginNotice"
+            visible: page.caps.tab === "plugins" && page.caps.pluginNoticeTitle.length > 0
+            Layout.fillWidth: true
+            Layout.leftMargin: 16
+            Layout.rightMargin: 16
+            Layout.topMargin: 4
+            color: theme.colors.selection
+            radius: theme.radius
+            implicitHeight: pluginNoticeColumn.implicitHeight + 16
+            ColumnLayout {
+                id: pluginNoticeColumn
+                anchors.fill: parent
+                anchors.margins: 8
+                spacing: 4
+                RowLayout {
+                    spacing: 8
+                    Label {
+                        objectName: "pluginNoticeTitle"
+                        Layout.fillWidth: true
+                        text: page.caps.pluginNoticeTitle
+                        font.bold: true
+                        elide: Text.ElideRight
+                    }
+                    Button {
+                        objectName: "pluginNoticeDismiss"
+                        flat: true
+                        text: "×"
+                        Accessible.name: qsTr("Dismiss")
+                        onClicked: page.caps.dismissPluginNotice()
+                    }
+                }
+                Label {
+                    objectName: "pluginNoticeText"
+                    Layout.fillWidth: true
+                    visible: text.length > 0
+                    wrapMode: Text.Wrap
+                    color: theme.colors.muted
+                    text: page.caps.pluginNoticeText
+                }
+                Button {
+                    objectName: "pluginNoticeSetup"
+                    visible: page.caps.pluginNoticeSetupKey.length > 0
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Set It Up")
+                    onClicked: {
+                        const setupKey = page.caps.pluginNoticeSetupKey
+                        page.caps.dismissPluginNotice()
+                        page.caps.openPlugin(setupKey)
+                    }
+                }
+            }
+        }
         BusyIndicator {
             objectName: "capabilitiesLoading"
             Layout.alignment: Qt.AlignHCenter
@@ -446,6 +500,16 @@ Item {
                     }
                 }
             }
+        }
+        Button {
+            objectName: "pluginInstallFromGit"
+            visible: page.caps.tab === "plugins" && !page.caps.loading && page.caps.error.length === 0
+            Layout.leftMargin: 8
+            Layout.bottomMargin: 4
+            flat: true
+            font.capitalization: Font.MixedCase
+            text: "+  " + qsTr("Install from Git")
+            onClicked: page.caps.openPluginInstall()
         }
     }
     // ---- A skill's page: its SKILL.md body, its switch, and Uninstall for a hub skill.
@@ -946,6 +1010,244 @@ Item {
                     onClicked: {
                         pluginUninstallDialog.close()
                         page.caps.uninstallPlugin()
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- Install a plugin from Git.
+    ColumnLayout {
+        objectName: "pluginInstallPage"
+        visible: page.caps.pluginInstallOpen
+        anchors.fill: parent
+        spacing: 8
+
+        Button {
+            objectName: "pluginInstallBack"
+            Layout.leftMargin: 8
+            Layout.topMargin: 8
+            flat: true
+            font.capitalization: Font.MixedCase
+            text: "‹  " + qsTr("Plugins")
+            onClicked: page.caps.closePluginInstall()
+        }
+        Label {
+            objectName: "pluginInstallTitle"
+            Layout.leftMargin: 16
+            text: qsTr("Install Plugin")
+            font.pixelSize: 18
+            font.bold: true
+        }
+        Label {
+            objectName: "pluginInstallIntro"
+            Layout.leftMargin: 16
+            Layout.rightMargin: 16
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            color: theme.colors.muted
+            text: qsTr("Install only from sources you trust. A plugin is code that runs on the computer running Hermes.")
+        }
+        ScrollView {
+            id: pluginInstallScroll
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            ColumnLayout {
+                width: pluginInstallScroll.availableWidth
+                spacing: 8
+                Label {
+                    Layout.leftMargin: 16
+                    Layout.topMargin: 8
+                    text: qsTr("Repository")
+                    font.bold: true
+                }
+                TextField {
+                    objectName: "pluginInstallRepo"
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    enabled: !page.caps.pluginInstallBusy
+                    placeholderText: "https://github.com/owner/repo"
+                    selectByMouse: true
+                    text: page.caps.pluginInstallRepo
+                    onTextEdited: page.caps.pluginInstallRepo = text
+                }
+                Label {
+                    objectName: "pluginInstallRepoError"
+                    visible: page.caps.pluginInstallRepoError.length > 0
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    color: theme.colors.red
+                    font.pixelSize: 12
+                    text: page.caps.pluginInstallRepoError
+                }
+                Label {
+                    objectName: "pluginInstallWarning"
+                    visible: page.caps.pluginInstallWarning.length > 0
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    color: theme.colors.orange
+                    font.pixelSize: 12
+                    text: page.caps.pluginInstallWarning
+                }
+                Label {
+                    Layout.leftMargin: 16
+                    Layout.topMargin: 8
+                    text: qsTr("Options")
+                    font.bold: true
+                }
+                RowLayout {
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.fillWidth: true
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Turn On After Installing")
+                    }
+                    Switch {
+                        objectName: "pluginInstallEnable"
+                        checked: page.caps.pluginInstallEnable
+                        enabled: !page.caps.pluginInstallBusy
+                        onToggled: page.caps.pluginInstallEnable = checked
+                    }
+                }
+                RowLayout {
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.fillWidth: true
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Replace If Already Installed")
+                    }
+                    Switch {
+                        objectName: "pluginInstallForce"
+                        checked: page.caps.pluginInstallForce
+                        enabled: !page.caps.pluginInstallBusy
+                        onToggled: page.caps.pluginInstallForce = checked
+                    }
+                }
+                Label {
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    text: qsTr("Pin to Commit (Optional)")
+                    font.bold: true
+                }
+                TextField {
+                    objectName: "pluginInstallRef"
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    enabled: !page.caps.pluginInstallBusy
+                    placeholderText: qsTr("Full 40-character commit SHA")
+                    selectByMouse: true
+                    text: page.caps.pluginInstallRef
+                    onTextEdited: page.caps.pluginInstallRef = text
+                }
+                Label {
+                    objectName: "pluginInstallPinError"
+                    visible: page.caps.pluginInstallPinError.length > 0
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    color: theme.colors.red
+                    font.pixelSize: 12
+                    text: page.caps.pluginInstallPinError
+                }
+                Label {
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    color: theme.colors.muted
+                    font.pixelSize: 12
+                    text: qsTr("Everyone installing this SHA gets the same code; the plugin then refuses updates until re-pinned. Leave empty for the latest commit.")
+                }
+                Label {
+                    objectName: "pluginInstallAlready"
+                    visible: page.caps.pluginInstallAlready.length > 0
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    color: theme.colors.red
+                    font.pixelSize: 12
+                    text: page.caps.pluginInstallAlready
+                }
+                Label {
+                    objectName: "pluginInstallFooter"
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.topMargin: 8
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    color: theme.colors.muted
+                    font.pixelSize: 12
+                    text: qsTr("Installs for %1. Changes apply to new chats.").arg(page.caps.botName)
+                }
+                RowLayout {
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.topMargin: 8
+                    spacing: 8
+                    Button {
+                        objectName: "pluginInstallGo"
+                        font.capitalization: Font.MixedCase
+                        text: page.caps.pluginInstallBusy ? qsTr("Installing…") : qsTr("Install")
+                        enabled: page.caps.pluginInstallCanGo
+                        onClicked: pluginInstallConfirm.open()
+                    }
+                    BusyIndicator {
+                        objectName: "pluginInstallBusy"
+                        visible: page.caps.pluginInstallBusy
+                        running: visible
+                    }
+                }
+            }
+        }
+    }
+
+    Dialog {
+        id: pluginInstallConfirm
+        objectName: "pluginInstallConfirm"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: 440
+        modal: true
+        title: qsTr("Install This Plugin?")
+        background: Rectangle { color: theme.background; border.color: theme.colors.selection; radius: theme.radius }
+        contentItem: ColumnLayout {
+            spacing: 12
+            Label {
+                objectName: "pluginInstallConfirmMessage"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: qsTr("Hermes will download %1 and run its code on the computer running Hermes for %2.")
+                    .arg(page.caps.pluginInstallRepo.trim(), page.caps.botName)
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 8
+                Button {
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Cancel")
+                    onClicked: pluginInstallConfirm.close()
+                }
+                Button {
+                    objectName: "pluginInstallConfirmYes"
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Install")
+                    onClicked: {
+                        pluginInstallConfirm.close()
+                        page.caps.startPluginInstall()
                     }
                 }
             }

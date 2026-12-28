@@ -6129,6 +6129,33 @@ private slots:
         QCOMPARE(Capabilities::pluginSettingsSave(schema, draft).error, QString("Extra: not valid JSON"));
         draft = base; draft["mode"] = "slow";
         QCOMPARE(Capabilities::pluginSettingsSave(schema, draft).error, QString("Mode: not one of fast, full"));
+        // Install from Git's repository and pin checks.
+        const auto httpsRepo = Capabilities::pluginRepoCheck("https://github.com/example/web-clipper");
+        QVERIFY(httpsRepo.valid);
+        QVERIFY(!httpsRepo.insecure);
+        QVERIFY(httpsRepo.error.isEmpty());
+        QVERIFY(Capabilities::pluginRepoCheck("owner/repo").valid);
+        QVERIFY(Capabilities::pluginRepoCheck("git@github.com:owner/repo.git").valid);
+        const auto httpRepo = Capabilities::pluginRepoCheck("http://10.0.0.5/x.git");
+        QVERIFY(httpRepo.valid);
+        QVERIFY(httpRepo.insecure);
+        QVERIFY(httpRepo.error.isEmpty());
+        const auto localSsh = Capabilities::pluginRepoCheck("ssh://me@192.168.1.5/repo.git");
+        QVERIFY(localSsh.valid);
+        QVERIFY(localSsh.insecure);
+        const auto publicSsh = Capabilities::pluginRepoCheck("ssh://git@example.com/repo.git");
+        QVERIFY(publicSsh.valid);
+        QVERIFY(!publicSsh.insecure);
+        const auto badRepo = Capabilities::pluginRepoCheck("--upload-pack=x");
+        QVERIFY(!badRepo.valid);
+        QCOMPARE(badRepo.error, QString("That doesn’t look like a repository address."));
+        QVERIFY(!Capabilities::pluginRepoCheck("https://github.com/a b").valid);
+        QVERIFY(!Capabilities::pluginRepoCheck("not a repo").valid);
+        QVERIFY(!Capabilities::pluginRepoCheck("").valid);
+        QVERIFY(Capabilities::pluginRefCheck("").isEmpty());
+        QCOMPARE(Capabilities::pluginRefCheck("abc123"),
+                 QString("Must be a full 40-character commit SHA (branches and tags are not accepted)."));
+        QVERIFY(Capabilities::pluginRefCheck(QString(40, 'a')).isEmpty());
         // A skill's provenance, and a SKILL.md body without its front matter.
         const auto hubSkills = Capabilities::skills(QJsonArray{QJsonObject{{"name", "blender-mcp"}, {"provenance", "hub"}, {"enabled", false}}});
         QCOMPARE(hubSkills.first().provenance, QString("hub"));
@@ -6691,6 +6718,127 @@ private slots:
         gateway.post("/__fixture/env", {{"fail_put", false}});
     }
 
+    void capabilitiesInstallPluginFromGit() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        QSignalSpy notices(&backend, &Backend::notice);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        CapabilitiesPage *caps = backend.capabilities();
+        caps->show("default");
+        caps->pickTab("plugins");
+        QTRY_COMPARE_WITH_TIMEOUT(caps->items()->count(), 0, 5000);
+
+        // The form validates as it's typed: a bad address disables Install, an insecure scheme only warns.
+        caps->openPluginInstall();
+        QVERIFY(caps->pluginInstallOpen());
+        QVERIFY(caps->pluginInstallEnable());
+        QVERIFY(!caps->pluginInstallForce());
+        QVERIFY(!caps->pluginInstallCanGo());
+        caps->setPluginInstallRepo("--upload-pack=x");
+        QCOMPARE(caps->pluginInstallRepoError(), QString("That doesn’t look like a repository address."));
+        QVERIFY(!caps->pluginInstallCanGo());
+        caps->setPluginInstallRepo("http://10.0.0.5/x.git");
+        QVERIFY(caps->pluginInstallRepoError().isEmpty());
+        QCOMPARE(caps->pluginInstallWarning(), QString("This URL uses an insecure or local scheme. Prefer https:// or git@ for production installs."));
+        QVERIFY(caps->pluginInstallCanGo());
+        caps->setPluginInstallRepo("https://github.com/example/web-clipper");
+        QVERIFY(caps->pluginInstallWarning().isEmpty());
+        caps->setPluginInstallRef("abc123");
+        QCOMPARE(caps->pluginInstallPinError(), QString("Must be a full 40-character commit SHA (branches and tags are not accepted)."));
+        QVERIFY(!caps->pluginInstallCanGo());
+        caps->setPluginInstallRef("");
+        QVERIFY(caps->pluginInstallPinError().isEmpty());
+        QVERIFY(caps->pluginInstallCanGo());
+
+        // Install: pops to Plugins, shows the notice, and refreshes the list with the new git plugin.
+        caps->startPluginInstall();
+        QVERIFY(caps->pluginInstallBusy());
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->pluginInstallBusy(), 5000);
+        QVERIFY(!caps->pluginInstallOpen());
+        QCOMPARE(caps->pluginNoticeTitle(), QString("Installed “web-clipper”."));
+        QCOMPARE(caps->pluginNoticeText(), QString("Restart your gateway to finish."));
+        QVERIFY(caps->pluginNoticeSetupKey().isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(caps->items()->count(), 1, 5000);
+        QCOMPARE(caps->items()->rows().first().title, QString("web-clipper"));
+        QCOMPARE(caps->items()->rows().first().source, QString("git"));
+        QVERIFY(caps->items()->rows().first().on);
+        QJsonObject installWrite = gateway.state().value("cap_writes").toArray().last().toObject();
+        QCOMPARE(installWrite.value("action").toString(), QString("install"));
+        QCOMPARE(installWrite.value("identifier").toString(), QString("https://github.com/example/web-clipper"));
+        QCOMPARE(installWrite.value("enable").toBool(), true);
+        QCOMPARE(installWrite.value("force").toBool(), false);
+        QVERIFY(!installWrite.contains("ref"));
+        caps->dismissPluginNotice();
+        QVERIFY(caps->pluginNoticeTitle().isEmpty());
+        QVERIFY(caps->pluginNoticeText().isEmpty());
+
+        // The same repo again says it's already installed; Replace If Already Installed sends force and the pin.
+        caps->openPluginInstall();
+        caps->setPluginInstallRepo("https://github.com/example/web-clipper");
+        caps->startPluginInstall();
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->pluginInstallBusy(), 5000);
+        QVERIFY(caps->pluginInstallOpen());
+        QCOMPARE(caps->pluginInstallAlready(),
+                 QString("web-clipper is already installed. Turn on Replace If Already Installed to install it again."));
+        QCOMPARE(caps->items()->count(), 1);
+        gateway.post("/__fixture/plugin-install", {{"missing_env", QJsonArray{"CLIPPER_KEY"}},
+                                                   {"warnings", QJsonArray{"Needs network", "Second warning"}},
+                                                   {"name", "web-clipper"}, {"key", "git:web-clipper"}});
+        caps->setPluginInstallForce(true);
+        caps->setPluginInstallEnable(false);
+        caps->setPluginInstallRef(QString(40, 'b'));
+        QVERIFY(caps->pluginInstallAlready().isEmpty());
+        caps->startPluginInstall();
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->pluginInstallBusy(), 5000);
+        QVERIFY(!caps->pluginInstallOpen());
+        QCOMPARE(caps->pluginNoticeTitle(), QString("Installed “web-clipper”."));
+        QCOMPARE(caps->pluginNoticeText(),
+                 QString("web-clipper is installed but needs a key before it can work: CLIPPER_KEY. Add it now, or the plugin’s tools will fail.\nRestart your gateway to finish.\nNeeds network\nSecond warning"));
+        QCOMPARE(caps->pluginNoticeSetupKey(), QString("git:web-clipper"));
+        QTRY_COMPARE_WITH_TIMEOUT(caps->items()->count(), 1, 5000);
+        QVERIFY(!caps->items()->rows().first().on);
+        installWrite = gateway.state().value("cap_writes").toArray().last().toObject();
+        QCOMPARE(installWrite.value("force").toBool(), true);
+        QCOMPARE(installWrite.value("enable").toBool(), false);
+        QCOMPARE(installWrite.value("ref").toString(), QString(40, 'b'));
+        caps->dismissPluginNotice();
+
+        // A refused install says why and keeps the form open.
+        gateway.post("/__fixture/plugin-install", {{"reset", true}, {"refuse", "Git clone failed"}});
+        caps->openPluginInstall();
+        caps->setPluginInstallRepo("https://github.com/example/broken");
+        caps->startPluginInstall();
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->pluginInstallBusy(), 5000);
+        QVERIFY(caps->pluginInstallOpen());
+        QTRY_VERIFY_WITH_TIMEOUT(!notices.isEmpty() && notices.last().first().toString() == "Couldn’t Install Plugin: Git clone failed", 5000);
+        caps->closePluginInstall();
+        QVERIFY(!caps->pluginInstallOpen());
+
+        // An install that never answers stops at the timeout, keeps the form, and pauses Install for a moment.
+        caps->setPluginInstallTimers(100, 150);
+        gateway.post("/__fixture/plugin-install", {{"reset", true}, {"delay", 0.35}});
+        caps->openPluginInstall();
+        caps->setPluginInstallRepo("https://github.com/example/slow");
+        caps->startPluginInstall();
+        QVERIFY(caps->pluginInstallBusy());
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->pluginInstallBusy(), 1000);
+        QVERIFY(caps->pluginInstallOpen());
+        QTRY_VERIFY_WITH_TIMEOUT(!notices.isEmpty() && notices.last().first().toString() == QString("Hermes stopped waiting for the install result, but the plugin may still be installing. Go back and refresh Plugins before trying Install again."), 5000);
+        QVERIFY(!caps->pluginInstallCanGo());
+        QTRY_VERIFY_WITH_TIMEOUT(caps->pluginInstallCanGo(), 5000);
+        // The late answer is ignored.
+        QTest::qWait(350);
+        QVERIFY(caps->pluginInstallOpen());
+        QCOMPARE(caps->items()->count(), 1);
+        caps->closePluginInstall();
+        gateway.post("/__fixture/plugin-install", {{"reset", true}});
+    }
+
     void windowShowsCapabilities() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
@@ -6846,6 +6994,20 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(item(view, "pluginVersion")->property("text").toString(), QString("Version 1.5.0"), 5000);
         QMetaObject::invokeMethod(item(view, "pluginBack"), "clicked");
         QTRY_VERIFY(!backend.capabilities()->pluginOpen());
+
+        // Install from Git opens its form, shows validation in place, and Back returns to Plugins.
+        QTRY_VERIFY(item(view, "pluginInstallFromGit")->isVisible());
+        QMetaObject::invokeMethod(item(view, "pluginInstallFromGit"), "clicked");
+        QTRY_VERIFY(backend.capabilities()->pluginInstallOpen());
+        QTRY_VERIFY(item(view, "pluginInstallPage")->isVisible());
+        QCOMPARE(item(view, "pluginInstallTitle")->property("text").toString(), QString("Install Plugin"));
+        backend.capabilities()->setPluginInstallRepo("--upload-pack=x");
+        QTRY_VERIFY(item(view, "pluginInstallRepoError")->isVisible());
+        QCOMPARE(item(view, "pluginInstallRepoError")->property("text").toString(),
+                 QString("That doesn’t look like a repository address."));
+        QVERIFY(!item(view, "pluginInstallGo")->property("enabled").toBool());
+        QMetaObject::invokeMethod(item(view, "pluginInstallBack"), "clicked");
+        QTRY_VERIFY(!backend.capabilities()->pluginInstallOpen());
         QMetaObject::invokeMethod(item(window->contentItem(), "jobsPlace"), "clicked");
         QTRY_VERIFY(!view->isVisible());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
