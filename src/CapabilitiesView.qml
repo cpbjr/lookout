@@ -106,6 +106,7 @@ Item {
         spacing: 8
 
         RowLayout {
+            visible: page.caps.tab !== "connect"
             Layout.fillWidth: true
             Layout.leftMargin: 16
             Layout.rightMargin: 8
@@ -192,7 +193,8 @@ Item {
                     { key: "skills", label: qsTr("Skills") },
                     { key: "tools", label: qsTr("Tools") },
                     { key: "connectors", label: qsTr("Connectors") },
-                    { key: "plugins", label: qsTr("Plugins") }
+                    { key: "plugins", label: qsTr("Plugins") },
+                    { key: "connect", label: qsTr("Connect Apps") }
                 ]
                 delegate: AbstractButton {
                     id: tabButton
@@ -203,7 +205,17 @@ Item {
                     leftPadding: 14
                     rightPadding: 14
                     Accessible.name: modelData.label
-                    onClicked: page.caps.pickTab(modelData.key)
+                    onClicked: {
+                        if (modelData.key === "connect") {
+                            if (page.caps.tab !== "connect")
+                                page.caps.pickTab("connect")
+                            backend.connectApps.start()
+                        } else {
+                            if (page.caps.tab === "connect")
+                                backend.connectApps.leave()
+                            page.caps.pickTab(modelData.key)
+                        }
+                    }
                     background: Rectangle {
                         radius: height / 2
                         color: tabButton.selected ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.16) : theme.colors.selection
@@ -216,6 +228,14 @@ Item {
                     }
                 }
             }
+        }
+
+        ConnectAppsView {
+            id: connectAppsView
+            visible: page.caps.tab === "connect"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            onVisibleChanged: if (visible) backend.connectApps.start()
         }
 
         // The result of the last Install from Git on the Plugins tab, until refreshed or dismissed.
@@ -307,14 +327,14 @@ Item {
             objectName: "capabilitiesLoading"
             Layout.alignment: Qt.AlignHCenter
             Layout.topMargin: 40
-            visible: page.caps.loading && list.count === 0
+            visible: page.caps.tab !== "connect" && page.caps.loading && list.count === 0
             running: visible
         }
         ColumnLayout {
             objectName: "capabilitiesError"
             Layout.alignment: Qt.AlignHCenter
             Layout.topMargin: 40
-            visible: !page.caps.loading && list.count === 0 && page.caps.error.length > 0
+            visible: page.caps.tab !== "connect" && !page.caps.loading && list.count === 0 && page.caps.error.length > 0
             Label {
                 Layout.alignment: Qt.AlignHCenter
                 font.bold: true
@@ -342,7 +362,7 @@ Item {
             objectName: "capabilitiesEmpty"
             Layout.alignment: Qt.AlignHCenter
             Layout.topMargin: 40
-            visible: !page.caps.loading && list.count === 0 && page.caps.error.length === 0 && !page.hasOfficialSection
+            visible: page.caps.tab !== "connect" && !page.caps.loading && list.count === 0 && page.caps.error.length === 0 && !page.hasOfficialSection
             color: theme.colors.muted
             text: page.caps.emptyText
         }
@@ -361,7 +381,7 @@ Item {
             objectName: "capabilitiesList"
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: count > 0 || page.hasOfficialSection
+            visible: page.caps.tab !== "connect" && (count > 0 || page.hasOfficialSection)
             clip: true
             model: page.caps.items
             ScrollBar.vertical: ScrollBar {}

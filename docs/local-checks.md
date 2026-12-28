@@ -434,6 +434,23 @@ curl -s -X POST http://127.0.0.1:9400/__fixture/connector-config -d '{"servers":
 17. Pick another bot under Bot: its own lists show.
 18. On your own gateway, each bot's real skills, tools, connectors and plugins show, and turning one off there turns it off in Hermes Desktop too. Open a connector that says Needs sign-in and press Sign In: the browser opens its authorize page, the button reads "Signing in…", and after you approve its tab says "Signed in" and the page reads "Connected · 3 tools" (or its tool count). Press Back before approving: the browser sign-in is cancelled and no alert shows.
 
+19. For Connect Apps, start the Composio stand-in in another terminal and point Lookout at it (or use your own free key and skip this line):
+
+   ```bash
+   python3 tests/fixtures/gateways/composio-mock.py --port 10012
+   systemctl --user set-environment LOOKOUT_COMPOSIO_BASE=http://127.0.0.1:10012
+   systemctl --user restart lookout
+   ```
+
+   Open Capabilities and press Connect Apps. The header reads Connect Apps and the setup screen says "Let your bots use your apps". Type `short` and Continue: "Key Not Accepted" / "That doesn’t look like a Composio key." no request is made. Type `ak_mock_dispatch` and Continue: the setup screen gives way to Home with "Connect your first app", Popular tiles with the stand-in's real logos, and the six categories under Browse. The key now lives in the keyring (`composio.api-key`), and nothing was written to the fake gateway.
+20. Seed connected apps with `curl -s -X POST http://127.0.0.1:10012/__seed -d '{"accounts": [{"toolkit": "gmail", "status": "ACTIVE", "created_at": "2026-09-29T20:00:00Z", "email": "jordan.lee@gmail.com"}, {"toolkit": "slack", "status": "EXPIRED", "reason": "Token expired"}]}'`, leave Connect Apps and come back: Home says "2 apps connected", Connected lists Gmail and Slack, Slack reads "Needs a new sign-in" in orange, and Popular no longer offers Gmail. Search `slack`: one result; `zzzz`: "No Results for “zzzz”". Press Browse › All Apps: the page reads All Apps, and Show More adds rows without duplicates; a seeded hidden app (`"needs_own": ["twitter"]`) is left out.
+21. Press the Bots row. "All Bots" is off and every bot has a switch. Turn on Atlas: Atlas gets Composio with `${COMPOSIO_API_KEY}` as its header (never the key itself), its key goes to its own env, and the record is written only after the gateway reloads. Return Home: the Bots row reads "Used by Atlas" and "1 of 4 bots". Turn on All Bots: the record says all bots, every bot gets Composio, and a bot made later in another window gets it by itself while All Bots is on. Turn one bot off by hand: it stays off while All Bots is on. Turn All Bots off: each bot keeps its switch.
+22. Open GitHub from Popular and press Connect GitHub: your browser opens the consent page, and after Allow the page says Connected, Home counts it, and the composer is untouched. Deny a sign-in: "The user denied access." Close the browser tab without approving: "Sign-in not finished. Tap Connect to try again." Press Connect again and Allow: Connected.
+23. On a connected app, What Your Bots Can Do lists actions and See All Actions opens the full list with search. Press a Try It row: the page closes, that bot's chat opens, and the prompt is in the composer without being sent; with text already in the composer the prompt is added on a new line.
+24. On Gmail's page with two accounts, Account lists each: an unnamed one takes its address from the app, and Add Another Account asks for a short name (try `Work`). The app asks Composio for a multi-account session when the older one wasn't, moves every bot with Composio to it before updating the gateway record, and the second account is listed as "Work" with its address under it. Each row's ⋯ offers Rename and Disconnect; opening an account shows Email, Name in Gmail, Connected, the small Composio code, and Disconnect This Account.
+25. Press Disconnect Gmail (asked first, "Disconnect Gmail?"): the page returns to Connect Gmail and Home drops it. Open the Connect Apps account menu (⋯): it shows "Composio Key · •••• atch". Press Remove Composio, confirm: every bot loses Composio and its key, the gateway record is cleared, the keyring forgets the key, the setup screen returns, and if a bot refused, the notice says "Removed From This Computer Only" with the reason.
+26. On your own gateway with your own Composio key, the real apps, accounts and names show as in Hermes HQ, and Try It fills your bot's chat without sending.
+
 ## O22: settings (Phase 4)
 
 The fake gateway needs nothing extra for this one.

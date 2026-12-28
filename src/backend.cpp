@@ -337,9 +337,34 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_kanban.hide();
             m_artifacts.hide();
             m_settings.hide();
+        } else {
+            m_connectApps.leave();
         }
     });
     connect(&m_capabilities, &CapabilitiesPage::notice, this, &Backend::notice);
+    m_connectApps.setSecrets(m_secrets);
+    connect(&m_connectApps, &ConnectAppsPage::notice, this, &Backend::notice);
+    connect(&m_connectApps, &ConnectAppsPage::settingsChanged, this, [this] {
+        if (!m_readingSettings)
+            writeSettings();
+    });
+    connect(&m_connectApps, &ConnectAppsPage::rosterRefreshRequested, this, [this] { refreshBots(); });
+    connect(&m_connectApps, &ConnectAppsPage::openChatRequested, this, [this](const QString &profile, const QString &prompt) {
+        const BotModel::Bot *bot = m_botModel.find(profile);
+        const QString name = bot ? bot->name : profile;
+        bool opened = false;
+        if (bot) {
+            if (!bot->chatId.isEmpty())
+                opened = openChat(profile, bot->chatId);
+            else
+                opened = openBot(profile);
+        }
+        if (!opened) {
+            emit notice(Diagnostics::failed(tr("Couldn’t Open %1: Couldn’t open %1’s chat.").arg(name)));
+            return;
+        }
+        emit prefillConnectApps(prompt);
+    });
     connect(&m_settings, &SettingsPage::shownChanged, this, [this] {
         if (m_settings.shown()) {
             m_groups.close();
@@ -707,6 +732,7 @@ void Backend::start(const GatewayConfig &config) {
     if (!password) {
         m_config = config;
         m_capabilities.setRecoveryStore(m_secrets, config.name);
+        m_connectApps.setScope(config.name);
         m_missing = QStringLiteral("no-password");
         // Even without a password, the chat that was here last time is worth showing.
         paintCache();
@@ -728,6 +754,7 @@ void Backend::start(const GatewayConfig &config, const QString &secret) {
     m_creditSeen.clear();
     m_config = config;
     m_capabilities.setRecoveryStore(m_secrets, config.name);
+    m_connectApps.setScope(config.name);
     m_missing.clear();
     // Before the socket: the last transcript is what the window has to show if this takes a while.
     paintCache();
@@ -2861,6 +2888,7 @@ void Backend::leaveGateway() {
     m_artifacts.reset();
     m_projects.reset();
     m_capabilities.reset();
+    m_connectApps.leave();
     forgetTurn();
     m_sessionId.clear();
     m_storedId.clear();
@@ -3380,6 +3408,7 @@ void Backend::readSettings() {
     m_projects.setSaved(settings.value("projects").toObject());
     m_providersPage.setSaved(settings.value("providers").toObject());
     m_capabilities.setSavedSettings(settings.value("capabilities").toObject());
+    m_connectApps.setSaved(settings.value("connect_apps").toObject());
     const QString starMode = settings.value("starmap_mode").toString();
     if (starMode == QLatin1String("map") || starMode == QLatin1String("list"))
         m_starMap.setMode(starMode);
@@ -3448,6 +3477,11 @@ void Backend::writeSettings() {
     else
         settings.insert("projects", projects);
     settings.insert("capabilities", m_capabilities.savedSettings());
+    const QJsonObject connectApps = m_connectApps.saved();
+    if (connectApps.isEmpty())
+        settings.remove("connect_apps");
+    else
+        settings.insert("connect_apps", connectApps);
     settings.insert("group_by_project", m_groupByProject);
     settings.insert("starmap_mode", m_starMap.mode());
     QDir().mkpath(QFileInfo(m_settingsPath).absolutePath());
