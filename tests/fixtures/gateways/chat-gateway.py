@@ -123,7 +123,7 @@ LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
          'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'mutates': [], 'model_options': [],
-         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'env_writes': [], 'delegation_writes': [], 'vault_calls': [], 'vault_secrets': [], 'config_issue_reads': [], 'auth_checks': [], 'update_channels': [], 'update_cancels': [], 'profile_writes': [], 'model_writes': [], 'model_catalog_reads': [], 'skill_hub': [], 'skill_content_reads': [], 'mcp_tests': [], 'mcp_removes': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'graph_reads': [], 'node_reads': [], 'foreign': [], 'workspace': [], 'workspace_writes': 0,
+         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'env_writes': [], 'delegation_writes': [], 'vault_calls': [], 'vault_secrets': [], 'config_issue_reads': [], 'auth_checks': [], 'update_channels': [], 'update_cancels': [], 'profile_writes': [], 'model_writes': [], 'model_catalog_reads': [], 'skill_hub': [], 'skill_content_reads': [], 'mcp_tests': [], 'mcp_removes': [], 'mcp_adds': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'graph_reads': [], 'node_reads': [], 'foreign': [], 'workspace': [], 'workspace_writes': 0,
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
          'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': [],
          'process_reads': 0, 'process_params': [], 'compresses': [], 'side_tasks': [], 'inbox_calls': []}
@@ -176,6 +176,8 @@ SKILL_HUB = {'uninstall_refuse': '', 'install_refuse': '', 'install_outcomes': {
 # POST /__fixture/plugin-install: what plugins.manage install answers and adds.
 PLUGIN_INSTALL = {'missing_env': [], 'restart_required': True, 'warnings': [], 'name': '', 'key': '',
                   'refuse': '', 'delay': 0.0}
+# POST /__fixture/connector-add: refuse the next mcp.servers.add with a code/sentence, or make reload.mcp fail.
+CONNECTOR_ADD = {'refuse': '', 'code': 4090, 'reload_fail': False}
 DEFAULT_PROFILE = {'description': ''}  # the default bot's description (profiles.configure)
 
 
@@ -1738,9 +1740,10 @@ def rpc(sock, method, params):
         with LOCK:
             return {'ok': not BOTS.get(params.get('profile'), {}).get('_no_model', False)}
     if method in ('mcp.servers.list', 'mcp.servers.status', 'mcp.servers.test', 'mcp.servers.remove',
-                  'reload.mcp', 'plugins.manage'):
+                  'mcp.servers.add', 'reload.mcp', 'plugins.manage'):
         allowed = {'mcp.servers.list': {'profile'}, 'mcp.servers.status': {'profile'}, 'reload.mcp': {'confirm'},
                    'mcp.servers.test': {'profile', 'name'}, 'mcp.servers.remove': {'profile', 'name'},
+                   'mcp.servers.add': {'profile', 'name', 'config', 'bearer_token'},
                    'plugins.manage': {'action', 'profile', 'key', 'enable', 'name', 'accept_capabilities', 'values',
                                       'identifier', 'force', 'ref'}}[method]
         if set(params) - allowed:
@@ -1748,6 +1751,8 @@ def rpc(sock, method, params):
         with LOCK:
             if method == 'reload.mcp':
                 STATE['reloads'] += 1
+                if CONNECTOR_ADD.get('reload_fail'):
+                    raise RpcError(5000, 'reload failed')
                 return {'ok': True}
             mine = caps_of(params.get('profile'))
             if method == 'mcp.servers.list':
@@ -1796,6 +1801,35 @@ def rpc(sock, method, params):
                     raise RpcError(refused[0], refused[1])
                 mine['servers'][:] = [s for s in mine['servers'] if s.get('name') != name]
                 return {'ok': True, 'removed': True}
+            if method == 'mcp.servers.add':
+                STATE['mcp_adds'].append(params)
+                name = params.get('name') or ''
+                cfg = params.get('config') or {}
+                if CONNECTOR_ADD.get('refuse'):
+                    raise RpcError(CONNECTOR_ADD.get('code', 4090), CONNECTOR_ADD['refuse'])
+                existing = next((s for s in mine['servers'] if str(s.get('name', '')).lower() == name.lower()), None)
+                if existing:
+                    if existing.get('source') == 'plugin':
+                        raise RpcError(4090, f"server '{name}' is provided by plugin '{existing.get('plugin')}' and cannot be modified")
+                    raise RpcError(4090, f"server '{name}' already exists")
+                if not cfg.get('url') and not cfg.get('command'):
+                    raise RpcError(4063, "config must specify a 'url' or a 'command'")
+                row = {'name': name, 'enabled': True}
+                if cfg.get('url'):
+                    row.update({'url': cfg['url'], 'transport': 'http'})
+                    if cfg.get('headers'):
+                        row['headers'] = list(cfg['headers'].keys())
+                    if cfg.get('auth') == 'oauth' and not params.get('bearer_token'):
+                        row.update({'auth': 'oauth', 'status': 'needs-auth', 'tools': 0})
+                    else:
+                        row.update({'status': 'ok', 'tools': 3})
+                else:
+                    row.update({'command': cfg['command'], 'args': list(cfg.get('args', [])), 'transport': 'stdio',
+                                'env': list((cfg.get('env') or {}).keys()), 'status': 'ok', 'tools': 2})
+                if params.get('bearer_token'):
+                    row['auth'] = 'bearer'
+                mine['servers'].append(row)
+                return {'ok': True, 'name': name, 'server': row}
             if params.get('action') == 'list':
                 return {'plugins': mine['plugins']}
             if params.get('action') == 'install':
@@ -3139,6 +3173,13 @@ def handler(gateway):
                 with LOCK:
                     SKILL_HUB.update(body)
                     return self.reply(200, dict(SKILL_HUB))
+            if path == '/__fixture/connector-add':
+                body = self.body_json()
+                with LOCK:
+                    if body.pop('reset', False):
+                        CONNECTOR_ADD.update({'refuse': '', 'code': 4090, 'reload_fail': False})
+                    CONNECTOR_ADD.update(body)
+                    return self.reply(200, dict(CONNECTOR_ADD))
             if path == '/__fixture/plugin-install':
                 body = self.body_json()
                 with LOCK:

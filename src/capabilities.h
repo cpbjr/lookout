@@ -88,6 +88,11 @@ struct RepoCheck {
 RepoCheck pluginRepoCheck(const QString &repository);
 // A plugin install's pinned commit: empty when fine, else the reason it isn't a full 40-character sha.
 QString pluginRefCheck(const QString &ref);
+// Add a Connector: name rules (1-64 of letters, digits, ., - or _, not already in the list), and a web address.
+QString connectorNameCheck(const QString &name, const QStringList &taken);
+bool connectorUrlValid(const QString &url);
+// A header or env key whose value is a credential (the mask's secret-key rule).
+bool mcpSecretKey(const QString &key);
 // "1.2K", "12K", "1.5M".
 QString compact(qint64 n);
 // A toolset's label without the emoji in front of it.
@@ -206,6 +211,20 @@ class CapabilitiesPage : public QObject {
     Q_PROPERTY(bool connectorRemoving READ connectorRemoving NOTIFY changed)
     Q_PROPERTY(bool connectorCanRemove READ connectorCanRemove NOTIFY changed)
     Q_PROPERTY(QString connectorPlugin READ connectorPlugin NOTIFY changed)
+    // Add a Connector: the form, its draft and validation, and the Connectors-tab notice row after a save.
+    Q_PROPERTY(bool connectorAddOpen READ connectorAddOpen NOTIFY changed)
+    Q_PROPERTY(QString connectorAddName READ connectorAddName WRITE setConnectorAddName NOTIFY changed)
+    Q_PROPERTY(QString connectorAddNameError READ connectorAddNameError NOTIFY changed)
+    Q_PROPERTY(QString connectorAddType READ connectorAddType WRITE setConnectorAddType NOTIFY changed)
+    Q_PROPERTY(QString connectorAddUrl READ connectorAddUrl WRITE setConnectorAddUrl NOTIFY changed)
+    Q_PROPERTY(QString connectorAddAuth READ connectorAddAuth WRITE setConnectorAddAuth NOTIFY changed)
+    Q_PROPERTY(QString connectorAddToken READ connectorAddToken WRITE setConnectorAddToken NOTIFY changed)
+    Q_PROPERTY(QString connectorAddCommand READ connectorAddCommand WRITE setConnectorAddCommand NOTIFY changed)
+    Q_PROPERTY(QString connectorAddCwd READ connectorAddCwd WRITE setConnectorAddCwd NOTIFY changed)
+    Q_PROPERTY(bool connectorAddCanGo READ connectorAddCanGo NOTIFY changed)
+    Q_PROPERTY(bool connectorAddBusy READ connectorAddBusy NOTIFY changed)
+    Q_PROPERTY(bool connectorAddDirty READ connectorAddDirty NOTIFY changed)
+    Q_PROPERTY(QString connectorNoticeText READ connectorNoticeText NOTIFY changed)
 
 public:
     CapabilitiesPage(GatewayClient *client, BotModel *bots, QObject *parent = nullptr);
@@ -284,6 +303,32 @@ public:
     bool connectorRemoving() const { return m_connectorRemoving; }
     bool connectorCanRemove() const { return m_connectorOpen && !m_connectorFromPlugin && !m_connectorRemoving && !m_connectorChecking; }
     QString connectorPlugin() const { return m_connectorPlugin; }
+    bool connectorAddOpen() const { return m_connectorAddOpen; }
+    QString connectorAddName() const { return m_connectorAddName; }
+    void setConnectorAddName(const QString &name);
+    QString connectorAddNameError() const;
+    QString connectorAddType() const { return m_connectorAddType; }
+    void setConnectorAddType(const QString &type);
+    QString connectorAddUrl() const { return m_connectorAddUrl; }
+    void setConnectorAddUrl(const QString &url);
+    QString connectorAddAuth() const { return m_connectorAddAuth; }
+    void setConnectorAddAuth(const QString &auth);
+    QString connectorAddToken() const { return m_connectorAddToken; }
+    void setConnectorAddToken(const QString &token);
+    QVariantList connectorAddHeaders() const;
+    Q_INVOKABLE void setConnectorAddHeaders(const QVariantList &rows);
+    QString connectorAddCommand() const { return m_connectorAddCommand; }
+    void setConnectorAddCommand(const QString &command);
+    QStringList connectorAddArgs() const { return m_connectorAddArgs; }
+    Q_INVOKABLE void setConnectorAddArgs(const QStringList &args);
+    QVariantList connectorAddEnv() const;
+    Q_INVOKABLE void setConnectorAddEnv(const QVariantList &rows);
+    QString connectorAddCwd() const { return m_connectorAddCwd; }
+    void setConnectorAddCwd(const QString &cwd);
+    bool connectorAddCanGo() const;
+    bool connectorAddBusy() const { return m_connectorAddBusy; }
+    bool connectorAddDirty() const;
+    QString connectorNoticeText() const { return m_connectorNoticeText; }
     // Tests shorten the wait between action status reads.
     void setActionPollInterval(int ms) { m_actionPoll.setInterval(ms); m_installPoll.setInterval(ms); }
     // Tests shorten the wait for an install answer and the pause before trying again.
@@ -328,6 +373,12 @@ public:
     Q_INVOKABLE void closeConnector();
     Q_INVOKABLE void testConnector();
     Q_INVOKABLE void removeConnector();
+    // Add a Connector: open the form, send it, and dismiss the Connectors-tab notice.
+    Q_INVOKABLE void openConnectorAdd();
+    Q_INVOKABLE void closeConnectorAdd();
+    Q_INVOKABLE void submitConnectorAdd();
+    Q_INVOKABLE void dismissConnectorNotice();
+    Q_INVOKABLE bool mcpSecretKeyFor(const QString &key) const { return Capabilities::mcpSecretKey(key); }
 
     void reset();
 
@@ -364,6 +415,8 @@ private:
     void timeoutPluginInstall();
     void syncConnectorPage();
     void timeoutConnectorTest();
+    void resetConnectorAdd();
+    void finishConnectorAddFail(const QString &name, int code, const QString &message);
 
     GatewayClient *m_client;
     BotModel *m_bots;
@@ -466,5 +519,21 @@ private:
     bool m_connectorRemoving = false;
     int m_connectorGeneration = 0;
     QTimer m_connectorTestTimeout;
+    bool m_connectorAddOpen = false;
+    QString m_connectorAddName;
+    QString m_connectorAddType = QStringLiteral("web");
+    QString m_connectorAddUrl;
+    QString m_connectorAddAuth = QStringLiteral("none");
+    QString m_connectorAddToken;
+    QList<QPair<QString, QString>> m_connectorAddHeaders;
+    QString m_connectorAddCommand;
+    QStringList m_connectorAddArgs;
+    QList<QPair<QString, QString>> m_connectorAddEnv;
+    QString m_connectorAddCwd;
+    bool m_connectorAddBusy = false;
+    bool m_connectorAddTaken = false;
+    int m_connectorAddGeneration = 0;
+    QString m_pendingConnectorName;
+    QString m_connectorNoticeText;
     int m_pluginGeneration = 0;
 };
