@@ -290,16 +290,21 @@ QList<Item> servers(const QJsonArray &list, const QJsonArray &status) {
         const QString words = statusWords(word, tools);
         item.status = live;
         item.tools = tools;
+        item.detail = state.value("detail").toString();
+        if (item.detail.isEmpty())
+            item.detail = state.value("error").toString();
+        item.plugin = r.value("plugin").toString();
+        if (item.plugin.isEmpty())
+            item.plugin = state.value("plugin").toString();
+        item.fromPlugin = r.value("source").toString() == u"plugin" || state.value("source").toString() == u"plugin";
         if (word == u"error" || word == u"failed" || word == u"needs-auth" || word == u"needs_auth")
             item.warn = words;
         else
             item.meta = words;
         const QString url = r.value("url").toString();
         item.description = !url.isEmpty() ? QUrl(url).host() : r.value("command").toString();
-        if (r.value("source").toString() == u"plugin") {
-            const QString plugin = r.value("plugin").toString();
-            item.description = QObject::tr("Provided by the %1 plugin.").arg(plugin);
-        }
+        if (item.fromPlugin)
+            item.description = QObject::tr("Provided by the %1 plugin.").arg(item.plugin);
         out << item;
     }
     std::sort(out.begin(), out.end(), [](const Item &a, const Item &b) { return a.title.compare(b.title, Qt::CaseInsensitive) < 0; });
@@ -596,6 +601,9 @@ CapabilitiesPage::CapabilitiesPage(GatewayClient *client, BotModel *bots, QObjec
         m_pluginInstallCooling = false;
         emit changed();
     });
+    m_connectorTestTimeout.setSingleShot(true);
+    m_connectorTestTimeout.setInterval(60000);
+    connect(&m_connectorTestTimeout, &QTimer::timeout, this, &CapabilitiesPage::timeoutConnectorTest);
 }
 
 QString CapabilitiesPage::botName() const {
@@ -680,6 +688,20 @@ void CapabilitiesPage::reset() {
     m_pluginNoticeTitle.clear();
     m_pluginNoticeText.clear();
     m_pluginNoticeSetupKey.clear();
+    m_connectorTestTimeout.stop();
+    ++m_connectorGeneration;
+    m_connectorOpen = false;
+    m_connectorKey.clear();
+    m_connectorName.clear();
+    m_connectorDescription.clear();
+    m_connectorLiveStatus.clear();
+    m_connectorTools = 0;
+    m_connectorDetail.clear();
+    m_connectorOn = false;
+    m_connectorFromPlugin = false;
+    m_connectorPlugin.clear();
+    m_connectorChecking = false;
+    m_connectorRemoving = false;
     ++m_skillGeneration;
     m_skillOpen = false;
     m_skillName.clear();
@@ -726,6 +748,8 @@ void CapabilitiesPage::pickBot(const QString &bot) {
         closePlugin();
     if (m_pluginInstallOpen)
         closePluginInstall();
+    if (m_connectorOpen)
+        closeConnector();
     m_pluginNoticeTitle.clear();
     m_pluginNoticeText.clear();
     m_pluginNoticeSetupKey.clear();
@@ -747,6 +771,8 @@ void CapabilitiesPage::pickTab(const QString &tab) {
         closePlugin();
     if (m_pluginInstallOpen)
         closePluginInstall();
+    if (m_connectorOpen)
+        closeConnector();
     m_tab = tab;
     if (!m_lists.contains(slot()))
         load(m_bot, m_tab);
@@ -837,6 +863,8 @@ void CapabilitiesPage::load(const QString &bot, const QString &tab) {
             m_errors.remove(key);
             if (key == slot() && m_tab == u"plugins")
                 syncPluginPage();
+            if (key == slot() && m_tab == u"connectors")
+                syncConnectorPage();
         } else {
             m_errors.insert(key, error);
         }
@@ -907,6 +935,8 @@ void CapabilitiesPage::toggle(const QString &key, bool on) {
         m_skillOn = on;
     if (m_tab == u"plugins" && m_pluginOpen && key == m_pluginKey)
         m_pluginOn = on;
+    if (m_tab == u"connectors" && m_connectorOpen && key == m_connectorKey)
+        m_connectorOn = on;
     show_();
     next();
 }
@@ -990,6 +1020,8 @@ void CapabilitiesPage::written(const Write &w, bool ok, const QString &reason, b
                 m_pluginOn = item.on;
                 break;
             }
+    if (w.tab == u"connectors" && m_connectorOpen && w.bot == m_bot && w.key == m_connectorKey)
+        syncConnectorPage();
     if (!ok)
         emit notice(Diagnostics::failed(tr("Couldn’t Change %1: %2").arg(title, reason.isEmpty() ? tr("the gateway refused it.") : reason)));
     else if (restart)
@@ -1830,4 +1862,208 @@ void CapabilitiesPage::dismissPluginNotice() {
     m_pluginNoticeText.clear();
     m_pluginNoticeSetupKey.clear();
     emit changed();
+}
+
+// ---- A connector's page
+
+QString CapabilitiesPage::connectorState() const {
+    if (!m_connectorOpen)
+        return {};
+    if (!m_connectorOn)
+        return QStringLiteral("off");
+    const QString live = m_connectorLiveStatus;
+    if (live == u"ok" || live == u"connected")
+        return QStringLiteral("ok");
+    if (live == u"probing" || live == u"connecting")
+        return QStringLiteral("probing");
+    if (live == u"needs-auth" || live == u"needs_auth")
+        return QStringLiteral("needs-auth");
+    if (live == u"error" || live == u"failed")
+        return QStringLiteral("error");
+    return QStringLiteral("unknown");
+}
+
+QString CapabilitiesPage::connectorStatusWords() const {
+    const QString state = connectorState();
+    if (state == u"ok")
+        return Capabilities::statusWords(QStringLiteral("ok"), m_connectorTools);
+    if (state == u"probing")
+        return Capabilities::statusWords(QStringLiteral("probing"), 0);
+    if (state == u"off")
+        return Capabilities::statusWords(QStringLiteral("off"), 0);
+    if (state == u"needs-auth")
+        return Capabilities::statusWords(QStringLiteral("needs-auth"), 0);
+    if (state == u"error")
+        return Capabilities::statusWords(QStringLiteral("error"), 0);
+    return Capabilities::statusWords(QString(), 0);
+}
+
+QString CapabilitiesPage::connectorStatusDetail() const {
+    const QString state = connectorState();
+    if (state == u"off")
+        return tr("Turn it on to read the tools it brings.");
+    if (state == u"needs-auth")
+        return tr("Sign in to let this server answer.");
+    if (state == u"error")
+        return !m_connectorDetail.isEmpty() ? m_connectorDetail : tr("The server refused the connection.");
+    return {};
+}
+
+void CapabilitiesPage::syncConnectorPage() {
+    if (!m_connectorOpen)
+        return;
+    const QList<Capabilities::Item> list = m_lists.value(slot());
+    const auto it = std::find_if(list.begin(), list.end(), [&](const Capabilities::Item &i) { return i.key == m_connectorKey; });
+    if (it == list.end()) {
+        ++m_connectorGeneration;
+        m_connectorTestTimeout.stop();
+        m_connectorOpen = false;
+        m_connectorKey.clear();
+        m_connectorName.clear();
+        m_connectorDescription.clear();
+        m_connectorLiveStatus.clear();
+        m_connectorTools = 0;
+        m_connectorDetail.clear();
+        m_connectorOn = false;
+        m_connectorFromPlugin = false;
+        m_connectorPlugin.clear();
+        m_connectorChecking = false;
+        m_connectorRemoving = false;
+        return;
+    }
+    m_connectorName = it->title;
+    m_connectorDescription = it->description;
+    m_connectorLiveStatus = it->status;
+    m_connectorTools = it->tools;
+    m_connectorDetail = it->detail;
+    m_connectorOn = it->on;
+    m_connectorFromPlugin = it->fromPlugin;
+    m_connectorPlugin = it->plugin;
+}
+
+void CapabilitiesPage::openConnector(const QString &key) {
+    if (key.isEmpty())
+        return;
+    const QList<Capabilities::Item> list = m_lists.value(slot());
+    const auto it = std::find_if(list.begin(), list.end(), [&](const Capabilities::Item &i) { return i.key == key; });
+    if (it == list.end())
+        return;
+    ++m_connectorGeneration;
+    m_connectorOpen = true;
+    m_connectorKey = key;
+    m_connectorChecking = false;
+    m_connectorRemoving = false;
+    m_connectorTestTimeout.stop();
+    syncConnectorPage();
+    emit changed();
+}
+
+void CapabilitiesPage::closeConnector() {
+    if (!m_connectorOpen)
+        return;
+    ++m_connectorGeneration;
+    m_connectorTestTimeout.stop();
+    m_connectorOpen = false;
+    m_connectorKey.clear();
+    m_connectorName.clear();
+    m_connectorDescription.clear();
+    m_connectorLiveStatus.clear();
+    m_connectorTools = 0;
+    m_connectorDetail.clear();
+    m_connectorOn = false;
+    m_connectorFromPlugin = false;
+    m_connectorPlugin.clear();
+    m_connectorChecking = false;
+    m_connectorRemoving = false;
+    emit changed();
+}
+
+void CapabilitiesPage::testConnector() {
+    if (!m_client || !m_connectorOpen || m_connectorChecking || m_connectorRemoving
+            || m_client->status() != GatewayClient::Status::Connected)
+        return;
+    const QString bot = m_bot;
+    const QString key = m_connectorKey;
+    const QString name = m_connectorName;
+    const int generation = m_connectorGeneration;
+    m_connectorChecking = true;
+    m_connectorTestTimeout.start();
+    emit changed();
+    m_client->call(QStringLiteral("mcp.servers.test"), QJsonObject{{"profile", bot}, {"name", key}},
+                   [this, generation, bot, name](const QJsonValue &, const QJsonObject &error) {
+        if (generation != m_connectorGeneration || !m_connectorOpen)
+            return;
+        m_connectorTestTimeout.stop();
+        m_connectorChecking = false;
+        if (!error.isEmpty()) {
+            const QString why = error.value("message").toString().trimmed();
+            emit notice(Diagnostics::failed(tr("Couldn’t Check %1: %2").arg(name, why.isEmpty() ? tr("the gateway refused it.") : why)));
+        }
+        load(bot, QStringLiteral("connectors"));
+        emit changed();
+    });
+}
+
+void CapabilitiesPage::timeoutConnectorTest() {
+    if (!m_connectorChecking)
+        return;
+    ++m_connectorGeneration;
+    m_connectorChecking = false;
+    m_connectorLiveStatus = QStringLiteral("error");
+    m_connectorDetail = tr("The gateway was too busy to check this connector — try again.");
+    emit notice(Diagnostics::failed(tr("Couldn’t Check %1: %2").arg(m_connectorName, m_connectorDetail)));
+    emit changed();
+}
+
+void CapabilitiesPage::removeConnector() {
+    if (!m_client || !m_connectorOpen || !connectorCanRemove()
+            || m_client->status() != GatewayClient::Status::Connected)
+        return;
+    const QString bot = m_bot;
+    const QString key = m_connectorKey;
+    const QString name = m_connectorName;
+    const int generation = m_connectorGeneration;
+    m_connectorRemoving = true;
+    emit changed();
+    m_client->call(QStringLiteral("mcp.servers.remove"), QJsonObject{{"profile", bot}, {"name", key}},
+                   [this, generation, bot, key, name](const QJsonValue &result, const QJsonObject &error) {
+        if (generation != m_connectorGeneration || !m_connectorOpen)
+            return;
+        m_connectorRemoving = false;
+        const bool notFound = error.value("code").toInt() == 4064;
+        if (!error.isEmpty() && !notFound) {
+            const QString why = error.value("message").toString().trimmed();
+            emit notice(Diagnostics::failed(tr("Couldn’t Remove %1: %2").arg(name, why.isEmpty() ? tr("the gateway refused it.") : why)));
+            emit changed();
+            return;
+        }
+        if (error.isEmpty() && result.toObject().value("ok") == QJsonValue(false)) {
+            QString why = result.toObject().value("detail").toString().trimmed();
+            if (why.isEmpty())
+                why = tr("the gateway refused it.");
+            emit notice(Diagnostics::failed(tr("Couldn’t Remove %1: %2").arg(name, why)));
+            emit changed();
+            return;
+        }
+        // Removed: reload the gateway's connectors (a failed reload is no error), close the page and re-read the list.
+        m_client->call(QStringLiteral("reload.mcp"), QJsonObject{{"confirm", true}});
+        QList<Capabilities::Item> &list = m_lists[bot + QStringLiteral("/connectors")];
+        list.erase(std::remove_if(list.begin(), list.end(), [&](const Capabilities::Item &item) { return item.key == key; }), list.end());
+        ++m_connectorGeneration;
+        m_connectorTestTimeout.stop();
+        m_connectorOpen = false;
+        m_connectorKey.clear();
+        m_connectorName.clear();
+        m_connectorDescription.clear();
+        m_connectorLiveStatus.clear();
+        m_connectorTools = 0;
+        m_connectorDetail.clear();
+        m_connectorOn = false;
+        m_connectorFromPlugin = false;
+        m_connectorPlugin.clear();
+        m_connectorChecking = false;
+        m_connectorRemoving = false;
+        load(bot, QStringLiteral("connectors"));
+        emit changed();
+    });
 }

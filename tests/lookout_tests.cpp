@@ -6028,13 +6028,17 @@ private slots:
             QJsonArray{QJsonObject{{"name", "github"}, {"url", "https://api.github.example/mcp"}, {"enabled", true}},
                        QJsonObject{{"name", "notes"}, {"command", "npx"}, {"enabled", false}},
                        QJsonObject{{"name", "kanban"}, {"source", "plugin"}, {"plugin", "kanban"}, {"enabled", true}}},
-            QJsonArray{QJsonObject{{"name", "github"}, {"status", "failed"}, {"tools", 0}},
+            QJsonArray{QJsonObject{{"name", "github"}, {"status", "failed"}, {"tools", 0},
+                                   {"detail", "The server refused the connection."}},
                        QJsonObject{{"name", "kanban"}, {"status", "ok"}, {"connected", true}, {"tools", 4}}});
         QCOMPARE(servers.at(0).title, QString("github"));
         QCOMPARE(servers.at(0).warn, QString("Couldn’t connect"));
         QCOMPARE(servers.at(0).description, QString("api.github.example"));
+        QCOMPARE(servers.at(0).detail, QString("The server refused the connection."));
         QCOMPARE(servers.at(1).meta, QString("Connected · 4 tools"));
         QCOMPARE(servers.at(1).description, QString("Provided by the kanban plugin."));
+        QVERIFY(servers.at(1).fromPlugin);
+        QCOMPARE(servers.at(1).plugin, QString("kanban"));
         QCOMPARE(servers.at(2).meta, QString("Off"));
         const auto plugins = Capabilities::plugins(QJsonArray{
             QJsonObject{{"name", "web-clipper"}, {"key", "catalog:web-clipper"}, {"version", "1.4.0"}, {"status", "enabled"},
@@ -6839,6 +6843,127 @@ private slots:
         gateway.post("/__fixture/plugin-install", {{"reset", true}});
     }
 
+    void capabilitiesConnectorPageTestsAndRemoves() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/capabilities", {
+            {"default", QJsonObject{{"servers", QJsonArray{
+                QJsonObject{{"name", "github"}, {"url", "https://api.github.example/mcp"}, {"enabled", true},
+                            {"status", "failed"}, {"detail", "The server refused the connection."}, {"tools", 0},
+                            {"test_ok", true}},
+                QJsonObject{{"name", "notes"}, {"command", "npx"}, {"enabled", true}, {"status", "needs-auth"},
+                            {"tools", 0}},
+                QJsonObject{{"name", "kanban"}, {"source", "plugin"}, {"plugin", "kanban"}, {"enabled", true},
+                            {"status", "ok"}, {"tools", 4}},
+                QJsonObject{{"name", "old"}, {"url", "https://old.example/mcp"}, {"enabled", true},
+                            {"status", "failed"}, {"detail", "The server refused the connection."}},
+                QJsonObject{{"name", "extra"}, {"url", "https://extra.example/mcp"}, {"enabled", true},
+                            {"status", "ok"}, {"tools", 2}},
+                QJsonObject{{"name", "slow"}, {"url", "https://slow.example/mcp"}, {"enabled", true},
+                            {"status", "unknown"}, {"tools", 0}, {"test_delay", 0.4}}}}}},
+            {"refuse", QJsonObject{{"old", QJsonArray{409, "Cannot remove"}}}}});
+        Backend backend;
+        QSignalSpy notices(&backend, &Backend::notice);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        CapabilitiesPage *caps = backend.capabilities();
+        caps->show("default");
+        caps->pickTab("connectors");
+        QTRY_COMPARE_WITH_TIMEOUT(caps->items()->count(), 6, 5000);
+
+        // A failed connector's page says what the gateway said; Try Again checks it and re-reads the status.
+        caps->openConnector("github");
+        QVERIFY(caps->connectorOpen());
+        QCOMPARE(caps->connectorKey(), QString("github"));
+        QCOMPARE(caps->connectorName(), QString("github"));
+        QCOMPARE(caps->connectorDescription(), QString("api.github.example"));
+        QCOMPARE(caps->connectorState(), QString("error"));
+        QCOMPARE(caps->connectorStatusWords(), QString("Couldn’t connect"));
+        QCOMPARE(caps->connectorStatusDetail(), QString("The server refused the connection."));
+        QVERIFY(caps->connectorOn());
+        QVERIFY(caps->connectorCanRemove());
+        caps->testConnector();
+        QVERIFY(caps->connectorChecking());
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->connectorChecking(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(caps->connectorState(), QString("ok"), 5000);
+        QCOMPARE(caps->connectorStatusWords(), QString("Connected · 1 tool"));
+        QCOMPARE(caps->connectorStatusDetail(), QString());
+        const QJsonObject check = gateway.state().value("mcp_tests").toArray().last().toObject();
+        QCOMPARE(check.value("profile").toString(), QString("default"));
+        QCOMPARE(check.value("name").toString(), QString("github"));
+
+        // Needs sign-in and a plugin-provided connector have their own words, and a plugin one cannot be removed here.
+        caps->closeConnector();
+        QVERIFY(!caps->connectorOpen());
+        caps->openConnector("notes");
+        QCOMPARE(caps->connectorState(), QString("needs-auth"));
+        QCOMPARE(caps->connectorStatusWords(), QString("Needs sign-in"));
+        QCOMPARE(caps->connectorStatusDetail(), QString("Sign in to let this server answer."));
+        caps->openConnector("kanban");
+        QCOMPARE(caps->connectorState(), QString("ok"));
+        QCOMPARE(caps->connectorStatusWords(), QString("Connected · 4 tools"));
+        QVERIFY(!caps->connectorCanRemove());
+        QCOMPARE(caps->connectorPlugin(), QString("kanban"));
+        caps->closeConnector();
+
+        // A refused Remove says why and keeps the page; a good one reloads, closes the page, and drops the row.
+        caps->openConnector("old");
+        caps->removeConnector();
+        QVERIFY(caps->connectorRemoving());
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->connectorRemoving(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!notices.isEmpty() && notices.last().first().toString() == "Couldn’t Remove old: Cannot remove", 5000);
+        QVERIFY(caps->connectorOpen());
+        QCOMPARE(caps->items()->count(), 6);
+        caps->closeConnector();
+
+        // Its switch shows Off at once and its words follow; back on, it says what the gateway now says.
+        caps->openConnector("extra");
+        QCOMPARE(caps->connectorState(), QString("ok"));
+        const int writesBefore = gateway.state().value("cap_writes").toArray().size();
+        const int reloadsAtStart = gateway.state().value("reloads").toInt();
+        caps->toggle("extra", false);
+        QVERIFY(!caps->connectorOn());
+        QCOMPARE(caps->connectorState(), QString("off"));
+        QCOMPARE(caps->connectorStatusWords(), QString("Off"));
+        QCOMPARE(caps->connectorStatusDetail(), QString("Turn it on to read the tools it brings."));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("cap_writes").toArray().size(), writesBefore + 1, 5000);
+        caps->toggle("extra", true);
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("cap_writes").toArray().size(), writesBefore + 2, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(caps->connectorOn(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(caps->connectorState(), QString("ok"), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("reloads").toInt(), reloadsAtStart + 2, 5000);
+        const int reloadsBefore = gateway.state().value("reloads").toInt();
+        caps->removeConnector();
+        QVERIFY(caps->connectorRemoving());
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->connectorOpen(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(caps->items()->count(), 5, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("reloads").toInt(), reloadsBefore + 1, 5000);
+        const QJsonObject removed = gateway.state().value("mcp_removes").toArray().last().toObject();
+        QCOMPARE(removed.value("profile").toString(), QString("default"));
+        QCOMPARE(removed.value("name").toString(), QString("extra"));
+        for (const Capabilities::Item &row : caps->items()->rows())
+            QVERIFY(row.key != "extra");
+
+        // A check that doesn't answer in time gives up with the busy words; the late answer is ignored.
+        caps->setConnectorTestTimeout(100);
+        caps->openConnector("slow");
+        QCOMPARE(caps->connectorState(), QString("unknown"));
+        QCOMPARE(caps->connectorStatusWords(), QString("Starts when needed"));
+        caps->testConnector();
+        QVERIFY(caps->connectorChecking());
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->connectorChecking(), 1000);
+        QCOMPARE(caps->connectorState(), QString("error"));
+        QCOMPARE(caps->connectorStatusDetail(), QString("The gateway was too busy to check this connector — try again."));
+        QTRY_VERIFY_WITH_TIMEOUT(!notices.isEmpty() && notices.last().first().toString() == QString("Couldn’t Check slow: The gateway was too busy to check this connector — try again."), 5000);
+        QTest::qWait(500);
+        QCOMPARE(caps->connectorState(), QString("error"));
+        caps->closeConnector();
+        QVERIFY(!caps->connectorOpen());
+    }
+
     void windowShowsCapabilities() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
@@ -7008,6 +7133,33 @@ private slots:
         QVERIFY(!item(view, "pluginInstallGo")->property("enabled").toBool());
         QMetaObject::invokeMethod(item(view, "pluginInstallBack"), "clicked");
         QTRY_VERIFY(!backend.capabilities()->pluginInstallOpen());
+
+        // A connector row opens its page; Remove asks first and Back returns to Connectors.
+        QJsonObject githubServer{{"name", "github"}, {"url", "https://api.github.example/mcp"}, {"enabled", true},
+                                 {"status", "failed"}, {"detail", "The server refused the connection."}, {"tools", 0}};
+        gateway.post("/__fixture/capabilities",
+                     {{"default", QJsonObject{{"servers", QJsonArray{githubServer}}}}});
+        QMetaObject::invokeMethod(item(window->contentItem(), "capabilitiesTab-connectors"), "clicked");
+        QTRY_COMPARE(backend.capabilities()->tab(), QString("connectors"));
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "capabilityRow-0"), 5000);
+        QMetaObject::invokeMethod(item(window->contentItem(), "capabilityRow-0"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(backend.capabilities()->connectorOpen(), 5000);
+        QTRY_VERIFY(item(view, "connectorPage")->isVisible());
+        QCOMPARE(item(view, "connectorTitle")->property("text").toString(), QString("github"));
+        QCOMPARE(item(view, "connectorStatus")->property("text").toString(), QString("Couldn’t connect"));
+        QCOMPARE(item(view, "connectorStatusDetail")->property("text").toString(), QString("The server refused the connection."));
+        QVERIFY(item(view, "connectorCheck")->isVisible());
+        QVERIFY(item(view, "connectorRemove")->isVisible());
+        QMetaObject::invokeMethod(item(view, "connectorRemove"), "clicked");
+        auto *connectorDialog = window->findChild<QObject *>("connectorRemoveDialog");
+        QVERIFY(connectorDialog);
+        QTRY_VERIFY(connectorDialog->property("opened").toBool());
+        QCOMPARE(connectorDialog->property("title").toString(), QString("Remove github?"));
+        auto *connectorDialogContent = qvariant_cast<QQuickItem *>(connectorDialog->property("contentItem"));
+        QMetaObject::invokeMethod(item(connectorDialogContent, "connectorRemoveCancel"), "clicked");
+        QTRY_VERIFY(!connectorDialog->property("opened").toBool());
+        QMetaObject::invokeMethod(item(view, "connectorBack"), "clicked");
+        QTRY_VERIFY(!backend.capabilities()->connectorOpen());
         QMetaObject::invokeMethod(item(window->contentItem(), "jobsPlace"), "clicked");
         QTRY_VERIFY(!view->isVisible());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));

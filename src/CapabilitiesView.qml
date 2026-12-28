@@ -61,7 +61,7 @@ Item {
 
     ColumnLayout {
         id: mainColumn
-        visible: !page.caps.skillOpen && !page.caps.pluginOpen && !page.caps.pluginInstallOpen
+        visible: !page.caps.skillOpen && !page.caps.pluginOpen && !page.caps.pluginInstallOpen && !page.caps.connectorOpen
         anchors.fill: parent
         spacing: 8
 
@@ -438,6 +438,8 @@ Item {
                         page.caps.openSkill(row.key)
                     else if (page.caps.tab === "plugins")
                         page.caps.openPlugin(row.key)
+                    else if (page.caps.tab === "connectors")
+                        page.caps.openConnector(row.key)
                 }
                 topPadding: 10
                 bottomPadding: 10
@@ -1248,6 +1250,182 @@ Item {
                     onClicked: {
                         pluginInstallConfirm.close()
                         page.caps.startPluginInstall()
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- A connector's page: its status in words and why, its switch, Try Again/Check Now and Remove.
+    ColumnLayout {
+        objectName: "connectorPage"
+        visible: page.caps.connectorOpen
+        anchors.fill: parent
+        spacing: 8
+
+        Button {
+            objectName: "connectorBack"
+            Layout.leftMargin: 8
+            Layout.topMargin: 8
+            flat: true
+            font.capitalization: Font.MixedCase
+            text: "‹  " + qsTr("Connectors")
+            onClicked: page.caps.closeConnector()
+        }
+        Label {
+            objectName: "connectorTitle"
+            Layout.leftMargin: 16
+            text: page.caps.connectorName
+            font.pixelSize: 18
+            font.bold: true
+        }
+        Label {
+            objectName: "connectorDescription"
+            visible: text.length > 0
+            Layout.leftMargin: 16
+            Layout.rightMargin: 16
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            color: theme.colors.muted
+            text: page.caps.connectorDescription
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.leftMargin: 16
+            Layout.rightMargin: 16
+            Layout.topMargin: 8
+            spacing: 10
+            Rectangle {
+                width: 10
+                height: 10
+                radius: 5
+                color: page.caps.connectorState === "ok" ? theme.colors.green
+                    : page.caps.connectorState === "error" ? theme.colors.red
+                    : (page.caps.connectorState === "needs-auth" || page.caps.connectorState === "probing") ? theme.colors.orange
+                    : theme.colors.muted
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 2
+                Label {
+                    objectName: "connectorStatus"
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    text: page.caps.connectorStatusWords
+                    font.bold: true
+                }
+                Label {
+                    objectName: "connectorStatusDetail"
+                    visible: text.length > 0
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    color: theme.colors.muted
+                    font.pixelSize: 12
+                    text: page.caps.connectorStatusDetail
+                }
+            }
+            Button {
+                objectName: "connectorCheck"
+                visible: page.caps.connectorState === "error" || page.caps.connectorState === "unknown"
+                flat: true
+                font.capitalization: Font.MixedCase
+                text: page.caps.connectorChecking ? qsTr("Checking…")
+                    : page.caps.connectorState === "unknown" ? qsTr("Check Now") : qsTr("Try Again")
+                enabled: !page.caps.connectorChecking && !page.caps.connectorRemoving && backend.status === "connected"
+                onClicked: page.caps.testConnector()
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.leftMargin: 16
+            Layout.rightMargin: 16
+            Layout.topMargin: 4
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("On for %1").arg(page.caps.botName)
+            }
+            Switch {
+                objectName: "connectorSwitch"
+                checked: page.caps.connectorOn
+                enabled: !page.caps.connectorChecking && !page.caps.connectorRemoving && backend.status === "connected"
+                Accessible.name: qsTr("On for %1").arg(page.caps.botName)
+                onToggled: {
+                    const want = checked
+                    checked = Qt.binding(() => page.caps.connectorOn)
+                    page.caps.toggle(page.caps.connectorKey, want)
+                }
+            }
+        }
+        Label {
+            objectName: "connectorPluginNote"
+            visible: page.caps.connectorPlugin.length > 0
+            Layout.leftMargin: 16
+            Layout.rightMargin: 16
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            color: theme.colors.muted
+            font.pixelSize: 12
+            text: qsTr("Provided by the %1 plugin.").arg(page.caps.connectorPlugin)
+        }
+        Button {
+            objectName: "connectorOpenPlugins"
+            visible: page.caps.connectorPlugin.length > 0
+            Layout.leftMargin: 8
+            flat: true
+            font.capitalization: Font.MixedCase
+            text: qsTr("Open Plugins")
+            onClicked: page.caps.pickTab("plugins")
+        }
+        Button {
+            objectName: "connectorRemove"
+            visible: page.caps.connectorCanRemove || page.caps.connectorRemoving
+            Layout.leftMargin: 8
+            Layout.bottomMargin: 8
+            flat: true
+            font.capitalization: Font.MixedCase
+            text: page.caps.connectorRemoving ? qsTr("Removing…") : qsTr("Remove %1").arg(page.caps.connectorName)
+            enabled: !page.caps.connectorChecking && !page.caps.connectorRemoving && backend.status === "connected"
+            palette.buttonText: theme.colors.red
+            onClicked: connectorRemoveDialog.open()
+        }
+        Item { Layout.fillHeight: true }
+    }
+
+    Dialog {
+        id: connectorRemoveDialog
+        objectName: "connectorRemoveDialog"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: 420
+        modal: true
+        title: qsTr("Remove %1?").arg(page.caps.connectorName)
+        background: Rectangle { color: theme.background; border.color: theme.colors.selection; radius: theme.radius }
+        contentItem: ColumnLayout {
+            spacing: 12
+            Label {
+                objectName: "connectorRemoveMessage"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: qsTr("%1 stops using it. Nothing else is deleted from the computer running Hermes.").arg(page.caps.botName)
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 8
+                Button {
+                    objectName: "connectorRemoveCancel"
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Cancel")
+                    onClicked: connectorRemoveDialog.close()
+                }
+                Button {
+                    objectName: "connectorRemoveYes"
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Remove")
+                    palette.buttonText: theme.colors.red
+                    onClicked: {
+                        connectorRemoveDialog.close()
+                        page.caps.removeConnector()
                     }
                 }
             }
