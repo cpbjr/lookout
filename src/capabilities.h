@@ -75,6 +75,15 @@ struct SettingsSave {
     bool changed = false;
 };
 SettingsSave pluginSettingsSave(const QJsonArray &schema, const QVariantMap &draft);
+// A plugin's repository field: whether it can be installed, whether it warns of an insecure or local scheme, and why.
+struct RepoCheck {
+    bool valid = false;
+    bool insecure = false;
+    QString error;
+};
+RepoCheck pluginRepoCheck(const QString &repository);
+// A plugin install's pinned commit: empty when fine, else the reason it isn't a full 40-character sha.
+QString pluginRefCheck(const QString &ref);
 // "1.2K", "12K", "1.5M".
 QString compact(qint64 n);
 // A toolset's label without the emoji in front of it.
@@ -165,6 +174,21 @@ class CapabilitiesPage : public QObject {
     Q_PROPERTY(QVariantList pluginSettings READ pluginSettings NOTIFY changed)
     Q_PROPERTY(bool pluginSavingSettings READ pluginSavingSettings NOTIFY changed)
     Q_PROPERTY(int pluginSettingsVersion READ pluginSettingsVersion NOTIFY changed)
+    // Install from Git: its form, its validation, and the notice row on the Plugins tab.
+    Q_PROPERTY(bool pluginInstallOpen READ pluginInstallOpen NOTIFY changed)
+    Q_PROPERTY(QString pluginInstallRepo READ pluginInstallRepo WRITE setPluginInstallRepo NOTIFY changed)
+    Q_PROPERTY(bool pluginInstallEnable READ pluginInstallEnable WRITE setPluginInstallEnable NOTIFY changed)
+    Q_PROPERTY(bool pluginInstallForce READ pluginInstallForce WRITE setPluginInstallForce NOTIFY changed)
+    Q_PROPERTY(QString pluginInstallRef READ pluginInstallRef WRITE setPluginInstallRef NOTIFY changed)
+    Q_PROPERTY(QString pluginInstallRepoError READ pluginInstallRepoError NOTIFY changed)
+    Q_PROPERTY(QString pluginInstallWarning READ pluginInstallWarning NOTIFY changed)
+    Q_PROPERTY(QString pluginInstallPinError READ pluginInstallPinError NOTIFY changed)
+    Q_PROPERTY(QString pluginInstallAlready READ pluginInstallAlready NOTIFY changed)
+    Q_PROPERTY(bool pluginInstallCanGo READ pluginInstallCanGo NOTIFY changed)
+    Q_PROPERTY(bool pluginInstallBusy READ pluginInstallBusy NOTIFY changed)
+    Q_PROPERTY(QString pluginNoticeTitle READ pluginNoticeTitle NOTIFY changed)
+    Q_PROPERTY(QString pluginNoticeText READ pluginNoticeText NOTIFY changed)
+    Q_PROPERTY(QString pluginNoticeSetupKey READ pluginNoticeSetupKey NOTIFY changed)
 
 public:
     CapabilitiesPage(GatewayClient *client, BotModel *bots, QObject *parent = nullptr);
@@ -213,8 +237,31 @@ public:
     QVariantList pluginSettings() const { return m_pluginSettings; }
     bool pluginSavingSettings() const { return m_pluginSavingSettings; }
     int pluginSettingsVersion() const { return m_pluginSettingsVersion; }
+    bool pluginInstallOpen() const { return m_pluginInstallOpen; }
+    QString pluginInstallRepo() const { return m_pluginInstallRepo; }
+    void setPluginInstallRepo(const QString &repo);
+    bool pluginInstallEnable() const { return m_pluginInstallEnable; }
+    void setPluginInstallEnable(bool enable);
+    bool pluginInstallForce() const { return m_pluginInstallForce; }
+    void setPluginInstallForce(bool force);
+    QString pluginInstallRef() const { return m_pluginInstallRef; }
+    void setPluginInstallRef(const QString &ref);
+    QString pluginInstallRepoError() const { return m_pluginInstallRepoError; }
+    QString pluginInstallWarning() const { return m_pluginInstallWarning; }
+    QString pluginInstallPinError() const { return m_pluginInstallPinError; }
+    QString pluginInstallAlready() const { return m_pluginInstallAlready; }
+    bool pluginInstallCanGo() const;
+    bool pluginInstallBusy() const { return m_pluginInstallBusy; }
+    QString pluginNoticeTitle() const { return m_pluginNoticeTitle; }
+    QString pluginNoticeText() const { return m_pluginNoticeText; }
+    QString pluginNoticeSetupKey() const { return m_pluginNoticeSetupKey; }
     // Tests shorten the wait between action status reads.
     void setActionPollInterval(int ms) { m_actionPoll.setInterval(ms); m_installPoll.setInterval(ms); }
+    // Tests shorten the wait for an install answer and the pause before trying again.
+    void setPluginInstallTimers(int timeoutMs, int cooldownMs) {
+        m_pluginInstallTimeout.setInterval(timeoutMs);
+        m_pluginInstallCooldown.setInterval(cooldownMs);
+    }
 
     // Shows the page for this bot (the one in use, when the page first opens).
     Q_INVOKABLE void show(const QString &bot = {});
@@ -241,6 +288,11 @@ public:
     Q_INVOKABLE void uninstallPlugin();
     // Validates the form draft; returns "" and starts saving, or the first field's error.
     Q_INVOKABLE QString savePluginSettings(const QVariantMap &draft);
+    // Install from Git: open the form, send after the confirm, and dismiss the Plugins-tab notice.
+    Q_INVOKABLE void openPluginInstall();
+    Q_INVOKABLE void closePluginInstall();
+    Q_INVOKABLE void startPluginInstall();
+    Q_INVOKABLE void dismissPluginNotice();
 
     void reset();
 
@@ -272,6 +324,9 @@ private:
     void writePluginSettings();
     void failPluginSave(const QString &why);
     void finishPluginSave();
+    void refreshPluginInstallCheck();
+    void finishPluginInstallFail(const QString &why);
+    void timeoutPluginInstall();
 
     GatewayClient *m_client;
     BotModel *m_bots;
@@ -343,5 +398,22 @@ private:
     QString m_pluginSaveKey;
     QString m_pluginSaveName;
     int m_pluginSaveGeneration = 0;
+    bool m_pluginInstallOpen = false;
+    QString m_pluginInstallRepo;
+    bool m_pluginInstallEnable = true;
+    bool m_pluginInstallForce = false;
+    QString m_pluginInstallRef;
+    QString m_pluginInstallRepoError;
+    QString m_pluginInstallWarning;
+    QString m_pluginInstallPinError;
+    QString m_pluginInstallAlready;
+    bool m_pluginInstallBusy = false;
+    bool m_pluginInstallCooling = false;
+    int m_pluginInstallGeneration = 0;
+    QTimer m_pluginInstallTimeout;
+    QTimer m_pluginInstallCooldown;
+    QString m_pluginNoticeTitle;
+    QString m_pluginNoticeText;
+    QString m_pluginNoticeSetupKey;
     int m_pluginGeneration = 0;
 };

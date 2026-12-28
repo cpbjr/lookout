@@ -173,6 +173,9 @@ CAPS_REFUSE = {}
 # POST /__fixture/skill-hub: uninstall_refuse / install_refuse are 409 details; install_outcomes maps an
 # identifier to {exit, lines} for its next install, like the security-scan gate refusing one.
 SKILL_HUB = {'uninstall_refuse': '', 'install_refuse': '', 'install_outcomes': {}}
+# POST /__fixture/plugin-install: what plugins.manage install answers and adds.
+PLUGIN_INSTALL = {'missing_env': [], 'restart_required': True, 'warnings': [], 'name': '', 'key': '',
+                  'refuse': '', 'delay': 0.0}
 DEFAULT_PROFILE = {'description': ''}  # the default bot's description (profiles.configure)
 
 
@@ -1736,7 +1739,8 @@ def rpc(sock, method, params):
             return {'ok': not BOTS.get(params.get('profile'), {}).get('_no_model', False)}
     if method in ('mcp.servers.list', 'mcp.servers.status', 'reload.mcp', 'plugins.manage'):
         allowed = {'mcp.servers.list': {'profile'}, 'mcp.servers.status': {'profile'}, 'reload.mcp': {'confirm'},
-                   'plugins.manage': {'action', 'profile', 'key', 'enable', 'name', 'accept_capabilities', 'values'}}[method]
+                   'plugins.manage': {'action', 'profile', 'key', 'enable', 'name', 'accept_capabilities', 'values',
+                                      'identifier', 'force', 'ref'}}[method]
         if set(params) - allowed:
             raise RpcError(4000, f'invalid params for {method}')
         with LOCK:
@@ -1753,6 +1757,34 @@ def rpc(sock, method, params):
                                      'plugin': s.get('plugin')} for s in mine['servers']], 'checked_at': int(time.time())}
             if params.get('action') == 'list':
                 return {'plugins': mine['plugins']}
+            if params.get('action') == 'install':
+                STATE['cap_writes'].append({'kind': 'plugin', **params})
+                identifier = params.get('identifier') or ''
+                if PLUGIN_INSTALL.get('delay'):
+                    time.sleep(float(PLUGIN_INSTALL['delay']))
+                if PLUGIN_INSTALL.get('refuse'):
+                    raise RpcError(409, PLUGIN_INSTALL['refuse'])
+                name = PLUGIN_INSTALL.get('name') or identifier.rstrip('/').rsplit('/', 1)[-1] or 'plugin'
+                if name.endswith('.git'):
+                    name = name[:-4]
+                key = PLUGIN_INSTALL.get('key') or ('git:' + name)
+                existing = next((p for p in mine['plugins'] if p.get('name') == name or p.get('key') == key), None)
+                if existing and not params.get('force'):
+                    raise RpcError(4090, f'{name} is already installed')
+                row = dict(existing) if existing else {'name': name, 'key': key, 'version': '0.1.0',
+                                                       'description': 'Installed from Git', 'source': 'git'}
+                row.update({'name': name, 'key': key, 'source': 'git',
+                            'status': 'enabled' if params.get('enable', True) else 'disabled'})
+                if existing:
+                    mine['plugins'][mine['plugins'].index(existing)] = row
+                else:
+                    mine['plugins'].append(row)
+                return {'ok': True, 'plugin_name': name, 'enabled': bool(params.get('enable', True)),
+                        'restart_required': bool(PLUGIN_INSTALL.get('restart_required', True)),
+                        'gateway_reloaded': False,
+                        'missing_env': list(PLUGIN_INSTALL.get('missing_env', [])),
+                        'warnings': list(PLUGIN_INSTALL.get('warnings', [])),
+                        'activation': {'name': name, 'key': key}}
             if params.get('action') == 'toggle':
                 STATE['cap_writes'].append({'kind': 'plugin', **params})
                 refused = CAPS_REFUSE.get(params.get('key'))
@@ -3066,6 +3098,14 @@ def handler(gateway):
                 with LOCK:
                     SKILL_HUB.update(body)
                     return self.reply(200, dict(SKILL_HUB))
+            if path == '/__fixture/plugin-install':
+                body = self.body_json()
+                with LOCK:
+                    if body.pop('reset', False):
+                        PLUGIN_INSTALL.update({'missing_env': [], 'restart_required': True, 'warnings': [],
+                                               'name': '', 'key': '', 'refuse': '', 'delay': 0.0})
+                    PLUGIN_INSTALL.update(body)
+                    return self.reply(200, dict(PLUGIN_INSTALL))
             if path == '/__fixture/env':
                 body = self.body_json()
                 with LOCK:

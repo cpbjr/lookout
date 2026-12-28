@@ -133,6 +133,101 @@ QString scanBlockWords(const ScanBlock &block) {
     return flagged + QLatin1Char(' ') + QObject::tr("Read the scan before deciding whether to trust the author.");
 }
 
+RepoCheck pluginRepoCheck(const QString &repository) {
+    RepoCheck out;
+    const QString repo = repository.trimmed();
+    if (repo.isEmpty())
+        return out;
+    const auto badForm = [&out] {
+        out.error = QObject::tr("That doesn’t look like a repository address.");
+        return out;
+    };
+    for (const QChar ch : repo)
+        if (ch.isSpace() || ch.unicode() < 0x20 || ch.unicode() == 0x7f)
+            return badForm();
+    if (repo.startsWith(QLatin1Char('-')))
+        return badForm();
+    static const QRegularExpression https(QStringLiteral(R"(^https://[^/?#\s]+(?:[/?#].*)?$)"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression http(QStringLiteral(R"(^http://[^/?#\s]+(?:[/?#].*)?$)"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression ssh(QStringLiteral(R"(^ssh://([^/?#\s]+)(?:[/?#].*)?$)"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression scpLike(QStringLiteral(R"(^git@[^:\s]+:[^\s]+/[^\s]+$)"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression otherScheme(QStringLiteral(R"(^[A-Za-z][A-Za-z0-9+.-]*:)"));
+    static const QRegularExpression ownerRepo(QStringLiteral(R"(^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:\.git)?$)"));
+    if (repo.startsWith(QLatin1String("https://"), Qt::CaseInsensitive)) {
+        if (!https.match(repo).hasMatch())
+            return badForm();
+        out.valid = true;
+        return out;
+    }
+    if (repo.startsWith(QLatin1String("http://"), Qt::CaseInsensitive)) {
+        if (!http.match(repo).hasMatch())
+            return badForm();
+        out.valid = true;
+        out.insecure = true;
+        return out;
+    }
+    if (repo.startsWith(QLatin1String("file:"), Qt::CaseInsensitive)) {
+        if (repo.size() <= 5)
+            return badForm();
+        out.valid = true;
+        out.insecure = true;
+        return out;
+    }
+    if (repo.startsWith(QLatin1String("ssh://"), Qt::CaseInsensitive)) {
+        const QRegularExpressionMatch match = ssh.match(repo);
+        if (!match.hasMatch())
+            return badForm();
+        QString host = match.captured(1);
+        if (host.contains(QLatin1Char('@')))
+            host = host.section(QLatin1Char('@'), -1);
+        if (host.startsWith(QLatin1Char('['))) {
+            const int close = int(host.indexOf(QLatin1Char(']')));
+            host = close > 0 ? host.mid(1, close - 1) : host;
+        } else if (host.count(QLatin1Char(':')) == 1) {
+            host = host.section(QLatin1Char(':'), 0, 0);
+        }
+        host = host.toLower();
+        bool local = host == u"localhost" || host.endsWith(QLatin1String(".localhost")) || host == u"::1"
+                     || host == u"0.0.0.0" || host.startsWith(QLatin1String("127."))
+                     || host.startsWith(QLatin1String("10.")) || host.startsWith(QLatin1String("192.168."))
+                     || host.startsWith(QLatin1String("169.254."));
+        if (!local && host.startsWith(QLatin1String("172."))) {
+            bool ok = false;
+            const int second = host.section(QLatin1Char('.'), 1, 1).toInt(&ok);
+            local = ok && second >= 16 && second <= 31;
+        }
+        out.valid = true;
+        out.insecure = local;
+        return out;
+    }
+    if (scpLike.match(repo).hasMatch()) {
+        out.valid = true;
+        return out;
+    }
+    if (otherScheme.match(repo).hasMatch()) {
+        if (repo.section(QLatin1Char(':'), 1).isEmpty())
+            return badForm();
+        out.valid = true;
+        out.insecure = true;
+        return out;
+    }
+    if (ownerRepo.match(repo).hasMatch()) {
+        out.valid = true;
+        return out;
+    }
+    return badForm();
+}
+
+QString pluginRefCheck(const QString &ref) {
+    const QString value = ref.trimmed();
+    if (value.isEmpty())
+        return {};
+    static const QRegularExpression sha(QStringLiteral("^[0-9a-fA-F]{40}$"));
+    if (!sha.match(value).hasMatch())
+        return QObject::tr("Must be a full 40-character commit SHA (branches and tags are not accepted).");
+    return {};
+}
+
 QList<Item> toolsets(const QJsonArray &rows) {
     static const QSet<QString> hidden{"discord", "discord_admin", "yuanbao", "context_engine", "moa"};
     QList<Item> out;
@@ -490,6 +585,17 @@ CapabilitiesPage::CapabilitiesPage(GatewayClient *client, BotModel *bots, QObjec
     connect(&m_actionPoll, &QTimer::timeout, this, &CapabilitiesPage::pollUninstall);
     m_installPoll.setInterval(1200);
     connect(&m_installPoll, &QTimer::timeout, this, &CapabilitiesPage::pollInstall);
+    m_pluginInstallTimeout.setSingleShot(true);
+    m_pluginInstallTimeout.setInterval(120000);
+    connect(&m_pluginInstallTimeout, &QTimer::timeout, this, &CapabilitiesPage::timeoutPluginInstall);
+    m_pluginInstallCooldown.setSingleShot(true);
+    m_pluginInstallCooldown.setInterval(30000);
+    connect(&m_pluginInstallCooldown, &QTimer::timeout, this, [this] {
+        if (!m_pluginInstallCooling)
+            return;
+        m_pluginInstallCooling = false;
+        emit changed();
+    });
 }
 
 QString CapabilitiesPage::botName() const {
@@ -557,6 +663,23 @@ void CapabilitiesPage::reset() {
     m_pluginSaveBot.clear();
     m_pluginSaveKey.clear();
     m_pluginSaveName.clear();
+    m_pluginInstallTimeout.stop();
+    m_pluginInstallCooldown.stop();
+    ++m_pluginInstallGeneration;
+    m_pluginInstallOpen = false;
+    m_pluginInstallRepo.clear();
+    m_pluginInstallEnable = true;
+    m_pluginInstallForce = false;
+    m_pluginInstallRef.clear();
+    m_pluginInstallRepoError.clear();
+    m_pluginInstallWarning.clear();
+    m_pluginInstallPinError.clear();
+    m_pluginInstallAlready.clear();
+    m_pluginInstallBusy = false;
+    m_pluginInstallCooling = false;
+    m_pluginNoticeTitle.clear();
+    m_pluginNoticeText.clear();
+    m_pluginNoticeSetupKey.clear();
     ++m_skillGeneration;
     m_skillOpen = false;
     m_skillName.clear();
@@ -601,6 +724,11 @@ void CapabilitiesPage::pickBot(const QString &bot) {
         closeSkill();
     if (m_pluginOpen)
         closePlugin();
+    if (m_pluginInstallOpen)
+        closePluginInstall();
+    m_pluginNoticeTitle.clear();
+    m_pluginNoticeText.clear();
+    m_pluginNoticeSetupKey.clear();
     m_bot = bot;
     if (!m_lists.contains(slot()))
         load(m_bot, m_tab);
@@ -617,6 +745,8 @@ void CapabilitiesPage::pickTab(const QString &tab) {
         closeSkill();
     if (m_pluginOpen)
         closePlugin();
+    if (m_pluginInstallOpen)
+        closePluginInstall();
     m_tab = tab;
     if (!m_lists.contains(slot()))
         load(m_bot, m_tab);
@@ -632,7 +762,14 @@ void CapabilitiesPage::setSearch(const QString &search) {
     show_();
 }
 
-void CapabilitiesPage::refresh() { load(m_bot, m_tab); }
+void CapabilitiesPage::refresh() {
+    if (!m_pluginNoticeTitle.isEmpty() || !m_pluginNoticeText.isEmpty()) {
+        m_pluginNoticeTitle.clear();
+        m_pluginNoticeText.clear();
+        m_pluginNoticeSetupKey.clear();
+    }
+    load(m_bot, m_tab);
+}
 
 void CapabilitiesPage::show_() {
     QList<Capabilities::Item> rows;
@@ -1502,5 +1639,195 @@ void CapabilitiesPage::finishPluginSave() {
     ++m_pluginSettingsVersion;
     emit notice(tr("%1 settings saved.").arg(name));
     load(bot, QStringLiteral("plugins"));
+    emit changed();
+}
+
+// ---- Install a plugin from Git
+
+void CapabilitiesPage::setPluginInstallRepo(const QString &repo) {
+    if (repo == m_pluginInstallRepo)
+        return;
+    m_pluginInstallRepo = repo;
+    m_pluginInstallAlready.clear();
+    refreshPluginInstallCheck();
+    emit changed();
+}
+
+void CapabilitiesPage::setPluginInstallEnable(bool enable) {
+    if (enable == m_pluginInstallEnable)
+        return;
+    m_pluginInstallEnable = enable;
+    emit changed();
+}
+
+void CapabilitiesPage::setPluginInstallForce(bool force) {
+    if (force == m_pluginInstallForce)
+        return;
+    m_pluginInstallForce = force;
+    m_pluginInstallAlready.clear();
+    emit changed();
+}
+
+void CapabilitiesPage::setPluginInstallRef(const QString &ref) {
+    if (ref == m_pluginInstallRef)
+        return;
+    m_pluginInstallRef = ref;
+    m_pluginInstallPinError = Capabilities::pluginRefCheck(ref);
+    emit changed();
+}
+
+void CapabilitiesPage::refreshPluginInstallCheck() {
+    const Capabilities::RepoCheck check = Capabilities::pluginRepoCheck(m_pluginInstallRepo);
+    m_pluginInstallRepoError = check.error;
+    m_pluginInstallWarning = check.insecure && check.error.isEmpty()
+        ? tr("This URL uses an insecure or local scheme. Prefer https:// or git@ for production installs.") : QString();
+    m_pluginInstallPinError = Capabilities::pluginRefCheck(m_pluginInstallRef);
+}
+
+bool CapabilitiesPage::pluginInstallCanGo() const {
+    if (!m_pluginInstallOpen || m_pluginInstallBusy || m_pluginInstallCooling || !m_client
+            || m_client->status() != GatewayClient::Status::Connected)
+        return false;
+    const Capabilities::RepoCheck check = Capabilities::pluginRepoCheck(m_pluginInstallRepo);
+    return check.valid && check.error.isEmpty() && m_pluginInstallPinError.isEmpty();
+}
+
+void CapabilitiesPage::openPluginInstall() {
+    if (m_pluginInstallBusy) {
+        m_pluginInstallOpen = true;
+        emit changed();
+        return;
+    }
+    ++m_pluginInstallGeneration;
+    m_pluginInstallOpen = true;
+    m_pluginInstallRepo.clear();
+    m_pluginInstallEnable = true;
+    m_pluginInstallForce = false;
+    m_pluginInstallRef.clear();
+    m_pluginInstallRepoError.clear();
+    m_pluginInstallWarning.clear();
+    m_pluginInstallPinError.clear();
+    m_pluginInstallAlready.clear();
+    m_pluginInstallCooling = false;
+    m_pluginInstallCooldown.stop();
+    emit changed();
+}
+
+void CapabilitiesPage::closePluginInstall() {
+    if (!m_pluginInstallOpen)
+        return;
+    m_pluginInstallOpen = false;
+    emit changed();
+}
+
+void CapabilitiesPage::startPluginInstall() {
+    if (!pluginInstallCanGo())
+        return;
+    const QString bot = m_bot;
+    const QString repo = m_pluginInstallRepo.trimmed();
+    const QString ref = m_pluginInstallRef.trimmed();
+    const bool force = m_pluginInstallForce;
+    const bool enable = m_pluginInstallEnable;
+    m_pluginInstallBusy = true;
+    m_pluginInstallAlready.clear();
+    const int generation = ++m_pluginInstallGeneration;
+    emit changed();
+    QJsonObject params{{"action", "install"}, {"profile", bot}, {"identifier", repo},
+                       {"force", force}, {"enable", enable}};
+    if (!ref.isEmpty())
+        params.insert("ref", ref);
+    m_pluginInstallTimeout.start();
+    m_client->call(QStringLiteral("plugins.manage"), params,
+                   [this, generation, bot, repo](const QJsonValue &result, const QJsonObject &error) {
+        if (generation != m_pluginInstallGeneration)
+            return;
+        m_pluginInstallTimeout.stop();
+        m_pluginInstallBusy = false;
+        if (!error.isEmpty()) {
+            const QString message = error.value("message").toString().trimmed();
+            const int code = error.value("code").toInt();
+            if (code == 4090 || message.contains(QLatin1String("already installed"), Qt::CaseInsensitive)) {
+                QString name = repo;
+                const int at = message.indexOf(QLatin1String(" is already installed"), 0, Qt::CaseInsensitive);
+                if (at > 0)
+                    name = message.left(at);
+                m_pluginInstallAlready = tr("%1 is already installed. Turn on Replace If Already Installed to install it again.").arg(name);
+                emit changed();
+                return;
+            }
+            finishPluginInstallFail(message);
+            return;
+        }
+        const QJsonObject answer = result.toObject();
+        if (answer.value("ok") == QJsonValue(false)) {
+            QString why = answer.value("detail").toString().trimmed();
+            if (why.isEmpty())
+                why = answer.value("error").toString().trimmed();
+            finishPluginInstallFail(why);
+            return;
+        }
+        QString name = answer.value("plugin_name").toString();
+        if (name.isEmpty())
+            name = answer.value("name").toString();
+        if (name.isEmpty()) {
+            name = repo.section(QLatin1Char('/'), -1);
+            if (name.endsWith(QLatin1String(".git")))
+                name.chop(4);
+        }
+        QStringList vars;
+        for (const QJsonValue &value : answer.value("missing_env").toArray())
+            vars << value.toString();
+        const bool restart = answer.value("restart_required").toBool()
+                             && !answer.value("gateway_reloaded").toBool();
+        QStringList lines;
+        if (!vars.isEmpty())
+            lines << tr("%1 is installed but needs a key before it can work: %2. Add it now, or the plugin’s tools will fail.")
+                         .arg(name, vars.join(QStringLiteral(", ")));
+        if (restart)
+            lines << tr("Restart your gateway to finish.");
+        const QJsonArray warnings = answer.value("warnings").toArray();
+        const int maxWarn = 5;
+        for (int i = 0; i < qMin(int(warnings.size()), maxWarn); ++i) {
+            const QString warn = warnings.at(i).toString().trimmed();
+            if (!warn.isEmpty())
+                lines << warn;
+        }
+        if (warnings.size() > maxWarn)
+            lines << tr("and %1 more").arg(int(warnings.size()) - maxWarn);
+        m_pluginInstallOpen = false;
+        m_pluginNoticeTitle = tr("Installed “%1”.").arg(name);
+        m_pluginNoticeText = lines.join(QLatin1Char('\n'));
+        m_pluginNoticeSetupKey = !vars.isEmpty()
+            ? answer.value("activation").toObject().value("key").toString() : QString();
+        load(bot, QStringLiteral("plugins"));
+        emit changed();
+    });
+}
+
+void CapabilitiesPage::finishPluginInstallFail(const QString &why) {
+    QString text = tr("Couldn’t Install Plugin: %1").arg(why.isEmpty() ? tr("the gateway refused it.") : why);
+    if (text.size() > 600)
+        text = text.left(600);
+    emit notice(Diagnostics::failed(text));
+    emit changed();
+}
+
+void CapabilitiesPage::timeoutPluginInstall() {
+    if (!m_pluginInstallBusy)
+        return;
+    ++m_pluginInstallGeneration;
+    m_pluginInstallBusy = false;
+    m_pluginInstallCooling = true;
+    m_pluginInstallCooldown.start();
+    emit notice(tr("Hermes stopped waiting for the install result, but the plugin may still be installing. Go back and refresh Plugins before trying Install again."));
+    emit changed();
+}
+
+void CapabilitiesPage::dismissPluginNotice() {
+    if (m_pluginNoticeTitle.isEmpty() && m_pluginNoticeText.isEmpty() && m_pluginNoticeSetupKey.isEmpty())
+        return;
+    m_pluginNoticeTitle.clear();
+    m_pluginNoticeText.clear();
+    m_pluginNoticeSetupKey.clear();
     emit changed();
 }
