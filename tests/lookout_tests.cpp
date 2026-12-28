@@ -6252,6 +6252,48 @@ private slots:
         QCOMPARE(Capabilities::toolProviderStatus("needs_setup"), QString("Setup required"));
         QCOMPARE(Capabilities::toolProviderStatus("needs_auth"), QString("Needs sign-in"));
         QVERIFY(Capabilities::toolProviderStatus("other").isEmpty());
+        // A connector's tool rules: include is a whitelist when present, exclude a denylist, and save keeps the mode.
+        const Capabilities::ToolFilter includeFilter = Capabilities::toolFilter(
+            QJsonObject{{"tools", QJsonObject{{"include", QJsonArray{"a", "b"}}, {"exclude", QJsonArray{"c"}}}}});
+        QVERIFY(includeFilter.hasInclude);
+        QCOMPARE(includeFilter.include, QStringList({"a", "b"}));
+        QVERIFY(Capabilities::toolEnabled("a", includeFilter));
+        QVERIFY(!Capabilities::toolEnabled("c", includeFilter));
+        const Capabilities::ToolFilter emptyInclude = Capabilities::toolFilter(
+            QJsonObject{{"tools", QJsonObject{{"include", QJsonArray{}}}}});
+        QVERIFY(emptyInclude.hasInclude);
+        QVERIFY(!Capabilities::toolEnabled("a", emptyInclude));
+        const Capabilities::ToolFilter excludeFilter = Capabilities::toolFilter(
+            QJsonObject{{"tools", QJsonObject{{"exclude", QJsonArray{"b"}}}}});
+        QVERIFY(!excludeFilter.hasInclude);
+        QVERIFY(Capabilities::toolEnabled("a", excludeFilter));
+        QVERIFY(!Capabilities::toolEnabled("b", excludeFilter));
+        QJsonObject plainEntry{{"url", "https://x.example/mcp"}};
+        QJsonObject excluded = Capabilities::setDisabledTools(plainEntry, QSet<QString>{"b", "c"},
+                                                              QStringList{"a", "b", "c"});
+        QCOMPARE(excluded.value("tools").toObject().value("exclude").toArray(), (QJsonArray{"b", "c"}));
+        QJsonObject keptExclude{{"url", "https://x.example/mcp"},
+                                {"tools", QJsonObject{{"exclude", QJsonArray{"b", "old"}}}}};
+        QCOMPARE(Capabilities::setDisabledTools(keptExclude, QSet<QString>{"b"}, QStringList{"a", "b", "c"})
+                     .value("tools").toObject().value("exclude").toArray(), (QJsonArray{"b", "old"}));
+        QJsonObject includeEntry{{"url", "https://x.example/mcp"},
+                                 {"tools", QJsonObject{{"include", QJsonArray{"a", "stored"}}}}};
+        QJsonObject savedInclude = Capabilities::setDisabledTools(includeEntry, QSet<QString>{"c"},
+                                                                  QStringList{"a", "b", "c"});
+        QCOMPARE(savedInclude.value("tools").toObject().value("include").toArray(), (QJsonArray{"a", "b", "stored"}));
+        QVERIFY(!savedInclude.value("tools").toObject().contains("exclude"));
+        QJsonObject allOn = Capabilities::setDisabledTools(includeEntry, QSet<QString>{}, QStringList{"a", "b", "c"});
+        QCOMPARE(allOn.value("tools").toObject().value("include").toArray(), (QJsonArray{"a", "b", "c", "stored"}));
+        QJsonObject cleared = Capabilities::setDisabledTools(excluded, QSet<QString>{}, QStringList{"a", "b", "c"});
+        QVERIFY(!cleared.contains("tools"));
+        QJsonObject emptyIncludeSaved = Capabilities::setDisabledTools(plainEntry, QSet<QString>{"a"},
+                                                                       QStringList{"a", "b", "c"});
+        QCOMPARE(emptyIncludeSaved.value("tools").toObject().value("exclude").toArray(), QJsonArray{"a"});
+        QJsonObject redacted{{"headers", QJsonObject{{"Authorization", "Bearer ••••••"}}}};
+        QVERIFY(Capabilities::entryLooksRedacted(redacted));
+        QVERIFY(Capabilities::entryLooksRedacted(QJsonObject{{"args", QJsonArray{"x", "***"}}}));
+        QVERIFY(!Capabilities::entryLooksRedacted(QJsonObject{{"url", "https://x.example/mcp"},
+                                                             {"headers", QJsonObject{{"Authorization", "Bearer ${KEY}"}}}}));
         // A skill's provenance, and a SKILL.md body without its front matter.
         const auto hubSkills = Capabilities::skills(QJsonArray{QJsonObject{{"name", "blender-mcp"}, {"provenance", "hub"}, {"enabled", false}}});
         QCOMPARE(hubSkills.first().provenance, QString("hub"));
@@ -7595,6 +7637,269 @@ private slots:
         gateway.post("/__fixture/connector-config", {{"reset", true}});
     }
 
+    void capabilitiesConnectorToolsEditor() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const QJsonArray githubTools{
+            QJsonObject{{"name", "create_issue"}, {"description", "Open an issue"}},
+            QJsonObject{{"name", "delete_repo"}, {"description", "Delete a repository"}},
+            QJsonObject{{"name", "list_issues"}, {"description", "List issues"}},
+            QJsonObject{{"name", "get_file"}, {"description", "Read a file"}},
+            QJsonObject{{"name", "search_code"}, {"description", "Search code"}}};
+        const QJsonArray whitelistTools{
+            QJsonObject{{"name", "alpha"}, {"description", "First"}},
+            QJsonObject{{"name", "beta"}, {"description", "Second"}},
+            QJsonObject{{"name", "gamma"}, {"description", "Third"}}};
+        const QJsonArray redactedTools{
+            QJsonObject{{"name", "safe_tool"}, {"description", "Safe"}},
+            QJsonObject{{"name", "danger"}, {"description", "Danger"}}};
+        const QJsonArray recoverTools{
+            QJsonObject{{"name", "recover_a"}, {"description", "First recover tool"}},
+            QJsonObject{{"name", "recover_b"}, {"description", "Second recover tool"}}};
+        QJsonObject brokenServer{{"name", "broken"}, {"url", "https://broken.example/mcp"}, {"enabled", true},
+                                 {"status", "ok"}, {"tools", 0}, {"test_fail", true},
+                                 {"detail", "The server refused the connection."}};
+        QJsonArray serverRows{
+            QJsonObject{{"name", "github"}, {"url", "https://api.github.example/mcp"}, {"enabled", true},
+                        {"status", "ok"}, {"tools", 5}, {"test_tools", githubTools}},
+            QJsonObject{{"name", "whitelist"}, {"url", "https://white.example/mcp"}, {"enabled", true},
+                        {"status", "ok"}, {"tools", 3}, {"test_tools", whitelistTools}},
+            QJsonObject{{"name", "redacted"}, {"url", "https://redacted.example/mcp"}, {"enabled", true},
+                        {"status", "ok"}, {"tools", 2}, {"test_tools", redactedTools}},
+            QJsonObject{{"name", "recover"}, {"url", "https://recover.example/mcp"}, {"enabled", true},
+                        {"status", "ok"}, {"tools", 2}, {"test_tools", recoverTools}},
+            QJsonObject{{"name", "off"}, {"url", "https://off.example/mcp"}, {"enabled", false},
+                        {"status", "disabled"}, {"tools", 0}},
+            QJsonObject{{"name", "needslogin"}, {"url", "https://login.example/mcp"}, {"enabled", true},
+                        {"status", "needs-auth"}, {"tools", 0}, {"test_oauth", true}},
+            brokenServer,
+            QJsonObject{{"name", "kanban"}, {"source", "plugin"}, {"plugin", "kanban"}, {"enabled", true},
+                        {"status", "ok"}, {"tools", 4}}};
+        gateway.post("/__fixture/capabilities", {{"default", QJsonObject{{"servers", serverRows}}}});
+        const QJsonObject configs{
+            {"github", QJsonObject{{"url", "https://api.github.example/mcp"},
+                                   {"headers", QJsonObject{{"Authorization", "Bearer ${GITHUB_KEY}"}}}}},
+            {"whitelist", QJsonObject{{"url", "https://white.example/mcp"},
+                                      {"tools", QJsonObject{{"include", QJsonArray{"alpha"}}}}}},
+            {"redacted", QJsonObject{{"url", "https://redacted.example/mcp"},
+                                     {"headers", QJsonObject{{"Authorization", "••••••"}}}}},
+            {"recover", QJsonObject{{"url", "https://recover.example/mcp"},
+                                    {"headers", QJsonObject{{"Authorization", "Bearer RECOVER_SECRET"}}}}},
+            {"off", QJsonObject{{"url", "https://off.example/mcp"}}},
+            {"needslogin", QJsonObject{{"url", "https://login.example/mcp"}}},
+            {"broken", QJsonObject{{"url", "https://broken.example/mcp"}}}};
+        gateway.post("/__fixture/connector-config", {{"reset", true}, {"servers", configs}});
+        MemorySecretStore secrets;
+        Backend backend(&secrets);
+        QSignalSpy notices(&backend, &Backend::notice);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        CapabilitiesPage *caps = backend.capabilities();
+        caps->show("default");
+        caps->pickTab("connectors");
+        QTRY_COMPARE_WITH_TIMEOUT(caps->items()->count(), 8, 5000);
+
+        // The tool list comes from the probe; search matches names and descriptions; edits are a draft.
+        caps->openConnector("github");
+        QTRY_COMPARE_WITH_TIMEOUT(caps->connectorToolsState(), QString("shown"), 5000);
+        QCOMPARE(caps->connectorToolCount(), 5);
+        QCOMPARE(caps->connectorTools().size(), 5);
+        QCOMPARE(caps->connectorTools().at(0).toMap().value("name").toString(), QString("create_issue"));
+        QVERIFY(caps->connectorTools().at(0).toMap().value("enabled").toBool());
+        QVERIFY(caps->connectorAllToolsOn());
+        QVERIFY(!caps->connectorToolsDirty());
+        QVERIFY(!caps->connectorToolsReadOnly());
+        QCOMPARE(caps->connectorToolsFooter(), QString("0 tools off, none back on"));
+        caps->setConnectorToolsSearch("delete");
+        QCOMPARE(caps->connectorTools().size(), 1);
+        QCOMPARE(caps->connectorTools().at(0).toMap().value("name").toString(), QString("delete_repo"));
+        caps->setConnectorToolsSearch("repository");
+        QCOMPARE(caps->connectorTools().size(), 1);
+        caps->setConnectorToolsSearch("issue");
+        QCOMPARE(caps->connectorTools().size(), 2);
+        caps->setConnectorToolsSearch("nothing-here");
+        QCOMPARE(caps->connectorTools().size(), 0);
+        caps->setConnectorToolsSearch("");
+        QCOMPARE(caps->connectorTools().size(), 5);
+        const int testsBeforeRefresh = gateway.state().value("mcp_tests").toArray().size();
+        caps->refreshConnectorTools();
+        QTRY_COMPARE_WITH_TIMEOUT(caps->connectorToolsState(), QString("shown"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(gateway.state().value("mcp_tests").toArray().size() > testsBeforeRefresh, 5000);
+        caps->setConnectorToolEnabled("create_issue", false);
+        caps->setConnectorToolEnabled("delete_repo", false);
+        QVERIFY(caps->connectorToolsDirty());
+        QVERIFY(!caps->connectorAllToolsOn());
+        QCOMPARE(caps->connectorToolsFooter(), QString("2 tools off, none back on"));
+        caps->discardConnectorTools();
+        QVERIFY(!caps->connectorToolsDirty());
+        QVERIFY(caps->connectorAllToolsOn());
+        QCOMPARE(caps->connectorToolsFooter(), QString("0 tools off, none back on"));
+        caps->setAllConnectorTools(false);
+        QCOMPARE(caps->connectorToolsFooter(), QString("5 tools off, none back on"));
+        caps->setAllConnectorTools(true);
+        QVERIFY(!caps->connectorToolsDirty());
+
+        // Save: remove-then-add the one server with tools.exclude, keeping its headers and no bearer_token.
+        caps->setConnectorToolEnabled("create_issue", false);
+        caps->setConnectorToolEnabled("delete_repo", false);
+        caps->saveConnectorTools();
+        QVERIFY(caps->connectorToolsSaving());
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->connectorToolsSaving(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(caps->connectorToolsState() == "shown" && !caps->connectorToolsDirty(), 5000);
+        QVERIFY(!secrets.lookup("tool-rules/Test gateway/default").has_value());
+        QCOMPARE(caps->connectorToolsFooter(), QString("2 tools off, none back on"));
+        QCOMPARE(caps->connectorTools().at(0).toMap().value("enabled").toBool(), false);
+        QCOMPARE(caps->connectorTools().at(1).toMap().value("enabled").toBool(), false);
+        QJsonObject add = gateway.state().value("mcp_adds").toArray().last().toObject();
+        QCOMPARE(add.value("profile").toString(), QString("default"));
+        QCOMPARE(add.value("name").toString(), QString("github"));
+        QVERIFY(!add.contains("bearer_token"));
+        QJsonObject writeConfig = add.value("config").toObject();
+        QCOMPARE(writeConfig.value("tools").toObject().value("exclude").toArray(),
+                 (QJsonArray{"create_issue", "delete_repo"}));
+        QCOMPARE(writeConfig.value("headers").toObject().value("Authorization").toString(),
+                 QString("Bearer ${GITHUB_KEY}"));
+        QCOMPARE(gateway.state().value("mcp_removes").toArray().last().toObject().value("name").toString(),
+                 QString("github"));
+
+        // Turn one back on: "1 tool off, 1 back on"; turn the last on: no tools filter stays.
+        caps->setConnectorToolEnabled("delete_repo", true);
+        QCOMPARE(caps->connectorToolsFooter(), QString("1 tool off, 1 back on"));
+        caps->saveConnectorTools();
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->connectorToolsSaving(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(caps->connectorToolsState() == "shown" && !caps->connectorToolsDirty(), 5000);
+        add = gateway.state().value("mcp_adds").toArray().last().toObject();
+        QCOMPARE(add.value("config").toObject().value("tools").toObject().value("exclude").toArray(),
+                 QJsonArray{"create_issue"});
+        caps->setConnectorToolEnabled("create_issue", true);
+        QCOMPARE(caps->connectorToolsFooter(), QString("0 tools off, 1 back on"));
+        caps->saveConnectorTools();
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->connectorToolsSaving(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(caps->connectorToolsState() == "shown" && !caps->connectorToolsDirty(), 5000);
+        add = gateway.state().value("mcp_adds").toArray().last().toObject();
+        QVERIFY(!add.value("config").toObject().contains("tools"));
+        caps->closeConnector();
+
+        // A whitelist entry stays a whitelist.
+        caps->openConnector("whitelist");
+        QTRY_COMPARE_WITH_TIMEOUT(caps->connectorToolsState(), QString("shown"), 5000);
+        QCOMPARE(caps->connectorToolCount(), 3);
+        QCOMPARE(caps->connectorTools().at(0).toMap().value("enabled").toBool(), true);
+        QCOMPARE(caps->connectorTools().at(1).toMap().value("enabled").toBool(), false);
+        QCOMPARE(caps->connectorTools().at(2).toMap().value("enabled").toBool(), false);
+        caps->setConnectorToolEnabled("beta", true);
+        QCOMPARE(caps->connectorToolsFooter(), QString("1 tool off, 1 back on"));
+        caps->saveConnectorTools();
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->connectorToolsSaving(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(caps->connectorToolsState() == "shown" && !caps->connectorToolsDirty(), 5000);
+        add = gateway.state().value("mcp_adds").toArray().last().toObject();
+        QCOMPARE(add.value("config").toObject().value("tools").toObject().value("include").toArray(),
+                 (QJsonArray{"alpha", "beta"}));
+        QVERIFY(!add.value("config").toObject().value("tools").toObject().contains("exclude"));
+        caps->closeConnector();
+
+        // A redacted entry is read only and writes nothing.
+        caps->openConnector("redacted");
+        QTRY_COMPARE_WITH_TIMEOUT(caps->connectorToolsState(), QString("shown"), 5000);
+        QVERIFY(caps->connectorToolsReadOnly());
+        QCOMPARE(caps->connectorToolCount(), 2);
+        const int removesBeforeReadOnly = gateway.state().value("mcp_removes").toArray().size();
+        caps->setConnectorToolEnabled("danger", false);
+        QVERIFY(!caps->connectorToolsDirty());
+        caps->saveConnectorTools();
+        QTest::qWait(100);
+        QCOMPARE(gateway.state().value("mcp_removes").toArray().size(), removesBeforeReadOnly);
+        caps->closeConnector();
+
+        // Off, needs-sign-in, failed and plugin connectors show their own words and do not probe.
+        caps->openConnector("off");
+        QCOMPARE(caps->connectorToolsState(), QString("off"));
+        QCOMPARE(caps->connectorToolCount(), 0);
+        const int testsBeforeOff = gateway.state().value("mcp_tests").toArray().size();
+        caps->refreshConnectorTools();
+        QTest::qWait(80);
+        QCOMPARE(gateway.state().value("mcp_tests").toArray().size(), testsBeforeOff);
+        caps->closeConnector();
+        caps->openConnector("needslogin");
+        QTRY_COMPARE_WITH_TIMEOUT(caps->connectorToolsState(), QString("needs-auth"), 5000);
+        caps->closeConnector();
+        caps->openConnector("broken");
+        QTRY_COMPARE_WITH_TIMEOUT(caps->connectorToolsState(), QString("failed"), 5000);
+        QJsonObject fixedBroken = brokenServer;
+        fixedBroken.remove("test_fail");
+        fixedBroken.remove("detail");
+        fixedBroken["test_tools"] = QJsonArray{QJsonObject{{"name", "fixed_tool"}, {"description", "Works"}}};
+        for (int i = 0; i < serverRows.size(); ++i)
+            if (serverRows.at(i).toObject().value("name").toString() == "broken")
+                serverRows[i] = fixedBroken;
+        gateway.post("/__fixture/capabilities", {{"default", QJsonObject{{"servers", serverRows}}}});
+        caps->retryConnectorTools();
+        QTRY_COMPARE_WITH_TIMEOUT(caps->connectorToolsState(), QString("shown"), 5000);
+        QCOMPARE(caps->connectorToolCount(), 1);
+        caps->closeConnector();
+        caps->openConnector("kanban");
+        QVERIFY(caps->connectorToolsState().isEmpty());
+        QVERIFY(caps->connectorTools().isEmpty());
+        caps->closeConnector();
+
+        // A failed re-add puts the old entry back; two failures leave the recovery marker and a read puts it back.
+        caps->openConnector("recover");
+        QTRY_COMPARE_WITH_TIMEOUT(caps->connectorToolsState(), QString("shown"), 5000);
+        caps->setConnectorToolEnabled("recover_a", false);
+        gateway.post("/__fixture/connector-add", {{"reset", true}, {"add_fail_count", 1}});
+        const int noticesBeforeRollback = notices.size();
+        caps->saveConnectorTools();
+        QVERIFY(caps->connectorToolsSaving());
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->connectorToolsSaving(), 5000);
+        QCOMPARE(notices.size(), noticesBeforeRollback + 1);
+        QCOMPARE(notices.last().first().toString(),
+                 QString("Couldn’t Save: Those tool rules were not saved. add failed"));
+        QVERIFY(caps->connectorOpen());
+        QVERIFY(caps->connectorToolsDirty());
+        QVERIFY(!secrets.lookup("tool-rules/Test gateway/default").has_value());
+        const QJsonArray addsAfterRollback = gateway.state().value("mcp_adds").toArray();
+        QCOMPARE(addsAfterRollback.at(addsAfterRollback.size() - 2).toObject().value("config").toObject()
+                     .value("tools").toObject().value("exclude").toArray(), QJsonArray{"recover_a"});
+        const QJsonObject rolledBack = addsAfterRollback.last().toObject();
+        QCOMPARE(rolledBack.value("name").toString(), QString("recover"));
+        QVERIFY(!rolledBack.value("config").toObject().contains("tools"));
+        QCOMPARE(rolledBack.value("config").toObject().value("headers").toObject().value("Authorization").toString(),
+                 QString("Bearer RECOVER_SECRET"));
+        QCOMPARE(gateway.state().value("mcp_removes").toArray().last().toObject().value("name").toString(),
+                 QString("recover"));
+
+        gateway.post("/__fixture/connector-add", {{"reset", true}, {"add_fail_count", 2}});
+        caps->saveConnectorTools();
+        QVERIFY(caps->connectorToolsSaving());
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->connectorToolsSaving(), 5000);
+        QCOMPARE(caps->connectorToolsError(),
+                 QString("recover was taken off Hermes while saving and could not be put back. Add it again under Connectors."));
+        QVERIFY(secrets.lookup("tool-rules/Test gateway/default").has_value());
+        // Advanced keeps the masked entry until the page is left.
+        caps->openConnectorAdvanced();
+        QTRY_COMPARE_WITH_TIMEOUT(caps->connectorConfigState(), QString("shown"), 5000);
+        QVERIFY(caps->connectorConfigText().contains("••••••"));
+        QVERIFY(!caps->connectorConfigText().contains("RECOVER_SECRET"));
+        caps->closeConnectorAdvanced();
+        caps->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(!secrets.lookup("tool-rules/Test gateway/default").has_value(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(caps->connectorToolsState(), QString("shown"), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(caps->connectorToolCount(), 2, 5000);
+        const QJsonObject restored = gateway.state().value("mcp_adds").toArray().last().toObject();
+        QCOMPARE(restored.value("name").toString(), QString("recover"));
+        QVERIFY(!restored.value("config").toObject().contains("tools"));
+        bool recoverListed = false;
+        for (const Capabilities::Item &row : caps->items()->rows())
+            if (row.key == "recover")
+                recoverListed = true;
+        QVERIFY(recoverListed);
+        caps->closeConnector();
+        gateway.post("/__fixture/connector-add", {{"reset", true}});
+    }
+
     void capabilitiesToolsAndSetup() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
@@ -8048,6 +8353,99 @@ private slots:
         QTRY_VERIFY(item(view, "capabilitiesList")->isVisible());
         QMetaObject::invokeMethod(item(window->contentItem(), "jobsPlace"), "clicked");
         QTRY_VERIFY(!view->isVisible());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void windowShowsConnectorTools() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        QJsonArray manyTools;
+        for (int i = 1; i <= 10; ++i)
+            manyTools << QJsonObject{{"name", QStringLiteral("tool_%1").arg(i, 2, 10, QLatin1Char('0'))},
+                                     {"description", QStringLiteral("Does thing %1").arg(i)}};
+        gateway.post("/__fixture/capabilities", {{"default", QJsonObject{
+            {"servers", QJsonArray{
+                QJsonObject{{"name", "many"}, {"url", "https://many.example/mcp"}, {"enabled", true},
+                            {"status", "ok"}, {"tools", 10}, {"test_tools", manyTools}}}}}}});
+        gateway.post("/__fixture/connector-config", {{"reset", true},
+            {"servers", QJsonObject{{"many", QJsonObject{{"url", "https://many.example/mcp"}}}}}});
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto *view = item(window->contentItem(), "capabilitiesView");
+        QMetaObject::invokeMethod(item(window->contentItem(), "capabilitiesPlace"), "clicked");
+        QTRY_VERIFY(view->isVisible());
+        QMetaObject::invokeMethod(item(window->contentItem(), "capabilitiesTab-connectors"), "clicked");
+        QTRY_COMPARE(backend.capabilities()->tab(), QString("connectors"));
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "capabilityRow-0"), 5000);
+        QMetaObject::invokeMethod(item(window->contentItem(), "capabilityRow-0"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(backend.capabilities()->connectorOpen(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.capabilities()->connectorToolsState(), QString("shown"), 5000);
+        QTRY_VERIFY(item(view, "connectorToolsSection")->isVisible());
+        QCOMPARE(item(view, "connectorToolsHeading")->property("text").toString(), QString("10 Tools"));
+        QVERIFY(item(view, "connectorToolsSearch")->isVisible());
+        QCOMPARE(item(view, "connectorToolsSearch")->property("placeholderText").toString(),
+                 QString("Search 10 tools"));
+        QTRY_VERIFY(item(view, "mcp-tool-switch-tool_01"));
+        QVERIFY(item(view, "mcp-tool-switch-tool_01")->property("checked").toBool());
+        QVERIFY(item(view, "connectorAllTools")->property("checked").toBool());
+        QVERIFY(!item(view, "connectorToolsBar")->isVisible());
+
+        // Search narrows the rows; clearing brings them back.
+        backend.capabilities()->setConnectorToolsSearch("tool_10");
+        QTRY_VERIFY(!item(view, "mcp-tool-switch-tool_01"));
+        QVERIFY(item(view, "mcp-tool-switch-tool_10"));
+        backend.capabilities()->setConnectorToolsSearch("");
+        QTRY_VERIFY_WITH_TIMEOUT(item(view, "mcp-tool-switch-tool_01"), 5000);
+
+        // A draft shows the bottom bar; Discard resets it.
+        backend.capabilities()->setConnectorToolEnabled("tool_01", false);
+        QTRY_VERIFY(item(view, "connectorToolsBar")->isVisible());
+        QCOMPARE(item(view, "connectorToolsFooter")->property("text").toString(),
+                 QString("1 tool off, none back on"));
+        QMetaObject::invokeMethod(item(view, "connectorToolsDiscard"), "clicked");
+        QTRY_VERIFY(!item(view, "connectorToolsBar")->isVisible());
+        QTRY_VERIFY(item(view, "mcp-tool-switch-tool_01")->property("checked").toBool());
+
+        // Leaving with a draft asks first; Keep Editing stays, Discard closes the page.
+        backend.capabilities()->setConnectorToolEnabled("tool_02", false);
+        QTRY_VERIFY(item(view, "connectorToolsBar")->isVisible());
+        QMetaObject::invokeMethod(item(view, "connectorBack"), "clicked");
+        QTRY_VERIFY(backend.capabilities()->connectorToolsDiscardOpen());
+        auto *discard = window->findChild<QObject *>("connectorToolsDiscardDialog");
+        QVERIFY(discard);
+        QTRY_VERIFY(discard->property("visible").toBool());
+        QCOMPARE(discard->property("title").toString(), QString("Discard changes to many’s tools?"));
+        auto *discardContent = qvariant_cast<QQuickItem *>(discard->property("contentItem"));
+        QMetaObject::invokeMethod(item(discardContent, "connectorToolsKeepEditing"), "clicked");
+        QTRY_VERIFY(!backend.capabilities()->connectorToolsDiscardOpen());
+        QVERIFY(backend.capabilities()->connectorOpen());
+        QVERIFY(backend.capabilities()->connectorToolsDirty());
+        QMetaObject::invokeMethod(item(view, "connectorBack"), "clicked");
+        QTRY_VERIFY(backend.capabilities()->connectorToolsDiscardOpen());
+        QMetaObject::invokeMethod(item(discardContent, "connectorToolsDiscardYes"), "clicked");
+        QTRY_VERIFY(!backend.capabilities()->connectorOpen());
+        QVERIFY(!backend.capabilities()->connectorToolsDirty());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 

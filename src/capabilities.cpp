@@ -9,12 +9,14 @@
 #include <QGuiApplication>
 #include <QJsonDocument>
 #include <QRegularExpression>
+#include <QSharedPointer>
 #include <QTcpSocket>
 #include <QUrl>
 #include <QUrlQuery>
 #include <algorithm>
 
 #include "gatewayclient.h"
+#include "secretstore.h"
 #include "sessions.h"
 
 namespace Capabilities {
@@ -508,6 +510,90 @@ QHash<QString, qint64> toolUsage(const QJsonArray &rows) {
             out.insert(name, out.value(name) + count);
     }
     return out;
+}
+
+ToolFilter toolFilter(const QJsonObject &entry) {
+    ToolFilter out;
+    const QJsonObject tools = entry.value("tools").toObject();
+    out.hasInclude = tools.contains("include");
+    for (const QJsonValue &value : tools.value("include").toArray())
+        if (value.isString() && !out.include.contains(value.toString()))
+            out.include << value.toString();
+    for (const QJsonValue &value : tools.value("exclude").toArray())
+        if (value.isString() && !out.exclude.contains(value.toString()))
+            out.exclude << value.toString();
+    return out;
+}
+
+bool toolEnabled(const QString &name, const ToolFilter &filter) {
+    if (filter.hasInclude)
+        return filter.include.contains(name);
+    return !filter.exclude.contains(name);
+}
+
+QJsonObject setDisabledTools(const QJsonObject &entry, const QSet<QString> &disabled, const QStringList &discovered) {
+    const ToolFilter filter = toolFilter(entry);
+    QSet<QString> discoveredSet;
+    QStringList order;
+    for (const QString &name : discovered)
+        if (!name.isEmpty() && !discoveredSet.contains(name)) {
+            discoveredSet.insert(name);
+            order << name;
+        }
+    QJsonObject out = entry;
+    QJsonObject tools = out.value("tools").toObject();
+    QStringList stored;
+    for (const QString &name : filter.hasInclude ? filter.include : filter.exclude)
+        if (!discoveredSet.contains(name))
+            stored << name; // stored but not discovered this time: kept
+    if (filter.hasInclude) {
+        QStringList kept;
+        for (const QString &name : order)
+            if (!disabled.contains(name))
+                kept << name;
+        kept += stored;
+        tools.insert(QStringLiteral("include"), QJsonArray::fromStringList(kept));
+    } else {
+        QStringList kept;
+        for (const QString &name : order)
+            if (disabled.contains(name))
+                kept << name;
+        kept += stored;
+        if (kept.isEmpty())
+            tools.remove(QStringLiteral("exclude"));
+        else
+            tools.insert(QStringLiteral("exclude"), QJsonArray::fromStringList(kept));
+    }
+    if (tools.isEmpty())
+        out.remove(QStringLiteral("tools"));
+    else
+        out.insert(QStringLiteral("tools"), tools);
+    return out;
+}
+
+bool entryLooksRedacted(const QJsonObject &entry) {
+    for (auto it = entry.begin(); it != entry.end(); ++it) {
+        const QJsonValue value = it.value();
+        if (value.isString()) {
+            const QString text = value.toString();
+            if (text.contains(QChar(0x2022)) || text.contains(QLatin1String("***")))
+                return true;
+        } else if (value.isObject()) {
+            if (entryLooksRedacted(value.toObject()))
+                return true;
+        } else if (value.isArray()) {
+            for (const QJsonValue &item : value.toArray()) {
+                if (item.isString()) {
+                    const QString text = item.toString();
+                    if (text.contains(QChar(0x2022)) || text.contains(QLatin1String("***")))
+                        return true;
+                } else if (item.isObject() && entryLooksRedacted(item.toObject())) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
 }
 
 QList<Item> toolsets(const QJsonArray &rows, const QHash<QString, qint64> &usage, const QString &sort) {
@@ -1111,6 +1197,9 @@ void CapabilitiesPage::reset() {
     m_connectorChecking = false;
     m_connectorRemoving = false;
     resetConnectorAdd();
+    resetConnectorTools();
+    m_connectorRecoveryEntry = {};
+    m_connectorToolsSearch.clear();
     m_pendingConnectorName.clear();
     m_connectorNoticeText.clear();
     ++m_skillGeneration;
@@ -1153,6 +1242,12 @@ void CapabilitiesPage::hide() {
 void CapabilitiesPage::pickBot(const QString &bot) {
     if (bot.isEmpty() || bot == m_bot)
         return;
+    if (m_connectorOpen && connectorToolsDirty()) {
+        m_connectorToolsDiscardOpen = true;
+        m_connectorToolsDiscardPending = QStringLiteral("bot:") + bot;
+        emit changed();
+        return;
+    }
     if (m_skillOpen)
         closeSkill();
     if (m_pluginOpen)
@@ -1183,6 +1278,12 @@ void CapabilitiesPage::pickTab(const QString &tab) {
     static const QStringList known{"skills", "tools", "connectors", "plugins"};
     if (!known.contains(tab) || tab == m_tab)
         return;
+    if (m_connectorOpen && connectorToolsDirty()) {
+        m_connectorToolsDiscardOpen = true;
+        m_connectorToolsDiscardPending = QStringLiteral("tab:") + tab;
+        emit changed();
+        return;
+    }
     if (m_skillOpen)
         closeSkill();
     if (m_pluginOpen)
@@ -1365,16 +1466,25 @@ void CapabilitiesPage::load(const QString &bot, const QString &tab) {
     };
     if (tab == u"connectors") {
         m_client->call(QStringLiteral("mcp.servers.list"), QJsonObject{{"profile", bot}},
-                       [this, bot, done, rpcFailed](const QJsonValue &list, const QJsonObject &error) {
+                       [this, bot, done, rpcFailed, generation](const QJsonValue &list, const QJsonObject &error) {
             if (!error.isEmpty()) {
                 done({}, rpcFailed(error));
                 return;
             }
             const QJsonArray servers = list.toObject().value("servers").toArray();
-            m_client->call(QStringLiteral("mcp.servers.status"), QJsonObject{{"profile", bot}},
-                           [servers, done](const QJsonValue &status, const QJsonObject &error) {
-                // Without a status the list still shows, each one as starting when needed.
-                done(Capabilities::servers(servers, error.isEmpty() ? status.toObject().value("servers").toArray() : QJsonArray{}), {});
+            checkToolRuleRecovery(bot, servers, [this, bot, done, rpcFailed, servers, generation](bool restored) {
+                if (generation != m_generation)
+                    return;
+                if (restored) {
+                    // The marker was put back: read the connectors again so the row shows.
+                    load(bot, QStringLiteral("connectors"));
+                    return;
+                }
+                m_client->call(QStringLiteral("mcp.servers.status"), QJsonObject{{"profile", bot}},
+                               [servers, done](const QJsonValue &status, const QJsonObject &error) {
+                    // Without a status the list still shows, each one as starting when needed.
+                    done(Capabilities::servers(servers, error.isEmpty() ? status.toObject().value("servers").toArray() : QJsonArray{}), {});
+                });
             });
         });
         return;
@@ -1486,8 +1596,17 @@ void CapabilitiesPage::written(const Write &w, bool ok, const QString &reason, b
                 m_pluginOn = item.on;
                 break;
             }
-    if (w.tab == u"connectors" && m_connectorOpen && w.bot == m_bot && w.key == m_connectorKey)
+    if (w.tab == u"connectors" && m_connectorOpen && w.bot == m_bot && w.key == m_connectorKey) {
         syncConnectorPage();
+        if (ok && !m_connectorFromPlugin) {
+            if (w.on && (m_connectorToolsState.isEmpty() || m_connectorToolsState == u"off"))
+                loadConnectorTools();
+            else if (!w.on && m_connectorToolsState != u"off") {
+                resetConnectorTools(QStringLiteral("off"));
+                emit changed();
+            }
+        }
+    }
     if (w.tab == u"tools" && m_toolOpen && w.bot == m_bot)
         syncToolPage();
     if (!ok && w.bulk) {
@@ -2406,6 +2525,7 @@ void CapabilitiesPage::syncConnectorPage() {
         m_connectorIsUrl = false;
         m_connectorChecking = false;
         m_connectorRemoving = false;
+        resetConnectorTools();
         return;
     }
     m_connectorName = it->title;
@@ -2438,11 +2558,27 @@ void CapabilitiesPage::openConnector(const QString &key) {
     m_connectorChecking = false;
     m_connectorRemoving = false;
     m_connectorTestTimeout.stop();
+    m_connectorRecoveryEntry = {};
     syncConnectorPage();
+    resetConnectorTools(m_connectorOn ? QString() : QStringLiteral("off"));
     emit changed();
+    if (!m_connectorFromPlugin && m_connectorOn)
+        loadConnectorTools();
 }
 
 void CapabilitiesPage::closeConnector() {
+    if (!m_connectorOpen)
+        return;
+    if (connectorToolsDirty()) {
+        m_connectorToolsDiscardOpen = true;
+        m_connectorToolsDiscardPending = QStringLiteral("close");
+        emit changed();
+        return;
+    }
+    closeConnectorNow();
+}
+
+void CapabilitiesPage::closeConnectorNow() {
     if (!m_connectorOpen)
         return;
     if (m_connectorAdvancedOpen)
@@ -2465,6 +2601,8 @@ void CapabilitiesPage::closeConnector() {
     m_connectorIsUrl = false;
     m_connectorChecking = false;
     m_connectorRemoving = false;
+    m_connectorRecoveryEntry = {};
+    resetConnectorTools();
     emit changed();
 }
 
@@ -2490,6 +2628,9 @@ void CapabilitiesPage::testConnector() {
             emit notice(Diagnostics::failed(tr("Couldn’t Check %1: %2").arg(name, why.isEmpty() ? tr("the gateway refused it.") : why)));
         }
         load(bot, QStringLiteral("connectors"));
+        if (m_connectorOpen && m_connectorOn && !m_connectorFromPlugin
+                && (m_connectorToolsState == u"failed" || m_connectorToolsState == u"needs-auth"))
+            loadConnectorTools();
         emit changed();
     });
 }
@@ -2536,6 +2677,7 @@ void CapabilitiesPage::removeConnector() {
             return;
         }
         // Removed: reload the gateway's connectors (a failed reload is no error), close the page and re-read the list.
+        clearToolRuleRecovery(bot, key);
         m_client->call(QStringLiteral("reload.mcp"), QJsonObject{{"confirm", true}});
         QList<Capabilities::Item> &list = m_lists[bot + QStringLiteral("/connectors")];
         list.erase(std::remove_if(list.begin(), list.end(), [&](const Capabilities::Item &item) { return item.key == key; }), list.end());
@@ -2556,6 +2698,8 @@ void CapabilitiesPage::removeConnector() {
         m_connectorIsUrl = false;
         m_connectorChecking = false;
         m_connectorRemoving = false;
+        m_connectorRecoveryEntry = {};
+        resetConnectorTools();
         load(bot, QStringLiteral("connectors"));
         emit changed();
     });
@@ -3073,6 +3217,8 @@ void CapabilitiesPage::finishConnectorSignIn() {
     emit changed();
     m_client->call(QStringLiteral("reload.mcp"), QJsonObject{{"confirm", true}});
     load(bot, QStringLiteral("connectors"));
+    if (m_connectorOpen && m_connectorOn && !m_connectorFromPlugin)
+        loadConnectorTools();
 }
 
 // ---- A connector's Advanced page: read-only configuration, then logs
@@ -3134,8 +3280,17 @@ void CapabilitiesPage::loadConnectorConfig() {
         }
         const QJsonObject servers = QJsonDocument::fromJson(body).object().value("mcp_servers").toObject();
         if (!servers.contains(key)) {
-            m_connectorConfigState = QStringLiteral("missing");
-            m_connectorConfigText.clear();
+            if (m_connectorRecoveryEntry.isEmpty()) {
+                m_connectorConfigState = QStringLiteral("missing");
+                m_connectorConfigText.clear();
+                emit changed();
+                return;
+            }
+            const QJsonObject masked = Capabilities::maskMcpEntry(m_connectorRecoveryEntry);
+            m_connectorConfigText = QString::fromUtf8(QJsonDocument(masked).toJson(QJsonDocument::Indented));
+            if (m_connectorConfigText.endsWith(QLatin1Char('\n')))
+                m_connectorConfigText.chop(1);
+            m_connectorConfigState = QStringLiteral("shown");
             emit changed();
             return;
         }
@@ -4364,4 +4519,486 @@ void CapabilitiesPage::sendTerminalBackend(const QString &name, const QString &l
                                      : tr("Terminal commands now run via %1. Applies to new chats.").arg(label));
         loadTerminalBackends();
     });
+}
+
+// ---- A connector's tool list editor (HQ's spec 3x-capabilities §5.5)
+
+void CapabilitiesPage::resetConnectorTools(const QString &state) {
+    ++m_connectorToolsGeneration;
+    m_connectorToolsState = state;
+    m_connectorToolsSearch.clear();
+    m_connectorDiscovered.clear();
+    m_connectorToolsHasInclude = false;
+    m_connectorSavedInclude.clear();
+    m_connectorSavedExclude.clear();
+    m_connectorToolSavedEnabled.clear();
+    m_connectorToolDraftEnabled.clear();
+    m_connectorToolDirtyBaseline.clear();
+    m_connectorToolsReadOnly = false;
+    m_connectorToolsSaving = false;
+    m_connectorToolsDiscardOpen = false;
+    m_connectorToolsDiscardPending.clear();
+    m_connectorToolsError.clear();
+}
+
+void CapabilitiesPage::resetConnectorToolDraft() {
+    m_connectorToolDraftEnabled = m_connectorToolSavedEnabled;
+    m_connectorToolsError.clear();
+}
+
+void CapabilitiesPage::loadConnectorTools() {
+    if (!m_connectorOpen || !m_client || m_connectorFromPlugin || !m_connectorOn)
+        return;
+    if (m_client->status() != GatewayClient::Status::Connected)
+        return;
+    const int generation = ++m_connectorToolsGeneration;
+    const QString bot = m_bot;
+    const QString key = m_connectorKey;
+    m_connectorToolsState = QStringLiteral("loading");
+    m_connectorDiscovered.clear();
+    m_connectorToolsHasInclude = false;
+    m_connectorSavedInclude.clear();
+    m_connectorSavedExclude.clear();
+    m_connectorToolSavedEnabled.clear();
+    m_connectorToolDraftEnabled.clear();
+    m_connectorToolDirtyBaseline.clear();
+    m_connectorToolsReadOnly = false;
+    m_connectorToolsError.clear();
+    m_connectorToolsDiscardOpen = false;
+    m_connectorToolsDiscardPending.clear();
+    emit changed();
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), bot);
+    m_client->get(QStringLiteral("/api/config"), query, [this, generation, bot, key](int status, const QByteArray &body) {
+        if (generation != m_connectorToolsGeneration || !m_connectorOpen || m_connectorKey != key || m_bot != bot)
+            return;
+        if (status != 200) {
+            m_connectorToolsState = QStringLiteral("failed");
+            emit changed();
+            return;
+        }
+        const QJsonObject servers = QJsonDocument::fromJson(body).object().value("mcp_servers").toObject();
+        if (!servers.contains(key)) {
+            m_connectorToolsState = QStringLiteral("failed");
+            emit changed();
+            return;
+        }
+        applyConnectorToolsConfig(servers);
+        m_client->call(QStringLiteral("mcp.servers.test"), QJsonObject{{"profile", bot}, {"name", key}},
+                       [this, generation, bot, key](const QJsonValue &result, const QJsonObject &error) {
+            if (generation != m_connectorToolsGeneration || !m_connectorOpen || m_connectorKey != key || m_bot != bot)
+                return;
+            readConnectorToolsTest(result, error);
+        });
+    });
+}
+
+void CapabilitiesPage::applyConnectorToolsConfig(const QJsonObject &servers) {
+    const QJsonObject entry = servers.value(m_connectorKey).toObject();
+    m_connectorToolsReadOnly = Capabilities::entryLooksRedacted(entry);
+    const Capabilities::ToolFilter filter = Capabilities::toolFilter(entry);
+    m_connectorToolsHasInclude = filter.hasInclude;
+    m_connectorSavedInclude = filter.include;
+    m_connectorSavedExclude = filter.exclude;
+}
+
+void CapabilitiesPage::readConnectorToolsTest(const QJsonValue &result, const QJsonObject &error) {
+    if (!error.isEmpty()) {
+        m_connectorToolsState = QStringLiteral("failed");
+        emit changed();
+        return;
+    }
+    const QJsonObject answer = result.toObject();
+    if (answer.value("ok") == QJsonValue(false)) {
+        if (answer.value("oauth_needed").toBool(false) || connectorState() == u"needs-auth")
+            m_connectorToolsState = QStringLiteral("needs-auth");
+        else
+            m_connectorToolsState = QStringLiteral("failed");
+        emit changed();
+        return;
+    }
+    const Capabilities::ToolFilter actual{m_connectorToolsHasInclude, m_connectorSavedInclude, m_connectorSavedExclude};
+    m_connectorDiscovered.clear();
+    m_connectorToolSavedEnabled.clear();
+    m_connectorToolDraftEnabled.clear();
+    for (const QJsonValue &value : answer.value("tools").toArray()) {
+        const QJsonObject row = value.toObject();
+        const QString name = row.value("name").toString();
+        if (name.isEmpty())
+            continue;
+        m_connectorDiscovered.append({name, row.value("description").toString()});
+        const bool enabled = Capabilities::toolEnabled(name, actual);
+        if (enabled) {
+            m_connectorToolSavedEnabled.insert(name);
+            m_connectorToolDraftEnabled.insert(name);
+        }
+    }
+    m_connectorToolDirtyBaseline = m_connectorToolSavedEnabled;
+    m_connectorToolsState = QStringLiteral("shown");
+    emit changed();
+}
+
+QVariantList CapabilitiesPage::connectorTools() const {
+    QVariantList out;
+    if (m_connectorToolsState != u"shown")
+        return out;
+    const QStringList words = m_connectorToolsSearch.simplified().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+    for (const auto &pair : m_connectorDiscovered) {
+        const QString haystack = pair.first + QLatin1Char(' ') + pair.second;
+        bool matches = true;
+        for (const QString &word : words)
+            if (!haystack.contains(word, Qt::CaseInsensitive)) {
+                matches = false;
+                break;
+            }
+        if (!matches)
+            continue;
+        out << QVariantMap{{"name", pair.first}, {"description", pair.second},
+                           {"enabled", m_connectorToolDraftEnabled.contains(pair.first)}};
+    }
+    return out;
+}
+
+void CapabilitiesPage::setConnectorToolsSearch(const QString &search) {
+    if (search == m_connectorToolsSearch)
+        return;
+    m_connectorToolsSearch = search;
+    emit changed();
+}
+
+bool CapabilitiesPage::connectorToolsDirty() const {
+    return m_connectorToolsState == u"shown" && m_connectorToolDraftEnabled != m_connectorToolSavedEnabled;
+}
+
+bool CapabilitiesPage::connectorAllToolsOn() const {
+    if (m_connectorDiscovered.isEmpty())
+        return false;
+    for (const auto &pair : m_connectorDiscovered)
+        if (!m_connectorToolDraftEnabled.contains(pair.first))
+            return false;
+    return true;
+}
+
+QString CapabilitiesPage::connectorToolsFooter() const {
+    int off = 0;
+    int backOn = 0;
+    for (const auto &pair : m_connectorDiscovered) {
+        const bool drafted = m_connectorToolDraftEnabled.contains(pair.first);
+        const bool saved = m_connectorToolSavedEnabled.contains(pair.first);
+        if (!drafted)
+            ++off;
+        if (!saved && drafted)
+            ++backOn;
+    }
+    const QString offText = off == 1 ? tr("1 tool off") : tr("%1 tools off").arg(off);
+    const QString backText = backOn == 0 ? tr("none back on") : tr("%1 back on").arg(backOn);
+    return offText + QStringLiteral(", ") + backText;
+}
+
+void CapabilitiesPage::setConnectorToolEnabled(const QString &name, bool on) {
+    if (!m_connectorOpen || m_connectorToolsState != u"shown" || m_connectorToolsReadOnly || m_connectorToolsSaving)
+        return;
+    if (std::none_of(m_connectorDiscovered.begin(), m_connectorDiscovered.end(), [&](const auto &pair) { return pair.first == name; }))
+        return;
+    if (on == m_connectorToolDraftEnabled.contains(name))
+        return;
+    if (on)
+        m_connectorToolDraftEnabled.insert(name);
+    else
+        m_connectorToolDraftEnabled.remove(name);
+    emit changed();
+}
+
+void CapabilitiesPage::setAllConnectorTools(bool on) {
+    if (!m_connectorOpen || m_connectorToolsState != u"shown" || m_connectorToolsReadOnly || m_connectorToolsSaving)
+        return;
+    for (const auto &pair : m_connectorDiscovered) {
+        if (on)
+            m_connectorToolDraftEnabled.insert(pair.first);
+        else
+            m_connectorToolDraftEnabled.remove(pair.first);
+    }
+    emit changed();
+}
+
+void CapabilitiesPage::retryConnectorTools() {
+    if (!m_connectorOpen)
+        return;
+    loadConnectorTools();
+}
+
+void CapabilitiesPage::refreshConnectorTools() {
+    if (!m_connectorOpen || m_connectorToolsSaving)
+        return;
+    loadConnectorTools();
+}
+
+void CapabilitiesPage::discardConnectorTools() {
+    if (!m_connectorOpen || m_connectorToolsState != u"shown" || m_connectorToolsSaving)
+        return;
+    resetConnectorToolDraft();
+    emit changed();
+}
+
+void CapabilitiesPage::confirmDiscardConnectorTools() {
+    if (!m_connectorToolsDiscardOpen)
+        return;
+    const QString pending = m_connectorToolsDiscardPending;
+    m_connectorToolsDiscardOpen = false;
+    m_connectorToolsDiscardPending.clear();
+    resetConnectorToolDraft();
+    emit changed();
+    if (pending == u"close")
+        closeConnectorNow();
+    else if (pending.startsWith(QLatin1String("tab:")))
+        pickTab(pending.mid(4));
+    else if (pending.startsWith(QLatin1String("bot:")))
+        pickBot(pending.mid(4));
+}
+
+void CapabilitiesPage::cancelDiscardConnectorTools() {
+    if (!m_connectorToolsDiscardOpen)
+        return;
+    m_connectorToolsDiscardOpen = false;
+    m_connectorToolsDiscardPending.clear();
+    emit changed();
+}
+
+void CapabilitiesPage::connectorSaveFailed(const QString &detail) {
+    m_connectorToolsSaving = false;
+    QString reason = tr("Those tool rules were not saved.");
+    if (!detail.isEmpty())
+        reason += QLatin1Char(' ') + detail;
+    m_connectorToolsError = reason;
+    emit notice(Diagnostics::failed(tr("Couldn’t Save: %1").arg(reason)));
+    emit changed();
+}
+
+void CapabilitiesPage::finishConnectorToolSave() {
+    m_connectorToolsSaving = false;
+    m_connectorToolsError.clear();
+    m_connectorRecoveryEntry = {};
+    m_connectorToolSavedEnabled = m_connectorToolDraftEnabled;
+    m_connectorToolDirtyBaseline = m_connectorToolSavedEnabled;
+    emit changed();
+    const QString bot = m_bot;
+    m_client->call(QStringLiteral("reload.mcp"), QJsonObject{{"confirm", true}});
+    load(bot, QStringLiteral("connectors"));
+    if (m_connectorOpen && m_connectorOn && !m_connectorFromPlugin)
+        loadConnectorTools();
+}
+
+void CapabilitiesPage::saveConnectorTools() {
+    if (!m_client || !m_connectorOpen || m_connectorToolsSaving || m_connectorToolsReadOnly
+            || m_connectorToolsState != u"shown" || !connectorToolsDirty()
+            || m_client->status() != GatewayClient::Status::Connected)
+        return;
+    const QString bot = m_bot;
+    const QString key = m_connectorKey;
+    const QString name = m_connectorName;
+    QStringList discovered;
+    QSet<QString> disabled;
+    for (const auto &pair : std::as_const(m_connectorDiscovered)) {
+        discovered << pair.first;
+        if (!m_connectorToolDraftEnabled.contains(pair.first))
+            disabled.insert(pair.first);
+    }
+    m_connectorToolsSaving = true;
+    m_connectorToolsError.clear();
+    emit changed();
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), bot);
+    m_client->get(QStringLiteral("/api/config"), query,
+                  [this, bot, key, name, discovered, disabled](int status, const QByteArray &body) {
+        if (!m_connectorOpen || m_connectorKey != key || m_bot != bot)
+            return;
+        const QJsonObject answer = QJsonDocument::fromJson(body).object();
+        if (status != 200) {
+            const QString detail = answer.value("detail").toString();
+            connectorSaveFailed(status == 0 ? tr("Your gateway didn't answer.") : detail);
+            return;
+        }
+        const QJsonObject servers = answer.value("mcp_servers").toObject();
+        if (!servers.contains(key)) {
+            m_connectorToolsSaving = false;
+            emit notice(tr("This connector is no longer on your gateway."));
+            emit changed();
+            closeConnectorNow();
+            return;
+        }
+        const QJsonObject oldEntry = servers.value(key).toObject();
+        if (Capabilities::entryLooksRedacted(oldEntry)) {
+            m_connectorToolsReadOnly = true;
+            m_connectorToolsSaving = false;
+            m_connectorToolsError = tr("This connector’s tool list can be changed in Hermes on your computer.");
+            emit changed();
+            return;
+        }
+        const QJsonObject newEntry = Capabilities::setDisabledTools(oldEntry, disabled, discovered);
+        if (newEntry == oldEntry) {
+            finishConnectorToolSave();
+            return;
+        }
+        markToolRuleRecovery(bot, key, oldEntry);
+        m_client->call(QStringLiteral("mcp.servers.remove"), QJsonObject{{"profile", bot}, {"name", key}},
+                       [this, bot, key, name, oldEntry, newEntry](const QJsonValue &result, const QJsonObject &error) {
+            if (!m_connectorOpen || m_connectorKey != key || m_bot != bot)
+                return;
+            if (!error.isEmpty() || result.toObject().value("ok") == QJsonValue(false)) {
+                clearToolRuleRecovery(bot, key);
+                QString detail = !error.isEmpty() ? error.value("message").toString() : result.toObject().value("detail").toString();
+                if (error.value("code").toInt() == 4064)
+                    detail = tr("This connector is no longer on your gateway.");
+                connectorSaveFailed(detail);
+                return;
+            }
+            m_client->call(QStringLiteral("mcp.servers.add"),
+                           QJsonObject{{"profile", bot}, {"name", key}, {"config", newEntry}},
+                           [this, bot, key, name, oldEntry](const QJsonValue &added, const QJsonObject &addError) {
+                if (!m_connectorOpen || m_connectorKey != key || m_bot != bot)
+                    return;
+                if (addError.isEmpty() && added.toObject().value("ok") != QJsonValue(false)) {
+                    clearToolRuleRecovery(bot, key);
+                    finishConnectorToolSave();
+                    return;
+                }
+                QString detail = !addError.isEmpty() ? addError.value("message").toString() : added.toObject().value("detail").toString();
+                if (detail.isEmpty())
+                    detail = tr("the gateway refused it.");
+                // Put the old entry back once; the key in .env was never touched.
+                m_client->call(QStringLiteral("mcp.servers.add"),
+                               QJsonObject{{"profile", bot}, {"name", key}, {"config", oldEntry}},
+                               [this, bot, key, name, detail, oldEntry](const QJsonValue &back, const QJsonObject &backError) {
+                    if (!m_connectorOpen || m_connectorKey != key || m_bot != bot)
+                        return;
+                    if (backError.isEmpty() && back.toObject().value("ok") != QJsonValue(false)) {
+                        clearToolRuleRecovery(bot, key);
+                        connectorSaveFailed(detail);
+                        return;
+                    }
+                    m_connectorToolsSaving = false;
+                    m_connectorRecoveryEntry = oldEntry;
+                    m_connectorToolsError = tr("%1 was taken off %2 while saving and could not be put back. Add it again under Connectors.")
+                                                .arg(name, botName());
+                    emit notice(Diagnostics::failed(tr("Couldn’t Save: %1").arg(m_connectorToolsError)));
+                    emit changed();
+                });
+            });
+        });
+    });
+}
+
+
+void CapabilitiesPage::setRecoveryStore(SecretStore *secrets, const QString &account) {
+    m_secrets = secrets;
+    m_recoveryAccount = account;
+}
+
+QString CapabilitiesPage::toolRuleRecoveryKey(const QString &bot) const {
+    const QString account = m_recoveryAccount.isEmpty() ? QStringLiteral("default") : m_recoveryAccount;
+    return QStringLiteral("tool-rules/%1/%2").arg(account, bot);
+}
+
+QJsonObject CapabilitiesPage::toolRuleRecoveryServers(const QString &bot) const {
+    if (!m_secrets)
+        return {};
+    const std::optional<QString> raw = m_secrets->lookup(toolRuleRecoveryKey(bot));
+    if (!raw || raw->trimmed().isEmpty())
+        return {};
+    return QJsonDocument::fromJson(raw->toUtf8()).object().value("servers").toObject();
+}
+
+void CapabilitiesPage::storeToolRuleRecovery(const QString &bot, const QJsonObject &servers) {
+    if (!m_secrets)
+        return;
+    const QString key = toolRuleRecoveryKey(bot);
+    if (servers.isEmpty()) {
+        m_secrets->remove(key);
+        return;
+    }
+    m_secrets->store(key, QString::fromUtf8(QJsonDocument(QJsonObject{{"servers", servers}}).toJson(QJsonDocument::Compact)));
+}
+
+void CapabilitiesPage::markToolRuleRecovery(const QString &bot, const QString &name, const QJsonObject &entry) {
+    if (!m_secrets || entry.isEmpty())
+        return;
+    QJsonObject servers = toolRuleRecoveryServers(bot);
+    servers.insert(name, QJsonObject{{"at", QDateTime::currentMSecsSinceEpoch()}, {"entry", entry}});
+    storeToolRuleRecovery(bot, servers);
+}
+
+void CapabilitiesPage::clearToolRuleRecovery(const QString &bot, const QString &name) {
+    if (!m_secrets)
+        return;
+    QJsonObject servers = toolRuleRecoveryServers(bot);
+    if (!servers.contains(name))
+        return;
+    servers.remove(name);
+    storeToolRuleRecovery(bot, servers);
+}
+
+void CapabilitiesPage::checkToolRuleRecovery(const QString &bot, const QJsonArray &servers, std::function<void(bool)> done) {
+    if (!m_secrets || !m_client) {
+        done(false);
+        return;
+    }
+    const QJsonObject stored = toolRuleRecoveryServers(bot);
+    if (stored.isEmpty()) {
+        done(false);
+        return;
+    }
+    QSet<QString> present;
+    for (const QJsonValue &value : servers) {
+        const QString name = value.toObject().value("name").toString();
+        if (!name.isEmpty())
+            present.insert(name);
+    }
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QJsonObject kept;
+    QStringList restore;
+    for (auto it = stored.begin(); it != stored.end(); ++it) {
+        const QJsonObject marker = it.value().toObject();
+        const QJsonObject entry = marker.value("entry").toObject();
+        const qint64 at = marker.value("at").toVariant().toLongLong();
+        if (entry.isEmpty())
+            continue;
+        if (present.contains(it.key()))
+            continue; // back already: drop the marker
+        if (at > 0 && now - at > 30LL * 24 * 60 * 60 * 1000)
+            continue; // older than 30 days: the owner probably removed it on purpose
+        kept.insert(it.key(), marker);
+        restore << it.key();
+    }
+    if (restore.isEmpty()) {
+        storeToolRuleRecovery(bot, {});
+        done(false);
+        return;
+    }
+    auto remaining = QSharedPointer<int>::create(restore.size());
+    auto restored = QSharedPointer<bool>::create(false);
+    auto state = QSharedPointer<QJsonObject>::create(kept);
+    for (const QString &name : restore) {
+        const QJsonObject entry = kept.value(name).toObject().value("entry").toObject();
+        m_client->call(QStringLiteral("mcp.servers.add"),
+                       QJsonObject{{"profile", bot}, {"name", name}, {"config", entry}},
+                       [this, bot, name, state, remaining, restored, done](const QJsonValue &result, const QJsonObject &error) {
+            const bool ok = error.isEmpty() && result.toObject().value("ok") != QJsonValue(false);
+            if (ok) {
+                state->remove(name);
+                *restored = true;
+            } else if (error.value("code").toInt() == 4090) {
+                state->remove(name); // already there
+            }
+            if (--(*remaining) > 0)
+                return;
+            storeToolRuleRecovery(bot, *state);
+            if (*restored) {
+                m_client->call(QStringLiteral("reload.mcp"), QJsonObject{{"confirm", true}});
+                // Only re-read when nothing is left to restore, so a refused add cannot loop forever.
+                done(state->isEmpty());
+            } else {
+                done(false);
+            }
+        });
+    }
 }

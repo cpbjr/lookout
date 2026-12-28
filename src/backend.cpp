@@ -706,6 +706,7 @@ void Backend::start(const GatewayConfig &config) {
         password = m_secrets->lookup(config.name);
     if (!password) {
         m_config = config;
+        m_capabilities.setRecoveryStore(m_secrets, config.name);
         m_missing = QStringLiteral("no-password");
         // Even without a password, the chat that was here last time is worth showing.
         paintCache();
@@ -726,6 +727,7 @@ void Backend::start(const GatewayConfig &config, const QString &secret) {
     m_processStates.clear();
     m_creditSeen.clear();
     m_config = config;
+    m_capabilities.setRecoveryStore(m_secrets, config.name);
     m_missing.clear();
     // Before the socket: the last transcript is what the window has to show if this takes a while.
     paintCache();

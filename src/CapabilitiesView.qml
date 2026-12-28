@@ -2384,7 +2384,7 @@ Item {
         }
     }
 
-    // ---- A connector's page: its status in words and why, its switch, Try Again/Check Now and Remove.
+    // ---- A connector's page: its status in words and why, its switch, Tools, Advanced and Remove.
     ColumnLayout {
         objectName: "connectorPage"
         visible: page.caps.connectorOpen && !page.caps.connectorAddOpen
@@ -2392,14 +2392,40 @@ Item {
         anchors.fill: parent
         spacing: 8
 
-        Button {
-            objectName: "connectorBack"
+        RowLayout {
+            Layout.fillWidth: true
             Layout.leftMargin: 8
+            Layout.rightMargin: 8
             Layout.topMargin: 8
-            flat: true
-            font.capitalization: Font.MixedCase
-            text: "‹  " + qsTr("Connectors")
-            onClicked: page.caps.closeConnector()
+            Button {
+                objectName: "connectorBack"
+                flat: true
+                font.capitalization: Font.MixedCase
+                text: "‹  " + qsTr("Connectors")
+                onClicked: page.caps.closeConnector()
+            }
+            Item { Layout.fillWidth: true }
+            Button {
+                objectName: "connectorMore"
+                visible: page.caps.connectorPlugin.length === 0
+                flat: true
+                focusPolicy: Qt.NoFocus
+                text: "⋯"
+                Accessible.name: qsTr("More")
+                onClicked: connectorMoreMenu.popup(this, 0, height)
+                Menu {
+                    id: connectorMoreMenu
+                    objectName: "connectorMoreMenu"
+                    MenuItem {
+                        objectName: "connectorRefreshTools"
+                        text: qsTr("Refresh Tools")
+                        enabled: page.caps.connectorOn && !page.caps.connectorToolsSaving
+                            && page.caps.connectorToolsState !== "loading"
+                            && page.caps.connectorPlugin.length === 0 && backend.status === "connected"
+                        onTriggered: page.caps.refreshConnectorTools()
+                    }
+                }
+            }
         }
         Label {
             objectName: "connectorTitle"
@@ -2418,147 +2444,428 @@ Item {
             color: theme.colors.muted
             text: page.caps.connectorDescription
         }
-        RowLayout {
+        ScrollView {
+            id: connectorScroll
+            objectName: "connectorScroll"
             Layout.fillWidth: true
-            Layout.leftMargin: 16
-            Layout.rightMargin: 16
-            Layout.topMargin: 8
-            spacing: 10
-            Rectangle {
-                width: 10
-                height: 10
-                radius: 5
-                color: page.caps.connectorState === "ok" ? theme.colors.green
-                    : page.caps.connectorState === "error" ? theme.colors.red
-                    : (page.caps.connectorState === "needs-auth" || page.caps.connectorState === "probing") ? theme.colors.orange
-                    : theme.colors.muted
-            }
+            Layout.fillHeight: true
+            clip: true
             ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 2
-                Label {
-                    objectName: "connectorStatus"
-                    Layout.fillWidth: true
-                    wrapMode: Text.Wrap
-                    text: page.caps.connectorStatusWords
-                    font.bold: true
-                }
-                Label {
-                    objectName: "connectorStatusDetail"
-                    visible: text.length > 0
-                    Layout.fillWidth: true
-                    wrapMode: Text.Wrap
-                    color: theme.colors.muted
-                    font.pixelSize: 12
-                    text: page.caps.connectorStatusDetail
-                }
-            }
-            Button {
-                objectName: "connectorCheck"
-                visible: page.caps.connectorState === "error" || page.caps.connectorState === "unknown"
-                flat: true
-                font.capitalization: Font.MixedCase
-                text: page.caps.connectorChecking ? qsTr("Checking…")
-                    : page.caps.connectorState === "unknown" ? qsTr("Check Now") : qsTr("Try Again")
-                enabled: !page.caps.connectorChecking && !page.caps.connectorRemoving
-                    && !page.caps.connectorSigningIn && backend.status === "connected"
-                onClicked: page.caps.testConnector()
-            }
-            Button {
-                objectName: "connectorSignIn"
-                visible: page.caps.connectorCanSignIn
-                flat: true
-                font.capitalization: Font.MixedCase
-                text: page.caps.connectorSigningIn ? qsTr("Signing in…") : qsTr("Sign In")
-                enabled: !page.caps.connectorSigningIn && !page.caps.connectorChecking
-                    && !page.caps.connectorRemoving && backend.status === "connected"
-                onClicked: page.caps.signInConnector()
-            }
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.leftMargin: 16
-            Layout.rightMargin: 16
-            Layout.topMargin: 4
-            Label {
-                Layout.fillWidth: true
-                text: qsTr("On for %1").arg(page.caps.botName)
-            }
-            Switch {
-                objectName: "connectorSwitch"
-                checked: page.caps.connectorOn
-                enabled: !page.caps.connectorChecking && !page.caps.connectorRemoving
-                    && !page.caps.connectorSigningIn && backend.status === "connected"
-                Accessible.name: qsTr("On for %1").arg(page.caps.botName)
-                onToggled: {
-                    const want = checked
-                    checked = Qt.binding(() => page.caps.connectorOn)
-                    page.caps.toggle(page.caps.connectorKey, want)
-                }
-            }
-        }
-        ItemDelegate {
-            objectName: "connectorAdvanced"
-            Layout.fillWidth: true
-            Layout.leftMargin: 8
-            Layout.rightMargin: 8
-            onClicked: page.caps.openConnectorAdvanced()
-            contentItem: RowLayout {
+                width: connectorScroll.availableWidth
                 spacing: 8
-                ColumnLayout {
+
+                RowLayout {
                     Layout.fillWidth: true
-                    spacing: 2
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.topMargin: 8
+                    spacing: 10
+                    Rectangle {
+                        width: 10
+                        height: 10
+                        radius: 5
+                        color: page.caps.connectorState === "ok" ? theme.colors.green
+                            : page.caps.connectorState === "error" ? theme.colors.red
+                            : (page.caps.connectorState === "needs-auth" || page.caps.connectorState === "probing") ? theme.colors.orange
+                            : theme.colors.muted
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        Label {
+                            objectName: "connectorStatus"
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            text: page.caps.connectorStatusWords
+                            font.bold: true
+                        }
+                        Label {
+                            objectName: "connectorStatusDetail"
+                            visible: text.length > 0
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            color: theme.colors.muted
+                            font.pixelSize: 12
+                            text: page.caps.connectorStatusDetail
+                        }
+                    }
+                    Button {
+                        objectName: "connectorCheck"
+                        visible: page.caps.connectorState === "error" || page.caps.connectorState === "unknown"
+                        flat: true
+                        font.capitalization: Font.MixedCase
+                        text: page.caps.connectorChecking ? qsTr("Checking…")
+                            : page.caps.connectorState === "unknown" ? qsTr("Check Now") : qsTr("Try Again")
+                        enabled: !page.caps.connectorChecking && !page.caps.connectorRemoving
+                            && !page.caps.connectorSigningIn && backend.status === "connected"
+                        onClicked: page.caps.testConnector()
+                    }
+                    Button {
+                        objectName: "connectorSignIn"
+                        visible: page.caps.connectorCanSignIn
+                        flat: true
+                        font.capitalization: Font.MixedCase
+                        text: page.caps.connectorSigningIn ? qsTr("Signing in…") : qsTr("Sign In")
+                        enabled: !page.caps.connectorSigningIn && !page.caps.connectorChecking
+                            && !page.caps.connectorRemoving && backend.status === "connected"
+                        onClicked: page.caps.signInConnector()
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.topMargin: 4
                     Label {
-                        text: qsTr("Advanced")
+                        Layout.fillWidth: true
+                        text: qsTr("On for %1").arg(page.caps.botName)
+                    }
+                    Switch {
+                        objectName: "connectorSwitch"
+                        checked: page.caps.connectorOn
+                        enabled: !page.caps.connectorChecking && !page.caps.connectorRemoving
+                            && !page.caps.connectorSigningIn && backend.status === "connected"
+                        Accessible.name: qsTr("On for %1").arg(page.caps.botName)
+                        onToggled: {
+                            const want = checked
+                            checked = Qt.binding(() => page.caps.connectorOn)
+                            page.caps.toggle(page.caps.connectorKey, want)
+                        }
+                    }
+                }
+
+                // Tools: the connector's tool list editor (HQ's spec 3x-capabilities §5.5).
+                ColumnLayout {
+                    objectName: "connectorToolsSection"
+                    visible: page.caps.connectorPlugin.length === 0
+                    Layout.fillWidth: true
+                    Layout.topMargin: 4
+                    spacing: 6
+                    Label {
+                        objectName: "connectorToolsHeading"
+                        Layout.leftMargin: 16
+                        Layout.topMargin: 8
+                        text: page.caps.connectorToolsState === "shown"
+                            ? qsTr("%1 Tools").arg(page.caps.connectorToolCount) : qsTr("Tools")
                         font.bold: true
                     }
+                    RowLayout {
+                        objectName: "connectorToolsLoading"
+                        visible: page.caps.connectorToolsState === "loading"
+                        Layout.leftMargin: 16
+                        spacing: 8
+                        BusyIndicator { running: visible; implicitWidth: 20; implicitHeight: 20 }
+                        Label {
+                            text: qsTr("Reading the tool list")
+                            color: theme.colors.muted
+                        }
+                    }
+                    ColumnLayout {
+                        objectName: "connectorToolsFailed"
+                        visible: page.caps.connectorToolsState === "failed"
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 16
+                        Layout.rightMargin: 16
+                        spacing: 6
+                        Label {
+                            objectName: "connectorToolsUnavailable"
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            text: qsTr("Tool list unavailable.")
+                        }
+                        Button {
+                            objectName: "connectorToolsRetry"
+                            font.capitalization: Font.MixedCase
+                            text: qsTr("Try Again")
+                            enabled: backend.status === "connected"
+                            onClicked: page.caps.retryConnectorTools()
+                        }
+                    }
                     Label {
+                        objectName: "connectorToolsNeedsAuth"
+                        visible: page.caps.connectorToolsState === "needs-auth"
+                        Layout.leftMargin: 16
+                        Layout.rightMargin: 16
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        color: theme.colors.muted
+                        text: qsTr("Sign in to %1 to read its tools.").arg(page.caps.connectorName)
+                    }
+                    ColumnLayout {
+                        objectName: "connectorToolsOff"
+                        visible: page.caps.connectorToolsState === "off"
+                        Layout.leftMargin: 16
+                        Layout.rightMargin: 16
+                        Layout.fillWidth: true
+                        spacing: 2
+                        Label {
+                            objectName: "connectorToolsOffText"
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            text: qsTr("%1 is off.").arg(page.caps.connectorName)
+                        }
+                        Label {
+                            objectName: "connectorToolsOffHint"
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            color: theme.colors.muted
+                            font.pixelSize: 12
+                            text: qsTr("Turn it on with the switch above to read the tools it brings.")
+                        }
+                    }
+                    TextField {
+                        objectName: "connectorToolsSearch"
+                        visible: page.caps.connectorToolsState === "shown" && page.caps.connectorToolCount > 8
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 16
+                        Layout.rightMargin: 16
+                        selectByMouse: true
+                        enabled: !page.caps.connectorToolsSaving
+                        placeholderText: qsTr("Search %1 tools").arg(page.caps.connectorToolCount)
+                        text: page.caps.connectorToolsSearch
+                        onTextEdited: page.caps.connectorToolsSearch = text
+                    }
+                    RowLayout {
+                        objectName: "connectorAllToolsRow"
+                        visible: page.caps.connectorToolsState === "shown" && page.caps.connectorToolCount > 0
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 16
+                        Layout.rightMargin: 16
+                        spacing: 8
+                        Label {
+                            Layout.fillWidth: true
+                            text: qsTr("All Tools")
+                        }
+                        Switch {
+                            objectName: "connectorAllTools"
+                            checked: page.caps.connectorAllToolsOn
+                            enabled: !page.caps.connectorToolsReadOnly && !page.caps.connectorToolsSaving
+                                && backend.status === "connected"
+                            Accessible.name: qsTr("All Tools")
+                            Accessible.description: qsTr("Turn every tool on or off")
+                            onToggled: {
+                                const want = checked
+                                checked = Qt.binding(() => page.caps.connectorAllToolsOn)
+                                page.caps.setAllConnectorTools(want)
+                            }
+                        }
+                    }
+                    Repeater {
+                        model: page.caps.connectorTools
+                        delegate: RowLayout {
+                            id: connectorToolRow
+                            required property var modelData
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 16
+                            Layout.rightMargin: 16
+                            spacing: 8
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Label {
+                                    objectName: "mcp-tool-name-" + connectorToolRow.modelData.name
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.Wrap
+                                    text: connectorToolRow.modelData.name
+                                    font.family: "monospace"
+                                }
+                                Label {
+                                    objectName: "mcp-tool-description-" + connectorToolRow.modelData.name
+                                    visible: connectorToolRow.modelData.description.length > 0
+                                    Layout.fillWidth: true
+                                    text: connectorToolRow.modelData.description
+                                    color: theme.colors.muted
+                                    font.pixelSize: 12
+                                    wrapMode: Text.Wrap
+                                    maximumLineCount: 2
+                                    elide: Text.ElideRight
+                                }
+                            }
+                            Switch {
+                                objectName: "mcp-tool-switch-" + connectorToolRow.modelData.name
+                                checked: connectorToolRow.modelData.enabled
+                                enabled: !page.caps.connectorToolsReadOnly && !page.caps.connectorToolsSaving
+                                    && backend.status === "connected"
+                                Accessible.name: connectorToolRow.modelData.name
+                                onToggled: {
+                                    const want = checked
+                                    checked = Qt.binding(() => connectorToolRow.modelData.enabled)
+                                    page.caps.setConnectorToolEnabled(connectorToolRow.modelData.name, want)
+                                }
+                            }
+                        }
+                    }
+                    Label {
+                        objectName: "connectorToolsNoMatch"
+                        visible: page.caps.connectorToolsState === "shown"
+                            && page.caps.connectorTools.length === 0 && page.caps.connectorToolsSearch.length > 0
+                        Layout.leftMargin: 16
+                        Layout.rightMargin: 16
                         Layout.fillWidth: true
                         wrapMode: Text.Wrap
                         color: theme.colors.muted
                         font.pixelSize: 12
-                        text: qsTr("The configuration and logs")
+                        text: qsTr("No tool matches these filters.")
+                    }
+                    Label {
+                        objectName: "connectorToolsReadOnly"
+                        visible: page.caps.connectorToolsState === "shown" && page.caps.connectorToolsReadOnly
+                        Layout.leftMargin: 16
+                        Layout.rightMargin: 16
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        color: theme.colors.muted
+                        font.pixelSize: 12
+                        text: qsTr("This connector’s tool list can be changed in Hermes on your computer.")
+                    }
+                    Label {
+                        objectName: "connectorToolsError"
+                        visible: page.caps.connectorToolsError.length > 0
+                        Layout.leftMargin: 16
+                        Layout.rightMargin: 16
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        color: theme.colors.red
+                        font.pixelSize: 12
+                        text: page.caps.connectorToolsError
+                    }
+                }
+
+                ItemDelegate {
+                    objectName: "connectorAdvanced"
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 8
+                    Layout.rightMargin: 8
+                    onClicked: page.caps.openConnectorAdvanced()
+                    contentItem: RowLayout {
+                        spacing: 8
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Label {
+                                text: qsTr("Advanced")
+                                font.bold: true
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                                color: theme.colors.muted
+                                font.pixelSize: 12
+                                text: qsTr("The configuration and logs")
+                            }
+                        }
+                        Label {
+                            text: "›"
+                            color: theme.colors.muted
+                        }
                     }
                 }
                 Label {
-                    text: "›"
+                    objectName: "connectorPluginNote"
+                    visible: page.caps.connectorPlugin.length > 0
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
                     color: theme.colors.muted
+                    font.pixelSize: 12
+                    text: qsTr("Provided by the %1 plugin.").arg(page.caps.connectorPlugin)
+                }
+                Button {
+                    objectName: "connectorOpenPlugins"
+                    visible: page.caps.connectorPlugin.length > 0
+                    Layout.leftMargin: 8
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Open Plugins")
+                    onClicked: page.caps.pickTab("plugins")
+                }
+                Button {
+                    objectName: "connectorRemove"
+                    visible: page.caps.connectorCanRemove || page.caps.connectorRemoving
+                    Layout.leftMargin: 8
+                    Layout.bottomMargin: 12
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: page.caps.connectorRemoving ? qsTr("Removing…") : qsTr("Remove %1").arg(page.caps.connectorName)
+                    enabled: !page.caps.connectorChecking && !page.caps.connectorRemoving && backend.status === "connected"
+                    palette.buttonText: theme.colors.red
+                    onClicked: connectorRemoveDialog.open()
                 }
             }
         }
-        Label {
-            objectName: "connectorPluginNote"
-            visible: page.caps.connectorPlugin.length > 0
-            Layout.leftMargin: 16
-            Layout.rightMargin: 16
+        Rectangle {
+            objectName: "connectorToolsBar"
+            visible: page.caps.connectorToolsDirty
             Layout.fillWidth: true
-            wrapMode: Text.Wrap
-            color: theme.colors.muted
-            font.pixelSize: 12
-            text: qsTr("Provided by the %1 plugin.").arg(page.caps.connectorPlugin)
-        }
-        Button {
-            objectName: "connectorOpenPlugins"
-            visible: page.caps.connectorPlugin.length > 0
             Layout.leftMargin: 8
-            flat: true
-            font.capitalization: Font.MixedCase
-            text: qsTr("Open Plugins")
-            onClicked: page.caps.pickTab("plugins")
-        }
-        Button {
-            objectName: "connectorRemove"
-            visible: page.caps.connectorCanRemove || page.caps.connectorRemoving
-            Layout.leftMargin: 8
+            Layout.rightMargin: 8
             Layout.bottomMargin: 8
-            flat: true
-            font.capitalization: Font.MixedCase
-            text: page.caps.connectorRemoving ? qsTr("Removing…") : qsTr("Remove %1").arg(page.caps.connectorName)
-            enabled: !page.caps.connectorChecking && !page.caps.connectorRemoving && backend.status === "connected"
-            palette.buttonText: theme.colors.red
-            onClicked: connectorRemoveDialog.open()
+            color: theme.colors.selection
+            radius: theme.radius
+            implicitHeight: connectorToolsBarRow.implicitHeight + 16
+            RowLayout {
+                id: connectorToolsBarRow
+                anchors.fill: parent
+                anchors.margins: 8
+                spacing: 8
+                Label {
+                    objectName: "connectorToolsFooter"
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    text: page.caps.connectorToolsFooter
+                }
+                Button {
+                    objectName: "connectorToolsDiscard"
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Discard")
+                    enabled: !page.caps.connectorToolsSaving
+                    onClicked: page.caps.discardConnectorTools()
+                }
+                Button {
+                    objectName: "connectorToolsSave"
+                    font.capitalization: Font.MixedCase
+                    text: page.caps.connectorToolsSaving ? qsTr("Saving…") : qsTr("Save changes")
+                    enabled: !page.caps.connectorToolsSaving && backend.status === "connected"
+                    onClicked: page.caps.saveConnectorTools()
+                }
+            }
         }
-        Item { Layout.fillHeight: true }
+    }
+
+    Dialog {
+        id: connectorToolsDiscardDialog
+        objectName: "connectorToolsDiscardDialog"
+        visible: page.caps.connectorToolsDiscardOpen
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: 420
+        modal: true
+        closePolicy: Popup.NoAutoClose
+        title: qsTr("Discard changes to %1’s tools?").arg(page.caps.connectorName)
+        background: Rectangle { color: theme.background; border.color: theme.colors.selection; radius: theme.radius }
+        contentItem: ColumnLayout {
+            spacing: 12
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 8
+                Button {
+                    objectName: "connectorToolsKeepEditing"
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Keep Editing")
+                    onClicked: page.caps.cancelDiscardConnectorTools()
+                }
+                Button {
+                    objectName: "connectorToolsDiscardYes"
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Discard")
+                    palette.buttonText: theme.colors.red
+                    onClicked: page.caps.confirmDiscardConnectorTools()
+                }
+            }
+        }
     }
 
     Dialog {
