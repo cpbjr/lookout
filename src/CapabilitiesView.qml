@@ -15,7 +15,7 @@ Item {
 
     ColumnLayout {
         id: mainColumn
-        visible: !page.caps.skillOpen
+        visible: !page.caps.skillOpen && !page.caps.pluginOpen
         anchors.fill: parent
         spacing: 8
 
@@ -333,7 +333,12 @@ Item {
                 required property bool busy
                 objectName: "capabilityRow-" + index
                 width: list.width
-                onClicked: if (page.caps.tab === "skills") page.caps.openSkill(row.key)
+                onClicked: {
+                    if (page.caps.tab === "skills")
+                        page.caps.openSkill(row.key)
+                    else if (page.caps.tab === "plugins")
+                        page.caps.openPlugin(row.key)
+                }
                 topPadding: 10
                 bottomPadding: 10
                 hoverEnabled: false
@@ -571,6 +576,191 @@ Item {
                 onClicked: {
                     uninstallDialog.close()
                     page.caps.uninstallSkill()
+                }
+            }
+        }
+    }
+
+    // ---- A plugin's page: its facts, its switch, Update (with consent) and Uninstall for git or hand-installed ones.
+    ColumnLayout {
+        objectName: "pluginPage"
+        visible: page.caps.pluginOpen
+        anchors.fill: parent
+        spacing: 8
+
+        Button {
+            objectName: "pluginBack"
+            Layout.leftMargin: 8
+            Layout.topMargin: 8
+            flat: true
+            font.capitalization: Font.MixedCase
+            text: "‹  " + qsTr("Plugins")
+            onClicked: page.caps.closePlugin()
+        }
+        Label {
+            objectName: "pluginTitle"
+            Layout.leftMargin: 16
+            text: page.caps.pluginName
+            font.pixelSize: 18
+            font.bold: true
+        }
+        Label {
+            objectName: "pluginDescription"
+            visible: text.length > 0
+            Layout.leftMargin: 16
+            Layout.rightMargin: 16
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            color: theme.colors.muted
+            text: page.caps.pluginDescription
+        }
+        Label {
+            objectName: "pluginVersion"
+            visible: page.caps.pluginVersion.length > 0
+            Layout.leftMargin: 16
+            text: qsTr("Version %1").arg(page.caps.pluginVersion)
+            color: theme.colors.muted
+            font.pixelSize: 12
+        }
+        Label {
+            objectName: "pluginSource"
+            visible: page.caps.pluginSource.length > 0
+            Layout.leftMargin: 16
+            text: page.caps.pluginSource
+            color: theme.colors.muted
+            font.pixelSize: 12
+        }
+        RowLayout {
+            visible: page.caps.pluginCanToggle
+            Layout.fillWidth: true
+            Layout.leftMargin: 16
+            Layout.rightMargin: 16
+            Layout.topMargin: 8
+            Label {
+                text: qsTr("On for %1").arg(page.caps.botName)
+                Layout.fillWidth: true
+            }
+            Switch {
+                objectName: "pluginSwitch"
+                checked: page.caps.pluginOn
+                enabled: !page.caps.pluginUpdating && !page.caps.pluginRemoving && backend.status === "connected"
+                Accessible.name: qsTr("On for %1").arg(page.caps.botName)
+                onToggled: {
+                    const want = checked
+                    checked = Qt.binding(() => page.caps.pluginOn)
+                    page.caps.toggle(page.caps.pluginKey, want)
+                }
+            }
+        }
+        Label {
+            objectName: "pluginWhy"
+            visible: page.caps.pluginWhy.length > 0
+            Layout.leftMargin: 16
+            Layout.rightMargin: 16
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            color: theme.colors.muted
+            font.pixelSize: 12
+            text: page.caps.pluginWhy
+        }
+        Button {
+            objectName: "pluginUpdate"
+            visible: page.caps.pluginUpdateAvailable
+            Layout.leftMargin: 16
+            font.capitalization: Font.MixedCase
+            text: page.caps.pluginUpdating ? qsTr("Updating…")
+                : page.caps.pluginUpdateTo.length > 0 ? qsTr("Update to %1").arg(page.caps.pluginUpdateTo) : qsTr("Update")
+            enabled: !page.caps.pluginUpdating && !page.caps.pluginRemoving && backend.status === "connected"
+            onClicked: page.caps.updatePlugin()
+        }
+        Button {
+            objectName: "pluginUninstall"
+            visible: page.caps.pluginCanUninstall
+            Layout.leftMargin: 8
+            flat: true
+            font.capitalization: Font.MixedCase
+            text: page.caps.pluginRemoving ? qsTr("Uninstalling…") : qsTr("Uninstall")
+            enabled: !page.caps.pluginUpdating && !page.caps.pluginRemoving && backend.status === "connected"
+            palette.buttonText: theme.colors.red
+            onClicked: pluginUninstallDialog.open()
+        }
+        Item { Layout.fillHeight: true }
+    }
+
+    Dialog {
+        id: pluginUpdateDialog
+        objectName: "pluginUpdateDialog"
+        visible: page.caps.pluginUpdateConfirm.length > 0
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: 460
+        modal: true
+        closePolicy: Popup.NoAutoClose
+        title: page.caps.pluginUpdateConfirmTitle
+        background: Rectangle { color: theme.background; border.color: theme.colors.selection; radius: theme.radius }
+        contentItem: ColumnLayout {
+            spacing: 12
+            Label {
+                objectName: "pluginUpdateConfirmMessage"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: page.caps.pluginUpdateConfirm
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 8
+                Button {
+                    objectName: "pluginUpdateCancel"
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Cancel")
+                    onClicked: page.caps.cancelPluginUpdate()
+                }
+                Button {
+                    objectName: "pluginUpdateApply"
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Apply Update")
+                    onClicked: page.caps.confirmPluginUpdate()
+                }
+            }
+        }
+    }
+
+    Dialog {
+        id: pluginUninstallDialog
+        objectName: "pluginUninstallDialog"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: 420
+        modal: true
+        title: qsTr("Uninstall %1?").arg(page.caps.pluginName)
+        background: Rectangle { color: theme.background; border.color: theme.colors.selection; radius: theme.radius }
+        contentItem: ColumnLayout {
+            spacing: 12
+            Label {
+                objectName: "pluginUninstallMessage"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: qsTr("This deletes the plugin’s files from %1 on your gateway. You can install it again later.").arg(page.caps.botName)
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 8
+                Button {
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Cancel")
+                    onClicked: pluginUninstallDialog.close()
+                }
+                Button {
+                    objectName: "pluginUninstallYes"
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Uninstall")
+                    palette.buttonText: theme.colors.red
+                    onClicked: {
+                        pluginUninstallDialog.close()
+                        page.caps.uninstallPlugin()
+                    }
                 }
             }
         }

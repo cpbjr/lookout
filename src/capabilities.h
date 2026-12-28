@@ -33,6 +33,12 @@ struct Item {
     QString status;      // a connector's status, kept so a switch can reword its line without a reload
     int tools = 0;       // a connector's tool count, for the same
     QString provenance;  // a skill's origin: "hub" can be uninstalled here
+    // A plugin's page: where it comes from, what an update moves it to, and whether it can be removed here.
+    QString version;
+    QString source;
+    bool updateAvailable = false;
+    QString updateTo;
+    bool canUninstall = false;
 };
 
 // Installed skills, most used first, then by name: "<category> · used 12×".
@@ -55,6 +61,8 @@ QList<Item> toolsets(const QJsonArray &rows);
 QList<Item> servers(const QJsonArray &list, const QJsonArray &status);
 // Plugins from plugins.manage list, with each server that isn't connected in words.
 QList<Item> plugins(const QJsonArray &rows);
+// A plugin's source in words: bundled, catalog, git or user.
+QString pluginSourceWords(const QString &source);
 // "1.2K", "12K", "1.5M".
 QString compact(qint64 n);
 // A toolset's label without the emoji in front of it.
@@ -124,6 +132,23 @@ class CapabilitiesPage : public QObject {
     Q_PROPERTY(bool skillCanUninstall READ skillCanUninstall NOTIFY changed)
     Q_PROPERTY(bool skillUninstalling READ skillUninstalling NOTIFY changed)
     Q_PROPERTY(QString skillUninstallError READ skillUninstallError NOTIFY changed)
+    // A plugin's page: its facts, its switch, Update (with consent) and Uninstall for git or hand-installed plugins.
+    Q_PROPERTY(bool pluginOpen READ pluginOpen NOTIFY changed)
+    Q_PROPERTY(QString pluginKey READ pluginKey NOTIFY changed)
+    Q_PROPERTY(QString pluginName READ pluginName NOTIFY changed)
+    Q_PROPERTY(QString pluginDescription READ pluginDescription NOTIFY changed)
+    Q_PROPERTY(QString pluginVersion READ pluginVersion NOTIFY changed)
+    Q_PROPERTY(QString pluginSource READ pluginSource NOTIFY changed)
+    Q_PROPERTY(bool pluginOn READ pluginOn NOTIFY changed)
+    Q_PROPERTY(bool pluginCanToggle READ pluginCanToggle NOTIFY changed)
+    Q_PROPERTY(QString pluginWhy READ pluginWhy NOTIFY changed)
+    Q_PROPERTY(bool pluginUpdateAvailable READ pluginUpdateAvailable NOTIFY changed)
+    Q_PROPERTY(QString pluginUpdateTo READ pluginUpdateTo NOTIFY changed)
+    Q_PROPERTY(bool pluginCanUninstall READ pluginCanUninstall NOTIFY changed)
+    Q_PROPERTY(bool pluginUpdating READ pluginUpdating NOTIFY changed)
+    Q_PROPERTY(bool pluginRemoving READ pluginRemoving NOTIFY changed)
+    Q_PROPERTY(QString pluginUpdateConfirm READ pluginUpdateConfirm NOTIFY changed)
+    Q_PROPERTY(QString pluginUpdateConfirmTitle READ pluginUpdateConfirmTitle NOTIFY changed)
 
 public:
     CapabilitiesPage(GatewayClient *client, BotModel *bots, QObject *parent = nullptr);
@@ -153,6 +178,22 @@ public:
     bool skillCanUninstall() const { return m_skillCanUninstall; }
     bool skillUninstalling() const { return m_skillUninstalling; }
     QString skillUninstallError() const { return m_skillUninstallError; }
+    bool pluginOpen() const { return m_pluginOpen; }
+    QString pluginKey() const { return m_pluginKey; }
+    QString pluginName() const { return m_pluginName; }
+    QString pluginDescription() const { return m_pluginDescription; }
+    QString pluginVersion() const { return m_pluginVersion; }
+    QString pluginSource() const { return m_pluginSource; }
+    bool pluginOn() const { return m_pluginOn; }
+    bool pluginCanToggle() const { return m_pluginCanToggle; }
+    QString pluginWhy() const { return m_pluginWhy; }
+    bool pluginUpdateAvailable() const { return m_pluginUpdateAvailable; }
+    QString pluginUpdateTo() const { return m_pluginUpdateTo; }
+    bool pluginCanUninstall() const { return m_pluginCanUninstall; }
+    bool pluginUpdating() const { return m_pluginUpdating; }
+    bool pluginRemoving() const { return m_pluginRemoving; }
+    QString pluginUpdateConfirm() const { return m_pluginUpdateConfirm; }
+    QString pluginUpdateConfirmTitle() const { return m_pluginUpdateConfirmTitle; }
     // Tests shorten the wait between action status reads.
     void setActionPollInterval(int ms) { m_actionPoll.setInterval(ms); m_installPoll.setInterval(ms); }
 
@@ -172,6 +213,13 @@ public:
     // An official skill, after the confirm: poll its action, then move it to Installed.
     Q_INVOKABLE void installSkill(const QString &identifier, const QString &name);
     Q_INVOKABLE void dismissInstallNotice();
+    // A plugin's page: update with consent, and remove a git or hand-installed plugin.
+    Q_INVOKABLE void openPlugin(const QString &key);
+    Q_INVOKABLE void closePlugin();
+    Q_INVOKABLE void updatePlugin();
+    Q_INVOKABLE void confirmPluginUpdate();
+    Q_INVOKABLE void cancelPluginUpdate();
+    Q_INVOKABLE void uninstallPlugin();
 
     void reset();
 
@@ -197,6 +245,8 @@ private:
     void finishUninstall(bool ok, const QString &reason);
     void pollInstall();
     void finishInstall(bool ok, const QString &reason);
+    void runPluginUpdate(bool accept);
+    void syncPluginPage();
 
     GatewayClient *m_client;
     BotModel *m_bots;
@@ -241,4 +291,21 @@ private:
     QString m_actionBot;
     QString m_actionKey;
     QString m_actionTitle;
+    bool m_pluginOpen = false;
+    QString m_pluginKey;
+    QString m_pluginName;
+    QString m_pluginDescription;
+    QString m_pluginVersion;
+    QString m_pluginSource;
+    bool m_pluginOn = false;
+    bool m_pluginCanToggle = true;
+    QString m_pluginWhy;
+    bool m_pluginUpdateAvailable = false;
+    QString m_pluginUpdateTo;
+    bool m_pluginCanUninstall = false;
+    bool m_pluginUpdating = false;
+    bool m_pluginRemoving = false;
+    QString m_pluginUpdateConfirm;
+    QString m_pluginUpdateConfirmTitle;
+    int m_pluginGeneration = 0;
 };
