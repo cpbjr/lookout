@@ -180,7 +180,7 @@ SKILL_HUB = {'uninstall_refuse': '', 'install_refuse': '', 'install_outcomes': {
 PLUGIN_INSTALL = {'missing_env': [], 'restart_required': True, 'warnings': [], 'name': '', 'key': '',
                   'refuse': '', 'delay': 0.0}
 # POST /__fixture/connector-add: refuse the next mcp.servers.add with a code/sentence, or make reload.mcp fail.
-CONNECTOR_ADD = {'refuse': '', 'code': 4090, 'reload_fail': False}
+CONNECTOR_ADD = {'refuse': '', 'code': 4090, 'reload_fail': False, 'add_fail_count': 0, 'add_code': 5000, 'add_message': 'add failed'}
 # POST /__fixture/connector-oauth: how mcp.servers.oauth.* answers (redirect check, denial, polling failures).
 CONNECTOR_OAUTH = {'old_redirect': False, 'approve': True, 'error_message': '', 'tools': 4, 'pending_polls': 0,
                    'start_refuse': '', 'start_code': 4001, 'poll_fail': False}
@@ -188,6 +188,8 @@ OAUTH_SESSIONS = {}
 # POST /__fixture/connector-config: mcp_servers for GET /api/config and connector logs for GET /api/logs.
 CONNECTOR_CONFIG = {'servers': {}, 'config_fail': False, 'logs_mcp': [], 'logs_agent': [],
                     'logs_fail': False, 'logs_no_file': False}
+# Rows removed from the connector list, so remove-then-add keeps a test server's test_tools.
+REMOVED_SERVER_ROWS = {}
 # Tools: yearly call counts for /api/analytics/usage and toolset setup fixture state (POST /__fixture/tool-usage,
 # POST /__fixture/toolset-config, HQ's spec 3x-capabilities §4 and §4.3).
 CAPS_USAGE = {'tools': [], 'fail': False}
@@ -1932,6 +1934,14 @@ def rpc(sock, method, params):
                     raise RpcError(4064, f"server '{name}' not found")
                 if row.get('test_delay'):
                     time.sleep(float(row['test_delay']))
+                if 'test_tools' in row:
+                    row['status'] = 'ok'
+                    tools = copy.deepcopy(row.get('test_tools') or [])
+                    row['tools'] = len(tools)
+                    return {'ok': True, 'tools': tools, 'error': None, 'oauth_needed': False}
+                if row.get('test_fail'):
+                    return {'ok': False, 'tools': [], 'error': row.get('detail', 'The server refused the connection.'),
+                            'oauth_needed': bool(row.get('test_oauth'))}
                 if row.get('test_oauth'):
                     row['status'] = 'needs-auth'
                     return {'ok': False, 'tools': [], 'error': 'OAuth authentication required — no token found.', 'oauth_needed': True}
@@ -1953,7 +1963,11 @@ def rpc(sock, method, params):
                 refused = CAPS_REFUSE.get(name)
                 if refused:
                     raise RpcError(refused[0], refused[1])
+                prev = next((s for s in mine['servers'] if s.get('name') == name), None)
+                if prev is not None:
+                    REMOVED_SERVER_ROWS[(params.get('profile'), name)] = copy.deepcopy(prev)
                 mine['servers'][:] = [s for s in mine['servers'] if s.get('name') != name]
+                CONNECTOR_CONFIG.get('servers', {}).pop(name, None)
                 return {'ok': True, 'removed': True}
             if method == 'mcp.servers.oauth.start':
                 STATE['oauth_starts'].append(params)
@@ -2018,6 +2032,9 @@ def rpc(sock, method, params):
                 STATE['mcp_adds'].append(params)
                 name = params.get('name') or ''
                 cfg = params.get('config') or {}
+                if CONNECTOR_ADD.get('add_fail_count', 0) > 0:
+                    CONNECTOR_ADD['add_fail_count'] -= 1
+                    raise RpcError(CONNECTOR_ADD.get('add_code', 5000), CONNECTOR_ADD.get('add_message', 'add failed'))
                 if CONNECTOR_ADD.get('refuse'):
                     raise RpcError(CONNECTOR_ADD.get('code', 4090), CONNECTOR_ADD['refuse'])
                 existing = next((s for s in mine['servers'] if str(s.get('name', '')).lower() == name.lower()), None)
@@ -2028,6 +2045,12 @@ def rpc(sock, method, params):
                 if not cfg.get('url') and not cfg.get('command'):
                     raise RpcError(4063, "config must specify a 'url' or a 'command'")
                 row = {'name': name, 'enabled': True}
+                prev = REMOVED_SERVER_ROWS.pop((params.get('profile'), name), None)
+                if prev is not None:
+                    for keep in ('test_tools', 'test_ok', 'test_oauth', 'test_fail', 'test_delay'):
+                        if keep in prev:
+                            row[keep] = copy.deepcopy(prev[keep])
+                tool_count = len(row.get('test_tools') or []) or 3
                 if cfg.get('url'):
                     row.update({'url': cfg['url'], 'transport': 'http'})
                     if cfg.get('headers'):
@@ -2035,13 +2058,15 @@ def rpc(sock, method, params):
                     if cfg.get('auth') == 'oauth' and not params.get('bearer_token'):
                         row.update({'auth': 'oauth', 'status': 'needs-auth', 'tools': 0})
                     else:
-                        row.update({'status': 'ok', 'tools': 3})
+                        row.update({'status': 'ok', 'tools': tool_count})
                 else:
                     row.update({'command': cfg['command'], 'args': list(cfg.get('args', [])), 'transport': 'stdio',
-                                'env': list((cfg.get('env') or {}).keys()), 'status': 'ok', 'tools': 2})
+                                'env': list((cfg.get('env') or {}).keys()), 'status': 'ok',
+                                'tools': len(row.get('test_tools') or []) or 2})
                 if params.get('bearer_token'):
                     row['auth'] = 'bearer'
                 mine['servers'].append(row)
+                CONNECTOR_CONFIG.setdefault('servers', {})[name] = copy.deepcopy(cfg)
                 return {'ok': True, 'name': name, 'server': row}
             if params.get('action') == 'list':
                 return {'plugins': mine['plugins']}
@@ -3440,6 +3465,7 @@ def handler(gateway):
                     if body.pop('reset', False):
                         CONNECTOR_CONFIG.update({'servers': {}, 'config_fail': False, 'logs_mcp': [], 'logs_agent': [],
                                                  'logs_fail': False, 'logs_no_file': False})
+                        REMOVED_SERVER_ROWS.clear()
                     if 'append_mcp' in body:
                         CONNECTOR_CONFIG.setdefault('logs_mcp', []).append(body.pop('append_mcp'))
                     CONNECTOR_CONFIG.update(body)
@@ -3458,7 +3484,8 @@ def handler(gateway):
                 body = self.body_json()
                 with LOCK:
                     if body.pop('reset', False):
-                        CONNECTOR_ADD.update({'refuse': '', 'code': 4090, 'reload_fail': False})
+                        CONNECTOR_ADD.update({'refuse': '', 'code': 4090, 'reload_fail': False, 'add_fail_count': 0, 'add_code': 5000, 'add_message': 'add failed'})
+                        REMOVED_SERVER_ROWS.clear()
                     CONNECTOR_ADD.update(body)
                     return self.reply(200, dict(CONNECTOR_ADD))
             if path == '/__fixture/plugin-install':

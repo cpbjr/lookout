@@ -20,6 +20,7 @@
 
 class BotModel;
 class GatewayClient;
+class SecretStore;
 
 // What a bot can do (HQ's spec 3x-capabilities and 1x-settings §9.1): its skills, its tools, the servers it connects
 // to (MCP connectors) and its plugins, each on or off per bot. The words and the order are HQ's. Pure.
@@ -113,6 +114,19 @@ QJsonObject maskMcpEntry(const QJsonObject &entry);
 QString maskMcpText(const QString &text);
 // The lines of one stdio MCP server's section: after its last start marker, up to the next server's.
 QStringList mcpLogSection(const QStringList &lines, const QString &server);
+// A connector entry's tool rules: include (a whitelist when present, even empty) and exclude.
+struct ToolFilter {
+    bool hasInclude = false;
+    QStringList include;
+    QStringList exclude;
+};
+ToolFilter toolFilter(const QJsonObject &entry);
+bool toolEnabled(const QString &name, const ToolFilter &filter);
+// The entry with its tool rules changed for the tools discovered now: an include whitelist stays one, a stored
+// rule for a tool not discovered this time is kept, and an empty exclude or tools map is taken out.
+QJsonObject setDisabledTools(const QJsonObject &entry, const QSet<QString> &disabled, const QStringList &discovered);
+// True when the entry looks redacted (bullet or *** in any string), so writing it back would destroy credentials.
+bool entryLooksRedacted(const QJsonObject &entry);
 // "1.2K", "12K", "1.5M".
 QString compact(qint64 n);
 // A toolset's label without the emoji in front of it.
@@ -309,6 +323,18 @@ class CapabilitiesPage : public QObject {
     Q_PROPERTY(QString terminalConfirmLabel READ terminalConfirmLabel NOTIFY changed)
     Q_PROPERTY(QString terminalConfirmMessage READ terminalConfirmMessage NOTIFY changed)
     Q_PROPERTY(bool terminalBroken READ terminalBroken NOTIFY changed)
+    // A connector's tool list editor: the discovered tools, a draft of which are on, and Save/Discard.
+    Q_PROPERTY(QString connectorToolsState READ connectorToolsState NOTIFY changed)
+    Q_PROPERTY(QVariantList connectorTools READ connectorTools NOTIFY changed)
+    Q_PROPERTY(int connectorToolCount READ connectorToolCount NOTIFY changed)
+    Q_PROPERTY(QString connectorToolsSearch READ connectorToolsSearch WRITE setConnectorToolsSearch NOTIFY changed)
+    Q_PROPERTY(QString connectorToolsFooter READ connectorToolsFooter NOTIFY changed)
+    Q_PROPERTY(bool connectorToolsDirty READ connectorToolsDirty NOTIFY changed)
+    Q_PROPERTY(bool connectorToolsReadOnly READ connectorToolsReadOnly NOTIFY changed)
+    Q_PROPERTY(bool connectorToolsSaving READ connectorToolsSaving NOTIFY changed)
+    Q_PROPERTY(bool connectorToolsDiscardOpen READ connectorToolsDiscardOpen NOTIFY changed)
+    Q_PROPERTY(QString connectorToolsError READ connectorToolsError NOTIFY changed)
+    Q_PROPERTY(bool connectorAllToolsOn READ connectorAllToolsOn NOTIFY changed)
 
 public:
     CapabilitiesPage(GatewayClient *client, BotModel *bots, QObject *parent = nullptr);
@@ -475,6 +501,18 @@ public:
     QString terminalConfirmLabel() const { return m_terminalConfirmLabel; }
     QString terminalConfirmMessage() const { return m_terminalConfirmMessage; }
     bool terminalBroken() const;
+    QString connectorToolsState() const { return m_connectorToolsState; }
+    QVariantList connectorTools() const;
+    int connectorToolCount() const { return int(m_connectorDiscovered.size()); }
+    QString connectorToolsSearch() const { return m_connectorToolsSearch; }
+    void setConnectorToolsSearch(const QString &search);
+    QString connectorToolsFooter() const;
+    bool connectorToolsDirty() const;
+    bool connectorToolsReadOnly() const { return m_connectorToolsReadOnly; }
+    bool connectorToolsSaving() const { return m_connectorToolsSaving; }
+    bool connectorToolsDiscardOpen() const { return m_connectorToolsDiscardOpen; }
+    QString connectorToolsError() const { return m_connectorToolsError; }
+    bool connectorAllToolsOn() const;
     // Tools' sort, kept on this computer (capabilities.tools.sort).
     void setSavedSettings(const QJsonObject &saved);
     QJsonObject savedSettings() const;
@@ -571,6 +609,18 @@ public:
     Q_INVOKABLE void cancelTerminalBackend();
     Q_INVOKABLE void retryTerminalBackends();
     Q_INVOKABLE void useLocalTerminal();
+    // A connector's tool list editor.
+    Q_INVOKABLE void retryConnectorTools();
+    Q_INVOKABLE void refreshConnectorTools();
+    Q_INVOKABLE void setConnectorToolEnabled(const QString &name, bool on);
+    Q_INVOKABLE void setAllConnectorTools(bool on);
+    Q_INVOKABLE void discardConnectorTools();
+    Q_INVOKABLE void saveConnectorTools();
+    Q_INVOKABLE void confirmDiscardConnectorTools();
+    Q_INVOKABLE void cancelDiscardConnectorTools();
+
+    // A connector's tool rules are saved by remove-then-add; the keyring keeps the old entry until it is back.
+    void setRecoveryStore(SecretStore *secrets, const QString &account);
 
     void reset();
 
@@ -647,6 +697,21 @@ private:
     void loadTerminalBackends();
     void sendTerminalBackend(const QString &name, const QString &label);
     void pollToolPostSetup();
+    // Connector tool editor
+    void resetConnectorTools(const QString &state = {});
+    void resetConnectorToolDraft();
+    void loadConnectorTools();
+    void applyConnectorToolsConfig(const QJsonObject &servers);
+    void readConnectorToolsTest(const QJsonValue &result, const QJsonObject &error);
+    void closeConnectorNow();
+    void connectorSaveFailed(const QString &detail);
+    void finishConnectorToolSave();
+    QString toolRuleRecoveryKey(const QString &bot) const;
+    QJsonObject toolRuleRecoveryServers(const QString &bot) const;
+    void storeToolRuleRecovery(const QString &bot, const QJsonObject &servers);
+    void markToolRuleRecovery(const QString &bot, const QString &name, const QJsonObject &entry);
+    void clearToolRuleRecovery(const QString &bot, const QString &name);
+    void checkToolRuleRecovery(const QString &bot, const QJsonArray &servers, std::function<void(bool)> done);
 
     GatewayClient *m_client;
     BotModel *m_bots;
@@ -858,4 +923,23 @@ private:
     QString m_terminalConfirmName;
     QString m_terminalConfirmLabel;
     QString m_terminalConfirmMessage;
+    // Connector tool editor: only what the page shows; the raw entry is not kept.
+    QString m_connectorToolsState;
+    QList<QPair<QString, QString>> m_connectorDiscovered; // name, description
+    bool m_connectorToolsHasInclude = false;
+    QStringList m_connectorSavedInclude;
+    QStringList m_connectorSavedExclude;
+    QSet<QString> m_connectorToolSavedEnabled;
+    QSet<QString> m_connectorToolDraftEnabled;
+    QSet<QString> m_connectorToolDirtyBaseline; // discovered tools enabled when the page loaded
+    bool m_connectorToolsReadOnly = false;
+    bool m_connectorToolsSaving = false;
+    bool m_connectorToolsDiscardOpen = false;
+    QString m_connectorToolsDiscardPending;
+    QString m_connectorToolsError;
+    QString m_connectorToolsSearch;
+    int m_connectorToolsGeneration = 0;
+    SecretStore *m_secrets = nullptr;
+    QString m_recoveryAccount;
+    QJsonObject m_connectorRecoveryEntry; // masked in Advanced after a failed re-add, until the page is left
 };
