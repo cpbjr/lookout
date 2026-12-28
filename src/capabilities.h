@@ -51,6 +51,9 @@ struct Item {
     QString auth;
     bool hasHeaders = false;
     bool isUrl = false;
+    // A toolset's tool names and how many calls they had in the last year.
+    QStringList toolNames;
+    qint64 calls = 0;
 };
 
 // Installed skills, most used first, then by name: "<category> · used 12×".
@@ -67,8 +70,14 @@ struct ScanBlock {
 ScanBlock scanBlock(const QStringList &lines);
 // The words a blocked install shows.
 QString scanBlockWords(const ScanBlock &block);
-// Toolsets as the desktop shows them: a few the desktop hides left out, leading emoji taken off the label.
-QList<Item> toolsets(const QJsonArray &rows);
+// How many times each tool was called in /api/analytics/usage's tools list.
+QHash<QString, qint64> toolUsage(const QJsonArray &rows);
+// Toolsets as the desktop shows them: a few the desktop hides left out, leading emoji taken off the label,
+// "1.2K uses" when their tools have calls, sorted by the chosen sort ("most" or "az").
+QList<Item> toolsets(const QJsonArray &rows, const QHash<QString, qint64> &usage = {},
+                     const QString &sort = QStringLiteral("az"));
+// A tool provider's status in words: Ready, Needs keys, Setup required, Needs sign-in.
+QString toolProviderStatus(const QString &status);
 // Connectors from mcp.servers.list and mcp.servers.status, with the status in words.
 QList<Item> servers(const QJsonArray &list, const QJsonArray &status);
 // Plugins from plugins.manage list, with each server that isn't connected in words.
@@ -247,6 +256,59 @@ class CapabilitiesPage : public QObject {
     Q_PROPERTY(bool connectorAddBusy READ connectorAddBusy NOTIFY changed)
     Q_PROPERTY(bool connectorAddDirty READ connectorAddDirty NOTIFY changed)
     Q_PROPERTY(QString connectorNoticeText READ connectorNoticeText NOTIFY changed)
+    // Tools: sort, All Tools, and a toolset's page with its tools and setup.
+    Q_PROPERTY(QString toolsSort READ toolsSort NOTIFY changed)
+    Q_PROPERTY(bool toolsUsageAvailable READ toolsUsageAvailable NOTIFY changed)
+    Q_PROPERTY(bool toolsAllOn READ toolsAllOn NOTIFY changed)
+    Q_PROPERTY(bool allToolsConfirmOpen READ allToolsConfirmOpen NOTIFY changed)
+    Q_PROPERTY(bool toolOpen READ toolOpen NOTIFY changed)
+    Q_PROPERTY(QString toolKey READ toolKey NOTIFY changed)
+    Q_PROPERTY(QString toolTitle READ toolTitle NOTIFY changed)
+    Q_PROPERTY(QString toolDescription READ toolDescription NOTIFY changed)
+    Q_PROPERTY(bool toolOn READ toolOn NOTIFY changed)
+    Q_PROPERTY(bool toolNeedsKeys READ toolNeedsKeys NOTIFY changed)
+    Q_PROPERTY(QVariantList toolToolRows READ toolToolRows NOTIFY changed)
+    Q_PROPERTY(bool toolShowAll READ toolShowAll NOTIFY changed)
+    Q_PROPERTY(int toolHiddenCount READ toolHiddenCount NOTIFY changed)
+    Q_PROPERTY(QString toolSetupState READ toolSetupState NOTIFY changed)
+    Q_PROPERTY(bool toolHasCategory READ toolHasCategory NOTIFY changed)
+    Q_PROPERTY(QVariantList toolProviders READ toolProviders NOTIFY changed)
+    Q_PROPERTY(QString toolExpandedProvider READ toolExpandedProvider NOTIFY changed)
+    Q_PROPERTY(QString toolActiveProvider READ toolActiveProvider NOTIFY changed)
+    Q_PROPERTY(QString toolSelectingProvider READ toolSelectingProvider NOTIFY changed)
+    Q_PROPERTY(QString toolNoProviderNote READ toolNoProviderNote NOTIFY changed)
+    Q_PROPERTY(QString toolSearchFooter READ toolSearchFooter NOTIFY changed)
+    Q_PROPERTY(bool toolNousNotice READ toolNousNotice NOTIFY changed)
+    Q_PROPERTY(QString toolNousNoticeText READ toolNousNoticeText NOTIFY changed)
+    Q_PROPERTY(QVariantList toolKeys READ toolKeys NOTIFY changed)
+    Q_PROPERTY(bool toolKeyEditorOpen READ toolKeyEditorOpen NOTIFY changed)
+    Q_PROPERTY(QString toolKeyEditKey READ toolKeyEditKey NOTIFY changed)
+    Q_PROPERTY(QString toolKeyEditPrompt READ toolKeyEditPrompt NOTIFY changed)
+    Q_PROPERTY(QString toolKeyEditValue READ toolKeyEditValue NOTIFY changed)
+    Q_PROPERTY(bool toolKeyEditIsSet READ toolKeyEditIsSet NOTIFY changed)
+    Q_PROPERTY(QString toolKeyEditPlaceholder READ toolKeyEditPlaceholder NOTIFY changed)
+    Q_PROPERTY(bool toolKeyBusy READ toolKeyBusy NOTIFY changed)
+    Q_PROPERTY(QString toolKeyError READ toolKeyError NOTIFY changed)
+    Q_PROPERTY(QString toolPostSetupKey READ toolPostSetupKey NOTIFY changed)
+    Q_PROPERTY(bool toolPostSetupReady READ toolPostSetupReady NOTIFY changed)
+    Q_PROPERTY(bool toolPostSetupRunning READ toolPostSetupRunning NOTIFY changed)
+    Q_PROPERTY(QString toolPostSetupLastLine READ toolPostSetupLastLine NOTIFY changed)
+    Q_PROPERTY(QString toolSetupNoticeTitle READ toolSetupNoticeTitle NOTIFY changed)
+    Q_PROPERTY(QString toolSetupNoticeText READ toolSetupNoticeText NOTIFY changed)
+    Q_PROPERTY(bool toolSetupNoticeFailed READ toolSetupNoticeFailed NOTIFY changed)
+    Q_PROPERTY(QVariantList toolModels READ toolModels NOTIFY changed)
+    Q_PROPERTY(QString toolModelsProvider READ toolModelsProvider NOTIFY changed)
+    Q_PROPERTY(bool toolModelsActive READ toolModelsActive NOTIFY changed)
+    Q_PROPERTY(QString toolModelsFooter READ toolModelsFooter NOTIFY changed)
+    Q_PROPERTY(QString toolSelectingModel READ toolSelectingModel NOTIFY changed)
+    Q_PROPERTY(QVariantList terminalBackends READ terminalBackends NOTIFY changed)
+    Q_PROPERTY(QString terminalState READ terminalState NOTIFY changed)
+    Q_PROPERTY(QString terminalSelecting READ terminalSelecting NOTIFY changed)
+    Q_PROPERTY(bool terminalConfirmOpen READ terminalConfirmOpen NOTIFY changed)
+    Q_PROPERTY(QString terminalConfirmName READ terminalConfirmName NOTIFY changed)
+    Q_PROPERTY(QString terminalConfirmLabel READ terminalConfirmLabel NOTIFY changed)
+    Q_PROPERTY(QString terminalConfirmMessage READ terminalConfirmMessage NOTIFY changed)
+    Q_PROPERTY(bool terminalBroken READ terminalBroken NOTIFY changed)
 
 public:
     CapabilitiesPage(GatewayClient *client, BotModel *bots, QObject *parent = nullptr);
@@ -361,8 +423,63 @@ public:
     bool connectorAddBusy() const { return m_connectorAddBusy; }
     bool connectorAddDirty() const;
     QString connectorNoticeText() const { return m_connectorNoticeText; }
+    QString toolsSort() const;
+    bool toolsUsageAvailable() const;
+    bool toolsAllOn() const;
+    bool allToolsConfirmOpen() const { return m_allToolsConfirmOpen; }
+    bool toolOpen() const { return m_toolOpen; }
+    QString toolKey() const { return m_toolKey; }
+    QString toolTitle() const;
+    QString toolDescription() const;
+    bool toolOn() const;
+    bool toolNeedsKeys() const;
+    QVariantList toolToolRows() const;
+    bool toolShowAll() const { return m_toolShowAll; }
+    int toolHiddenCount() const;
+    QString toolSetupState() const { return m_toolSetupState; }
+    bool toolHasCategory() const { return m_toolHasCategory; }
+    QVariantList toolProviders() const;
+    QString toolExpandedProvider() const { return m_toolExpandedProvider; }
+    QString toolActiveProvider() const { return m_toolActiveProvider; }
+    QString toolSelectingProvider() const { return m_toolSelectingProvider; }
+    QString toolNoProviderNote() const;
+    QString toolSearchFooter() const;
+    bool toolNousNotice() const { return m_toolNousNotice; }
+    QString toolNousNoticeText() const { return m_toolNousNoticeText; }
+    QVariantList toolKeys() const;
+    bool toolKeyEditorOpen() const { return m_toolKeyEditorOpen; }
+    QString toolKeyEditKey() const { return m_toolKeyEditKey; }
+    QString toolKeyEditPrompt() const { return m_toolKeyEditPrompt; }
+    QString toolKeyEditValue() const { return m_toolKeyEditValue; }
+    bool toolKeyEditIsSet() const { return m_toolKeyEditIsSet; }
+    QString toolKeyEditPlaceholder() const;
+    bool toolKeyBusy() const { return m_toolKeyBusy; }
+    QString toolKeyError() const { return m_toolKeyError; }
+    QString toolPostSetupKey() const { return m_toolPostSetupKey; }
+    bool toolPostSetupReady() const;
+    bool toolPostSetupRunning() const { return m_toolPostSetupRunning; }
+    QString toolPostSetupLastLine() const { return m_toolPostSetupLastLine; }
+    QString toolSetupNoticeTitle() const { return m_toolSetupNoticeTitle; }
+    QString toolSetupNoticeText() const { return m_toolSetupNoticeText; }
+    bool toolSetupNoticeFailed() const { return m_toolSetupNoticeFailed; }
+    QVariantList toolModels() const { return m_toolModels; }
+    QString toolModelsProvider() const { return m_toolModelsProvider; }
+    bool toolModelsActive() const;
+    QString toolModelsFooter() const;
+    QString toolSelectingModel() const { return m_toolSelectingModel; }
+    QVariantList terminalBackends() const { return m_terminalBackends; }
+    QString terminalState() const { return m_terminalState; }
+    QString terminalSelecting() const { return m_terminalSelecting; }
+    bool terminalConfirmOpen() const { return m_terminalConfirmOpen; }
+    QString terminalConfirmName() const { return m_terminalConfirmName; }
+    QString terminalConfirmLabel() const { return m_terminalConfirmLabel; }
+    QString terminalConfirmMessage() const { return m_terminalConfirmMessage; }
+    bool terminalBroken() const;
+    // Tools' sort, kept on this computer (capabilities.tools.sort).
+    void setSavedSettings(const QJsonObject &saved);
+    QJsonObject savedSettings() const;
     // Tests shorten the wait between action status reads.
-    void setActionPollInterval(int ms) { m_actionPoll.setInterval(ms); m_installPoll.setInterval(ms); }
+    void setActionPollInterval(int ms) { m_actionPoll.setInterval(ms); m_installPoll.setInterval(ms); m_toolPostSetupPoll.setInterval(ms); }
     // Tests shorten the wait for an install answer and the pause before trying again.
     void setPluginInstallTimers(int timeoutMs, int cooldownMs) {
         m_pluginInstallTimeout.setInterval(timeoutMs);
@@ -430,6 +547,30 @@ public:
     Q_INVOKABLE void submitConnectorAdd();
     Q_INVOKABLE void dismissConnectorNotice();
     Q_INVOKABLE bool mcpSecretKeyFor(const QString &key) const { return Capabilities::mcpSecretKey(key); }
+    // Tools: sort, All Tools, and a toolset's page with its setup.
+    Q_INVOKABLE void setToolsSort(const QString &sort);
+    Q_INVOKABLE void toggleAllTools(bool on);
+    Q_INVOKABLE void confirmAllToolsOff();
+    Q_INVOKABLE void cancelAllToolsOff();
+    Q_INVOKABLE void openTool(const QString &key);
+    Q_INVOKABLE void closeTool();
+    Q_INVOKABLE void retryToolSetup();
+    Q_INVOKABLE void showAllToolTools();
+    Q_INVOKABLE void selectToolProvider(const QString &name);
+    Q_INVOKABLE void selectToolCapability(const QString &name, const QString &capability);
+    Q_INVOKABLE void expandToolProvider(const QString &name);
+    Q_INVOKABLE void openToolKeyEditor(const QString &key);
+    Q_INVOKABLE void closeToolKeyEditor();
+    Q_INVOKABLE void setToolKeyValue(const QString &value);
+    Q_INVOKABLE void saveToolKey();
+    Q_INVOKABLE void removeToolKey();
+    Q_INVOKABLE void runToolPostSetup();
+    Q_INVOKABLE void selectToolModel(const QString &id);
+    Q_INVOKABLE void selectTerminalBackend(const QString &name);
+    Q_INVOKABLE void confirmTerminalBackend();
+    Q_INVOKABLE void cancelTerminalBackend();
+    Q_INVOKABLE void retryTerminalBackends();
+    Q_INVOKABLE void useLocalTerminal();
 
     void reset();
 
@@ -437,6 +578,7 @@ signals:
     void shownChanged();
     void changed();
     void notice(const QString &text);
+    void settingsChanged();
 
 private:
     struct Write {
@@ -444,6 +586,19 @@ private:
         QString tab;
         QString key;
         bool on = false;
+        bool bulk = false;
+    };
+    struct ToolProviderState {
+        QString name;
+        QString badge;
+        QString tag;
+        QString status;
+        QString postSetup;
+        QString webBackend;
+        bool isActive = false;
+        bool requiresNousAuth = false;
+        QStringList capabilities;
+        QVariantList envVars;
     };
     QString slot() const { return m_bot + QLatin1Char('/') + m_tab; }
     void load(const QString &bot, const QString &tab);
@@ -480,6 +635,18 @@ private:
     void stopConnectorLogs();
     void resetConnectorAdd();
     void finishConnectorAddFail(const QString &name, int code, const QString &message);
+    // Tools
+    void rebuildToolsList(const QString &bot);
+    void loadToolUsage(const QString &bot);
+    void loadToolSetup();
+    void loadToolModels(const QString &provider);
+    void readToolSetup(const QJsonObject &answer);
+    void syncToolPage();
+    void toolSetupDone(const QString &title, const QString &text, bool failed);
+    void sendToolProvider(const QString &name, const QString &capability);
+    void loadTerminalBackends();
+    void sendTerminalBackend(const QString &name, const QString &label);
+    void pollToolPostSetup();
 
     GatewayClient *m_client;
     BotModel *m_bots;
@@ -634,4 +801,61 @@ private:
     QString m_pendingConnectorName;
     QString m_connectorNoticeText;
     int m_pluginGeneration = 0;
+    // Tools: the raw lists and yearly call counts per bot, and the sort kept on this computer.
+    QHash<QString, QJsonArray> m_toolRaw;
+    QHash<QString, QHash<QString, qint64>> m_toolUsage;
+    QHash<QString, bool> m_toolUsageAvailable;
+    QHash<QString, qint64> m_toolUsageAt;
+    QString m_toolsSortSaved = QStringLiteral("most");
+    bool m_allToolsConfirmOpen = false;
+    bool m_toolOpen = false;
+    QString m_toolKey;
+    bool m_toolShowAll = false;
+    int m_toolGeneration = 0;
+    // Setup on the tool page.
+    int m_toolSetupGeneration = 0;
+    QString m_toolSetupState;
+    bool m_toolHasCategory = false;
+    QList<ToolProviderState> m_toolProviders;
+    QString m_toolActiveProvider;
+    QString m_toolExpandedProvider;
+    QString m_toolSelectingProvider;
+    QString m_toolActiveSearch;
+    QString m_toolActiveExtract;
+    bool m_toolNousNotice = false;
+    QString m_toolNousNoticeText;
+    bool m_toolKeyEditorOpen = false;
+    QString m_toolKeyEditKey;
+    QString m_toolKeyEditPrompt;
+    QString m_toolKeyEditUrl;
+    QString m_toolKeyEditDefault;
+    QString m_toolKeyEditValue;
+    QString m_toolKeyEditEnv;
+    bool m_toolKeyEditIsSet = false;
+    bool m_toolKeyBusy = false;
+    QString m_toolKeyError;
+    int m_toolKeyGeneration = 0;
+    QTimer m_toolPostSetupPoll;
+    bool m_toolPostSetupRunning = false;
+    QString m_toolPostSetupKey;
+    QString m_toolPostSetupBot;
+    QString m_toolPostSetupLastLine;
+    int m_toolPostSetupGeneration = 0;
+    int m_toolPostSetupPollsFailed = 0;
+    QString m_toolSetupNoticeTitle;
+    QString m_toolSetupNoticeText;
+    bool m_toolSetupNoticeFailed = false;
+    int m_toolModelsGeneration = 0;
+    QVariantList m_toolModels;
+    QString m_toolModelsProvider;
+    QString m_toolModelsCurrent;
+    QString m_toolSelectingModel;
+    int m_terminalGeneration = 0;
+    QVariantList m_terminalBackends;
+    QString m_terminalState;
+    QString m_terminalSelecting;
+    bool m_terminalConfirmOpen = false;
+    QString m_terminalConfirmName;
+    QString m_terminalConfirmLabel;
+    QString m_terminalConfirmMessage;
 };

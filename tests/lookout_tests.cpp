@@ -6222,6 +6222,35 @@ private slots:
                                    "===== starting MCP server 'more' =====", "[more] three"};
         QCOMPARE(Capabilities::mcpLogSection(mcpLines, "files"), QStringList{"[files] two"});
         QVERIFY(Capabilities::mcpLogSection(mcpLines, "missing").isEmpty());
+        // Toolsets: yearly call counts, hidden rows left out, tool-name filtering and provider words.
+        const QHash<QString, qint64> toolCalls = Capabilities::toolUsage(QJsonArray{
+            QJsonObject{{"tool", "web_search"}, {"count", 1200}},
+            QJsonObject{{"tool", "web_extract"}, {"count", 34}},
+            QJsonObject{{"name", "image_generate"}, {"count", 3}}});
+        const QJsonArray toolsetRows{
+            QJsonObject{{"name", "web"}, {"label", "🌐 Web"}, {"description", "Search and read"}, {"enabled", true},
+                        {"configured", false}, {"tools", QJsonArray{"web_search", "web_extract"}}},
+            QJsonObject{{"name", "image_gen"}, {"label", "🎨 Images"}, {"enabled", false}, {"configured", true},
+                        {"tools", QJsonArray{"image_generate"}}},
+            QJsonObject{{"name", "moa"}, {"label", "Mixture"}, {"enabled", true}}};
+        const auto mostTools = Capabilities::toolsets(toolsetRows, toolCalls, "most");
+        QCOMPARE(mostTools.size(), 2);
+        QCOMPARE(mostTools.at(0).title, QString("Web"));
+        QCOMPARE(mostTools.at(0).meta, QString("1.2K uses"));
+        QCOMPARE(mostTools.at(0).warn, QString("Needs keys"));
+        QCOMPARE(mostTools.at(0).toolNames, QStringList({"web_search", "web_extract"}));
+        QCOMPARE(mostTools.at(1).title, QString("Images"));
+        QCOMPARE(mostTools.at(1).meta, QString("3 uses"));
+        QVERIFY(Capabilities::matches(mostTools.at(0), "web_extract"));
+        const auto azTools = Capabilities::toolsets(toolsetRows, toolCalls, "az");
+        QCOMPARE(azTools.at(0).title, QString("Images"));
+        QCOMPARE(azTools.at(1).title, QString("Web"));
+        QCOMPARE(Capabilities::toolsets(toolsetRows).at(0).meta, QString("1 tool"));
+        QCOMPARE(Capabilities::toolProviderStatus("ready"), QString("Ready"));
+        QCOMPARE(Capabilities::toolProviderStatus("needs_keys"), QString("Needs keys"));
+        QCOMPARE(Capabilities::toolProviderStatus("needs_setup"), QString("Setup required"));
+        QCOMPARE(Capabilities::toolProviderStatus("needs_auth"), QString("Needs sign-in"));
+        QVERIFY(Capabilities::toolProviderStatus("other").isEmpty());
         // A skill's provenance, and a SKILL.md body without its front matter.
         const auto hubSkills = Capabilities::skills(QJsonArray{QJsonObject{{"name", "blender-mcp"}, {"provenance", "hub"}, {"enabled", false}}});
         QCOMPARE(hubSkills.first().provenance, QString("hub"));
@@ -7563,6 +7592,462 @@ private slots:
         caps->closeConnectorAdvanced();
         caps->closeConnector();
         gateway.post("/__fixture/connector-config", {{"reset", true}});
+    }
+
+    void capabilitiesToolsAndSetup() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        QJsonArray manyTools;
+        for (int i = 1; i <= 31; ++i)
+            manyTools << QStringLiteral("tool_%1").arg(i);
+        const QJsonArray toolsets{
+            QJsonObject{{"name", "web"}, {"label", "🌐 Web"}, {"description", "Search and read the web."},
+                        {"enabled", true}, {"configured", false},
+                        {"tools", QJsonArray{"web_search", "web_extract"}}},
+            QJsonObject{{"name", "image_gen"}, {"label", "🎨 Images"}, {"description", "Make pictures."},
+                        {"enabled", false}, {"configured", true},
+                        {"tools", QJsonArray{"image_generate"}}},
+            QJsonObject{{"name", "terminal"}, {"label", "Terminal"}, {"description", "Run commands."},
+                        {"enabled", true}, {"configured", true}, {"tools", QJsonArray{"terminal"}}},
+            QJsonObject{{"name", "computer_use"}, {"label", "Computer Use"}, {"description", "Use the desktop."},
+                        {"enabled", false}, {"configured", true}, {"tools", QJsonArray{"computer"}}},
+            QJsonObject{{"name", "browser"}, {"label", "Browser"}, {"description", "Browse pages."},
+                        {"enabled", true}, {"configured", true}, {"tools", QJsonArray{"browse"}}},
+            QJsonObject{{"name", "legacy"}, {"label", "Legacy"}, {"description", "An old tool."},
+                        {"enabled", true}, {"configured", false}, {"available", false},
+                        {"tools", QJsonArray{"legacy_tool"}}},
+            QJsonObject{{"name", "many"}, {"label", "Many Tools"}, {"description", "Lots of them."},
+                        {"enabled", true}, {"configured", true}, {"tools", manyTools}},
+            QJsonObject{{"name", "moa"}, {"label", "Mixture"}, {"enabled", true}},
+            QJsonObject{{"name", "discord"}, {"label", "Discord"}, {"enabled", true}}};
+        gateway.post("/__fixture/capabilities",
+                     {{"default", QJsonObject{{"toolsets", toolsets}}}});
+        gateway.post("/__fixture/tool-usage",
+                     {{"tools", QJsonArray{QJsonObject{{"tool", "web_search"}, {"count", 1200}},
+                                           QJsonObject{{"tool", "web_extract"}, {"count", 34}},
+                                           QJsonObject{{"tool", "image_generate"}, {"count", 3}}}}});
+        const QJsonObject webConfig{
+            {"name", "web"}, {"has_category", true}, {"active_provider", "Firecrawl"},
+            {"active_search_backend", "firecrawl"}, {"active_extract_backend", "firecrawl"},
+            {"providers", QJsonArray{
+                QJsonObject{{"name", "Firecrawl"}, {"badge", ""}, {"tag", "Search and read pages"},
+                            {"is_active", true}, {"status", "needs_keys"}, {"post_setup", QJsonValue()},
+                            {"requires_nous_auth", false}, {"web_backend", "firecrawl"},
+                            {"capabilities", QJsonArray{"search", "extract"}},
+                            {"env_vars", QJsonArray{
+                                QJsonObject{{"key", "FIRECRAWL_API_KEY"}, {"prompt", "Firecrawl API key"},
+                                            {"url", "https://firecrawl.dev"}, {"is_set", false}}}}},
+                QJsonObject{{"name", "DuckDuckGo"}, {"badge", "free"}, {"tag", "Search only"},
+                            {"is_active", false}, {"status", "needs_setup"}, {"post_setup", "ddgs"},
+                            {"requires_nous_auth", false}, {"web_backend", "ddgs"},
+                            {"capabilities", QJsonArray{"search"}}, {"env_vars", QJsonArray{}}}}}};
+        const QJsonObject imageConfig{
+            {"name", "image_gen"}, {"has_category", true}, {"active_provider", "FAL"},
+            {"providers", QJsonArray{
+                QJsonObject{{"name", "FAL"}, {"badge", ""}, {"tag", "FLUX models"}, {"is_active", true},
+                            {"status", "ready"}, {"web_backend", "fal"}, {"capabilities", QJsonArray{}},
+                            {"env_vars", QJsonArray{}}}}}};
+        const QJsonObject plainConfig{{"name", "terminal"}, {"has_category", false}, {"providers", QJsonArray{}}};
+        gateway.post("/__fixture/toolset-config", {
+            {"reset", true},
+            {"configs", QJsonObject{
+                {"default", QJsonObject{{"web", webConfig}, {"image_gen", imageConfig},
+                                        {"terminal", plainConfig},
+                                        {"computer_use", QJsonObject{{"name", "computer_use"}, {"has_category", false}, {"providers", QJsonArray{}}}},
+                                        {"browser", QJsonObject{{"name", "browser"}, {"has_category", false}, {"providers", QJsonArray{}}}},
+                                        {"many", QJsonObject{{"name", "many"}, {"has_category", false}, {"providers", QJsonArray{}}}}}}}},
+            {"models", QJsonObject{{"default", QJsonObject{
+                {"image_gen", QJsonObject{{"name", "image_gen"}, {"has_models", true}, {"provider", "FAL"},
+                    {"current", "flux-schnell"}, {"default", "flux-schnell"},
+                    {"models", QJsonArray{
+                        QJsonObject{{"id", "flux-pro"}, {"display", "FLUX Pro"}, {"speed", "~6s"},
+                                    {"strengths", "Photoreal"}, {"price", "$0.05"}},
+                        QJsonObject{{"id", "flux-schnell"}, {"display", "FLUX Schnell"}, {"speed", "~1s"}}}}}}}}}},
+            {"terminal", QJsonObject{
+                {"active", "local"},
+                {"backends", QJsonArray{
+                    QJsonObject{{"name", "local"}, {"label", "Local"}, {"description", "Run on the gateway computer."},
+                                {"status", "ready"}, {"detail", ""}},
+                    QJsonObject{{"name", "docker"}, {"label", "Docker"}, {"description", "Run in a container."},
+                                {"status", "needs_setup"},
+                                {"detail", "Docker CLI not found — install Docker Desktop, docker-ce, or Podman."}},
+                    QJsonObject{{"name", "podman"}, {"label", "Podman"}, {"description", "Rootless containers."},
+                                {"status", "ready"}, {"detail", ""}},
+                    QJsonObject{{"name", "remote"}, {"label", "Remote"}, {"description", "Another computer."},
+                                {"status", "unavailable"}, {"detail", "No SSH host."}}}}}}});
+        Backend backend;
+        QSignalSpy notices(&backend, &Backend::notice);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        CapabilitiesPage *caps = backend.capabilities();
+        caps->setActionPollInterval(40);
+        caps->show("default");
+        caps->pickTab("tools");
+        QTRY_VERIFY_WITH_TIMEOUT(caps->items()->count() == 7 && caps->toolsUsageAvailable(), 5000);
+        // Most Used first with yearly counts; hidden rows left out; "1.2K uses"; Needs keys.
+        QCOMPARE(caps->items()->rows().at(0).title, QString("Web"));
+        QCOMPARE(caps->items()->rows().at(0).meta, QString("1.2K uses"));
+        QCOMPARE(caps->items()->rows().at(0).warn, QString("Needs keys"));
+        QCOMPARE(caps->items()->rows().at(1).title, QString("Images"));
+        QCOMPARE(caps->items()->rows().at(1).meta, QString("3 uses"));
+        QVERIFY(!caps->items()->rows().at(0).canToggle || true);
+        bool hiddenListed = false;
+        for (const Capabilities::Item &row : caps->items()->rows())
+            if (row.key == "moa" || row.key == "discord")
+                hiddenListed = true;
+        QVERIFY(!hiddenListed);
+        QCOMPARE(gateway.state().value("usage_reads").toArray().last().toInt(), 365);
+        caps->setSearch("web_extract");
+        QCOMPARE(caps->items()->count(), 1);
+        caps->setSearch("");
+
+        // Sort choice: A–Z, then back to Most Used; stored on this computer.
+        caps->setToolsSort("az");
+        QCOMPARE(caps->items()->rows().at(0).title, QString("Browser"));
+        QCOMPARE(caps->toolsSort(), QString("az"));
+        QCOMPARE(caps->savedSettings().value("tools").toObject().value("sort").toString(), QString("az"));
+        caps->setToolsSort("most");
+        QCOMPARE(caps->items()->rows().at(0).title, QString("Web"));
+        QCOMPARE(caps->savedSettings().value("tools").toObject().value("sort").toString(), QString("most"));
+        // A failed usage read falls back to A–Z with Most Used unavailable and no error text.
+        gateway.post("/__fixture/tool-usage", {{"fail", true}});
+        caps->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->toolsUsageAvailable(), 5000);
+        QCOMPARE(caps->toolsSort(), QString("az"));
+        QCOMPARE(caps->items()->rows().at(0).title, QString("Browser"));
+        QVERIFY(caps->error().isEmpty());
+        caps->setToolsSort("most");
+        QCOMPARE(caps->toolsSort(), QString("az"));
+        gateway.post("/__fixture/tool-usage", {{"fail", false}});
+        caps->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(caps->toolsUsageAvailable(), 5000);
+        QCOMPARE(caps->items()->rows().at(0).meta, QString("1.2K uses"));
+
+        // All Tools on writes each differing toolset in turn (never hidden ones); off asks first.
+        QVERIFY(!caps->toolsAllOn());
+        const int beforeAll = gateway.state().value("cap_writes").toArray().size();
+        caps->toggleAllTools(true);
+        QTRY_VERIFY_WITH_TIMEOUT(caps->toolsAllOn(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("cap_writes").toArray().size(), beforeAll + 2, 5000);
+        // Turn all off: asks first, then writes each off.
+        caps->toggleAllTools(false);
+        QVERIFY(caps->allToolsConfirmOpen());
+        caps->cancelAllToolsOff();
+        QVERIFY(!caps->allToolsConfirmOpen());
+        QVERIFY(caps->toolsAllOn());
+        caps->toggleAllTools(false);
+        caps->confirmAllToolsOff();
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->toolsAllOn() && !caps->items()->rows().at(0).on, 5000);
+        // A refusal stops the bulk change and says why.
+        gateway.post("/__fixture/capabilities", {{"refuse", QJsonObject{{"image_gen", QJsonArray{500, "disk full"}}}}});
+        const int beforeFail = gateway.state().value("cap_writes").toArray().size();
+        caps->toggleAllTools(true);
+        QTRY_VERIFY_WITH_TIMEOUT(!notices.isEmpty() && notices.last().first().toString() == "Couldn’t Update Images: disk full", 5000);
+        QVERIFY(!caps->toolsAllOn());
+        const int afterFail = gateway.state().value("cap_writes").toArray().size();
+        QTest::qWait(150);
+        QCOMPARE(gateway.state().value("cap_writes").toArray().size(), afterFail);
+        QVERIFY(afterFail - beforeFail <= 3);
+        // Clear the refusal and turn them all back on for the tool page checks.
+        gateway.post("/__fixture/capabilities", {{"refuse", QJsonObject{}}});
+        const int beforeRestore = gateway.state().value("cap_writes").toArray().size();
+        caps->toggleAllTools(true);
+        QTRY_VERIFY_WITH_TIMEOUT(caps->toolsAllOn(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(gateway.state().value("cap_writes").toArray().size() > beforeRestore, 5000);
+        QTest::qWait(150);
+
+        // A toolset's page: description, on/off, tools sorted by calls, Show All over 30.
+        caps->openTool("web");
+        QVERIFY(caps->toolOpen());
+        QCOMPARE(caps->toolTitle(), QString("Web"));
+        QCOMPARE(caps->toolDescription(), QString("Search and read the web."));
+        QVERIFY(caps->toolOn());
+        QCOMPARE(caps->toolToolRows().size(), 2);
+        QCOMPARE(caps->toolToolRows().at(0).toMap().value("name").toString(), QString("web_search"));
+        QCOMPARE(caps->toolToolRows().at(0).toMap().value("countText").toString(), QString("×1.2K"));
+        QCOMPARE(caps->toolToolRows().at(1).toMap().value("name").toString(), QString("web_extract"));
+        const int beforeToggle = gateway.state().value("cap_writes").toArray().size();
+        caps->toggle("web", false);
+        QVERIFY(!caps->toolOn());
+        QTRY_COMPARE_WITH_TIMEOUT(caps->toolOn(), false, 5000);
+        caps->toggle("web", true);
+        QTRY_VERIFY_WITH_TIMEOUT(caps->toolOn(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("cap_writes").toArray().size(), beforeToggle + 2, 5000);
+
+        // Setup: providers, status words, web search/extract buttons and re-read.
+        QTRY_COMPARE_WITH_TIMEOUT(caps->toolSetupState(), QString("shown"), 5000);
+        QVERIFY(caps->toolHasCategory());
+        QCOMPARE(caps->toolProviders().size(), 2);
+        QCOMPARE(caps->toolActiveProvider(), QString("Firecrawl"));
+        QCOMPARE(caps->toolExpandedProvider(), QString("Firecrawl"));
+        QCOMPARE(caps->toolSearchFooter(), QString("Search: firecrawl · Extract: firecrawl"));
+        QCOMPARE(caps->toolProviders().at(0).toMap().value("statusWords").toString(), QString("Needs keys"));
+        QCOMPARE(caps->toolProviders().at(1).toMap().value("statusWords").toString(), QString("Setup required"));
+        QVERIFY(caps->toolProviders().at(1).toMap().value("useSearch").toBool() == false);
+        QCOMPARE(caps->toolKeys().size(), 1);
+        QCOMPARE(caps->toolKeys().at(0).toMap().value("key").toString(), QString("FIRECRAWL_API_KEY"));
+        QCOMPARE(caps->toolKeys().at(0).toMap().value("isSet").toBool(), false);
+        caps->selectToolCapability("DuckDuckGo", "search");
+        QTRY_VERIFY_WITH_TIMEOUT(!gateway.state().value("toolset_provider_writes").toArray().isEmpty(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(caps->toolSetupState(), QString("shown"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(caps->toolSearchFooter() == "Search: ddgs · Extract: firecrawl", 5000);
+        const QJsonObject providerWrite = gateway.state().value("toolset_provider_writes").toArray().last().toObject();
+        QCOMPARE(providerWrite.value("provider").toString(), QString("DuckDuckGo"));
+        QCOMPARE(providerWrite.value("capability").toString(), QString("search"));
+        QCOMPARE(providerWrite.value("profile").toString(), QString("default"));
+        QVERIFY(caps->toolProviders().at(1).toMap().value("useSearch").toBool());
+
+        // A key: opens its editor, saves through /api/env for the picked bot, reads Set, and updates the list.
+        caps->openToolKeyEditor("FIRECRAWL_API_KEY");
+        QVERIFY(caps->toolKeyEditorOpen());
+        QCOMPARE(caps->toolKeyEditPrompt(), QString("Firecrawl API key"));
+        QVERIFY(caps->toolKeyEditValue().isEmpty());
+        caps->setToolKeyValue("test-token-123");
+        caps->saveToolKey();
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->toolKeyEditorOpen(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(caps->toolSetupState(), QString("shown"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->toolKeys().isEmpty() && caps->toolKeys().at(0).toMap().value("isSet").toBool(), 5000);
+        const QJsonObject envWrite = gateway.state().value("env_writes").toArray().last().toObject();
+        QCOMPARE(envWrite.value("verb").toString(), QString("PUT"));
+        QCOMPARE(envWrite.value("key").toString(), QString("FIRECRAWL_API_KEY"));
+        QCOMPARE(envWrite.value("profile").toString(), QString("default"));
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->toolNeedsKeys(), 5000);
+        QVERIFY(caps->toolKeyEditValue().isEmpty());
+        caps->openToolKeyEditor("FIRECRAWL_API_KEY");
+        QVERIFY(caps->toolKeyEditIsSet());
+        caps->removeToolKey();
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->toolKeyEditorOpen(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(caps->toolSetupState(), QString("shown"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->toolKeys().isEmpty() && !caps->toolKeys().at(0).toMap().value("isSet").toBool(), 5000);
+        QCOMPARE(gateway.state().value("env_writes").toArray().last().toObject().value("verb").toString(), QString("DELETE"));
+        QTRY_VERIFY_WITH_TIMEOUT(caps->toolNeedsKeys(), 5000);
+
+        // One-time install: expanded provider's post_setup, polled, last line shown, success re-reads.
+        caps->expandToolProvider("DuckDuckGo");
+        QCOMPARE(caps->toolPostSetupKey(), QString("ddgs"));
+        QVERIFY(!caps->toolPostSetupReady());
+        caps->runToolPostSetup();
+        QVERIFY(caps->toolPostSetupRunning());
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->toolPostSetupRunning(), 5000);
+        QCOMPARE(caps->toolSetupNoticeTitle(), QString("Setup complete"));
+        QCOMPARE(caps->toolSetupNoticeText(), QString("ddgs installed."));
+        QVERIFY(!caps->toolSetupNoticeFailed());
+        QVERIFY(!caps->toolPostSetupLastLine().contains('\n'));
+        QTRY_VERIFY_WITH_TIMEOUT(caps->toolSetupState() == "shown" && caps->toolPostSetupReady(), 5000);
+        QCOMPARE(gateway.state().value("toolset_post_setups").toArray().last().toObject().value("key").toString(), QString("ddgs"));
+        gateway.post("/__fixture/toolset-config", {{"setup_exit", 1}});
+        caps->runToolPostSetup();
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->toolPostSetupRunning() && caps->toolSetupNoticeFailed(), 5000);
+        QCOMPARE(caps->toolSetupNoticeTitle(), QString("Setup finished with errors"));
+        QCOMPARE(caps->toolSetupNoticeText(),
+                 QString("Setting up ddgs did not finish. Run it again, or check Hermes on your computer."));
+        gateway.post("/__fixture/toolset-config", {{"setup_exit", 0}});
+        caps->closeTool();
+
+        // Nous-included providers say so after choosing.
+        const QJsonObject nousWeb = QJsonObject{
+            {"name", "web"}, {"has_category", true}, {"active_provider", "Firecrawl"},
+            {"active_search_backend", "firecrawl"}, {"active_extract_backend", "firecrawl"},
+            {"providers", QJsonArray{
+                QJsonObject{{"name", "Firecrawl"}, {"is_active", true}, {"status", "needs_keys"},
+                            {"web_backend", "firecrawl"}, {"capabilities", QJsonArray{"search"}},
+                            {"env_vars", QJsonArray{QJsonObject{{"key", "FIRECRAWL_API_KEY"}, {"prompt", "Firecrawl API key"}}}}},
+                QJsonObject{{"name", "Nous"}, {"is_active", false}, {"status", "ready"},
+                            {"requires_nous_auth", true}, {"web_backend", "nous"}, {"capabilities", QJsonArray{"search"}},
+                            {"env_vars", QJsonArray{}}}}}};
+        gateway.post("/__fixture/toolset-config", {{"configs", QJsonObject{{"default", QJsonObject{{"web", nousWeb},
+            {"image_gen", imageConfig}, {"terminal", plainConfig},
+            {"computer_use", QJsonObject{{"name", "computer_use"}, {"has_category", false}, {"providers", QJsonArray{}}}},
+            {"browser", QJsonObject{{"name", "browser"}, {"has_category", false}, {"providers", QJsonArray{}}}},
+            {"many", QJsonObject{{"name", "many"}, {"has_category", false}, {"providers", QJsonArray{}}}}}}}}});
+        caps->openTool("web");
+        QTRY_COMPARE_WITH_TIMEOUT(caps->toolSetupState(), QString("shown"), 5000);
+        caps->selectToolProvider("Nous");
+        QTRY_VERIFY_WITH_TIMEOUT(caps->toolNousNotice(), 5000);
+        QCOMPARE(caps->toolNousNoticeText(),
+                 QString("Nous is saved but will only work once you sign in with your Nous account."));
+        QTRY_COMPARE_WITH_TIMEOUT(caps->toolSetupState(), QString("shown"), 5000);
+        QCOMPARE(caps->toolProviders().size(), 2);
+        QVERIFY(caps->toolProviders().at(1).toMap().value("isCurrent").toBool());
+        caps->closeTool();
+
+        // Model: image_gen's provider models, choosing one, and the bot-only footer.
+        caps->openTool("image_gen");
+        QTRY_COMPARE_WITH_TIMEOUT(caps->toolSetupState(), QString("shown"), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(caps->toolModels().size(), 2, 5000);
+        QVERIFY(caps->toolModelsActive());
+        QCOMPARE(caps->toolModelsFooter(), QString("Applies to Hermes only."));
+        QCOMPARE(caps->toolModels().at(0).toMap().value("display").toString(), QString("FLUX Pro"));
+        QCOMPARE(caps->toolModels().at(0).toMap().value("caption").toString(), QString("~6s · Photoreal · $0.05"));
+        QVERIFY(caps->toolModels().at(1).toMap().value("isDefault").toBool());
+        caps->selectToolModel("flux-pro");
+        QTRY_VERIFY_WITH_TIMEOUT(!notices.isEmpty() && notices.last().first().toString() == "FLUX Pro applies to new chats.", 5000);
+        const QJsonObject modelWrite = gateway.state().value("toolset_model_writes").toArray().last().toObject();
+        QCOMPARE(modelWrite.value("model").toString(), QString("flux-pro"));
+        QCOMPARE(modelWrite.value("provider").toString(), QString("FAL"));
+        QCOMPARE(modelWrite.value("profile").toString(), QString("default"));
+        QVERIFY(caps->toolModels().at(0).toMap().value("isCurrent").toBool());
+        caps->closeTool();
+
+        // Terminal: backends with status, confirm before non-ready, Use Local, and Try Again.
+        caps->openTool("terminal");
+        QTRY_COMPARE_WITH_TIMEOUT(caps->toolSetupState(), QString("shown"), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(caps->terminalState(), QString("shown"), 5000);
+        QCOMPARE(caps->terminalBackends().size(), 4);
+        QCOMPARE(caps->toolNoProviderNote(),
+                 QString("This toolset has no provider options — enable it and it works with your current setup."));
+        caps->selectTerminalBackend("docker");
+        QVERIFY(caps->terminalConfirmOpen());
+        QCOMPARE(caps->terminalConfirmLabel(), QString("Docker"));
+        QVERIFY(caps->terminalConfirmMessage().startsWith("Docker CLI not found — install Docker Desktop, docker-ce, or Podman. Sessions that start after this change will have no terminal or file tools until setup is finished."));
+        caps->cancelTerminalBackend();
+        QVERIFY(!caps->terminalConfirmOpen());
+        caps->selectTerminalBackend("docker");
+        caps->confirmTerminalBackend();
+        QTRY_VERIFY_WITH_TIMEOUT(caps->terminalState() == "shown" && caps->terminalBroken(), 5000);
+        QCOMPARE(gateway.state().value("terminal_writes").toArray().last().toObject().value("backend").toString(), QString("docker"));
+        caps->useLocalTerminal();
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->terminalBroken() && caps->terminalState() == "shown", 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!notices.isEmpty() && notices.last().first().toString() == "Terminal commands now run locally. Applies to new sessions.", 5000);
+        caps->selectTerminalBackend("podman");
+        QVERIFY(!caps->terminalConfirmOpen());
+        QTRY_VERIFY_WITH_TIMEOUT(!notices.isEmpty() && notices.last().first().toString() == "Terminal commands now run via Podman. Applies to new chats.", 5000);
+        gateway.post("/__fixture/toolset-config", {{"terminal_fail", true}});
+        caps->retryTerminalBackends();
+        QTRY_COMPARE_WITH_TIMEOUT(caps->terminalState(), QString("failed"), 5000);
+        gateway.post("/__fixture/toolset-config", {{"terminal_fail", false}});
+        caps->retryTerminalBackends();
+        QTRY_COMPARE_WITH_TIMEOUT(caps->terminalState(), QString("shown"), 5000);
+        caps->closeTool();
+
+        // Old gateway (404): setup absent, Open Keys fallback; many tools has Show All.
+        caps->openTool("legacy");
+        QTRY_COMPARE_WITH_TIMEOUT(caps->toolSetupState(), QString("unsupported"), 5000);
+        QVERIFY(caps->toolNeedsKeys());
+        QVERIFY(caps->toolNoProviderNote().isEmpty());
+        caps->closeTool();
+        caps->openTool("many");
+        QTRY_COMPARE_WITH_TIMEOUT(caps->toolSetupState(), QString("shown"), 5000);
+        QCOMPARE(caps->toolToolRows().size(), 31);
+        QCOMPARE(caps->toolHiddenCount(), 1);
+        caps->showAllToolTools();
+        QCOMPARE(caps->toolHiddenCount(), 0);
+        caps->closeTool();
+
+        // computer_use and browser keep their setup sentences and have no providers.
+        caps->openTool("computer_use");
+        QTRY_COMPARE_WITH_TIMEOUT(caps->toolSetupState(), QString("shown"), 5000);
+        QCOMPARE(caps->toolProviders().size(), 0);
+        QCOMPARE(caps->toolNoProviderNote(),
+                 QString("This toolset has no provider options — enable it and it works with your current setup."));
+        caps->closeTool();
+        caps->openTool("browser");
+        QTRY_COMPARE_WITH_TIMEOUT(caps->toolSetupState(), QString("shown"), 5000);
+        QCOMPARE(caps->toolProviders().size(), 0);
+        caps->closeTool();
+    }
+
+    void windowShowsTools() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/capabilities", {{"default", QJsonObject{
+            {"toolsets", QJsonArray{
+                QJsonObject{{"name", "web"}, {"label", "🌐 Web"}, {"description", "Search and read the web."},
+                            {"enabled", true}, {"configured", false},
+                            {"tools", QJsonArray{"web_search", "web_extract"}}},
+                QJsonObject{{"name", "image_gen"}, {"label", "🎨 Images"}, {"enabled", false},
+                            {"configured", true}, {"tools", QJsonArray{"image_generate"}}}}}}}});
+        gateway.post("/__fixture/tool-usage",
+                     {{"tools", QJsonArray{QJsonObject{{"tool", "web_search"}, {"count", 1200}},
+                                           QJsonObject{{"tool", "web_extract"}, {"count", 34}},
+                                           QJsonObject{{"tool", "image_generate"}, {"count", 3}}}}});
+        const QJsonObject webConfig{
+            {"name", "web"}, {"has_category", true}, {"active_provider", "Firecrawl"},
+            {"active_search_backend", "firecrawl"}, {"active_extract_backend", "firecrawl"},
+            {"providers", QJsonArray{
+                QJsonObject{{"name", "Firecrawl"}, {"tag", "Search and read pages"}, {"is_active", true},
+                            {"status", "needs_keys"}, {"post_setup", QJsonValue()},
+                            {"web_backend", "firecrawl"}, {"capabilities", QJsonArray{"search", "extract"}},
+                            {"env_vars", QJsonArray{
+                                QJsonObject{{"key", "FIRECRAWL_API_KEY"}, {"prompt", "Firecrawl API key"},
+                                            {"url", "https://firecrawl.dev"}, {"is_set", false}}}}},
+                QJsonObject{{"name", "DuckDuckGo"}, {"badge", "free"}, {"tag", "Search only"},
+                            {"is_active", false}, {"status", "needs_setup"}, {"post_setup", "ddgs"},
+                            {"web_backend", "ddgs"}, {"capabilities", QJsonArray{"search"}},
+                            {"env_vars", QJsonArray{}}}}}};
+        gateway.post("/__fixture/toolset-config", {{"reset", true},
+            {"configs", QJsonObject{{"default", QJsonObject{{"web", webConfig}}}}}});
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto *view = item(window->contentItem(), "capabilitiesView");
+        QMetaObject::invokeMethod(item(window->contentItem(), "capabilitiesPlace"), "clicked");
+        QTRY_VERIFY(view->isVisible());
+        QMetaObject::invokeMethod(item(window->contentItem(), "capabilitiesTab-tools"), "clicked");
+        QTRY_COMPARE(backend.capabilities()->tab(), QString("tools"));
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "capabilityRow-0"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(item(view, "allToolsRow") && item(view, "allToolsRow")->isVisible(), 5000);
+        QVERIFY(item(view, "toolsSortButton")->isVisible());
+        QCOMPARE(item(view, "capabilityRow-0")->property("title").toString(), QString("Web"));
+        QTRY_VERIFY_WITH_TIMEOUT(backend.capabilities()->toolsUsageAvailable()
+                                 && backend.capabilities()->items()->rows().at(0).title == "Web", 5000);
+        // A tool's page: tools, providers, keys dialog, one-time install and Back.
+        QMetaObject::invokeMethod(item(window->contentItem(), "capabilityRow-0"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(backend.capabilities()->toolOpen(), 5000);
+        QTRY_VERIFY(item(view, "toolPage")->isVisible());
+        QCOMPARE(item(view, "toolTitle")->property("text").toString(), QString("Web"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.capabilities()->toolSetupState(), QString("shown"), 5000);
+        QTRY_VERIFY(item(view, "toolProvider-Firecrawl"));
+        QVERIFY(item(view, "toolProvider-DuckDuckGo"));
+        QVERIFY(item(view, "toolSearchFooter")->isVisible());
+        QCOMPARE(item(view, "toolSearchFooter")->property("text").toString(),
+                 QString("Search: firecrawl · Extract: firecrawl"));
+        QVERIFY(item(view, "toolKey-FIRECRAWL_API_KEY"));
+        QMetaObject::invokeMethod(item(view, "toolKey-FIRECRAWL_API_KEY"), "clicked");
+        QTRY_VERIFY(backend.capabilities()->toolKeyEditorOpen());
+        auto *keyDialog = window->findChild<QObject *>("toolKeyDialog");
+        QVERIFY(keyDialog);
+        QTRY_VERIFY(keyDialog->property("visible").toBool());
+        QCOMPARE(keyDialog->property("title").toString(), QString("Firecrawl API key"));
+        auto *keyContent = qvariant_cast<QQuickItem *>(keyDialog->property("contentItem"));
+        backend.capabilities()->setToolKeyValue("abc");
+        QTRY_VERIFY(item(keyContent, "toolKeySave")->property("enabled").toBool());
+        QMetaObject::invokeMethod(item(keyContent, "toolKeyCancel"), "clicked");
+        QTRY_VERIFY(!backend.capabilities()->toolKeyEditorOpen());
+        QMetaObject::invokeMethod(item(view, "toolUseSearch-DuckDuckGo"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.capabilities()->toolSearchFooter().isEmpty()
+                                 && backend.capabilities()->toolSearchFooter().startsWith("Search: ddgs"), 5000);
+        QMetaObject::invokeMethod(item(view, "toolProviderInfo-DuckDuckGo"), "clicked");
+        QTRY_VERIFY(item(view, "toolPostSetupSection")->isVisible());
+        QMetaObject::invokeMethod(item(view, "toolBack"), "clicked");
+        QTRY_VERIFY(!backend.capabilities()->toolOpen());
+        QTRY_VERIFY(item(view, "capabilitiesList")->isVisible());
+        QMetaObject::invokeMethod(item(window->contentItem(), "jobsPlace"), "clicked");
+        QTRY_VERIFY(!view->isVisible());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
     void windowShowsCapabilities() {

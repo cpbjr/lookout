@@ -127,7 +127,9 @@ STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'his
          'oauth_polls': [], 'oauth_cancels': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'graph_reads': [], 'node_reads': [], 'foreign': [], 'workspace': [], 'workspace_writes': 0,
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
          'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': [],
-         'process_reads': 0, 'process_params': [], 'compresses': [], 'side_tasks': [], 'inbox_calls': []}
+         'process_reads': 0, 'process_params': [], 'compresses': [], 'side_tasks': [], 'inbox_calls': [],
+         'toolset_config_reads': [], 'toolset_provider_writes': [], 'toolset_post_setups': [],
+         'toolset_model_reads': [], 'toolset_model_writes': [], 'terminal_writes': []}
 QUEUE = {}       # request_id -> entry
 ASKS = {}        # srq id -> Ask, the questions and prompts still waiting
 DISPLAY = {'show_reasoning': True, 'tool_progress': 'all'}   # GET /api/config's display section
@@ -186,6 +188,31 @@ OAUTH_SESSIONS = {}
 # POST /__fixture/connector-config: mcp_servers for GET /api/config and connector logs for GET /api/logs.
 CONNECTOR_CONFIG = {'servers': {}, 'config_fail': False, 'logs_mcp': [], 'logs_agent': [],
                     'logs_fail': False, 'logs_no_file': False}
+# Tools: yearly call counts for /api/analytics/usage and toolset setup fixture state (POST /__fixture/tool-usage,
+# POST /__fixture/toolset-config, HQ's spec 3x-capabilities §4 and §4.3).
+CAPS_USAGE = {'tools': [], 'fail': False}
+TOOLSET_CONFIG = {}          # profile → toolset name → config answer
+TOOLSET_MODELS = {}          # profile → toolset name → models answer
+TOOLSET_MODEL_CURRENT = {}   # profile → toolset name → current model id
+TOOLSET_FIXTURE = {'config_fail': False, 'models_fail': False, 'terminal_fail': False,
+                   'setup_exit': 0, 'setup_lines': []}
+TERMINAL_FIXTURE = {'active': 'local', 'backends': []}
+
+
+def sync_toolset_configured():
+    for profile, toolsets in TOOLSET_CONFIG.items():
+        by_name = {row.get('name'): row for row in CAPS.get(profile, {}).get('toolsets', [])}
+        for name, config in toolsets.items():
+            toolset = by_name.get(name)
+            if not toolset or 'configured' not in toolset:
+                continue
+            active_name = config.get('active_provider')
+            active = next((p for p in config.get('providers') or [] if p.get('name') == active_name), None)
+            if active and active.get('env_vars'):
+                toolset['configured'] = all(bool(ENV.get(v.get('key'), {}).get('is_set'))
+                                            for v in active['env_vars'])
+            elif active and active.get('post_setup'):
+                toolset['configured'] = active.get('status') == 'ready'
 DEFAULT_PROFILE = {'description': ''}  # the default bot's description (profiles.configure)
 
 
@@ -332,7 +359,8 @@ def usage_of(days):
             'daily': daily,
             'by_model': [{'model': 'claude-sonnet-5', 'input_tokens': 9000, 'output_tokens': 3000, 'sessions': 4, 'estimated_cost': 1.5},
                          {'model': 'gpt-6-mini', 'input_tokens': 500, 'output_tokens': 120}],
-            'skills': {'summary': {}, 'top_skills': [{'skill': 'arxiv', 'total_count': 12}, {'skill': 'blender', 'view_count': 2, 'manage_count': 1}]}}
+            'skills': {'summary': {}, 'top_skills': [{'skill': 'arxiv', 'total_count': 12}, {'skill': 'blender', 'view_count': 2, 'manage_count': 1}]},
+            'tools': list(CAPS_USAGE.get('tools') or [])}
 
 
 # The slash menu (HQ's spec 3x-composer §9): a small commands catalog, its skills, and options for /reasoning.
@@ -461,7 +489,7 @@ ENDPOINTS = [{'id': 'home-server', 'name': 'Home Server', 'base_url': 'http://19
               'models': ['llama-3', 'qwen-2.5'], 'has_api_key': False, 'is_current': False, 'source': 'providers'}]
 
 
-def providers_rest(verb, path, body):
+def providers_rest(verb, path, body, profile='default'):
     """/api/env, /api/providers/oauth and /api/providers/custom-endpoints, as Settings › Providers uses them."""
     if path == '/api/env':
         if verb == 'GET':
@@ -473,19 +501,21 @@ def providers_rest(verb, path, body):
             else:
                 return 404, {'detail': f'Unknown key: {key}'}
         if verb == 'PUT' and ENV_FIXTURE.get('fail_put'):
-            STATE['env_writes'].append({'verb': 'PUT_FAILED', 'key': key, 'set': bool((body or {}).get('value'))})
+            STATE['env_writes'].append({'verb': 'PUT_FAILED', 'key': key, 'set': bool((body or {}).get('value')), 'profile': profile})
             return 500, {'detail': 'Could not save the key'}
-        STATE['env_writes'].append({'verb': verb, 'key': key, 'set': bool((body or {}).get('value'))})
+        STATE['env_writes'].append({'verb': verb, 'key': key, 'set': bool((body or {}).get('value')), 'profile': profile})
         if verb == 'PUT':
             value = (body or {}).get('value') or ''
             if not value:
                 return 422, {'detail': 'A value is required'}
             ENV[key]['is_set'] = True
             ENV[key]['redacted_value'] = value[:4] + '…' + value[-4:]
+            sync_toolset_configured()
             return 200, {'ok': True}
         if verb == 'DELETE':
             ENV[key]['is_set'] = False
             ENV[key].pop('redacted_value', None)
+            sync_toolset_configured()
             return 200, {'ok': True}
     if path == '/api/providers/oauth' and verb == 'GET':
         return 200, {'providers': OAUTH}
@@ -507,6 +537,117 @@ def providers_rest(verb, path, body):
             return 404, {'detail': 'Unknown endpoint'}
         STATE['env_writes'].append({'verb': 'DELETE_ENDPOINT', 'key': ident})
         return 200, {'ok': True}
+    return 404, {'detail': 'Not found'}
+
+
+# Tools setup (§4.3): config, provider choice, one-time install, models and terminal backends.
+def _toolset_config(profile, name):
+    return TOOLSET_CONFIG.setdefault(profile, {}).get(name)
+
+
+def _mark_provider_ready(profile, toolset, key):
+    config = _toolset_config(profile, toolset)
+    if not config:
+        return
+    for provider in config.get('providers') or []:
+        if provider.get('post_setup') == key:
+            provider['status'] = 'ready'
+
+
+def toolset_rest(verb, path, profile, query, body):
+    body = body or {}
+    if verb == 'GET' and path.startswith('/api/tools/toolsets/') and path.endswith('/config'):
+        name = unquote(path[len('/api/tools/toolsets/'):-len('/config')])
+        with LOCK:
+            STATE['toolset_config_reads'].append({'profile': profile, 'name': name})
+            if TOOLSET_FIXTURE.get('config_fail'):
+                return 500, {'detail': 'setup failed'}
+            config = _toolset_config(profile, name)
+            if config is None:
+                return 404, {'detail': 'Toolset config not available'}
+            answer = copy.deepcopy(config)
+            for provider in answer.get('providers') or []:
+                for var in provider.get('env_vars') or []:
+                    env_key = var.get('key')
+                    if env_key in ENV:
+                        var['is_set'] = bool(ENV[env_key].get('is_set'))
+            sync_toolset_configured()
+            return 200, answer
+    if verb == 'PUT' and path.startswith('/api/tools/toolsets/') and path.endswith('/provider'):
+        name = unquote(path[len('/api/tools/toolsets/'):-len('/provider')])
+        provider = body.get('provider') or ''
+        capability = body.get('capability')
+        with LOCK:
+            STATE['toolset_provider_writes'].append({'profile': profile, 'name': name, 'provider': provider,
+                                                      'capability': capability})
+            config = _toolset_config(profile, name)
+            if config is None:
+                return 404, {'detail': 'Toolset config not available'}
+            row = next((p for p in config.get('providers') or [] if p.get('name') == provider), None)
+            if row is None:
+                return 400, {'detail': f'Unknown provider: {provider}'}
+            if capability in ('search', 'extract'):
+                config['active_search_backend' if capability == 'search' else 'active_extract_backend'] = row.get('web_backend')
+            else:
+                config['active_provider'] = provider
+                for p in config.get('providers') or []:
+                    p['is_active'] = p.get('name') == provider
+            answer = {'ok': True, 'name': name, 'provider': provider}
+            if row.get('requires_nous_auth') and not config.get('nous_signed_in'):
+                answer.update({'needs_nous_auth': True, 'feature': 'web'})
+            return 200, answer
+    if verb == 'POST' and path.startswith('/api/tools/toolsets/') and path.endswith('/post-setup'):
+        name = unquote(path[len('/api/tools/toolsets/'):-len('/post-setup')])
+        key = body.get('key') or ''
+        with LOCK:
+            STATE['toolset_post_setups'].append({'profile': profile, 'name': name, 'key': key})
+            exit_code = int(TOOLSET_FIXTURE.get('setup_exit') or 0)
+            configured = list(TOOLSET_FIXTURE.get('setup_lines') or [])
+            lines = [(0, text) for text in configured] if configured else (
+                [(0, 'Preparing ' + key), (0.25, 'Installed ' + key)] if exit_code == 0
+                else [(0, 'Preparing ' + key), (0.25, 'Setup failed for ' + key)])
+            begin_action('tools-post-setup', 0.25, lines, exit_code=exit_code,
+                         then=lambda: _mark_provider_ready(profile, name, key))
+        return 200, {'ok': True, 'name': 'tools-post-setup', 'key': key}
+    if verb == 'GET' and path.startswith('/api/tools/toolsets/') and path.endswith('/models'):
+        name = unquote(path[len('/api/tools/toolsets/'):-len('/models')])
+        provider = query.get('provider', '')
+        with LOCK:
+            STATE['toolset_model_reads'].append({'profile': profile, 'name': name, 'provider': provider})
+            if TOOLSET_FIXTURE.get('models_fail'):
+                return 500, {'detail': 'models failed'}
+            answer = (TOOLSET_MODELS.get(profile) or {}).get(name)
+            if not answer:
+                return 404, {'detail': 'No models for this toolset'}
+            answer = copy.deepcopy(answer)
+            current = (TOOLSET_MODEL_CURRENT.get(profile) or {}).get(name)
+            if current:
+                answer['current'] = current
+            return 200, answer
+    if verb == 'PUT' and path.startswith('/api/tools/toolsets/') and path.endswith('/model'):
+        name = unquote(path[len('/api/tools/toolsets/'):-len('/model')])
+        model = body.get('model') or ''
+        provider = body.get('provider') or ''
+        with LOCK:
+            STATE['toolset_model_writes'].append({'profile': profile, 'name': name, 'model': model, 'provider': provider})
+            TOOLSET_MODEL_CURRENT.setdefault(profile, {})[name] = model
+        return 200, {'ok': True, 'name': name, 'model': model, 'provider': provider}
+    if verb == 'GET' and path == '/api/tools/terminal/backends':
+        with LOCK:
+            if TOOLSET_FIXTURE.get('terminal_fail'):
+                return 500, {'detail': 'terminal failed'}
+            backends = copy.deepcopy(TERMINAL_FIXTURE.get('backends') or [])
+            active = TERMINAL_FIXTURE.get('active') or 'local'
+            for row in backends:
+                row['active'] = row.get('name') == active
+                row.setdefault('status', 'ready')
+            return 200, {'active': active, 'backends': backends}
+    if verb == 'PUT' and path == '/api/tools/terminal/backend':
+        backend = body.get('backend') or ''
+        with LOCK:
+            STATE['terminal_writes'].append({'profile': profile, 'backend': backend})
+            TERMINAL_FIXTURE['active'] = backend
+        return 200, {'ok': True, 'backend': backend}
     return 404, {'detail': 'Not found'}
 
 
@@ -2757,8 +2898,9 @@ def handler(gateway):
         def providers(self, verb, path, body=None):
             if not self.session():
                 return self.reply(401, {'detail': 'unauthorized'})
+            profile = parse_qs(urlsplit(self.path).query).get('profile', ['default'])[0]
             with LOCK:
-                status, answer = providers_rest(verb, path, body or {})
+                status, answer = providers_rest(verb, path, body or {}, profile)
             return self.reply(status, answer)
 
         def profiles(self, verb, path, body=None):
@@ -2829,6 +2971,16 @@ def handler(gateway):
                 return self.reply(404, {'detail': 'not found'})
             if path.startswith('/api/cron/jobs/'):
                 return self.cron('PUT', path, self.body_json())
+            if (path.startswith('/api/tools/toolsets/') and (path.endswith('/provider') or path.endswith('/model'))) \
+                    or path == '/api/tools/terminal/backend':
+                if not self.session():
+                    self.body_json()
+                    return self.reply(401, {'detail': 'unauthorized'})
+                query = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
+                profile = query.get('profile', 'default')
+                body = self.body_json()
+                status, answer = toolset_rest('PUT', path, profile, query, body)
+                return self.reply(status, answer)
             if path == '/api/skills/toggle' or path.startswith('/api/tools/toolsets/') or \
                     (path.startswith('/api/mcp/servers/') and path.endswith('/enabled')):
                 if not self.session():
@@ -2865,6 +3017,15 @@ def handler(gateway):
 
         def do_POST(self):
             path = self.path.split('?')[0]
+            if path.startswith('/api/tools/toolsets/') and path.endswith('/post-setup'):
+                if not self.session():
+                    self.body_json()
+                    return self.reply(401, {'detail': 'unauthorized'})
+                query = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
+                profile = query.get('profile', 'default')
+                body = self.body_json()
+                status, answer = toolset_rest('POST', path, profile, query, body)
+                return self.reply(status, answer)
             if path == '/__fixture/model':
                 body = self.body_json()
                 with LOCK:
@@ -3240,6 +3401,34 @@ def handler(gateway):
                         for kind, rows in kinds.items():
                             mine[kind] = list(rows)
                     return self.reply(200, {'profiles': sorted(CAPS)})
+            if path == '/__fixture/tool-usage':
+                body = self.body_json()
+                with LOCK:
+                    if body.pop('reset', False):
+                        CAPS_USAGE.update({'tools': [], 'fail': False})
+                    CAPS_USAGE.update(body)
+                    return self.reply(200, dict(CAPS_USAGE))
+            if path == '/__fixture/toolset-config':
+                body = self.body_json()
+                with LOCK:
+                    if body.pop('reset', False):
+                        TOOLSET_CONFIG.clear()
+                        TOOLSET_MODELS.clear()
+                        TOOLSET_MODEL_CURRENT.clear()
+                        TOOLSET_FIXTURE.update({'config_fail': False, 'models_fail': False, 'terminal_fail': False,
+                                                'setup_exit': 0, 'setup_lines': []})
+                        TERMINAL_FIXTURE.update({'active': 'local', 'backends': []})
+                    if 'configs' in body:
+                        TOOLSET_CONFIG.clear()
+                        TOOLSET_CONFIG.update(copy.deepcopy(body.pop('configs')))
+                    if 'models' in body:
+                        TOOLSET_MODELS.clear()
+                        TOOLSET_MODELS.update(copy.deepcopy(body.pop('models')))
+                    if 'terminal' in body:
+                        TERMINAL_FIXTURE.clear()
+                        TERMINAL_FIXTURE.update(copy.deepcopy(body.pop('terminal')))
+                    TOOLSET_FIXTURE.update(body)
+                    return self.reply(200, {'configs': sorted(TOOLSET_CONFIG), 'fixture': dict(TOOLSET_FIXTURE)})
             if path == '/__fixture/skill-hub':
                 body = self.body_json()
                 with LOCK:
@@ -3424,6 +3613,14 @@ def handler(gateway):
             path = self.path.split('?')[0]
             if path == '/models.dev.json':
                 return self.reply(200, MODELS_DEV)
+            if (path.startswith('/api/tools/toolsets/') and (path.endswith('/config') or path.endswith('/models'))) \
+                    or path == '/api/tools/terminal/backends':
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                query = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
+                profile = query.get('profile', 'default')
+                status, answer = toolset_rest('GET', path, profile, query, None)
+                return self.reply(status, answer)
             if is_profiles_path(path):
                 return self.profiles('GET', path)
             if is_providers_path(path):
@@ -3574,10 +3771,12 @@ def handler(gateway):
                     days = int(query.get('days', '30'))
                     with LOCK:
                         STATE['usage_reads'].append(days)
+                        if days == 365 and CAPS_USAGE.get('fail'):
+                            return self.reply(500, {'detail': 'usage failed'})
                     return self.reply(200, usage_of(days))
                 if path.startswith('/api/actions/') and path.endswith('/status'):
                     name = path[len('/api/actions/'):-len('/status')]
-                    if name not in ('gateway-restart', 'hermes-update', 'doctor', 'security-audit', 'backup') and not name.startswith('skills-'):
+                    if name not in ('gateway-restart', 'hermes-update', 'doctor', 'security-audit', 'backup', 'tools-post-setup') and not name.startswith('skills-'):
                         return self.reply(404, {'detail': f'Unknown action: {name}'})
                     with LOCK:
                         action = ACTIONS.get(name)
