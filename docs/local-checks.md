@@ -697,6 +697,16 @@ curl -s -X POST http://127.0.0.1:9400/__fixture/inbox -d '{"items": [{"session_i
 5. Press Jobs in the sidebar and press Inbox again, then press Morning digest: the chat opens with Inbox sorted, and it is marked read in the list.
 6. On your own gateway, Inbox appears in Jobs when the gateway has Cron Inbox: jobs that deliver to Inbox file their runs there, and a running delivery opens view-only until it finishes. An older gateway hides Inbox with no error.
 
+## O40: Signing in to a provider (Phase 4)
+
+Restart the fake gateway first. It has three accounts Hermes isn't signed in to: Claude Pro (a browser sign-in), GitHub Copilot (signed in on the gateway's computer) and Nous Portal (a device code).
+
+1. In Settings, press Providers ›. Under the list, Sign In to a Provider lists the three. GitHub Copilot says it signs in on your gateway's computer, with its command and Copy, and has no Sign In….
+2. Press Sign In… on Nous Portal: "Sign In to Nous Portal" shows Open Sign-In Page and the code ABCD-1234 with Copy. Approve it on the fake: `curl -s -X POST http://127.0.0.1:9400/__fixture/oauth -d '{"approve": "nous"}'`. Within a few seconds the sheet closes, "Signed in to Nous Portal" shows, and it leaves the Sign In list.
+3. Press Sign In… on Claude Pro. Paste `wrong` and press Finish Signing In: "That code wasn’t accepted." and the sheet stays open. Paste `good-code`: the sheet closes and Claude Pro joins the providers list.
+4. Start one again and press Cancel: the sheet closes, and the fake ends that sign-in.
+5. On your own gateway, sign in to a provider you use only if you mean to.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

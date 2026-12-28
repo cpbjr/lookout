@@ -696,7 +696,7 @@ Item {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             color: theme.colors.red
-            text: visible ? qsTr("Couldn’t Uninstall %1: %2").arg(page.caps.skillName, page.caps.skillUninstallError) : ""
+            text: visible ? qsTr("Couldn’t Uninstall %1: %2").arg(page.caps.skillName).arg(page.caps.skillUninstallError) : ""
         }
         Button {
             objectName: "skillUninstall"
@@ -721,7 +721,7 @@ Item {
         anchors.centerIn: parent
         width: 420
         modal: true
-        title: qsTr("Install %1 for %2?").arg(skillName, page.caps.botName)
+        title: qsTr("Install %1 for %2?").arg(skillName).arg(page.caps.botName)
         background: Rectangle { color: theme.background; border.color: theme.colors.selection; radius: theme.radius }
         contentItem: ColumnLayout {
             spacing: 12
@@ -1324,7 +1324,7 @@ Item {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 text: qsTr("Hermes will download %1 and run its code on the computer running Hermes for %2.")
-                    .arg(page.caps.pluginInstallRepo.trim(), page.caps.botName)
+                    .arg(page.caps.pluginInstallRepo.trim()).arg(page.caps.botName)
             }
             RowLayout {
                 Layout.alignment: Qt.AlignRight

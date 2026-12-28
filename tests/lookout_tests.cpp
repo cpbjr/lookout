@@ -10283,6 +10283,102 @@ private slots:
         QVERIFY(!f.readAll().contains("sk-or"));
     }
 
+    void providersAreSignedInAsHQSignsIn() {
+        QCOMPARE(Providers::safeLink(" https://login.example/authorize?x=1 "), QString("https://login.example/authorize?x=1"));
+        QVERIFY(Providers::safeLink("http://login.example/").isEmpty());
+        QVERIFY(Providers::safeLink("https://user:pw@login.example/").isEmpty());
+        QVERIFY(Providers::safeLink("javascript:alert(1)").isEmpty());
+        QVERIFY(Providers::safeLink("https://login.example/\na").isEmpty());
+
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.setSettingsPath(dir.path() + "/settings.json");
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        ProvidersPage *p = backend.providersPage();
+        p->setSignInPollInterval(100);
+        backend.settings()->open("providers");
+        QTRY_VERIFY_WITH_TIMEOUT(p->loaded(), 5000);
+        const auto ids = [&] {
+            QStringList out;
+            for (const QVariant &row : p->signIns())
+                out << row.toMap().value("id").toString() + ":" + row.toMap().value("flow").toString();
+            return out;
+        };
+        QCOMPARE(ids(), (QStringList{"claude-pro:pkce", "copilot:external", "nous:device_code"}));
+        const auto writes = [&gateway] {
+            QStringList out;
+            for (const QJsonValue &w : gateway.state().value("env_writes").toArray())
+                out << w.toObject().value("verb").toString() + ":" + w.toObject().value("key").toString();
+            return out;
+        };
+        // One that signs in on the gateway's computer has no sheet.
+        p->startSignIn("copilot");
+        QVERIFY(p->signInId().isEmpty());
+
+        // A device code: the page and the code to type there, then Hermes says it went through.
+        QSignalSpy signedIn(p, &ProvidersPage::signedIn);
+        p->startSignIn("nous");
+        QTRY_COMPARE_WITH_TIMEOUT(p->signInPhase(), QString("waiting"), 5000);
+        QCOMPARE(p->signInLink(), QString("https://portal.example/device"));
+        QCOMPARE(p->signInCode(), QString("ABCD-1234"));
+        gateway.post("/__fixture/oauth", {{"approve", "nous"}});
+        QTRY_COMPARE_WITH_TIMEOUT(signedIn.size(), 1, 5000);
+        QCOMPARE(signedIn.last().at(0).toString(), QString("Nous Portal"));
+        QVERIFY(p->signInId().isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(!ids().contains("nous:device_code"), 5000);
+
+        // A browser sign-in finished with a pasted code: a wrong one is refused and can be tried again.
+        p->startSignIn("claude-pro");
+        QTRY_COMPARE_WITH_TIMEOUT(p->signInPhase(), QString("waiting"), 5000);
+        QCOMPARE(p->signInLink(), QString("https://login.example/authorize?client=hermes"));
+        QVERIFY(p->signInCode().isEmpty());
+        p->submitSignInCode("nope");
+        QTRY_COMPARE_WITH_TIMEOUT(p->signInError(), QString("That code wasn’t accepted."), 5000);
+        QCOMPARE(p->signInPhase(), QString("waiting"));
+        p->submitSignInCode(" good-code ");
+        QTRY_COMPARE_WITH_TIMEOUT(signedIn.size(), 2, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            for (const QVariant &row : p->rows())
+                if (row.toMap().value("name").toString() == "Claude Pro")
+                    return true;
+            return false;
+        }(), 5000);
+
+        // One that's signed in now has nothing to start, and a finished sign-in isn't cancelled.
+        p->startSignIn("nous");
+        QVERIFY(p->signInId().isEmpty());
+        QCOMPARE(writes().filter("START_SIGNIN").size(), 2);
+        QVERIFY(writes().filter("CANCEL_SIGNIN").isEmpty());
+    }
+
+    void cancellingASignInEndsItOnTheGateway() {
+        QTemporaryDir dir;
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.setSettingsPath(dir.path() + "/settings.json");
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        ProvidersPage *p = backend.providersPage();
+        backend.settings()->open("providers");
+        QTRY_VERIFY_WITH_TIMEOUT(p->loaded(), 5000);
+        p->startSignIn("claude-pro");
+        QTRY_COMPARE_WITH_TIMEOUT(p->signInPhase(), QString("waiting"), 5000);
+        p->cancelSignIn();
+        QVERIFY(p->signInId().isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            for (const QJsonValue &w : gateway.state().value("env_writes").toArray())
+                if (w.toObject().value("verb").toString() == "CANCEL_SIGNIN")
+                    return true;
+            return false;
+        }(), 5000);
+    }
+
     void windowShowsProviders() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
@@ -10350,6 +10446,21 @@ private slots:
         QMetaObject::invokeMethod(addContent->findChild<QObject *>("providerAddGo"), "clicked");
         QTRY_VERIFY_WITH_TIMEOUT(!add->property("visible").toBool(), 5000);
         QTRY_VERIFY_WITH_TIMEOUT(item(view, "providerRow-3"), 5000);
+
+        // Sign In… opens the sheet with the page to open and the code to type there; Cancel ends it.
+        QTRY_VERIFY_WITH_TIMEOUT(item(view, "providerSignIn-nous"), 5000);
+        QVERIFY(!item(view, "providerSignIn-copilot")->isVisible());
+        QVERIFY(item(view, "providerCopySignIn-copilot")->isVisible());
+        QMetaObject::invokeMethod(item(view, "providerSignIn-nous"), "clicked");
+        auto *sheet = window->findChild<QObject *>("providerSignInSheet");
+        QTRY_VERIFY(sheet->property("opened").toBool());
+        QCOMPARE(sheet->property("title").toString(), QString("Sign In to Nous Portal"));
+        auto *sheetContent = qvariant_cast<QQuickItem *>(sheet->property("contentItem"));
+        QTRY_COMPARE_WITH_TIMEOUT(sheetContent->findChild<QObject *>("providerSignInUserCode")->property("text").toString(), QString("ABCD-1234"), 5000);
+        QVERIFY(sheetContent->findChild<QQuickItem *>("providerSignInOpen")->isVisible());
+        QMetaObject::invokeMethod(sheetContent->findChild<QObject *>("providerSignInClose"), "clicked");
+        QTRY_VERIFY(!sheet->property("visible").toBool());
+        QVERIFY(backend.providersPage()->signInId().isEmpty());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 

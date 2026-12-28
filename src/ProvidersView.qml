@@ -105,6 +105,109 @@ Item {
         }
     }
 
+    // Sign In: open the provider's page, type the code shown there or paste back the one it gives, and Hermes takes
+    // it from there. Closing the sheet first ends the sign-in on the gateway.
+    Dialog {
+        id: signInDialog
+        objectName: "providerSignInSheet"
+        function ask(id) {
+            signInCodeField.text = ""
+            page.providers.startSignIn(id)
+            open()
+        }
+        Connections {
+            target: page.providers
+            function onSignedIn(name) { signInDialog.close() }
+        }
+        onClosed: {
+            signInCodeField.text = ""
+            if (page.providers.signInId.length > 0)
+                page.providers.cancelSignIn()
+        }
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: 460
+        modal: true
+        title: qsTr("Sign In to %1").arg(page.providers.signInName)
+        background: Rectangle { color: theme.background; border.color: theme.colors.selection; radius: theme.radius }
+        contentItem: ColumnLayout {
+            spacing: 8
+            Label {
+                objectName: "providerSignInError"
+                visible: text.length > 0
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: theme.colors.red
+                text: page.providers.signInError
+            }
+            Label {
+                visible: page.providers.signInPhase === "starting"
+                text: qsTr("Starting the sign-in…")
+                color: theme.colors.muted
+            }
+            Button {
+                objectName: "providerSignInOpen"
+                visible: page.providers.signInLink.length > 0 && page.providers.signInPhase !== "failed"
+                font.capitalization: Font.MixedCase
+                text: qsTr("Open Sign-In Page")
+                onClicked: Qt.openUrlExternally(page.providers.signInLink)
+            }
+            RowLayout {
+                visible: page.providers.signInCode.length > 0 && page.providers.signInPhase !== "failed"
+                Label { text: qsTr("Code to type there"); color: theme.colors.muted }
+                Label { objectName: "providerSignInUserCode"; text: page.providers.signInCode; font.family: "monospace"; font.bold: true }
+                Button {
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Copy")
+                    onClicked: page.providers.copy(page.providers.signInCode)
+                }
+            }
+            // A browser sign-in may end on a page with a code to paste back here.
+            ColumnLayout {
+                visible: page.providers.signInFlow === "pkce" && (page.providers.signInPhase === "waiting" || page.providers.signInPhase === "submitting")
+                Layout.fillWidth: true
+                TextField {
+                    id: signInCodeField
+                    objectName: "providerSignInCode"
+                    Layout.fillWidth: true
+                    selectByMouse: true
+                    font.family: "monospace"
+                    placeholderText: qsTr("Paste the code or the address it ends on")
+                    onAccepted: signInGo.clicked()
+                }
+                Button {
+                    id: signInGo
+                    objectName: "providerSignInSubmit"
+                    font.capitalization: Font.MixedCase
+                    text: page.providers.signInPhase === "submitting" ? qsTr("Finishing…") : qsTr("Finish Signing In")
+                    enabled: signInCodeField.text.trim().length > 0 && page.providers.signInPhase === "waiting"
+                    onClicked: page.providers.submitSignInCode(signInCodeField.text)
+                }
+            }
+            Label {
+                visible: page.providers.signInPhase === "waiting" || page.providers.signInPhase === "submitting"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                font.pixelSize: 12
+                color: theme.colors.muted
+                text: page.providers.signInFlow === "pkce"
+                      ? qsTr("When the page sends you back to your gateway, this finishes by itself. If it shows a code instead, paste it above.")
+                      : qsTr("Type the code on that page. This finishes by itself once you approve it there.")
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                Button {
+                    objectName: "providerSignInClose"
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: page.providers.signInPhase === "failed" ? qsTr("Close") : qsTr("Cancel")
+                    onClicked: signInDialog.close()
+                }
+            }
+        }
+    }
+
     // Add Provider: a built-in provider's key, typed once and saved on the gateway.
     Dialog {
         id: addDialog
@@ -314,15 +417,68 @@ Item {
                     }
                 }
             }
-            footer: Label {
-                objectName: "providersOnOff"
-                visible: text.length > 0
+            footer: Column {
                 width: ListView.view.width
-                horizontalAlignment: Text.AlignHCenter
-                topPadding: 12
-                text: page.providers.onOff
-                color: theme.colors.muted
-                font.pixelSize: 12
+                spacing: 4
+                Label {
+                    objectName: "providersOnOff"
+                    visible: text.length > 0
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    topPadding: 12
+                    text: page.providers.onOff
+                    color: theme.colors.muted
+                    font.pixelSize: 12
+                }
+                // Accounts Hermes can sign in to and isn't yet (HQ's provider sign-in).
+                Label {
+                    visible: page.providers.signIns.length > 0
+                    x: 16
+                    topPadding: 16
+                    text: qsTr("Sign In to a Provider")
+                    font.bold: true
+                }
+                Repeater {
+                    model: page.providers.signIns
+                    delegate: RowLayout {
+                        required property var modelData
+                        required property int index
+                        objectName: "providerSignInRow-" + modelData.id
+                        x: 16
+                        width: parent.width - 40
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+                            Label { text: modelData.name; font.bold: true }
+                            Label {
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                                font.pixelSize: 12
+                                color: theme.colors.muted
+                                text: modelData.flow === "external" ? (modelData.cli.length > 0 ? qsTr("Signs in on your gateway’s computer: %1").arg(modelData.cli)
+                                                                                                  : qsTr("Signs in on your gateway’s computer."))
+                                                                    : qsTr("Not signed in")
+                            }
+                        }
+                        Button {
+                            objectName: "providerCopySignIn-" + modelData.id
+                            visible: modelData.flow === "external" && modelData.cli.length > 0
+                            flat: true
+                            font.capitalization: Font.MixedCase
+                            text: qsTr("Copy")
+                            onClicked: page.providers.copy(modelData.cli)
+                        }
+                        Button {
+                            objectName: "providerSignIn-" + modelData.id
+                            visible: modelData.flow !== "external"
+                            flat: true
+                            font.capitalization: Font.MixedCase
+                            text: qsTr("Sign In…")
+                            enabled: backend.status === "connected"
+                            onClicked: signInDialog.ask(modelData.id)
+                        }
+                    }
+                }
             }
         }
         Label {
