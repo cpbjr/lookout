@@ -247,6 +247,7 @@ QList<Item> plugins(const QJsonArray &rows) {
         }
         item.updateTo = catalogVersion.isEmpty() ? target : catalogVersion;
         item.canUninstall = item.source == u"git" || item.source == u"user";
+        item.settingsSchema = r.value("settings_schema").toArray();
         if (!item.canToggle) {
             item.key = QStringLiteral("name:") + item.title;
             item.why = QObject::tr("Update Hermes on your computer to turn this plugin on or off here.");
@@ -275,6 +276,146 @@ QString pluginSourceWords(const QString &source) {
     if (source == u"git") return QObject::tr("Installed from Git");
     if (source == u"user") return QObject::tr("Installed by hand");
     return source;
+}
+
+namespace {
+
+QString prettyJson(const QJsonValue &value) {
+    if (value.isUndefined() || value.isNull())
+        return {};
+    QJsonDocument doc;
+    if (value.isArray())
+        doc.setArray(value.toArray());
+    else if (value.isObject())
+        doc.setObject(value.toObject());
+    else
+        return {};
+    return QString::fromUtf8(doc.toJson(QJsonDocument::Indented)).trimmed();
+}
+
+struct ParsedSetting {
+    QString key;
+    QString type;
+    QString label;
+    QString description;
+    QString env;
+    QString initial;
+    QStringList choices;
+    bool required = false;
+    bool hasValue = false;
+    bool disabled = false;
+};
+
+ParsedSetting parseSetting(const QJsonObject &r) {
+    ParsedSetting out;
+    out.key = r.value("key").toString();
+    out.type = r.value("type").toString();
+    static const QSet<QString> known{"string", "number", "boolean", "enum", "secret", "json"};
+    if (!known.contains(out.type))
+        out.type = QStringLiteral("unknown");
+    out.label = r.value("label").toString().isEmpty() ? out.key : r.value("label").toString();
+    out.description = r.value("description").toString();
+    out.env = r.value("env").toString();
+    out.required = r.value("required").toBool();
+    out.hasValue = r.value("has_value").toBool();
+    for (const QJsonValue &choice : r.value("choices").toArray())
+        out.choices << choice.toString();
+    if (out.type == u"boolean") {
+        out.initial = r.value("value").toBool() ? QStringLiteral("true") : QStringLiteral("false");
+    } else if (out.type == u"number") {
+        if (r.value("value").isDouble())
+            out.initial = QString::number(r.value("value").toDouble());
+    } else if (out.type == u"enum") {
+        if (r.value("value").isString() && !r.value("value").toString().isEmpty())
+            out.initial = r.value("value").toString();
+        else if (!out.choices.isEmpty())
+            out.initial = out.choices.first();
+    } else if (out.type == u"json") {
+        out.initial = prettyJson(r.value("value"));
+    } else if (out.type == u"string") {
+        out.initial = r.value("value").toString();
+    } else if (out.type == u"secret") {
+        out.initial.clear();
+    } else {
+        const QJsonValue value = r.value("value");
+        const bool present = !value.isUndefined() && !value.isNull()
+                             && !(value.isString() && value.toString().isEmpty());
+        out.initial = present ? QStringLiteral("••••••••") : QString();
+    }
+    out.disabled = out.type == u"unknown" || (out.type == u"secret" && out.env.isEmpty());
+    return out;
+}
+
+} // namespace
+
+QVariantList pluginSettings(const QJsonArray &schema) {
+    QVariantList out;
+    for (const QJsonValue &value : schema) {
+        const ParsedSetting field = parseSetting(value.toObject());
+        if (field.key.isEmpty())
+            continue;
+        QVariantMap row;
+        row.insert(QStringLiteral("key"), field.key);
+        row.insert(QStringLiteral("type"), field.type);
+        row.insert(QStringLiteral("label"), field.label);
+        row.insert(QStringLiteral("description"), field.description);
+        row.insert(QStringLiteral("required"), field.required);
+        row.insert(QStringLiteral("initial"), field.initial);
+        row.insert(QStringLiteral("choices"), field.choices);
+        row.insert(QStringLiteral("env"), field.env);
+        row.insert(QStringLiteral("hasValue"), field.hasValue);
+        row.insert(QStringLiteral("disabled"), field.disabled);
+        out << row;
+    }
+    return out;
+}
+
+SettingsSave pluginSettingsSave(const QJsonArray &schema, const QVariantMap &draft) {
+    SettingsSave out;
+    const auto fail = [&out](const QString &error) {
+        out.values = {};
+        out.secrets.clear();
+        out.changed = false;
+        out.error = error;
+        return out;
+    };
+    for (const QJsonValue &value : schema) {
+        const ParsedSetting field = parseSetting(value.toObject());
+        if (field.key.isEmpty())
+            continue;
+        const QString raw = draft.value(field.key).toString();
+        if (field.type == u"secret") {
+            if (!raw.isEmpty() && !field.env.isEmpty())
+                out.secrets.append({field.env, raw});
+            continue;
+        }
+        if (field.type == u"unknown" || raw == field.initial)
+            continue;
+        if (field.type == u"string") {
+            out.values.insert(field.key, raw);
+        } else if (field.type == u"number") {
+            bool ok = false;
+            const double number = raw.trimmed().toDouble(&ok);
+            if (raw.trimmed().isEmpty() || !ok)
+                return fail(QObject::tr("%1: expected a number").arg(field.label));
+            out.values.insert(field.key, number);
+        } else if (field.type == u"boolean") {
+            out.values.insert(field.key, raw == u"true");
+        } else if (field.type == u"enum") {
+            if (!field.choices.contains(raw))
+                return fail(QObject::tr("%1: not one of %2").arg(field.label, field.choices.join(QStringLiteral(", "))));
+            out.values.insert(field.key, raw);
+        } else if (field.type == u"json") {
+            QJsonParseError parseError;
+            const QByteArray bytes = raw.trimmed().isEmpty() ? QByteArray("null") : raw.toUtf8();
+            const QJsonDocument doc = QJsonDocument::fromJson(bytes, &parseError);
+            if (parseError.error != QJsonParseError::NoError || (!doc.isObject() && !doc.isArray()))
+                return fail(QObject::tr("%1: not valid JSON").arg(field.label));
+            out.values.insert(field.key, doc.isObject() ? QJsonValue(doc.object()) : QJsonValue(doc.array()));
+        }
+    }
+    out.changed = !out.values.isEmpty() || !out.secrets.isEmpty();
+    return out;
 }
 
 bool matches(const Item &item, const QString &query) {
@@ -407,6 +548,15 @@ void CapabilitiesPage::reset() {
     m_pluginRemoving = false;
     m_pluginUpdateConfirm.clear();
     m_pluginUpdateConfirmTitle.clear();
+    m_pluginSchema = {};
+    m_pluginSettings.clear();
+    m_pluginSavingSettings = false;
+    m_pluginSecrets.clear();
+    m_pluginValues = {};
+    m_pluginSecretIndex = 0;
+    m_pluginSaveBot.clear();
+    m_pluginSaveKey.clear();
+    m_pluginSaveName.clear();
     ++m_skillGeneration;
     m_skillOpen = false;
     m_skillName.clear();
@@ -1038,7 +1188,9 @@ void CapabilitiesPage::openPlugin(const QString &key) {
     m_pluginRemoving = false;
     m_pluginUpdateConfirm.clear();
     m_pluginUpdateConfirmTitle.clear();
+    m_pluginSavingSettings = false;
     syncPluginPage();
+    ++m_pluginSettingsVersion;
     emit changed();
 }
 
@@ -1062,6 +1214,15 @@ void CapabilitiesPage::closePlugin() {
     m_pluginRemoving = false;
     m_pluginUpdateConfirm.clear();
     m_pluginUpdateConfirmTitle.clear();
+    m_pluginSchema = {};
+    m_pluginSettings.clear();
+    m_pluginSavingSettings = false;
+    m_pluginSecrets.clear();
+    m_pluginValues = {};
+    m_pluginSecretIndex = 0;
+    m_pluginSaveBot.clear();
+    m_pluginSaveKey.clear();
+    m_pluginSaveName.clear();
     emit changed();
 }
 
@@ -1081,6 +1242,12 @@ void CapabilitiesPage::syncPluginPage() {
         m_pluginUpdateAvailable = item.updateAvailable;
         m_pluginUpdateTo = item.updateTo;
         m_pluginCanUninstall = item.canUninstall;
+        m_pluginSchema = item.settingsSchema;
+        const QVariantList fields = Capabilities::pluginSettings(m_pluginSchema);
+        if (fields != m_pluginSettings) {
+            m_pluginSettings = fields;
+            ++m_pluginSettingsVersion;
+        }
         break;
     }
 }
@@ -1214,4 +1381,126 @@ void CapabilitiesPage::uninstallPlugin() {
         emit notice(Diagnostics::failed(tr("Couldn’t Uninstall %1: %2").arg(name, why)));
         emit changed();
     });
+}
+
+QString CapabilitiesPage::savePluginSettings(const QVariantMap &draft) {
+    if (!m_client || !m_pluginOpen || !m_pluginCanToggle || m_pluginSavingSettings
+            || m_pluginUpdating || m_pluginRemoving || m_client->status() != GatewayClient::Status::Connected)
+        return QString();
+    const Capabilities::SettingsSave save = Capabilities::pluginSettingsSave(m_pluginSchema, draft);
+    if (!save.error.isEmpty())
+        return save.error;
+    if (!save.changed)
+        return QString();
+    m_pluginSavingSettings = true;
+    m_pluginValues = save.values;
+    m_pluginSecrets = save.secrets;
+    m_pluginSecretIndex = 0;
+    m_pluginSaveBot = m_bot;
+    m_pluginSaveKey = m_pluginKey;
+    m_pluginSaveName = m_pluginName;
+    m_pluginSaveGeneration = m_pluginGeneration;
+    emit changed();
+    if (m_pluginSecrets.isEmpty())
+        writePluginSettings();
+    else
+        writePluginSecret();
+    return QString();
+}
+
+void CapabilitiesPage::writePluginSecret() {
+    if (!m_client || !m_pluginOpen || !m_pluginSavingSettings
+            || m_pluginSaveGeneration != m_pluginGeneration)
+        return;
+    if (m_pluginSecretIndex >= m_pluginSecrets.size()) {
+        writePluginSettings();
+        return;
+    }
+    const auto item = m_pluginSecrets.at(m_pluginSecretIndex);
+    const int generation = m_pluginSaveGeneration;
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), m_pluginSaveBot);
+    m_client->send("PUT", QStringLiteral("/api/env"), query, QJsonObject{{"key", item.first}, {"value", item.second}},
+                   [this, generation](int status, const QByteArray &body) {
+        if (generation != m_pluginGeneration || !m_pluginOpen || !m_pluginSavingSettings)
+            return;
+        const QJsonObject json = QJsonDocument::fromJson(body).object();
+        if (status != 200 || json.value("ok") == QJsonValue(false)) {
+            QString why = json.value("detail").toString().trimmed();
+            if (why.isEmpty())
+                why = status == 0 ? tr("Your gateway didn't answer.") : tr("The gateway answered %1.").arg(status);
+            failPluginSave(why);
+            return;
+        }
+        ++m_pluginSecretIndex;
+        if (m_pluginSecretIndex < m_pluginSecrets.size())
+            writePluginSecret();
+        else
+            writePluginSettings();
+    });
+}
+
+void CapabilitiesPage::writePluginSettings() {
+    if (!m_client || !m_pluginOpen || !m_pluginSavingSettings
+            || m_pluginSaveGeneration != m_pluginGeneration)
+        return;
+    if (m_pluginValues.isEmpty()) {
+        finishPluginSave();
+        return;
+    }
+    const int generation = m_pluginSaveGeneration;
+    const QString bot = m_pluginSaveBot;
+    const QString key = m_pluginSaveKey;
+    const QJsonObject values = m_pluginValues;
+    m_client->call(QStringLiteral("plugins.manage"),
+                   QJsonObject{{"action", "settings"}, {"profile", bot}, {"key", key}, {"values", values}},
+                   [this, generation](const QJsonValue &result, const QJsonObject &error) {
+        if (generation != m_pluginGeneration || !m_pluginOpen || !m_pluginSavingSettings)
+            return;
+        if (!error.isEmpty()) {
+            failPluginSave(error.value("message").toString());
+            return;
+        }
+        const QJsonObject answer = result.toObject();
+        if (answer.value("ok") == QJsonValue(false)) {
+            QString why = answer.value("detail").toString().trimmed();
+            if (why.isEmpty())
+                why = answer.value("error").toString().trimmed();
+            if (why.isEmpty())
+                why = tr("the gateway refused it.");
+            failPluginSave(why);
+            return;
+        }
+        finishPluginSave();
+    });
+}
+
+void CapabilitiesPage::failPluginSave(const QString &why) {
+    m_pluginSavingSettings = false;
+    m_pluginSecrets.clear();
+    m_pluginValues = {};
+    m_pluginSecretIndex = 0;
+    const QString name = m_pluginSaveName;
+    m_pluginSaveName.clear();
+    QString text = tr("Could not save %1 settings").arg(name);
+    if (!why.isEmpty())
+        text = tr("%1: %2").arg(text, why);
+    emit notice(Diagnostics::failed(text));
+    emit changed();
+}
+
+void CapabilitiesPage::finishPluginSave() {
+    const QString bot = m_pluginSaveBot;
+    const QString name = m_pluginSaveName;
+    m_pluginSavingSettings = false;
+    m_pluginSecrets.clear();
+    m_pluginValues = {};
+    m_pluginSecretIndex = 0;
+    m_pluginSaveBot.clear();
+    m_pluginSaveKey.clear();
+    m_pluginSaveName.clear();
+    ++m_pluginSettingsVersion;
+    emit notice(tr("%1 settings saved.").arg(name));
+    load(bot, QStringLiteral("plugins"));
+    emit changed();
 }

@@ -12,6 +12,52 @@ Item {
     readonly property var caps: backend.capabilities
     readonly property bool hasOfficialSection: page.caps.tab === "skills"
         && (page.caps.availableSkills.count > 0 || page.caps.installing || page.caps.installNoticeTitle.length > 0)
+    property var pluginSettingsDraft: ({})
+    property int pluginSettingsVersion: -1
+    property string pluginSettingsError: ""
+
+    function setPluginSetting(key, value) {
+        var draft = Object.assign({}, pluginSettingsDraft)
+        draft[key] = value
+        pluginSettingsDraft = draft
+        pluginSettingsError = ""
+    }
+    function reseedPluginSettings() {
+        var draft = {}
+        var fields = page.caps.pluginSettings
+        for (var i = 0; i < fields.length; ++i)
+            draft[fields[i].key] = fields[i].initial
+        pluginSettingsDraft = draft
+        pluginSettingsVersion = page.caps.pluginSettingsVersion
+        pluginSettingsError = ""
+    }
+    function pluginSettingsDirty() {
+        var fields = page.caps.pluginSettings
+        for (var i = 0; i < fields.length; ++i) {
+            var field = fields[i]
+            var raw = pluginSettingsDraft[field.key]
+            if (raw === undefined)
+                raw = ""
+            if (field.type === "secret") {
+                if (raw.length > 0)
+                    return true
+            } else if (raw !== field.initial) {
+                return true
+            }
+        }
+        return false
+    }
+    function savePluginSettings() {
+        pluginSettingsError = page.caps.savePluginSettings(pluginSettingsDraft)
+    }
+
+    Connections {
+        target: page.caps
+        function onChanged() {
+            if (page.caps.pluginSettingsVersion !== page.pluginSettingsVersion)
+                page.reseedPluginSettings()
+        }
+    }
 
     ColumnLayout {
         id: mainColumn
@@ -684,7 +730,147 @@ Item {
             palette.buttonText: theme.colors.red
             onClicked: pluginUninstallDialog.open()
         }
-        Item { Layout.fillHeight: true }
+        ScrollView {
+            id: pluginSettingsScroll
+            objectName: "pluginSettings"
+            visible: page.caps.pluginSettings.length > 0
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.topMargin: 8
+            clip: true
+            ColumnLayout {
+                width: pluginSettingsScroll.availableWidth
+                spacing: 10
+                Label {
+                    Layout.leftMargin: 16
+                    text: qsTr("Settings")
+                    font.bold: true
+                }
+                Label {
+                    objectName: "pluginSettingsLegacy"
+                    visible: !page.caps.pluginCanToggle
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    color: theme.colors.muted
+                    font.pixelSize: 12
+                    text: qsTr("Update Hermes on your computer to change these here.")
+                }
+                Repeater {
+                    model: page.caps.pluginSettings
+                    delegate: ColumnLayout {
+                        id: settingRow
+                        required property var modelData
+                        required property int index
+                        readonly property string fieldKey: modelData.key
+                        readonly property string fieldType: modelData.type
+                        readonly property bool editable: page.caps.pluginCanToggle && !modelData.disabled && !page.caps.pluginSavingSettings
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 16
+                        Layout.rightMargin: 16
+                        spacing: 2
+                        Label {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            text: modelData.label + (modelData.required ? "" : " " + qsTr("(optional)"))
+                        }
+                        Label {
+                            visible: modelData.description.length > 0
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            color: theme.colors.muted
+                            font.pixelSize: 12
+                            text: modelData.description
+                        }
+                        TextField {
+                            objectName: settingRow.fieldType === "string" || settingRow.fieldType === "number"
+                                       || settingRow.fieldType === "secret" || settingRow.fieldType === "unknown"
+                                       ? "pluginSetting-" + settingRow.fieldKey : ""
+                            visible: objectName.length > 0
+                            Layout.fillWidth: true
+                            enabled: settingRow.editable
+                            selectByMouse: true
+                            echoMode: settingRow.fieldType === "secret" ? TextInput.Password : TextInput.Normal
+                            placeholderText: settingRow.fieldType === "secret" && modelData.hasValue ? "•••••••• (set)" : ""
+                            text: page.pluginSettingsDraft[settingRow.fieldKey] ?? ""
+                            onTextEdited: page.setPluginSetting(settingRow.fieldKey, text)
+                        }
+                        Switch {
+                            objectName: settingRow.fieldType === "boolean" ? "pluginSetting-" + settingRow.fieldKey : ""
+                            visible: objectName.length > 0
+                            enabled: settingRow.editable
+                            checked: (page.pluginSettingsDraft[settingRow.fieldKey] ?? "false") === "true"
+                            onToggled: page.setPluginSetting(settingRow.fieldKey, checked ? "true" : "false")
+                        }
+                        ComboBox {
+                            objectName: settingRow.fieldType === "enum" ? "pluginSetting-" + settingRow.fieldKey : ""
+                            visible: objectName.length > 0
+                            enabled: settingRow.editable
+                            Layout.fillWidth: true
+                            model: modelData.choices
+                            currentIndex: Math.max(0, modelData.choices.indexOf(page.pluginSettingsDraft[settingRow.fieldKey] ?? ""))
+                            onActivated: page.setPluginSetting(settingRow.fieldKey, currentText)
+                        }
+                        ScrollView {
+                            visible: settingRow.fieldType === "json"
+                            Layout.fillWidth: true
+                            implicitHeight: 90
+                            clip: true
+                            TextArea {
+                                objectName: settingRow.fieldType === "json" ? "pluginSetting-" + settingRow.fieldKey : ""
+                                enabled: settingRow.editable
+                                wrapMode: TextEdit.Wrap
+                                textFormat: TextEdit.PlainText
+                                font.family: "monospace"
+                                text: page.pluginSettingsDraft[settingRow.fieldKey] ?? ""
+                                onTextChanged: if (activeFocus) page.setPluginSetting(settingRow.fieldKey, text)
+                            }
+                        }
+                        Label {
+                            visible: settingRow.fieldType === "secret" && modelData.env.length > 0
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            color: theme.colors.muted
+                            font.pixelSize: 12
+                            text: qsTr("Saved as a secret on the computer running Hermes. Leave blank to keep the current value.")
+                        }
+                        Label {
+                            visible: (settingRow.fieldType === "secret" && modelData.env.length === 0) || settingRow.fieldType === "unknown"
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            color: theme.colors.muted
+                            font.pixelSize: 12
+                            text: qsTr("Set this one in Hermes on your computer.")
+                        }
+                    }
+                }
+                Label {
+                    objectName: "pluginSettingsError"
+                    visible: page.pluginSettingsError.length > 0
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    color: theme.colors.red
+                    text: page.pluginSettingsError
+                }
+                Button {
+                    objectName: "pluginSettingsSave"
+                    visible: page.caps.pluginCanToggle
+                    Layout.leftMargin: 16
+                    Layout.bottomMargin: 8
+                    font.capitalization: Font.MixedCase
+                    text: page.caps.pluginSavingSettings ? qsTr("Saving…") : qsTr("Save Settings")
+                    enabled: !page.caps.pluginSavingSettings && page.pluginSettingsDirty()
+                    onClicked: page.savePluginSettings()
+                }
+            }
+        }
+        Item {
+            Layout.fillHeight: true
+            visible: page.caps.pluginSettings.length === 0
+        }
     }
 
     Dialog {
