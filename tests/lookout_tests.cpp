@@ -6180,6 +6180,48 @@ private slots:
         QVERIFY(Capabilities::mcpSecretKey("GITHUB_TOKEN"));
         QVERIFY(!Capabilities::mcpSecretKey("X-Trace"));
         QVERIFY(!Capabilities::mcpSecretKey("ROOT"));
+        // The mask hides credentials in an entry and in log lines, keeping structure and safe headers.
+        const QJsonObject rawEntry{
+            {"url", "https://user:pass@host.example/path/abcd1234efgh5678?token=x&page=2"},
+            {"headers", QJsonObject{{"Authorization", "Bearer ghp_FIXTURESECRET0123456789"},
+                                    {"Content-Type", "application/json"}}},
+            {"env", QJsonObject{{"ROOT", "/srv"}}},
+            {"args", QJsonArray{"-y", "@x/files", "--api-key", "SECRETVALUE", "-H", "X-Auth: Bearer zzz",
+                                "--token=abc123"}},
+            {"auth", "oauth"},
+            {"tools", QJsonObject{{"exclude", QJsonArray{"delete_repo"}}}},
+            {"description", "Uses ${GITHUB_TOKEN} and eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig12345"}};
+        const QJsonObject maskedEntry = Capabilities::maskMcpEntry(rawEntry);
+        QCOMPARE(maskedEntry.value("auth").toString(), QString("oauth"));
+        QCOMPARE(maskedEntry.value("tools").toObject().value("exclude").toArray(), QJsonArray{"delete_repo"});
+        QCOMPARE(maskedEntry.value("headers").toObject().value("Authorization").toString(), QString("••••••"));
+        QCOMPARE(maskedEntry.value("headers").toObject().value("Content-Type").toString(), QString("application/json"));
+        QCOMPARE(maskedEntry.value("env").toObject().value("ROOT").toString(), QString("••••••"));
+        const QJsonArray maskedArgs = maskedEntry.value("args").toArray();
+        QCOMPARE(maskedArgs.at(0).toString(), QString("-y"));
+        QCOMPARE(maskedArgs.at(1).toString(), QString("@x/files"));
+        QCOMPARE(maskedArgs.at(2).toString(), QString("--api-key"));
+        QCOMPARE(maskedArgs.at(3).toString(), QString("••••••"));
+        QCOMPARE(maskedArgs.at(4).toString(), QString("-H"));
+        QCOMPARE(maskedArgs.at(5).toString(), QString("X-Auth: ••••••"));
+        QCOMPARE(maskedArgs.at(6).toString(), QString("--token=••••••"));
+        const QString maskedUrl = maskedEntry.value("url").toString();
+        QVERIFY(maskedUrl.startsWith("https://••••••@host.example/path/••••••?token=••••••&page=2"));
+        QVERIFY(!maskedEntry.value("description").toString().contains("GITHUB_TOKEN"));
+        QVERIFY(!maskedEntry.value("description").toString().contains("eyJhbGci"));
+        QVERIFY(maskedEntry.value("description").toString().contains("••••••"));
+        const QString maskedLine = Capabilities::maskMcpText("Authorization: Bearer ghp_FIXTURESECRET0123456789 token=secret999");
+        QVERIFY(!maskedLine.contains("FIXTURESECRET"));
+        QVERIFY(!maskedLine.contains("secret999"));
+        QVERIFY(maskedLine.contains("••••••"));
+        // A stdio server's section is after its last start marker, up to the next server's marker.
+        const QStringList mcpLines{"===== starting MCP server 'other' =====", "[other] one",
+                                   "===== starting MCP server 'files' =====", "[files] one",
+                                   "===== starting MCP server 'else' =====", "[else] two",
+                                   "===== starting MCP server 'files' =====", "[files] two",
+                                   "===== starting MCP server 'more' =====", "[more] three"};
+        QCOMPARE(Capabilities::mcpLogSection(mcpLines, "files"), QStringList{"[files] two"});
+        QVERIFY(Capabilities::mcpLogSection(mcpLines, "missing").isEmpty());
         // A skill's provenance, and a SKILL.md body without its front matter.
         const auto hubSkills = Capabilities::skills(QJsonArray{QJsonObject{{"name", "blender-mcp"}, {"provenance", "hub"}, {"enabled", false}}});
         QCOMPARE(hubSkills.first().provenance, QString("hub"));
@@ -7364,6 +7406,165 @@ private slots:
         gateway.post("/__fixture/connector-oauth", {{"reset", true}});
     }
 
+    void capabilitiesConnectorAdvancedConfigAndLogs() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        QJsonObject githubServer{{"name", "github"}, {"url", "https://api.github.example/mcp"}, {"enabled", true},
+                                 {"status", "ok"}, {"tools", 3}};
+        QJsonObject filesServer{{"name", "files"}, {"command", "npx"}, {"args", QJsonArray{"-y", "@x/files"}},
+                                {"enabled", true}, {"status", "ok"}, {"tools", 2}};
+        QJsonObject kanbanServer{{"name", "kanban"}, {"source", "plugin"}, {"plugin", "kanban"}, {"enabled", true},
+                                 {"status", "ok"}, {"tools", 4}};
+        gateway.post("/__fixture/capabilities",
+                     {{"default", QJsonObject{{"servers", QJsonArray{githubServer, filesServer, kanbanServer}}}}});
+        const QJsonObject configs{
+            {"github", QJsonObject{{"url", "https://api.github.example/mcp"},
+                                   {"headers", QJsonObject{{"Authorization", "Bearer ghp_FIXTURESECRET0123456789"}}},
+                                   {"auth", "oauth"},
+                                   {"tools", QJsonObject{{"exclude", QJsonArray{"delete_repo"}}}}}},
+            {"files", QJsonObject{{"command", "npx"},
+                                  {"args", QJsonArray{"-y", "@x/files", "--api-key", "SECRETVALUE"}},
+                                  {"env", QJsonObject{{"ROOT", "/srv"}}}}}};
+        gateway.post("/__fixture/connector-config", {{"reset", true}, {"servers", configs}});
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        CapabilitiesPage *caps = backend.capabilities();
+        caps->show("default");
+        caps->pickTab("connectors");
+        QTRY_COMPARE_WITH_TIMEOUT(caps->items()->count(), 3, 5000);
+
+        // Advanced shows the masked entry, and Copy copies only the masked text.
+        caps->openConnector("github");
+        caps->openConnectorAdvanced();
+        QVERIFY(caps->connectorAdvancedOpen());
+        QCOMPARE(caps->connectorConfigState(), QString("loading"));
+        QTRY_COMPARE_WITH_TIMEOUT(caps->connectorConfigState(), QString("shown"), 5000);
+        const QString configText = caps->connectorConfigText();
+        QVERIFY(configText.contains("••••••"));
+        QVERIFY(configText.contains("oauth"));
+        QVERIFY(configText.contains("delete_repo"));
+        QVERIFY(!configText.contains("FIXTURESECRET"));
+        QVERIFY(!configText.contains("Bearer"));
+        caps->copyConnectorConfig();
+        QCOMPARE(QGuiApplication::clipboard()->text(), configText);
+        QVERIFY(!QGuiApplication::clipboard()->text().contains("FIXTURESECRET"));
+        caps->closeConnectorAdvanced();
+        QVERIFY(!caps->connectorAdvancedOpen());
+        caps->closeConnector();
+
+        // A server not in the gateway's configuration says so, and a plugin's entry names the plugin.
+        caps->openConnector("kanban");
+        caps->openConnectorAdvanced();
+        QTRY_COMPARE_WITH_TIMEOUT(caps->connectorConfigState(), QString("missing"), 5000);
+        QCOMPARE(caps->connectorConfigMissing(),
+                 QString("This connector is not in your gateway’s configuration. It comes from the kanban plugin."));
+        caps->closeConnectorAdvanced();
+        caps->closeConnector();
+
+        // A failed read says so and Try Again loads it.
+        gateway.post("/__fixture/connector-config", {{"config_fail", true}});
+        caps->openConnector("github");
+        caps->openConnectorAdvanced();
+        QTRY_COMPARE_WITH_TIMEOUT(caps->connectorConfigState(), QString("failed"), 5000);
+        gateway.post("/__fixture/connector-config", {{"config_fail", false}});
+        caps->retryConnectorConfig();
+        QTRY_COMPARE_WITH_TIMEOUT(caps->connectorConfigState(), QString("shown"), 5000);
+        caps->closeConnectorAdvanced();
+        caps->closeConnector();
+
+        // Stdio logs: only this server's section after its last marker, masked, newest line appears within a poll.
+        const QJsonArray mcpLogs{
+            QString("===== starting MCP server 'other' ====="),
+            QString("[other] one"),
+            QString("===== starting MCP server 'else' ====="),
+            QString("[else] not ours"),
+            QString("===== starting MCP server 'files' ====="),
+            QString("[files] listening"),
+            QString("Authorization: Bearer ghp_FIXTURESECRET0123456789")};
+        gateway.post("/__fixture/connector-config", {{"logs_mcp", mcpLogs}});
+        caps->setConnectorLogsIntervals(40, 120);
+        caps->openConnector("files");
+        caps->openConnectorAdvanced();
+        QTRY_COMPARE_WITH_TIMEOUT(caps->connectorConfigState(), QString("shown"), 5000);
+        caps->openConnectorLogs();
+        QVERIFY(caps->connectorLogsOpen());
+        QTRY_COMPARE_WITH_TIMEOUT(caps->connectorLogsLines().size(), 2, 5000);
+        QVERIFY(!caps->connectorLogsLines().contains("[other] one"));
+        QVERIFY(!caps->connectorLogsLines().contains("[else] not ours"));
+        QVERIFY(caps->connectorLogsLines().contains("[files] listening"));
+        QVERIFY(caps->connectorLogsLines().filter(QString("••••••")).size() == 1);
+        QVERIFY(!caps->connectorLogsLines().join("\n").contains("FIXTURESECRET"));
+        gateway.post("/__fixture/connector-config", {{"append_mcp", "[files] ready"}});
+        QTRY_VERIFY_WITH_TIMEOUT(caps->connectorLogsLines().contains("[files] ready"), 5000);
+        QCOMPARE(caps->connectorLogsLines().last(), QString("[files] ready"));
+        caps->copyConnectorLogs();
+        QCOMPARE(QGuiApplication::clipboard()->text(), caps->connectorLogsLines().join("\n"));
+        QVERIFY(!QGuiApplication::clipboard()->text().contains("FIXTURESECRET"));
+        caps->closeConnectorLogs();
+        QVERIFY(!caps->connectorLogsOpen());
+        QVERIFY(caps->connectorAdvancedOpen());
+        caps->closeConnectorAdvanced();
+        caps->closeConnector();
+
+        // A URL server's logs come from the agent log searched for its name, masked too.
+        const QJsonArray agentLogs{
+            QString("2026-10-12 09:14:02 WARNING mcp: github: 401 Unauthorized token=secret999"),
+            QString("2026-10-12 09:14:03 INFO mcp: other: fine")};
+        gateway.post("/__fixture/connector-config", {{"logs_agent", agentLogs}});
+        caps->openConnector("github");
+        caps->openConnectorAdvanced();
+        QTRY_COMPARE_WITH_TIMEOUT(caps->connectorConfigState(), QString("shown"), 5000);
+        caps->openConnectorLogs();
+        QTRY_COMPARE_WITH_TIMEOUT(caps->connectorLogsLines().size(), 1, 5000);
+        QVERIFY(caps->connectorLogsLines().first().contains("••••••"));
+        QVERIFY(!caps->connectorLogsLines().first().contains("secret999"));
+        caps->closeConnectorLogs();
+        caps->closeConnectorAdvanced();
+        caps->closeConnector();
+
+        // 400 Unknown log file says the gateway keeps no connector logs and stops polling.
+        gateway.post("/__fixture/connector-config", {{"logs_no_file", true}});
+        caps->openConnector("files");
+        caps->openConnectorAdvanced();
+        QTRY_COMPARE_WITH_TIMEOUT(caps->connectorConfigState(), QString("shown"), 5000);
+        caps->openConnectorLogs();
+        QTRY_COMPARE_WITH_TIMEOUT(caps->connectorLogsState(), QString("unsupported"), 5000);
+        const int readsAfterUnsupported = gateway.state().value("log_reads").toArray().size();
+        QTest::qWait(200);
+        QCOMPARE(gateway.state().value("log_reads").toArray().size(), readsAfterUnsupported);
+        caps->closeConnectorLogs();
+        caps->closeConnectorAdvanced();
+        caps->closeConnector();
+
+        // A failure with nothing shown says so; Try Again recovers. With lines shown the lines stay and say not updating.
+        gateway.post("/__fixture/connector-config", {{"logs_no_file", false}, {"logs_fail", true}});
+        caps->openConnector("files");
+        caps->openConnectorAdvanced();
+        QTRY_COMPARE_WITH_TIMEOUT(caps->connectorConfigState(), QString("shown"), 5000);
+        caps->openConnectorLogs();
+        QTRY_COMPARE_WITH_TIMEOUT(caps->connectorLogsState(), QString("failed"), 5000);
+        QVERIFY(caps->connectorLogsLines().isEmpty());
+        gateway.post("/__fixture/connector-config", {{"logs_fail", false}});
+        caps->retryConnectorLogs();
+        QTRY_VERIFY_WITH_TIMEOUT(caps->connectorLogsState() == "shown" && !caps->connectorLogsLines().isEmpty(), 5000);
+        gateway.post("/__fixture/connector-config", {{"logs_fail", true}});
+        QTRY_VERIFY_WITH_TIMEOUT(caps->connectorLogsStale(), 5000);
+        QCOMPARE(caps->connectorLogsState(), QString("shown"));
+        QVERIFY(!caps->connectorLogsLines().isEmpty());
+        // Leaving the page stops the poll.
+        caps->closeConnectorLogs();
+        const int readsAfterClose = gateway.state().value("log_reads").toArray().size();
+        QTest::qWait(200);
+        QCOMPARE(gateway.state().value("log_reads").toArray().size(), readsAfterClose);
+        caps->closeConnectorAdvanced();
+        caps->closeConnector();
+        gateway.post("/__fixture/connector-config", {{"reset", true}});
+    }
+
     void windowShowsCapabilities() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
@@ -7539,6 +7740,12 @@ private slots:
                                  {"status", "failed"}, {"detail", "The server refused the connection."}, {"tools", 0}};
         gateway.post("/__fixture/capabilities",
                      {{"default", QJsonObject{{"servers", QJsonArray{githubServer}}}}});
+        gateway.post("/__fixture/connector-config", {
+            {"reset", true},
+            {"servers", QJsonObject{{"github", QJsonObject{{"url", "https://api.github.example/mcp"},
+                {"headers", QJsonObject{{"Authorization", "Bearer ghp_FIXTURESECRET0123456789"}}},
+                {"auth", "oauth"}}}}},
+            {"logs_agent", QJsonArray{QString("2026-10-12 github: started")}}});
         QMetaObject::invokeMethod(item(window->contentItem(), "capabilitiesTab-connectors"), "clicked");
         QTRY_COMPARE(backend.capabilities()->tab(), QString("connectors"));
         QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "capabilityRow-0"), 5000);
@@ -7558,6 +7765,28 @@ private slots:
         auto *connectorDialogContent = qvariant_cast<QQuickItem *>(connectorDialog->property("contentItem"));
         QMetaObject::invokeMethod(item(connectorDialogContent, "connectorRemoveCancel"), "clicked");
         QTRY_VERIFY(!connectorDialog->property("opened").toBool());
+
+        // Advanced shows the masked configuration, then Logs shows the masked output and Back returns.
+        QMetaObject::invokeMethod(item(view, "connectorAdvanced"), "clicked");
+        QTRY_VERIFY(backend.capabilities()->connectorAdvancedOpen());
+        QTRY_VERIFY(item(view, "connectorAdvancedPage")->isVisible());
+        QCOMPARE(item(view, "connectorAdvancedTitle")->property("text").toString(), QString("Advanced"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.capabilities()->connectorConfigState(), QString("shown"), 5000);
+        QTRY_VERIFY(item(view, "connectorConfigText")->isVisible());
+        const QString shownConfig = item(view, "connectorConfigText")->property("text").toString();
+        QVERIFY(shownConfig.contains("••••••"));
+        QVERIFY(!shownConfig.contains("FIXTURESECRET"));
+        QMetaObject::invokeMethod(item(view, "connectorLogsRow"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(backend.capabilities()->connectorLogsOpen(), 5000);
+        QTRY_VERIFY(item(view, "connectorLogsPage")->isVisible());
+        QTRY_COMPARE_WITH_TIMEOUT(backend.capabilities()->connectorLogsLines().size(), 1, 5000);
+        QTRY_VERIFY(item(view, "connectorLogsList")->isVisible());
+        QMetaObject::invokeMethod(item(view, "connectorLogsBack"), "clicked");
+        QTRY_VERIFY(!backend.capabilities()->connectorLogsOpen());
+        QTRY_VERIFY(item(view, "connectorAdvancedPage")->isVisible());
+        QMetaObject::invokeMethod(item(view, "connectorAdvancedBack"), "clicked");
+        QTRY_VERIFY(!backend.capabilities()->connectorAdvancedOpen());
+        QTRY_VERIFY(item(view, "connectorPage")->isVisible());
         QMetaObject::invokeMethod(item(view, "connectorBack"), "clicked");
         QTRY_VERIFY(!backend.capabilities()->connectorOpen());
 

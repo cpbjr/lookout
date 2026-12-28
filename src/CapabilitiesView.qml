@@ -100,7 +100,7 @@ Item {
     ColumnLayout {
         id: mainColumn
         visible: !page.caps.skillOpen && !page.caps.pluginOpen && !page.caps.pluginInstallOpen && !page.caps.connectorOpen
-            && !page.caps.connectorAddOpen
+            && !page.caps.connectorAddOpen && !page.caps.connectorAdvancedOpen && !page.caps.connectorLogsOpen
         anchors.fill: parent
         spacing: 8
 
@@ -1352,6 +1352,7 @@ Item {
     ColumnLayout {
         objectName: "connectorPage"
         visible: page.caps.connectorOpen && !page.caps.connectorAddOpen
+            && !page.caps.connectorAdvancedOpen && !page.caps.connectorLogsOpen
         anchors.fill: parent
         spacing: 8
 
@@ -1457,6 +1458,35 @@ Item {
                     const want = checked
                     checked = Qt.binding(() => page.caps.connectorOn)
                     page.caps.toggle(page.caps.connectorKey, want)
+                }
+            }
+        }
+        ItemDelegate {
+            objectName: "connectorAdvanced"
+            Layout.fillWidth: true
+            Layout.leftMargin: 8
+            Layout.rightMargin: 8
+            onClicked: page.caps.openConnectorAdvanced()
+            contentItem: RowLayout {
+                spacing: 8
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+                    Label {
+                        text: qsTr("Advanced")
+                        font.bold: true
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        color: theme.colors.muted
+                        font.pixelSize: 12
+                        text: qsTr("The configuration and logs")
+                    }
+                }
+                Label {
+                    text: "›"
+                    color: theme.colors.muted
                 }
             }
         }
@@ -2037,6 +2067,276 @@ Item {
                         connectorAddDiscardDialog.close()
                         page.caps.closeConnectorAdd()
                     }
+                }
+            }
+        }
+    }
+
+    // ---- A connector's Advanced page: read-only configuration with credentials hidden, and logs.
+    ColumnLayout {
+        objectName: "connectorAdvancedPage"
+        visible: page.caps.connectorAdvancedOpen && !page.caps.connectorLogsOpen
+        anchors.fill: parent
+        spacing: 8
+
+        Button {
+            objectName: "connectorAdvancedBack"
+            Layout.leftMargin: 8
+            Layout.topMargin: 8
+            flat: true
+            font.capitalization: Font.MixedCase
+            text: "‹  " + page.caps.connectorName
+            onClicked: page.caps.closeConnectorAdvanced()
+        }
+        Label {
+            objectName: "connectorAdvancedTitle"
+            Layout.leftMargin: 16
+            text: qsTr("Advanced")
+            font.pixelSize: 18
+            font.bold: true
+        }
+        ScrollView {
+            id: connectorAdvancedScroll
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            ColumnLayout {
+                width: connectorAdvancedScroll.availableWidth
+                spacing: 8
+                Label {
+                    Layout.leftMargin: 16
+                    Layout.topMargin: 8
+                    text: qsTr("Configuration")
+                    font.bold: true
+                }
+                BusyIndicator {
+                    objectName: "connectorAdvancedLoading"
+                    Layout.alignment: Qt.AlignHCenter
+                    visible: page.caps.connectorConfigState === "loading"
+                    running: visible
+                }
+                ColumnLayout {
+                    visible: page.caps.connectorConfigState === "failed"
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    spacing: 6
+                    Label {
+                        objectName: "connectorAdvancedError"
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        text: qsTr("Couldn’t load the configuration.")
+                    }
+                    Button {
+                        objectName: "connectorAdvancedTryAgain"
+                        font.capitalization: Font.MixedCase
+                        text: qsTr("Try Again")
+                        onClicked: page.caps.retryConnectorConfig()
+                    }
+                }
+                Label {
+                    objectName: "connectorAdvancedMissing"
+                    visible: page.caps.connectorConfigState === "missing"
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    color: theme.colors.muted
+                    text: page.caps.connectorConfigMissing
+                }
+                ScrollView {
+                    objectName: "connectorConfigScroll"
+                    visible: page.caps.connectorConfigState === "shown"
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    implicitHeight: 240
+                    clip: true
+                    ScrollBar.horizontal: ScrollBar {}
+                    TextArea {
+                        objectName: "connectorConfigText"
+                        readOnly: true
+                        selectByMouse: true
+                        textFormat: TextEdit.PlainText
+                        font.family: "monospace"
+                        wrapMode: TextEdit.NoWrap
+                        text: page.caps.connectorConfigText
+                    }
+                }
+                RowLayout {
+                    visible: page.caps.connectorConfigState === "shown"
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.fillWidth: true
+                    Button {
+                        objectName: "connectorConfigCopy"
+                        flat: true
+                        font.capitalization: Font.MixedCase
+                        text: qsTr("Copy")
+                        onClicked: page.caps.copyConnectorConfig()
+                    }
+                }
+                Label {
+                    objectName: "connectorAdvancedFooter"
+                    visible: page.caps.connectorConfigState === "shown"
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    color: theme.colors.muted
+                    font.pixelSize: 12
+                    text: qsTr("Read-only on Lookout, with keys, tokens and passwords hidden. Edit this connector’s configuration on your gateway computer.")
+                }
+                ItemDelegate {
+                    objectName: "connectorLogsRow"
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 8
+                    Layout.rightMargin: 8
+                    onClicked: page.caps.openConnectorLogs()
+                    contentItem: RowLayout {
+                        spacing: 8
+                        Label {
+                            Layout.fillWidth: true
+                            text: qsTr("Logs")
+                            font.bold: true
+                        }
+                        Label {
+                            text: "›"
+                            color: theme.colors.muted
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- Connector logs, masked, newest at the bottom.
+    ColumnLayout {
+        objectName: "connectorLogsPage"
+        visible: page.caps.connectorLogsOpen
+        anchors.fill: parent
+        spacing: 8
+
+        Button {
+            objectName: "connectorLogsBack"
+            Layout.leftMargin: 8
+            Layout.topMargin: 8
+            flat: true
+            font.capitalization: Font.MixedCase
+            text: "‹  " + qsTr("Advanced")
+            onClicked: page.caps.closeConnectorLogs()
+        }
+        Label {
+            objectName: "connectorLogsTitle"
+            Layout.leftMargin: 16
+            text: qsTr("Logs")
+            font.pixelSize: 18
+            font.bold: true
+        }
+        BusyIndicator {
+            objectName: "connectorLogsLoading"
+            Layout.alignment: Qt.AlignHCenter
+            visible: page.caps.connectorLogsState === "loading" && page.caps.connectorLogsLines.length === 0
+            running: visible
+        }
+        Label {
+            objectName: "connectorLogsUnsupported"
+            visible: page.caps.connectorLogsState === "unsupported"
+            Layout.leftMargin: 16
+            Layout.rightMargin: 16
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            color: theme.colors.muted
+            text: qsTr("This gateway doesn’t keep logs for connectors.")
+        }
+        ColumnLayout {
+            visible: page.caps.connectorLogsState === "failed"
+            Layout.fillWidth: true
+            Layout.leftMargin: 16
+            Layout.rightMargin: 16
+            spacing: 6
+            Label {
+                objectName: "connectorLogsError"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: qsTr("Couldn’t load the logs.")
+            }
+            Button {
+                objectName: "connectorLogsTryAgain"
+                font.capitalization: Font.MixedCase
+                text: qsTr("Try Again")
+                onClicked: page.caps.retryConnectorLogs()
+            }
+        }
+        Label {
+            objectName: "connectorLogsEmpty"
+            visible: page.caps.connectorLogsState === "shown" && page.caps.connectorLogsLines.length === 0
+            Layout.leftMargin: 16
+            Layout.rightMargin: 16
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            color: theme.colors.muted
+            text: qsTr("No output yet.")
+        }
+        ListView {
+            id: connectorLogsList
+            objectName: "connectorLogsList"
+            visible: page.caps.connectorLogsLines.length > 0
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            spacing: 2
+            model: page.caps.connectorLogsLines
+            ScrollBar.vertical: ScrollBar {}
+            property bool follow: true
+            onMovementEnded: follow = atYEnd
+            onCountChanged: if (follow) Qt.callLater(positionViewAtEnd)
+            delegate: Text {
+                required property string modelData
+                width: connectorLogsList.width
+                leftPadding: 16
+                rightPadding: 16
+                text: modelData
+                textFormat: TextEdit.PlainText
+                wrapMode: Text.WrapAnywhere
+                color: theme.foreground
+                font.family: "monospace"
+                font.pixelSize: 12
+            }
+        }
+        Label {
+            objectName: "connectorLogsStale"
+            visible: page.caps.connectorLogsState === "shown" && page.caps.connectorLogsStale
+            Layout.leftMargin: 16
+            Layout.rightMargin: 16
+            Layout.fillWidth: true
+            color: theme.colors.muted
+            font.pixelSize: 12
+            text: qsTr("Not updating. Trying again…")
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.leftMargin: 16
+            Layout.rightMargin: 16
+            Layout.bottomMargin: 8
+            spacing: 8
+            Button {
+                objectName: "connectorLogsCopy"
+                visible: page.caps.connectorLogsLines.length > 0
+                flat: true
+                font.capitalization: Font.MixedCase
+                text: qsTr("Copy")
+                onClicked: page.caps.copyConnectorLogs()
+            }
+            Item { Layout.fillWidth: true }
+            Button {
+                objectName: "connectorLogsLatest"
+                visible: page.caps.connectorLogsLines.length > 0 && !connectorLogsList.atYEnd
+                font.capitalization: Font.MixedCase
+                text: qsTr("Latest")
+                onClicked: {
+                    connectorLogsList.follow = true
+                    connectorLogsList.positionViewAtEnd()
                 }
             }
         }

@@ -183,6 +183,9 @@ CONNECTOR_ADD = {'refuse': '', 'code': 4090, 'reload_fail': False}
 CONNECTOR_OAUTH = {'old_redirect': False, 'approve': True, 'error_message': '', 'tools': 4, 'pending_polls': 0,
                    'start_refuse': '', 'start_code': 4001, 'poll_fail': False}
 OAUTH_SESSIONS = {}
+# POST /__fixture/connector-config: mcp_servers for GET /api/config and connector logs for GET /api/logs.
+CONNECTOR_CONFIG = {'servers': {}, 'config_fail': False, 'logs_mcp': [], 'logs_agent': [],
+                    'logs_fail': False, 'logs_no_file': False}
 DEFAULT_PROFILE = {'description': ''}  # the default bot's description (profiles.configure)
 
 
@@ -3242,6 +3245,16 @@ def handler(gateway):
                 with LOCK:
                     SKILL_HUB.update(body)
                     return self.reply(200, dict(SKILL_HUB))
+            if path == '/__fixture/connector-config':
+                body = self.body_json()
+                with LOCK:
+                    if body.pop('reset', False):
+                        CONNECTOR_CONFIG.update({'servers': {}, 'config_fail': False, 'logs_mcp': [], 'logs_agent': [],
+                                                 'logs_fail': False, 'logs_no_file': False})
+                    if 'append_mcp' in body:
+                        CONNECTOR_CONFIG.setdefault('logs_mcp', []).append(body.pop('append_mcp'))
+                    CONNECTOR_CONFIG.update(body)
+                    return self.reply(200, {'servers': sorted(CONNECTOR_CONFIG.get('servers') or {})})
             if path == '/__fixture/connector-oauth':
                 body = self.body_json()
                 with LOCK:
@@ -3541,6 +3554,18 @@ def handler(gateway):
                 if path == '/api/logs':
                     with LOCK:
                         STATE['log_reads'].append(query)
+                    if query.get('file') in ('mcp', 'agent') and (query.get('file') == 'mcp' or 'search' in query):
+                        with LOCK:
+                            if CONNECTOR_CONFIG.get('logs_fail'):
+                                return self.reply(500, {'detail': 'logs failed'})
+                            if CONNECTOR_CONFIG.get('logs_no_file'):
+                                return self.reply(400, {'detail': 'Unknown log file'})
+                            if query.get('file') == 'mcp':
+                                lines = list(CONNECTOR_CONFIG.get('logs_mcp') or [])
+                            else:
+                                search = (query.get('search') or '').lower()
+                                lines = [l for l in (CONNECTOR_CONFIG.get('logs_agent') or []) if search in l.lower()]
+                            return self.reply(200, {'file': query.get('file'), 'lines': [l + '\n' for l in lines]})
                     level = query.get('level')
                     keep = {'ERROR': ('ERROR',), 'WARNING': ('ERROR', 'WARNING')}.get(level)
                     lines = [line + '\n' for line in LOG_LINES if not keep or line.split(' ')[2] in keep]
@@ -3735,7 +3760,10 @@ def handler(gateway):
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})
                 with LOCK:
-                    return self.reply(200, {'model': 'fixture-model', 'display': dict(DISPLAY)})
+                    if CONNECTOR_CONFIG.get('config_fail'):
+                        return self.reply(500, {'detail': 'config failed'})
+                    return self.reply(200, {'model': 'fixture-model', 'display': dict(DISPLAY),
+                                            'mcp_servers': copy.deepcopy(CONNECTOR_CONFIG.get('servers') or {})})
             if path.startswith('/api/sessions/') and path.endswith('/mutation-snapshot'):
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})

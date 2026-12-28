@@ -3,7 +3,9 @@
 #include "diagnostics.h"
 #include "capabilities.h"
 
+#include <QClipboard>
 #include <QDesktopServices>
+#include <QGuiApplication>
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QTcpSocket>
@@ -255,6 +257,240 @@ bool mcpSecretKey(const QString &key) {
         "(?i)(?:^|[-_.])(?:authorization|proxy[-_]?authorization|cookie|set[-_]?cookie|token|secret|password|passwd|"
         "api[-_]?key|apikey|access[-_]?key|private[-_]?key|credential|credentials|auth|key)(?:$|[-_.])"));
     return secret.match(key.trimmed()).hasMatch();
+}
+
+namespace {
+
+const char McpMask[] = "••••••";
+
+QString mask() { return QString::fromUtf8(McpMask); }
+
+QString maskTokenPatterns(const QString &text) {
+    QString out = text;
+    // SECRET_VALUE: known provider key shapes, JWTs, plus ${VAR} references (the phone masker hides them too).
+    out.replace(QRegularExpression(QStringLiteral(
+        R"(\b(?:sk-[A-Za-z0-9_-]{8,}|pk_[A-Za-z0-9_]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{16,}|xox[baprs]-[A-Za-z0-9-]{8,}|glpat-[A-Za-z0-9_-]{8,}|AKIA[0-9A-Z]{16})\b)")), mask());
+    out.replace(QRegularExpression(QStringLiteral(R"(eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)")), mask());
+    out.replace(QRegularExpression(QStringLiteral(R"(\$\{[A-Za-z_][A-Za-z0-9_]*\})")), mask());
+    // Header-style credentials in a log line, keeping the header name.
+    static const QRegularExpression header(QStringLiteral(
+        R"((?i)\b(authorization|proxy-authorization|x-api-key|api-key|cookie|set-cookie)\s*[:=]\s*(?:(?:bearer|basic)\s+)?[^\s,;]+)"));
+    QRegularExpressionMatch match = header.match(out);
+    while (match.hasMatch()) {
+        const QString name = match.captured(1);
+        out.replace(match.capturedStart(), match.capturedLength(), name + QStringLiteral(": ") + mask());
+        match = header.match(out, match.capturedStart() + name.size() + 2 + mask().size());
+    }
+    out.replace(QRegularExpression(QStringLiteral(R"((?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,})")),
+                QStringLiteral("Bearer ") + mask());
+    // Secret query-style parameters outside a URL.
+    out.replace(QRegularExpression(QStringLiteral(
+        R"((?i)\b(token|secret|password|passwd|api_?key|apikey|access_token|refresh_token|code)=([^&\s]+))")),
+        QStringLiteral("\\1=") + mask());
+    // TOKEN_RUN: a UUID, or 16+ alphanumerics mixing letters and digits.
+    out.replace(QRegularExpression(QStringLiteral(
+        R"(\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b)")), mask());
+    out.replace(QRegularExpression(QStringLiteral(
+        R"(\b(?=[A-Za-z0-9_-]{16,}\b)(?=[A-Za-z0-9_-]*[A-Za-z])(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{16,}\b)")), mask());
+    return out;
+}
+
+bool looksLikeSecretRun(const QString &text) {
+    if (text.isEmpty())
+        return false;
+    return maskTokenPatterns(text) != text;
+}
+
+QString maskUrlText(const QString &url) {
+    static const QRegularExpression parts(QStringLiteral(R"(^([A-Za-z][A-Za-z0-9+.-]*://)([^/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$)"));
+    const QRegularExpressionMatch m = parts.match(url);
+    if (!m.hasMatch())
+        return maskTokenPatterns(url);
+    const QString scheme = m.captured(1);
+    QString authority = m.captured(2);
+    const QString path = m.captured(3);
+    const QString query = m.captured(4);
+    const QString fragment = m.captured(5);
+    const int at = authority.lastIndexOf(QLatin1Char('@'));
+    if (at >= 0)
+        authority = mask() + authority.mid(at);
+    QString pathOut;
+    if (!path.isEmpty()) {
+        QStringList pieces = path.split(QLatin1Char('/'));
+        for (QString &piece : pieces)
+            if (!piece.isEmpty() && looksLikeSecretRun(piece))
+                piece = mask();
+        pathOut = pieces.join(QLatin1Char('/'));
+    }
+    QString queryOut;
+    if (!query.isEmpty()) {
+        static const QRegularExpression secretParam(QStringLiteral(
+            R"((?i)^(?:token|secret|password|passwd|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|code|sig|signature|auth|key)$)"));
+        QStringList pairs = query.mid(1).split(QLatin1Char('&'));
+        for (QString &pair : pairs) {
+            const QString key = pair.section(QLatin1Char('='), 0, 0);
+            if (secretParam.match(key).hasMatch())
+                pair = key + QLatin1Char('=') + mask();
+            else if (pair.contains(QLatin1Char('=')))
+                pair = key + QLatin1Char('=') + maskTokenPatterns(pair.section(QLatin1Char('='), 1));
+        }
+        queryOut = QLatin1Char('?') + pairs.join(QLatin1Char('&'));
+    }
+    const QString fragmentOut = fragment.isEmpty() ? QString() : QLatin1Char('#') + maskTokenPatterns(fragment.mid(1));
+    return scheme + authority + pathOut + queryOut + fragmentOut;
+}
+
+QString maskHeaderArg(const QString &arg) {
+    const int colon = arg.indexOf(QLatin1Char(':'));
+    if (colon > 0)
+        return arg.left(colon + 1) + QLatin1Char(' ') + mask();
+    return mask();
+}
+
+QJsonArray maskArgs(const QJsonArray &args) {
+    static const QRegularExpression flag(QStringLiteral(
+        R"((?i)^--?(?:token|api[-_]?key|secret|password|passwd|auth[-_]?token|access[-_]?token|header)$)"));
+    QJsonArray out;
+    bool wantsValue = false;
+    bool wantsHeader = false;
+    for (const QJsonValue &value : args) {
+        const QString arg = value.toString();
+        if (wantsValue) {
+            out << (wantsHeader ? maskHeaderArg(arg) : arg.trimmed().isEmpty() ? arg : mask());
+            wantsValue = false;
+            wantsHeader = false;
+            continue;
+        }
+        if (arg == u"-H" || arg == u"--header") {
+            out << arg;
+            wantsValue = true;
+            wantsHeader = true;
+            continue;
+        }
+        if (flag.match(arg).hasMatch()) {
+            out << arg;
+            wantsValue = true;
+            wantsHeader = false;
+            continue;
+        }
+        if (arg.startsWith(QLatin1String("--"))) {
+            const int eq = int(arg.indexOf(QLatin1Char('=')));
+            if (eq > 0) {
+                const QString name = arg.left(eq);
+                if (flag.match(name).hasMatch()) {
+                    out << (name == u"--header" ? name + QLatin1Char('=') + maskHeaderArg(arg.mid(eq + 1))
+                                                : name + QLatin1Char('=') + mask());
+                    continue;
+                }
+            }
+        }
+        out << maskMcpText(arg);
+    }
+    return out;
+}
+
+QJsonValue maskEntryValue(const QJsonValue &value, const QString &key) {
+    static const QRegularExpression secret(QStringLiteral(
+        R"((?i)(?:^|[-_.])(?:authorization|proxy[-_]?authorization|cookie|set[-_]?cookie|token|secret|password|passwd|api[-_]?key|apikey|access[-_]?key|private[-_]?key|credential|credentials|auth|key)(?:$|[-_.]))"));
+    const QString lower = key.toLower();
+    if (lower == u"headers" && value.isObject()) {
+        static const QSet<QString> safe{"accept", "accept-charset", "accept-encoding", "accept-language", "cache-control",
+                                        "connection", "content-length", "content-type", "host", "user-agent", "range",
+                                        "upgrade-insecure-requests"};
+        QJsonObject out;
+        const QJsonObject src = value.toObject();
+        for (auto it = src.begin(); it != src.end(); ++it) {
+            if (safe.contains(it.key().toLower()))
+                out.insert(it.key(), it.value());
+            else if (it.value().isString())
+                out.insert(it.key(), mask());
+            else
+                out.insert(it.key(), maskEntryValue(it.value(), it.key()));
+        }
+        return out;
+    }
+    if ((lower == u"env" || lower == u"environment") && value.isObject()) {
+        QJsonObject out;
+        const QJsonObject src = value.toObject();
+        for (auto it = src.begin(); it != src.end(); ++it)
+            out.insert(it.key(), it.value().isString() || it.value().isDouble() || it.value().isBool()
+                                     ? QJsonValue(mask()) : maskEntryValue(it.value(), it.key()));
+        return out;
+    }
+    if (lower == u"auth" && value.isString())
+        return value;
+    if (lower == u"args" && value.isArray())
+        return maskArgs(value.toArray());
+    if (value.isObject()) {
+        QJsonObject out;
+        const QJsonObject src = value.toObject();
+        for (auto it = src.begin(); it != src.end(); ++it)
+            out.insert(it.key(), maskEntryValue(it.value(), it.key()));
+        return out;
+    }
+    if (value.isArray()) {
+        QJsonArray out;
+        for (const QJsonValue &item : value.toArray())
+            out << maskEntryValue(item, key);
+        return out;
+    }
+    if (value.isString()) {
+        const QString text = value.toString();
+        if (secret.match(key.trimmed()).hasMatch() || mcpSecretKey(key))
+            return mask();
+        if (lower == u"url")
+            return maskUrlText(text);
+        return maskMcpText(text);
+    }
+    return value;
+}
+
+} // namespace
+
+QString maskMcpText(const QString &text) {
+    QString out;
+    int last = 0;
+    static const QRegularExpression links(QStringLiteral("https?://[^\\s\"'<>]+"));
+    QRegularExpressionMatch match = links.match(text);
+    while (match.hasMatch()) {
+        out += text.mid(last, int(match.capturedStart()) - last);
+        out += maskUrlText(match.captured());
+        last = int(match.capturedEnd());
+        match = links.match(text, last);
+    }
+    out += text.mid(last);
+    return maskTokenPatterns(out);
+}
+
+QJsonObject maskMcpEntry(const QJsonObject &entry) {
+    return maskEntryValue(entry, QString()).toObject();
+}
+
+QStringList mcpLogSection(const QStringList &lines, const QString &server) {
+    QStringList clean;
+    clean.reserve(lines.size());
+    for (const QString &line : lines) {
+        QString copy = line;
+        while (copy.endsWith(QLatin1Char('\n')) || copy.endsWith(QLatin1Char('\r')))
+            copy.chop(1);
+        clean << copy;
+    }
+    static const QRegularExpression marker(QStringLiteral(R"(^===== starting MCP server '(.+)' =====$)"));
+    int start = -1;
+    for (int i = 0; i < clean.size(); ++i) {
+        const QRegularExpressionMatch match = marker.match(clean.at(i));
+        if (match.hasMatch() && match.captured(1) == server)
+            start = i;
+    }
+    if (start < 0)
+        return {};
+    QStringList out;
+    for (int i = start + 1; i < clean.size(); ++i) {
+        if (marker.match(clean.at(i)).hasMatch())
+            break;
+        out << clean.at(i);
+    }
+    return out;
 }
 
 QList<Item> toolsets(const QJsonArray &rows) {
@@ -656,6 +892,8 @@ CapabilitiesPage::CapabilitiesPage(GatewayClient *client, BotModel *bots, QObjec
     });
     connect(&m_mcpOAuthServer, &QTcpServer::newConnection, this, &CapabilitiesPage::onMcpOAuthConnection);
     m_browserOpener = [](const QUrl &url) { return QDesktopServices::openUrl(url); };
+    m_connectorLogsPoll.setInterval(m_connectorLogsNormalMs);
+    connect(&m_connectorLogsPoll, &QTimer::timeout, this, &CapabilitiesPage::loadConnectorLogs);
 }
 
 QString CapabilitiesPage::botName() const {
@@ -746,6 +984,18 @@ void CapabilitiesPage::reset() {
     m_pluginNoticeSetupKey.clear();
     m_connectorTestTimeout.stop();
     cancelConnectorSignIn(false);
+    m_connectorLogsPoll.stop();
+    ++m_connectorConfigGeneration;
+    ++m_connectorLogsGeneration;
+    m_connectorAdvancedOpen = false;
+    m_connectorConfigState.clear();
+    m_connectorConfigText.clear();
+    m_connectorLogsOpen = false;
+    m_connectorLogsLines.clear();
+    m_connectorLogsState.clear();
+    m_connectorLogsStale = false;
+    m_connectorLogsInFlight = false;
+    m_connectorLogsFailures = 0;
     ++m_connectorGeneration;
     m_connectorOpen = false;
     m_connectorKey.clear();
@@ -2039,6 +2289,8 @@ void CapabilitiesPage::openConnector(const QString &key) {
     const auto it = std::find_if(list.begin(), list.end(), [&](const Capabilities::Item &i) { return i.key == key; });
     if (it == list.end())
         return;
+    if (m_connectorAdvancedOpen)
+        closeConnectorAdvanced();
     if (m_connectorSigningIn)
         cancelConnectorSignIn(true);
     ++m_connectorGeneration;
@@ -2054,6 +2306,8 @@ void CapabilitiesPage::openConnector(const QString &key) {
 void CapabilitiesPage::closeConnector() {
     if (!m_connectorOpen)
         return;
+    if (m_connectorAdvancedOpen)
+        closeConnectorAdvanced();
     cancelConnectorSignIn(true);
     ++m_connectorGeneration;
     m_connectorTestTimeout.stop();
@@ -2680,4 +2934,243 @@ void CapabilitiesPage::finishConnectorSignIn() {
     emit changed();
     m_client->call(QStringLiteral("reload.mcp"), QJsonObject{{"confirm", true}});
     load(bot, QStringLiteral("connectors"));
+}
+
+// ---- A connector's Advanced page: read-only configuration, then logs
+
+QString CapabilitiesPage::connectorConfigMissing() const {
+    if (!m_connectorOpen)
+        return {};
+    const QString base = tr("This connector is not in your gateway’s configuration.");
+    if (m_connectorPlugin.isEmpty())
+        return base;
+    return base + QLatin1Char(' ') + tr("It comes from the %1 plugin.").arg(m_connectorPlugin);
+}
+
+void CapabilitiesPage::openConnectorAdvanced() {
+    if (!m_connectorOpen || !m_client || m_connectorAdvancedOpen)
+        return;
+    m_connectorAdvancedOpen = true;
+    m_connectorConfigState = QStringLiteral("loading");
+    m_connectorConfigText.clear();
+    emit changed();
+    loadConnectorConfig();
+}
+
+void CapabilitiesPage::closeConnectorAdvanced() {
+    if (!m_connectorAdvancedOpen)
+        return;
+    if (m_connectorLogsOpen)
+        closeConnectorLogs();
+    ++m_connectorConfigGeneration;
+    m_connectorAdvancedOpen = false;
+    m_connectorConfigState.clear();
+    m_connectorConfigText.clear();
+    emit changed();
+}
+
+void CapabilitiesPage::retryConnectorConfig() {
+    if (!m_connectorAdvancedOpen)
+        return;
+    loadConnectorConfig();
+}
+
+void CapabilitiesPage::loadConnectorConfig() {
+    if (!m_connectorAdvancedOpen || !m_client)
+        return;
+    const int generation = ++m_connectorConfigGeneration;
+    m_connectorConfigState = QStringLiteral("loading");
+    m_connectorConfigText.clear();
+    emit changed();
+    const QString key = m_connectorKey;
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), m_bot);
+    m_client->get(QStringLiteral("/api/config"), query, [this, generation, key](int status, const QByteArray &body) {
+        if (generation != m_connectorConfigGeneration || !m_connectorAdvancedOpen)
+            return;
+        if (status != 200) {
+            m_connectorConfigState = QStringLiteral("failed");
+            emit changed();
+            return;
+        }
+        const QJsonObject servers = QJsonDocument::fromJson(body).object().value("mcp_servers").toObject();
+        if (!servers.contains(key)) {
+            m_connectorConfigState = QStringLiteral("missing");
+            m_connectorConfigText.clear();
+            emit changed();
+            return;
+        }
+        const QJsonObject masked = Capabilities::maskMcpEntry(servers.value(key).toObject());
+        m_connectorConfigText = QString::fromUtf8(QJsonDocument(masked).toJson(QJsonDocument::Indented));
+        if (m_connectorConfigText.endsWith(QLatin1Char('\n')))
+            m_connectorConfigText.chop(1);
+        m_connectorConfigState = QStringLiteral("shown");
+        emit changed();
+    });
+}
+
+void CapabilitiesPage::copyConnectorConfig() {
+    if (m_connectorConfigText.isEmpty())
+        return;
+    if (QClipboard *clipboard = QGuiApplication::clipboard())
+        clipboard->setText(m_connectorConfigText);
+}
+
+void CapabilitiesPage::openConnectorLogs() {
+    if (!m_connectorAdvancedOpen || !m_client || m_connectorLogsOpen)
+        return;
+    m_connectorLogsOpen = true;
+    m_connectorLogsLines.clear();
+    m_connectorLogsState = QStringLiteral("loading");
+    m_connectorLogsStale = false;
+    m_connectorLogsFailures = 0;
+    m_connectorLogsInFlight = false;
+    ++m_connectorLogsGeneration;
+    m_connectorLogsBot = m_bot;
+    m_connectorLogsName = m_connectorKey;
+    m_connectorLogsIsStdio = !m_connectorIsUrl;
+    m_connectorLogsPoll.setInterval(m_connectorLogsNormalMs);
+    emit changed();
+    loadConnectorLogs();
+    if (m_connectorLogsOpen)
+        m_connectorLogsPoll.start();
+}
+
+void CapabilitiesPage::closeConnectorLogs() {
+    if (!m_connectorLogsOpen)
+        return;
+    stopConnectorLogs();
+    m_connectorLogsOpen = false;
+    m_connectorLogsLines.clear();
+    m_connectorLogsState.clear();
+    m_connectorLogsStale = false;
+    m_connectorLogsFailures = 0;
+    m_connectorLogsBot.clear();
+    m_connectorLogsName.clear();
+    emit changed();
+}
+
+void CapabilitiesPage::retryConnectorLogs() {
+    if (!m_connectorLogsOpen)
+        return;
+    m_connectorLogsFailures = 0;
+    m_connectorLogsStale = false;
+    m_connectorLogsState = QStringLiteral("loading");
+    m_connectorLogsPoll.setInterval(m_connectorLogsNormalMs);
+    emit changed();
+    loadConnectorLogs();
+    if (m_connectorLogsOpen)
+        m_connectorLogsPoll.start();
+}
+
+void CapabilitiesPage::copyConnectorLogs() {
+    if (m_connectorLogsLines.isEmpty())
+        return;
+    if (QClipboard *clipboard = QGuiApplication::clipboard())
+        clipboard->setText(m_connectorLogsLines.join(QLatin1Char('\n')));
+}
+
+void CapabilitiesPage::stopConnectorLogs() {
+    m_connectorLogsPoll.stop();
+    ++m_connectorLogsGeneration;
+    m_connectorLogsInFlight = false;
+}
+
+void CapabilitiesPage::loadConnectorLogs() {
+    if (!m_connectorLogsOpen || m_connectorLogsInFlight || !m_client)
+        return;
+    m_connectorLogsInFlight = true;
+    if (m_connectorLogsIsStdio)
+        loadConnectorLogsFrom(QStringLiteral("mcp"), false);
+    else
+        loadConnectorLogsFrom(QStringLiteral("agent"), true);
+}
+
+void CapabilitiesPage::loadConnectorLogsFrom(const QString &file, bool agent) {
+    const int generation = m_connectorLogsGeneration;
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("file"), file);
+    query.addQueryItem(QStringLiteral("lines"), agent ? QStringLiteral("300") : QStringLiteral("500"));
+    if (agent)
+        query.addQueryItem(QStringLiteral("search"), m_connectorLogsName);
+    query.addQueryItem(QStringLiteral("profile"), m_connectorLogsBot);
+    m_client->get(QStringLiteral("/api/logs"), query, [this, generation, agent](int status, const QByteArray &body) {
+        if (generation != m_connectorLogsGeneration || !m_connectorLogsOpen)
+            return;
+        if (!agent && status == 200) {
+            const QJsonArray lines = QJsonDocument::fromJson(body).object().value("lines").toArray();
+            const QString marker = QStringLiteral("===== starting MCP server '%1' =====").arg(m_connectorLogsName);
+            bool found = false;
+            for (const QJsonValue &value : lines) {
+                QString copy = value.toString();
+                while (copy.endsWith(QLatin1Char('\n')) || copy.endsWith(QLatin1Char('\r')))
+                    copy.chop(1);
+                if (copy == marker) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                loadConnectorLogsFrom(QStringLiteral("agent"), true);
+                return;
+            }
+        }
+        applyConnectorLogs(status, body, agent);
+    });
+}
+
+void CapabilitiesPage::applyConnectorLogs(int status, const QByteArray &body, bool agent) {
+    if (status == 400 || status == 404) {
+        m_connectorLogsInFlight = false;
+        m_connectorLogsLines.clear();
+        m_connectorLogsState = QStringLiteral("unsupported");
+        m_connectorLogsStale = false;
+        m_connectorLogsPoll.stop();
+        emit changed();
+        return;
+    }
+    if (status != 200) {
+        m_connectorLogsInFlight = false;
+        ++m_connectorLogsFailures;
+        if (m_connectorLogsLines.isEmpty()) {
+            m_connectorLogsState = QStringLiteral("failed");
+        } else {
+            m_connectorLogsState = QStringLiteral("shown");
+            m_connectorLogsStale = true;
+        }
+        if (m_connectorLogsFailures >= 5)
+            m_connectorLogsPoll.setInterval(m_connectorLogsSlowMs);
+        if (m_connectorLogsPoll.isActive())
+            m_connectorLogsPoll.start();
+        emit changed();
+        return;
+    }
+    const QJsonObject root = QJsonDocument::fromJson(body).object();
+    QStringList raw;
+    for (const QJsonValue &value : root.value("lines").toArray())
+        raw << value.toString();
+    const QStringList source = agent ? raw : Capabilities::mcpLogSection(raw, m_connectorLogsName);
+    QStringList display;
+    for (const QString &line : source) {
+        QString text = line;
+        while (text.endsWith(QLatin1Char('\n')) || text.endsWith(QLatin1Char('\r')))
+            text.chop(1);
+        text = Capabilities::maskMcpText(text);
+        if (text.size() > 2000)
+            text = text.left(2000) + QStringLiteral("…");
+        display << text;
+    }
+    if (display.size() > 500)
+        display = display.mid(display.size() - 500);
+    m_connectorLogsLines = display;
+    m_connectorLogsState = QStringLiteral("shown");
+    m_connectorLogsStale = false;
+    m_connectorLogsFailures = 0;
+    m_connectorLogsInFlight = false;
+    if (m_connectorLogsPoll.interval() != m_connectorLogsNormalMs) {
+        m_connectorLogsPoll.setInterval(m_connectorLogsNormalMs);
+        if (m_connectorLogsPoll.isActive())
+            m_connectorLogsPoll.start();
+    }
+    emit changed();
 }
