@@ -10,6 +10,8 @@ Item {
     id: page
     objectName: "capabilitiesView"
     readonly property var caps: backend.capabilities
+    readonly property bool hasOfficialSection: page.caps.tab === "skills"
+        && (page.caps.availableSkills.count > 0 || page.caps.installing || page.caps.installNoticeTitle.length > 0)
 
     ColumnLayout {
         id: mainColumn
@@ -142,7 +144,7 @@ Item {
             objectName: "capabilitiesEmpty"
             Layout.alignment: Qt.AlignHCenter
             Layout.topMargin: 40
-            visible: !page.caps.loading && list.count === 0 && page.caps.error.length === 0
+            visible: !page.caps.loading && list.count === 0 && page.caps.error.length === 0 && !page.hasOfficialSection
             color: theme.colors.muted
             text: page.caps.emptyText
         }
@@ -152,18 +154,170 @@ Item {
             objectName: "capabilitiesList"
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: count > 0
+            visible: count > 0 || page.hasOfficialSection
             clip: true
             model: page.caps.items
             ScrollBar.vertical: ScrollBar {}
-            footer: Label {
+            header: Label {
+                objectName: "installedSkillsHeading"
+                visible: page.caps.tab === "skills" && list.count > 0
                 width: list.width
                 leftPadding: 16
-                topPadding: 12
-                bottomPadding: 12
-                text: page.caps.footer
+                topPadding: 8
+                text: qsTr("Installed")
                 color: theme.colors.muted
                 font.pixelSize: 12
+            }
+            footer: ColumnLayout {
+                width: list.width
+                spacing: 0
+
+                // An official skill just installed: green check, the words, taken away after a moment or on press.
+                ItemDelegate {
+                    objectName: "skillInstallNotice"
+                    visible: page.caps.tab === "skills" && page.caps.installNoticeTitle.length > 0
+                    Layout.fillWidth: true
+                    topPadding: 10
+                    bottomPadding: 10
+                    hoverEnabled: false
+                    onClicked: page.caps.dismissInstallNotice()
+                    contentItem: RowLayout {
+                        spacing: 10
+                        Label {
+                            text: "✓"
+                            color: theme.colors.green
+                            font.bold: true
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Label {
+                                Layout.fillWidth: true
+                                text: page.caps.installNoticeTitle
+                                font.bold: true
+                                elide: Text.ElideRight
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: page.caps.installNoticeText
+                                color: theme.colors.muted
+                                wrapMode: Text.Wrap
+                            }
+                        }
+                    }
+                }
+
+                Label {
+                    objectName: "officialSkillsHeading"
+                    visible: page.caps.tab === "skills" && (page.caps.availableSkills.count > 0 || page.caps.installing)
+                    Layout.leftMargin: 16
+                    Layout.topMargin: 12
+                    text: qsTr("Available from Hermes")
+                    color: theme.colors.muted
+                    font.pixelSize: 12
+                }
+
+                // The install under way, first under Available from Hermes.
+                RowLayout {
+                    objectName: "skillInstallProgress"
+                    visible: page.caps.tab === "skills" && page.caps.installing
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.topMargin: 10
+                    Layout.bottomMargin: 10
+                    spacing: 12
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        Label {
+                            Layout.fillWidth: true
+                            text: qsTr("Installing %1…").arg(page.caps.installingSkill)
+                            font.bold: true
+                            elide: Text.ElideRight
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            color: theme.colors.muted
+                            text: qsTr("For %1. This can take a minute.").arg(page.caps.botName)
+                        }
+                    }
+                    BusyIndicator { running: visible }
+                }
+
+                Repeater {
+                    model: page.caps.availableSkills
+                    delegate: ItemDelegate {
+                        id: officialRow
+                        required property int index
+                        required property string key
+                        required property string title
+                        required property string description
+                        required property string meta
+                        objectName: "officialSkillRow-" + index
+                        Layout.fillWidth: true
+                        topPadding: 10
+                        bottomPadding: 10
+                        hoverEnabled: false
+                        contentItem: RowLayout {
+                            spacing: 16
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: officialRow.title
+                                    font.bold: true
+                                    elide: Text.ElideRight
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    visible: officialRow.description.length > 0
+                                    text: officialRow.description
+                                    color: theme.colors.muted
+                                    wrapMode: Text.Wrap
+                                    maximumLineCount: 2
+                                    elide: Text.ElideRight
+                                }
+                                Label {
+                                    visible: officialRow.meta.length > 0
+                                    text: officialRow.meta
+                                    color: theme.colors.muted
+                                    font.pixelSize: 12
+                                }
+                            }
+                            BusyIndicator {
+                                objectName: "officialSkillBusy-" + officialRow.index
+                                visible: page.caps.installing && page.caps.installingSkill === officialRow.title
+                                running: visible
+                            }
+                            Button {
+                                objectName: "skillGet-" + officialRow.index
+                                visible: !(page.caps.installing && page.caps.installingSkill === officialRow.title)
+                                flat: true
+                                font.capitalization: Font.MixedCase
+                                text: qsTr("Get")
+                                enabled: !page.caps.installing && backend.status === "connected"
+                                onClicked: {
+                                    installDialog.skillIdentifier = officialRow.key
+                                    installDialog.skillName = officialRow.title
+                                    installDialog.open()
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Label {
+                    width: parent.width
+                    leftPadding: 16
+                    topPadding: 12
+                    bottomPadding: 12
+                    text: page.caps.footer
+                    color: theme.colors.muted
+                    font.pixelSize: 12
+                }
             }
             delegate: ItemDelegate {
                 id: row
@@ -346,6 +500,49 @@ Item {
             enabled: !page.caps.skillUninstalling && backend.status === "connected"
             palette.buttonText: theme.colors.red
             onClicked: uninstallDialog.open()
+        }
+    }
+
+    Dialog {
+        id: installDialog
+        objectName: "skillInstallDialog"
+        property string skillIdentifier: ""
+        property string skillName: ""
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: 420
+        modal: true
+        title: qsTr("Install %1 for %2?").arg(skillName, page.caps.botName)
+        background: Rectangle { color: theme.background; border.color: theme.colors.selection; radius: theme.radius }
+        contentItem: ColumnLayout {
+            spacing: 12
+            Label {
+                objectName: "skillInstallDialogMessage"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: qsTr("%1 can use it in new chats. The gateway downloads it and checks it before it is installed.")
+                    .arg(page.caps.botName)
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 8
+                Button {
+                    objectName: "skillInstallCancel"
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Cancel")
+                    onClicked: installDialog.close()
+                }
+                Button {
+                    objectName: "skillInstallYes"
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Install")
+                    onClicked: {
+                        installDialog.close()
+                        page.caps.installSkill(installDialog.skillIdentifier, installDialog.skillName)
+                    }
+                }
+            }
         }
     }
 

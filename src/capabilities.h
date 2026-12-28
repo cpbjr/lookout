@@ -37,6 +37,18 @@ struct Item {
 
 // Installed skills, most used first, then by name: "<category> · used 12×".
 QList<Item> skills(const QJsonArray &rows);
+// Official skills not yet installed, A–Z: key is the hub identifier.
+QList<Item> officialSkills(const QJsonArray &rows, const QSet<QString> &installed);
+// A failed hub install's security-scan gate: what the log says was flagged and whether it came from
+// an unverified source; blocked is false when the log isn't a scan block at all.
+struct ScanBlock {
+    bool blocked = false;
+    int findings = 0;
+    bool unverified = false;
+};
+ScanBlock scanBlock(const QStringList &lines);
+// The words a blocked install shows.
+QString scanBlockWords(const ScanBlock &block);
 // Toolsets as the desktop shows them: a few the desktop hides left out, leading emoji taken off the label.
 QList<Item> toolsets(const QJsonArray &rows);
 // Connectors from mcp.servers.list and mcp.servers.status, with the status in words.
@@ -94,6 +106,13 @@ class CapabilitiesPage : public QObject {
     Q_PROPERTY(QString emptyText READ emptyText NOTIFY changed)
     Q_PROPERTY(QString footer READ footer NOTIFY changed)
     Q_PROPERTY(CapabilityModel *items READ items CONSTANT)
+    // Official skills not installed, under Available from Hermes.
+    Q_PROPERTY(CapabilityModel *availableSkills READ availableSkills CONSTANT)
+    // An official skill being installed, and the last install's success row.
+    Q_PROPERTY(bool installing READ installing NOTIFY changed)
+    Q_PROPERTY(QString installingSkill READ installingSkill NOTIFY changed)
+    Q_PROPERTY(QString installNoticeTitle READ installNoticeTitle NOTIFY changed)
+    Q_PROPERTY(QString installNoticeText READ installNoticeText NOTIFY changed)
     // A skill's page: its SKILL.md body, its switch, and Uninstall for a hub skill.
     Q_PROPERTY(bool skillOpen READ skillOpen NOTIFY changed)
     Q_PROPERTY(QString skillName READ skillName NOTIFY changed)
@@ -120,6 +139,11 @@ public:
     QString emptyText() const;
     QString footer() const;
     CapabilityModel *items() { return &m_items; }
+    CapabilityModel *availableSkills() { return &m_available; }
+    bool installing() const { return m_installing; }
+    QString installingSkill() const { return m_installingSkill; }
+    QString installNoticeTitle() const { return m_installNoticeTitle; }
+    QString installNoticeText() const { return m_installNoticeText; }
     bool skillOpen() const { return m_skillOpen; }
     QString skillName() const { return m_skillName; }
     QString skillState() const { return m_skillState; }
@@ -130,7 +154,7 @@ public:
     bool skillUninstalling() const { return m_skillUninstalling; }
     QString skillUninstallError() const { return m_skillUninstallError; }
     // Tests shorten the wait between action status reads.
-    void setActionPollInterval(int ms) { m_actionPoll.setInterval(ms); }
+    void setActionPollInterval(int ms) { m_actionPoll.setInterval(ms); m_installPoll.setInterval(ms); }
 
     // Shows the page for this bot (the one in use, when the page first opens).
     Q_INVOKABLE void show(const QString &bot = {});
@@ -145,6 +169,9 @@ public:
     Q_INVOKABLE void closeSkill();
     Q_INVOKABLE void retrySkill();
     Q_INVOKABLE void uninstallSkill();
+    // An official skill, after the confirm: poll its action, then move it to Installed.
+    Q_INVOKABLE void installSkill(const QString &identifier, const QString &name);
+    Q_INVOKABLE void dismissInstallNotice();
 
     void reset();
 
@@ -162,11 +189,14 @@ private:
     };
     QString slot() const { return m_bot + QLatin1Char('/') + m_tab; }
     void load(const QString &bot, const QString &tab);
+    void loadOfficial(const QString &bot);
     void show_();
     void next();
     void written(const Write &write, bool ok, const QString &reason, bool restart);
     void pollUninstall();
     void finishUninstall(bool ok, const QString &reason);
+    void pollInstall();
+    void finishInstall(bool ok, const QString &reason);
 
     GatewayClient *m_client;
     BotModel *m_bots;
@@ -182,6 +212,19 @@ private:
     bool m_writing = false;
     QSet<QString> m_busy; // "<bot>/<tab>/<key>" being written
     int m_generation = 0;
+    CapabilityModel m_available;
+    QHash<QString, QJsonArray> m_official; // by bot, as the gateway listed the official catalog
+    bool m_installing = false;
+    QString m_installingSkill;
+    QString m_installIdentifier;
+    QString m_installName;
+    QString m_installBot;
+    QString m_installAction;
+    QString m_installNoticeTitle;
+    QString m_installNoticeText;
+    int m_installGeneration = 0;
+    int m_noticeGeneration = 0;
+    QTimer m_installPoll;
     bool m_skillOpen = false;
     QString m_skillName;
     QString m_skillState;

@@ -170,7 +170,9 @@ PROJECTS_OFF = set()
 # "servers": [...] (with "status"), "plugins": [...]}, and "refuse": {name: [status, detail]} to refuse a write.
 CAPS = {}
 CAPS_REFUSE = {}
-SKILL_HUB = {'uninstall_refuse': ''}   # POST /__fixture/skill-hub {uninstall_refuse: "..."} refuses an uninstall
+# POST /__fixture/skill-hub: uninstall_refuse / install_refuse are 409 details; install_outcomes maps an
+# identifier to {exit, lines} for its next install, like the security-scan gate refusing one.
+SKILL_HUB = {'uninstall_refuse': '', 'install_refuse': '', 'install_outcomes': {}}
 DEFAULT_PROFILE = {'description': ''}  # the default bot's description (profiles.configure)
 
 
@@ -342,7 +344,8 @@ def slash_catalog():
 
 
 def caps_of(profile):
-    return CAPS.setdefault(profile or 'default', {'skills': [], 'toolsets': [], 'servers': [], 'plugins': []})
+    return CAPS.setdefault(profile or 'default', {'skills': [], 'toolsets': [], 'servers': [], 'plugins': [],
+                                                 'official': []})
 UPLOAD = {'root': '/srv/hermes/workspace', 'status': None, 'copy': False, 'refuse_image': None}   # set by /__fixture/files
 PENDING_IMAGES = []   # photos image.attach queued for the next prompt
 MODEL = {'model': 'claude-sonnet-5', 'provider': 'anthropic', 'reasoning_effort': '', 'fast': False}   # the chat's
@@ -3012,6 +3015,42 @@ def handler(gateway):
                 with LOCK:
                     SKILL_HUB.update(body)
                     return self.reply(200, dict(SKILL_HUB))
+            if path == '/api/skills/hub/install':
+                if not self.session():
+                    self.body_json()
+                    return self.reply(401, {'detail': 'unauthorized'})
+                body = self.body_json()
+                profile = parse_qs(urlsplit(self.path).query).get('profile', ['default'])[0]
+                identifier = body.get('identifier') or ''
+                with LOCK:
+                    STATE['skill_hub'].append({'profile': profile, 'verb': 'install', 'identifier': identifier})
+                    if SKILL_HUB.get('install_refuse'):
+                        return self.reply(409, {'detail': SKILL_HUB['install_refuse']})
+                    official = caps_of(profile).setdefault('official', [])
+                    row = next((r for r in official if r.get('identifier') == identifier), None)
+                    if row is None:
+                        return self.reply(404, {'detail': 'Skill not found'})
+                    name = row.get('name') or identifier.rsplit('/', 1)[-1]
+                    outcome = SKILL_HUB.get('install_outcomes', {}).pop(identifier, None) or {}
+                    exit_code = outcome.get('exit', 0)
+                    if outcome:
+                        lines = [(0, text) for text in (outcome.get('lines') or ['Failed to install ' + name])]
+                    else:
+                        lines = [(0, 'Fetching…'), (0.25, 'Installed ' + name)]
+                    action = ('skills-install-' + re.sub(r'[^a-z0-9]+', '-', identifier.lower()).strip('-')
+                              + '-1a2b3c4d')
+                    def added(profile=profile, identifier=identifier, name=name, row=dict(row), exit_code=exit_code):
+                        if exit_code != 0:
+                            return
+                        mine = caps_of(profile)
+                        mine['official'] = [dict(r, installed=True) if r.get('identifier') == identifier else r
+                                            for r in mine.get('official', [])]
+                        if not any(s.get('name') == name for s in mine['skills']):
+                            mine['skills'].append({'name': name, 'description': row.get('description', ''),
+                                                   'category': row.get('category', ''), 'enabled': True,
+                                                   'usage': 0, 'provenance': 'hub'})
+                    begin_action(action, 0.25, lines, exit_code=exit_code, then=added)
+                    return self.reply(200, {'ok': True, 'pid': 4242, 'name': action})
             if path == '/api/skills/hub/uninstall':
                 if not self.session():
                     self.body_json()
@@ -3405,6 +3444,12 @@ def handler(gateway):
                 kind = {'png': 'image/png', 'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'gif': 'image/gif',
                         'webp': 'image/webp'}.get(wanted.rsplit('.', 1)[-1].lower(), 'application/octet-stream')
                 return self.reply(200, {'dataUrl': f'data:{kind};base64,' + base64.b64encode(data).decode()})
+            if path == '/api/skills/hub/official':
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                profile = parse_qs(urlsplit(self.path).query).get('profile', ['default'])[0]
+                with LOCK:
+                    return self.reply(200, {'skills': caps_of(profile).get('official', [])})
             if path == '/api/skills/content':
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})
