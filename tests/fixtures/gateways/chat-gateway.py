@@ -439,6 +439,7 @@ ENV = {'ANTHROPIC_API_KEY': {'description': 'Anthropic API key', 'category': 'pr
        'DEEPSEEK_API_KEY': {'description': 'DeepSeek API key', 'category': 'provider', 'is_password': True, 'is_set': False,
                             'provider': 'deepseek', 'provider_label': 'DeepSeek', 'provider_primary': True},
        'FIRECRAWL_API_KEY': {'description': 'Firecrawl for web tools', 'category': 'tool', 'is_password': True, 'is_set': False}}
+ENV_FIXTURE = {'fail_put': False}   # POST /__fixture/env {fail_put: true} fails every PUT /api/env
 OAUTH = [{'id': 'openai-codex', 'name': 'ChatGPT or Codex Subscription', 'logged_in': True, 'account': 'Pro plan',
           'disconnectable': True, 'flow': 'device_code'},
          {'id': 'nous', 'name': 'Nous Portal', 'logged_in': False, 'flow': 'device_code'}]
@@ -454,7 +455,13 @@ def providers_rest(verb, path, body):
             return 200, {key: dict(row, is_set=row['is_set']) for key, row in ENV.items()}
         key = (body or {}).get('key') or ''
         if key not in ENV:
-            return 404, {'detail': f'Unknown key: {key}'}
+            if verb == 'PUT':
+                ENV[key] = {'description': key, 'category': 'custom', 'is_password': True, 'is_set': False}
+            else:
+                return 404, {'detail': f'Unknown key: {key}'}
+        if verb == 'PUT' and ENV_FIXTURE.get('fail_put'):
+            STATE['env_writes'].append({'verb': 'PUT_FAILED', 'key': key, 'set': bool((body or {}).get('value'))})
+            return 500, {'detail': 'Could not save the key'}
         STATE['env_writes'].append({'verb': verb, 'key': key, 'set': bool((body or {}).get('value'))})
         if verb == 'PUT':
             value = (body or {}).get('value') or ''
@@ -1729,7 +1736,7 @@ def rpc(sock, method, params):
             return {'ok': not BOTS.get(params.get('profile'), {}).get('_no_model', False)}
     if method in ('mcp.servers.list', 'mcp.servers.status', 'reload.mcp', 'plugins.manage'):
         allowed = {'mcp.servers.list': {'profile'}, 'mcp.servers.status': {'profile'}, 'reload.mcp': {'confirm'},
-                   'plugins.manage': {'action', 'profile', 'key', 'enable', 'name', 'accept_capabilities'}}[method]
+                   'plugins.manage': {'action', 'profile', 'key', 'enable', 'name', 'accept_capabilities', 'values'}}[method]
         if set(params) - allowed:
             raise RpcError(4000, f'invalid params for {method}')
         with LOCK:
@@ -1785,6 +1792,20 @@ def rpc(sock, method, params):
                 if len(mine['plugins']) == before:
                     raise RpcError(4004, f'{name} not found')
                 return {'ok': True, 'name': name}
+            if params.get('action') == 'settings':
+                STATE['cap_writes'].append({'kind': 'plugin', **params})
+                key = params.get('key')
+                refused = CAPS_REFUSE.get(key)
+                if refused:
+                    raise RpcError(refused[0], refused[1])
+                values = params.get('values') or {}
+                for plugin in mine['plugins']:
+                    if plugin.get('key') == key:
+                        for field in plugin.get('settings_schema') or []:
+                            if field.get('key') in values:
+                                field['value'] = values[field['key']]
+                        return {'ok': True, 'plugin': plugin}
+                raise RpcError(4004, f'{key} not found')
             raise RpcError(4063, 'unknown action')
     if method.startswith('projects.') or method == 'session.workspace.move':
         allowed = {'projects.tree': {'preview_limit', 'session_limit', 'profile'},
@@ -3045,6 +3066,11 @@ def handler(gateway):
                 with LOCK:
                     SKILL_HUB.update(body)
                     return self.reply(200, dict(SKILL_HUB))
+            if path == '/__fixture/env':
+                body = self.body_json()
+                with LOCK:
+                    ENV_FIXTURE.update(body)
+                    return self.reply(200, dict(ENV_FIXTURE))
             if path == '/api/skills/hub/install':
                 if not self.session():
                     self.body_json()

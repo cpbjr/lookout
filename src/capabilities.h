@@ -11,6 +11,7 @@
 #include <QSet>
 #include <QString>
 #include <QStringList>
+#include <QVariantList>
 #include <QVariantMap>
 #include <QTimer>
 
@@ -39,6 +40,7 @@ struct Item {
     bool updateAvailable = false;
     QString updateTo;
     bool canUninstall = false;
+    QJsonArray settingsSchema;
 };
 
 // Installed skills, most used first, then by name: "<category> · used 12×".
@@ -63,6 +65,16 @@ QList<Item> servers(const QJsonArray &list, const QJsonArray &status);
 QList<Item> plugins(const QJsonArray &rows);
 // A plugin's source in words: bundled, catalog, git or user.
 QString pluginSourceWords(const QString &source);
+// A plugin's settings_schema as form fields (key, type, label, description, required, initial, choices, env, hasValue, disabled).
+QVariantList pluginSettings(const QJsonArray &schema);
+// What a settings form draft changes: non-secret values for plugins.manage settings, secrets for /api/env, or the first error.
+struct SettingsSave {
+    QJsonObject values;
+    QList<QPair<QString, QString>> secrets; // env name, value
+    QString error;                          // "<label>: expected a number" or "<label>: not valid JSON"
+    bool changed = false;
+};
+SettingsSave pluginSettingsSave(const QJsonArray &schema, const QVariantMap &draft);
 // "1.2K", "12K", "1.5M".
 QString compact(qint64 n);
 // A toolset's label without the emoji in front of it.
@@ -149,6 +161,10 @@ class CapabilitiesPage : public QObject {
     Q_PROPERTY(bool pluginRemoving READ pluginRemoving NOTIFY changed)
     Q_PROPERTY(QString pluginUpdateConfirm READ pluginUpdateConfirm NOTIFY changed)
     Q_PROPERTY(QString pluginUpdateConfirmTitle READ pluginUpdateConfirmTitle NOTIFY changed)
+    // A plugin's settings form, from its settings_schema; Version tells the form when to reseed its draft.
+    Q_PROPERTY(QVariantList pluginSettings READ pluginSettings NOTIFY changed)
+    Q_PROPERTY(bool pluginSavingSettings READ pluginSavingSettings NOTIFY changed)
+    Q_PROPERTY(int pluginSettingsVersion READ pluginSettingsVersion NOTIFY changed)
 
 public:
     CapabilitiesPage(GatewayClient *client, BotModel *bots, QObject *parent = nullptr);
@@ -194,6 +210,9 @@ public:
     bool pluginRemoving() const { return m_pluginRemoving; }
     QString pluginUpdateConfirm() const { return m_pluginUpdateConfirm; }
     QString pluginUpdateConfirmTitle() const { return m_pluginUpdateConfirmTitle; }
+    QVariantList pluginSettings() const { return m_pluginSettings; }
+    bool pluginSavingSettings() const { return m_pluginSavingSettings; }
+    int pluginSettingsVersion() const { return m_pluginSettingsVersion; }
     // Tests shorten the wait between action status reads.
     void setActionPollInterval(int ms) { m_actionPoll.setInterval(ms); m_installPoll.setInterval(ms); }
 
@@ -220,6 +239,8 @@ public:
     Q_INVOKABLE void confirmPluginUpdate();
     Q_INVOKABLE void cancelPluginUpdate();
     Q_INVOKABLE void uninstallPlugin();
+    // Validates the form draft; returns "" and starts saving, or the first field's error.
+    Q_INVOKABLE QString savePluginSettings(const QVariantMap &draft);
 
     void reset();
 
@@ -247,6 +268,10 @@ private:
     void finishInstall(bool ok, const QString &reason);
     void runPluginUpdate(bool accept);
     void syncPluginPage();
+    void writePluginSecret();
+    void writePluginSettings();
+    void failPluginSave(const QString &why);
+    void finishPluginSave();
 
     GatewayClient *m_client;
     BotModel *m_bots;
@@ -307,5 +332,16 @@ private:
     bool m_pluginRemoving = false;
     QString m_pluginUpdateConfirm;
     QString m_pluginUpdateConfirmTitle;
+    QJsonArray m_pluginSchema;
+    QVariantList m_pluginSettings;
+    bool m_pluginSavingSettings = false;
+    int m_pluginSettingsVersion = 0;
+    QList<QPair<QString, QString>> m_pluginSecrets;
+    QJsonObject m_pluginValues;
+    int m_pluginSecretIndex = 0;
+    QString m_pluginSaveBot;
+    QString m_pluginSaveKey;
+    QString m_pluginSaveName;
+    int m_pluginSaveGeneration = 0;
     int m_pluginGeneration = 0;
 };

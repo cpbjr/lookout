@@ -6077,6 +6077,58 @@ private slots:
         QCOMPARE(Capabilities::pluginSourceWords("git"), QString("Installed from Git"));
         QCOMPARE(Capabilities::pluginSourceWords("user"), QString("Installed by hand"));
         QCOMPARE(Capabilities::pluginSourceWords("other"), QString("other"));
+        // A plugin's settings schema as form fields, and what saving a draft changes.
+        const QJsonArray schema{
+            QJsonObject{{"key", "region"}, {"type", "string"}, {"label", "Region"}, {"description", "Where"},
+                        {"required", true}, {"value", "us"}},
+            QJsonObject{{"key", "limit"}, {"type", "number"}, {"label", "Limit"}, {"value", 5}},
+            QJsonObject{{"key", "verbose"}, {"type", "boolean"}, {"label", "Verbose"}, {"value", true}},
+            QJsonObject{{"key", "mode"}, {"type", "enum"}, {"label", "Mode"}, {"choices", QJsonArray{"fast", "full"}}},
+            QJsonObject{{"key", "token"}, {"type", "secret"}, {"label", "Token"}, {"env", "CLIPPER_TOKEN"}, {"has_value", true}},
+            QJsonObject{{"key", "extra"}, {"type", "json"}, {"label", "Extra"}, {"value", QJsonObject{{"a", 1}}}},
+            QJsonObject{{"key", "odd"}, {"type", "weird"}, {"label", "Odd"}, {"value", "secret-value"}}};
+        const QVariantList fields = Capabilities::pluginSettings(schema);
+        QCOMPARE(fields.size(), 7);
+        const auto field = [&](int at) { return fields.at(at).toMap(); };
+        QCOMPARE(field(0).value("label").toString(), QString("Region"));
+        QCOMPARE(field(0).value("initial").toString(), QString("us"));
+        QVERIFY(field(0).value("required").toBool());
+        QCOMPARE(field(1).value("initial").toString(), QString("5"));
+        QCOMPARE(field(2).value("initial").toString(), QString("true"));
+        QCOMPARE(field(3).value("initial").toString(), QString("fast"));
+        QCOMPARE(field(3).value("choices").toStringList(), QStringList({"fast", "full"}));
+        QCOMPARE(field(4).value("initial").toString(), QString());
+        QVERIFY(field(4).value("hasValue").toBool());
+        QVERIFY(!field(4).value("disabled").toBool());
+        QVERIFY(field(5).value("initial").toString().contains(QString("\"a\": 1")));
+        QCOMPARE(field(6).value("type").toString(), QString("unknown"));
+        QCOMPARE(field(6).value("initial").toString(), QString("••••••••"));
+        QVERIFY(field(6).value("disabled").toBool());
+        QVariantMap base;
+        for (const QVariant &row : fields)
+            base.insert(row.toMap().value("key").toString(), row.toMap().value("initial").toString());
+        QVariantMap draft = base;
+        draft["region"] = "eu";
+        draft["verbose"] = "false";
+        draft["token"] = "s3cret";
+        const auto saved = Capabilities::pluginSettingsSave(schema, draft);
+        QVERIFY(saved.error.isEmpty());
+        QVERIFY(saved.changed);
+        QCOMPARE(saved.values.value("region").toString(), QString("eu"));
+        QCOMPARE(saved.values.value("verbose").toBool(), false);
+        QVERIFY(!saved.values.contains("limit"));
+        QVERIFY(!saved.values.contains("extra"));
+        QVERIFY(!saved.values.contains("token"));
+        QCOMPARE(saved.secrets.size(), 1);
+        QCOMPARE(saved.secrets.first().first, QString("CLIPPER_TOKEN"));
+        QCOMPARE(saved.secrets.first().second, QString("s3cret"));
+        QVERIFY(!Capabilities::pluginSettingsSave(schema, base).changed);
+        draft = base; draft["limit"] = "abc";
+        QCOMPARE(Capabilities::pluginSettingsSave(schema, draft).error, QString("Limit: expected a number"));
+        draft = base; draft["extra"] = "{bad";
+        QCOMPARE(Capabilities::pluginSettingsSave(schema, draft).error, QString("Extra: not valid JSON"));
+        draft = base; draft["mode"] = "slow";
+        QCOMPARE(Capabilities::pluginSettingsSave(schema, draft).error, QString("Mode: not one of fast, full"));
         // A skill's provenance, and a SKILL.md body without its front matter.
         const auto hubSkills = Capabilities::skills(QJsonArray{QJsonObject{{"name", "blender-mcp"}, {"provenance", "hub"}, {"enabled", false}}});
         QCOMPARE(hubSkills.first().provenance, QString("hub"));
@@ -6527,6 +6579,118 @@ private slots:
         QCOMPARE(removed.value("name").toString(), QString("user-plugin"));
     }
 
+    void capabilitiesPluginSettingsValidateAndSave() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/capabilities", {{"default", QJsonObject{
+            {"plugins", QJsonArray{
+                QJsonObject{{"name", "web-clipper"}, {"key", "catalog:web-clipper"}, {"version", "1.4.0"},
+                            {"description", "Save pages to notes"}, {"source", "catalog"}, {"status", "enabled"},
+                            {"settings_schema", QJsonArray{
+                                QJsonObject{{"key", "region"}, {"type", "string"}, {"label", "Region"},
+                                            {"description", "Where to clip"}, {"required", true}, {"value", "us"}},
+                                QJsonObject{{"key", "limit"}, {"type", "number"}, {"label", "Limit"}, {"value", 5}},
+                                QJsonObject{{"key", "verbose"}, {"type", "boolean"}, {"label", "Verbose"}, {"value", false}},
+                                QJsonObject{{"key", "mode"}, {"type", "enum"}, {"label", "Mode"},
+                                            {"choices", QJsonArray{"fast", "full"}}, {"value", "fast"}},
+                                QJsonObject{{"key", "token"}, {"type", "secret"}, {"label", "Token"},
+                                            {"env", "CLIPPER_TOKEN"}, {"has_value", true}},
+                                QJsonObject{{"key", "extra"}, {"type", "json"}, {"label", "Extra"},
+                                            {"value", QJsonObject{{"a", 1}}}}}}}}}}}});
+        Backend backend;
+        QSignalSpy notices(&backend, &Backend::notice);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        CapabilitiesPage *caps = backend.capabilities();
+        caps->show("default");
+        caps->pickTab("plugins");
+        QTRY_COMPARE_WITH_TIMEOUT(caps->items()->count(), 1, 5000);
+        caps->openPlugin("catalog:web-clipper");
+        QTRY_VERIFY_WITH_TIMEOUT(caps->pluginSettings().size() == 6, 5000);
+        const auto initialDraft = [caps] {
+            QVariantMap draft;
+            for (const QVariant &row : caps->pluginSettings()) {
+                const QVariantMap field = row.toMap();
+                draft.insert(field.value("key").toString(), field.value("initial").toString());
+            }
+            return draft;
+        };
+        const auto initialField = [caps](const QString &key) {
+            for (const QVariant &row : caps->pluginSettings())
+                if (row.toMap().value("key").toString() == key)
+                    return row.toMap().value("initial").toString();
+            return QString();
+        };
+        QCOMPARE(initialField("region"), QString("us"));
+        QCOMPARE(initialField("token"), QString());
+
+        // Secrets go first through /api/env, then only changed non-secrets go through plugins.manage settings.
+        const int versionBefore = caps->pluginSettingsVersion();
+        QVariantMap draft = initialDraft();
+        draft["region"] = "eu";
+        draft["verbose"] = "true";
+        draft["token"] = "s3cret";
+        QVERIFY(caps->savePluginSettings(draft).isEmpty());
+        QVERIFY(caps->pluginSavingSettings());
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->pluginSavingSettings(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!notices.isEmpty(), 5000);
+        QCOMPARE(notices.last().first().toString(), QString("web-clipper settings saved."));
+        const QJsonObject envWrite = gateway.state().value("env_writes").toArray().last().toObject();
+        QCOMPARE(envWrite.value("verb").toString(), QString("PUT"));
+        QCOMPARE(envWrite.value("key").toString(), QString("CLIPPER_TOKEN"));
+        QVERIFY(envWrite.value("set").toBool());
+        QJsonObject settingsWrite;
+        for (const QJsonValue &value : gateway.state().value("cap_writes").toArray())
+            if (value.toObject().value("action").toString() == "settings")
+                settingsWrite = value.toObject();
+        QCOMPARE(settingsWrite.value("action").toString(), QString("settings"));
+        QCOMPARE(settingsWrite.value("key").toString(), QString("catalog:web-clipper"));
+        QCOMPARE(settingsWrite.value("values").toObject().value("region").toString(), QString("eu"));
+        QCOMPARE(settingsWrite.value("values").toObject().value("verbose").toBool(), true);
+        QCOMPARE(settingsWrite.value("values").toObject().keys(), QStringList({"region", "verbose"}));
+        QTRY_VERIFY_WITH_TIMEOUT(caps->pluginSettingsVersion() > versionBefore, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(initialField("region"), QString("eu"), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(initialField("verbose"), QString("true"), 5000);
+
+        // A secret alone saves through /api/env and sends no settings call.
+        const int writesBeforeSecret = gateway.state().value("cap_writes").toArray().size();
+        const int envBeforeSecret = gateway.state().value("env_writes").toArray().size();
+        draft = initialDraft();
+        draft["token"] = "newer";
+        QVERIFY(caps->savePluginSettings(draft).isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->pluginSavingSettings(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("env_writes").toArray().size(), envBeforeSecret + 1, 5000);
+        QCOMPARE(gateway.state().value("cap_writes").toArray().size(), writesBeforeSecret);
+
+        // A bad number or JSON is caught before any request.
+        const int writesBeforeBad = gateway.state().value("cap_writes").toArray().size();
+        const int envBeforeBad = gateway.state().value("env_writes").toArray().size();
+        draft = initialDraft();
+        draft["limit"] = "abc";
+        QCOMPARE(caps->savePluginSettings(draft), QString("Limit: expected a number"));
+        draft = initialDraft();
+        draft["extra"] = "{bad";
+        QCOMPARE(caps->savePluginSettings(draft), QString("Extra: not valid JSON"));
+        QVERIFY(!caps->pluginSavingSettings());
+        QCOMPARE(gateway.state().value("cap_writes").toArray().size(), writesBeforeBad);
+        QCOMPARE(gateway.state().value("env_writes").toArray().size(), envBeforeBad);
+
+        // A refused secret write says so and sends no settings call.
+        gateway.post("/__fixture/env", {{"fail_put", true}});
+        draft = initialDraft();
+        draft["region"] = "dk";
+        draft["token"] = "oops";
+        QVERIFY(caps->savePluginSettings(draft).isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(!caps->pluginSavingSettings(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!notices.isEmpty() && notices.last().first().toString().startsWith("Could not save web-clipper settings"), 5000);
+        QCOMPARE(gateway.state().value("cap_writes").toArray().size(), writesBeforeBad);
+        QVERIFY(caps->pluginOpen());
+        gateway.post("/__fixture/env", {{"fail_put", false}});
+    }
+
     void windowShowsCapabilities() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
@@ -6637,7 +6801,12 @@ private slots:
                 QJsonObject{{"name", "web-clipper"}, {"key", "catalog:web-clipper"}, {"version", "1.4.0"},
                             {"description", "Save pages to notes"}, {"source", "catalog"}, {"status", "disabled"},
                             {"catalog_version", "1.5.0"}, {"update_available", true},
-                            {"consent_delta", QJsonArray{"+ tool: clip_page"}}}}}}}});
+                            {"consent_delta", QJsonArray{"+ tool: clip_page"}},
+                            {"settings_schema", QJsonArray{
+                                QJsonObject{{"key", "region"}, {"type", "string"}, {"label", "Region"},
+                                            {"required", true}, {"value", "us"}},
+                                QJsonObject{{"key", "token"}, {"type", "secret"}, {"label", "Token"},
+                                            {"env", "CLIPPER_TOKEN"}, {"has_value", true}}}}}}}}}});
         QMetaObject::invokeMethod(item(window->contentItem(), "capabilitiesRefresh"), "clicked");
         QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "capabilityRow-0"), 5000);
         QMetaObject::invokeMethod(item(window->contentItem(), "capabilityRow-0"), "clicked");
@@ -6649,6 +6818,20 @@ private slots:
         QVERIFY(item(view, "pluginUpdate")->isVisible());
         QVERIFY(!item(view, "pluginUninstall")->isVisible());
         QVERIFY(!item(view, "pluginSwitch")->property("checked").toBool());
+        // Its settings form shows its fields, seeds from the gateway, and saves through the model.
+        QTRY_VERIFY(item(view, "pluginSettings")->isVisible());
+        QTRY_VERIFY(item(view, "pluginSetting-region"));
+        QCOMPARE(item(view, "pluginSetting-region")->property("text").toString(), QString("us"));
+        QCOMPARE(item(view, "pluginSetting-token")->property("placeholderText").toString(), QString("•••••••• (set)"));
+        auto *settingsSave = item(view, "pluginSettingsSave");
+        QVERIFY(settingsSave);
+        QVERIFY(!settingsSave->property("enabled").toBool());
+        QVERIFY(QMetaObject::invokeMethod(view, "setPluginSetting", Q_ARG(QVariant, "region"), Q_ARG(QVariant, "eu")));
+        QTRY_VERIFY(settingsSave->property("enabled").toBool());
+        QMetaObject::invokeMethod(settingsSave, "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(gateway.state().value("cap_writes").toArray().size() > 0
+                                 && gateway.state().value("cap_writes").toArray().last().toObject().value("action").toString() == "settings", 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(item(view, "pluginSetting-region")->property("text").toString(), QString("eu"), 5000);
         QMetaObject::invokeMethod(item(view, "pluginUpdate"), "clicked");
         QTRY_VERIFY_WITH_TIMEOUT(backend.capabilities()->pluginUpdateConfirm().length() > 0, 5000);
         auto *updateDialog = window->findChild<QObject *>("pluginUpdateDialog");
