@@ -49,6 +49,7 @@
 #include "artifactspage.h"
 #include "projects.h"
 #include "capabilities.h"
+#include "connectapps.h"
 #include "botnames.h"
 #include "diagnostics.h"
 #include "statuspages.h"
@@ -351,6 +352,92 @@ public:
     QString username;
     QString password;
 };
+
+
+// ---- Connect Apps (HQ's spec 3x-capabilities §10)
+
+class ComposioMock {
+public:
+    explicit ComposioMock(const QStringList &options = {}) {
+        process.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+        process.setChildProcessModifier([] { ::prctl(PR_SET_PDEATHSIG, SIGKILL); });
+        for (int attempt = 0; attempt < 3 && port == 0; ++attempt) {
+            QTcpServer probe;
+            probe.listen(QHostAddress::LocalHost, 0);
+            const quint16 candidate = probe.serverPort();
+            probe.close();
+            process.start("python3", QStringList{QFINDTESTDATA("fixtures/gateways/composio-mock.py"), "--port",
+                                                 QString::number(candidate)} + options);
+            if (!process.waitForStarted(3000))
+                continue;
+            for (int i = 0; i < 100; ++i) {
+                QTcpSocket socket;
+                socket.connectToHost(QHostAddress::LocalHost, candidate);
+                if (socket.waitForConnected(50)) {
+                    socket.close();
+                    port = candidate;
+                    break;
+                }
+                QTest::qWait(20);
+            }
+            if (port == 0) {
+                process.kill();
+                process.waitForFinished(1000);
+            }
+        }
+    }
+    ~ComposioMock() {
+        process.kill();
+        process.waitForFinished(3000);
+    }
+    bool running() const { return port != 0; }
+    QUrl url() const { return QUrl(QStringLiteral("http://127.0.0.1:%1").arg(port)); }
+    QJsonObject get(const QString &path) {
+        QNetworkAccessManager network;
+        QNetworkReply *reply = network.get(QNetworkRequest(QUrl(url().toString() + path)));
+        QSignalSpy done(reply, &QNetworkReply::finished);
+        done.wait(5000);
+        const QJsonObject out = QJsonDocument::fromJson(reply->readAll()).object();
+        reply->deleteLater();
+        return out;
+    }
+    QJsonObject post(const QString &path, const QJsonObject &body = {}) {
+        QNetworkAccessManager network;
+        QNetworkRequest request(QUrl(url().toString() + path));
+        request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+        QNetworkReply *reply = network.post(request, QJsonDocument(body).toJson());
+        QSignalSpy done(reply, &QNetworkReply::finished);
+        done.wait(5000);
+        const QJsonObject out = QJsonDocument::fromJson(reply->readAll()).object();
+        reply->deleteLater();
+        return out;
+    }
+    QJsonObject state() { return get(QStringLiteral("/__state")); }
+    QTemporaryDir dir;
+    QProcess process;
+    quint16 port = 0;
+};
+
+// Plays the person on Composio's consent page: Allow or Deny, then the callback reaches Lookout's loopback listener.
+void browseConsent(const QUrl &url, bool allow) {
+    QUrl target = url;
+    QUrlQuery query(target);
+    query.addQueryItem("choice", allow ? "allow" : "deny");
+    target.setQuery(query);
+    auto *network = new QNetworkAccessManager;
+    QNetworkRequest request(target);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    QNetworkReply *reply = network->get(request);
+    QObject::connect(reply, &QNetworkReply::finished, network, &QObject::deleteLater);
+}
+
+QList<QJsonObject> requestsTo(const QJsonArray &log, const QString &pathPart) {
+    QList<QJsonObject> out;
+    for (const QJsonValue &value : log)
+        if (value.toObject().value("path").toString().contains(pathPart))
+            out << value.toObject();
+    return out;
+}
 
 int mode(const QString &path) {
     struct stat info {};
@@ -15158,6 +15245,905 @@ private slots:
         QTRY_COMPARE(backend.approvals()->count(), 0);
         QTRY_COMPARE_WITH_TIMEOUT(backend.messages()->at(backend.messages()->count() - 1).text,
                                   QString("Denied, so I left it alone."), 5000);
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void connectAppsSayAndDecodeWhatHQSays() {
+        using namespace ConnectApps;
+        QVERIFY(plausibleKey("ak_mock_dispatch"));
+        QVERIFY(!plausibleKey("short"));
+        QVERIFY(!plausibleKey("has spaces in it"));
+        QVERIFY(!plausibleKey(QString(300, 'a')));
+        QCOMPARE(normalizedAlias("Work"), QString("work"));
+        QCOMPARE(normalizedAlias("  Work Drive "), QString("work-drive"));
+        QCOMPARE(normalizedAlias("wes_ley--2"), QString("wes-ley-2"));
+        QCOMPARE(normalizedAlias("Café!"), QString("caf"));
+        QVERIFY(normalizedAlias("—  ").isEmpty());
+        QVERIFY(normalizedAlias("ü").isEmpty());
+        QCOMPARE(normalizedAlias(QString(31, 'a') + " bcd").size(), 31);
+        QCOMPARE(shownAlias("work"), QString("Work"));
+        QCOMPARE(shownAlias("work-drive"), QString("Work Drive"));
+        QCOMPARE(aliasSuggestion("a.rivera@work.com"), QString("work"));
+        QCOMPARE(aliasSuggestion("Jordan@Mail.Acme.co.uk"), QString("acme"));
+        QCOMPARE(aliasSuggestion("jordan@northwind-traders.com"), QString("northwind-traders"));
+        QCOMPARE(aliasSuggestion("jordan.lee@gmail.com"), QString("personal"));
+        QCOMPARE(aliasSuggestion("jordan@icloud.com"), QString("personal"));
+        QCOMPARE(aliasSuggestion("jordan.lee+drive@gmail.com", {"personal"}), QString("jordan-lee"));
+        QVERIFY(aliasSuggestion("j@work.com", {"work", "j"}).isEmpty());
+        QVERIFY(aliasSuggestion("not an address").isEmpty());
+        QVERIFY(QRegularExpression("^dispatch-[0-9a-f]{12}$").match(newUserId()).hasMatch());
+        QCOMPARE(sessionIdFromMcpUrl("https://backend.composio.dev/tool_router/v3/trs_1/mcp"), QString("trs_1"));
+        QCOMPARE(sessionIdFromMcpUrl("https://backend.composio.dev/tool_router/trs_2/mcp?x=1"), QString("trs_2"));
+        QVERIFY(sessionIdFromMcpUrl("https://example.com/mcp").isEmpty());
+
+        const QJsonObject sessionJson{{"session_id", "trs_1"},
+                                      {"mcp", QJsonObject{{"url", "https://backend.composio.dev/tool_router/v3/trs_1/mcp"}}},
+                                      {"config", QJsonObject{{"user_id", "dispatch-aabbcc"},
+                                                             {"multi_account", QJsonObject{{"enable", true}}}}}};
+        const Session session = readSession(sessionJson);
+        QCOMPARE(session.id, QString("trs_1"));
+        QCOMPARE(session.userId, QString("dispatch-aabbcc"));
+        QCOMPARE(session.multiAccount.value_or(false), true);
+        Session unknown = readSession(QJsonObject{{"session_id", "trs_1"}, {"config", QJsonObject{{"user_id", "u"}}}});
+        QVERIFY(!unknown.multiAccount.has_value());
+        QVERIFY(!isMultiAccount(unknown, {}));
+        QVERIFY(isMultiAccount(unknown, {"trs_1"}));
+        unknown.multiAccount = false;
+        QVERIFY(!isMultiAccount(unknown, {"trs_1"}));
+        unknown.multiAccount = true;
+        QVERIFY(isMultiAccount(unknown, {}));
+
+        const Account expired = readAccount(QJsonObject{{"id", "ca_1"}, {"status", "expired"}, {"status_reason", "Token expired"}});
+        QCOMPARE(expired.status, QString("EXPIRED"));
+        QVERIFY(expired.needsSignIn() && expired.wasConnected() && !expired.isActive());
+        QCOMPARE(expired.reason, QString("Token expired"));
+        QVERIFY(!readAccount(QJsonObject{{"id", "ca_1"}, {"status", "INITIATED"}}).wasConnected());
+        QVERIFY(readAccount(QJsonObject{{"status", "ACTIVE"}}).id.isEmpty());
+        const Toolkit kit = readToolkit(QJsonObject{{"slug", "hackernews"}, {"name", "Hacker News"}, {"is_no_auth", true},
+                                                    {"connected_account", QJsonValue()}});
+        QVERIFY(kit.noAuth && !kit.connected() && !kit.account.has_value());
+        QVERIFY(readToolkit(QJsonObject{{"name", "No slug"}}).slug.isEmpty());
+        const Toolkit managed = readToolkit(QJsonObject{{"slug", "googledrive"}, {"name", "Google Drive"},
+                                                        {"composio_managed_auth_schemes", QJsonArray{"OAUTH2"}},
+                                                        {"is_no_auth", false}});
+        QCOMPARE(managed.managedSchemes, QStringList{"OAUTH2"});
+        QCOMPARE(nameList({}), QString());
+        QCOMPARE(nameList({"Hermes"}), QString("Hermes"));
+        QCOMPARE(nameList({"Hermes", "Inbox"}), QString("Hermes and Inbox"));
+        QCOMPARE(nameList({"Hermes", "Inbox", "Ivy"}), QString("Hermes, Inbox and Ivy"));
+        QCOMPARE(nameList({"Hermes", "Inbox", "Ivy", "A", "B"}), QString("Hermes, Inbox and 3 more"));
+        QCOMPARE(tryItPrompts("nothing-known", "Acme"), QStringList{"What can you do with Acme?"});
+        QVERIFY(!tryItPrompts("gmail", "Gmail").isEmpty());
+        QVERIFY(!connectedDate("2026-09-29T20:00:00Z").isEmpty());
+        QVERIFY(!connectedDate("2026-09-29T20:00:00Z").isEmpty());
+        QVERIFY(connectedDate("not a date").isEmpty());
+        for (const Category &category : categories())
+            QVERIFY(!category.title.toLower().contains("dispatch"));
+        QCOMPARE(heroSlugs(), (QStringList{"gmail", "googlecalendar", "github", "slack", "notion"}));
+        QCOMPARE(popularSlugs().size(), 16);
+
+        QVERIFY(!readRecord(QJsonValue()).valid());
+        QVERIFY(!readRecord(QJsonObject{{"sessionId", "trs_1"}}).valid());
+        const Record record = readRecord(QJsonObject{{"userId", "dispatch-aabbcc"}, {"sessionId", "trs_1"}, {"allBots", true}});
+        QCOMPARE(record.userId, QString("dispatch-aabbcc"));
+        QVERIFY(record.allBots);
+        QCOMPARE(readRecord(recordJson(record)).sessionId, QString("trs_1"));
+        QCOMPARE(entry("https://backend.composio.dev/tool_router/v3/trs_1/mcp").value("headers").toObject().value("x-api-key").toString(),
+                 QString("${COMPOSIO_API_KEY}"));
+
+        QCOMPARE(errorFor(401, QJsonValue()).kind, QString("badKey"));
+        QCOMPARE(errorFor(404, QJsonValue{{"error", QJsonObject{{"message", "Session not found"}}}}).kind, QString("notFound"));
+        QCOMPARE(errorFor(429, QJsonValue()).kind, QString("rateLimited"));
+        QCOMPARE(errorFor(503, QJsonValue()).kind, QString("server"));
+        QCOMPARE(errorFor(302, QJsonValue()).kind, QString("server"));
+        const Error leaked = errorFor(400, QJsonValue(QJsonObject{{"error", QJsonObject{{"message", "bad key ak_mock_dispatch in body"}}}}),
+                                      "ak_mock_dispatch");
+        QCOMPARE(leaked.kind, QString("rejected"));
+        QVERIFY(!leaked.message.contains("ak_mock_dispatch"));
+        QVERIFY(leaked.message.contains("bad key"));
+
+        const QUrl base("https://backend.composio.dev");
+        QVERIFY(!safeConnectLink("https://connect.composio.dev/link/lk_1", base).isEmpty());
+        QVERIFY(!safeConnectLink("https://composio.dev/x", base).isEmpty());
+        QVERIFY(safeConnectLink("http://connect.composio.dev/link/lk_1", base).isEmpty());
+        QVERIFY(safeConnectLink("https://composio.dev.evil.example/link", base).isEmpty());
+        QVERIFY(safeConnectLink("https://evilcomposio.dev/link", base).isEmpty());
+        QVERIFY(safeConnectLink("https://user:pw@connect.composio.dev/link", base).isEmpty());
+        QVERIFY(safeConnectLink("javascript:alert(1)", base).isEmpty());
+        QVERIFY(safeConnectLink("http://127.0.0.1:10012/link/lk_1", base).isEmpty());
+        QVERIFY(safeConnectLink("http://127.0.0.1:10012/link/lk_1", QUrl("http://127.0.0.1:10012")).isEmpty() == false);
+
+        const auto row = [](const QString &slug, QStringList schemes, QStringList managed, bool noAuth = false) {
+            QJsonArray auth, comp;
+            for (const QString &s : schemes)
+                auth.append(s);
+            for (const QString &s : managed)
+                comp.append(s);
+            return QJsonObject{{"slug", slug}, {"auth_schemes", auth}, {"composio_managed_auth_schemes", comp}, {"no_auth", noAuth}};
+        };
+        QVERIFY(needsOwnApp(row("twitter", {"OAUTH2"}, {})));
+        QVERIFY(needsOwnApp(row("oldone", {"OAUTH1", "oauth2"}, {})));
+        QVERIFY(!needsOwnApp(row("metaads", {"OAUTH2", "API_KEY"}, {})));
+        QVERIFY(!needsOwnApp(row("perplexityai", {"API_KEY"}, {})));
+        QVERIFY(!needsOwnApp(row("googledrive", {"OAUTH2"}, {"OAUTH2"})));
+        QVERIFY(!needsOwnApp(row("hackernews", {}, {}, true)));
+        QVERIFY(!needsOwnApp(row("mystery", {}, {})));
+        const QSet<QString> needs{"twitter", "shopify", "xero"};
+        const auto app = [](const QString &slug, const QString &status = {}, bool noAuth = false, const QStringList &managed = {}) {
+            Toolkit t;
+            t.slug = slug;
+            t.name = slug;
+            t.noAuth = noAuth;
+            t.managedSchemes = managed;
+            if (!status.isEmpty()) {
+                Account a;
+                a.id = "ca_1";
+                a.status = status;
+                t.account = a;
+            }
+            return t;
+        };
+        QVERIFY(hidden(app("twitter"), needs, {}));
+        QVERIFY(hidden(app("Twitter"), needs, {}));
+        QVERIFY(!hidden(app("twitter"), needs, {"twitter"}));
+        QVERIFY(!hidden(app("shopify", "ACTIVE"), needs, {}));
+        QVERIFY(!hidden(app("xero", "EXPIRED"), needs, {}));
+        QVERIFY(!hidden(app("twitter", {}, false, {"OAUTH2"}), needs, {}));
+        QVERIFY(!hidden(app("metaads"), needs, {}));
+        QVERIFY(!hidden(app("googledrive"), {}, {}));
+        const QString refusal = "Composio does not manage auth for toolkit twitter and no auth config without required fields is available.";
+        QVERIFY(isOwnAppRefusal({QString("rejected"), refusal}));
+        QVERIFY(!isOwnAppRefusal({QString("rejected"), QString("Toolkit not found")}));
+        QCOMPARE(ownAppMessage("Twitter"), QString("Composio doesn’t provide a sign-in for Twitter. To connect it, add your own Twitter developer app as an auth config in your Composio dashboard, then try again."));
+        QCOMPARE(dashboardUrl(), QString("https://platform.composio.dev"));
+
+        QVERIFY(looksLikeEmail("a@b.co"));
+        QVERIFY(!looksLikeEmail("a b@c.d"));
+        QVERIFY(!looksLikeEmail("@b.co"));
+        QVERIFY(!looksLikeEmail("a@b"));
+        QVERIFY(whoAmITable("GoogleDrive"));
+        QVERIFY(!whoAmITable("googlesheets"));
+        QVERIFY(!whoAmITable("hackernews"));
+        const auto answer = [](const QJsonObject &data, bool ok = true) {
+            return QJsonObject{{"successful", ok}, {"error", QJsonValue()}, {"log_id", "log_1"}, {"data", data}};
+        };
+        const Identity drive = readIdentity(answer(QJsonObject{{"user", QJsonObject{{"displayName", "Jordan Lee"},
+                                                                                {"emailAddress", "jordan@work.example"}, {"me", true}}}}),
+                                            "GoogleDrive");
+        QCOMPARE(drive.email, QString("jordan@work.example"));
+        QCOMPARE(drive.name, QString("Jordan Lee"));
+        const Identity notion = readIdentity(answer(QJsonObject{{"response_data", QJsonObject{
+            {"object", "user"}, {"type", "bot"}, {"name", "Hermes Integration"},
+            {"bot", QJsonObject{{"owner", QJsonObject{{"type", "user"}, {"user", QJsonObject{
+                {"object", "user"}, {"name", "Jordan Lee"},
+                {"person", QJsonObject{{"email", "jordan.lee@gmail.com"}, {"email_verified", true}, {"type", "person"}}}}}}}}}}}}),
+            "notion");
+        QCOMPARE(notion.email, QString("jordan.lee@gmail.com"));
+        QCOMPARE(notion.name, QString("Jordan Lee"));
+        const Identity github = readIdentity(answer(QJsonObject{{"login", "jlee"}, {"name", QJsonValue()}, {"email", QJsonValue()}}), "github");
+        QCOMPARE(github.email, QString());
+        QCOMPARE(github.name, QString("jlee"));
+        QCOMPARE(readIdentity(answer(QJsonObject{{"user", QJsonObject{{"emailAddress", "jordan@work.example"}}}}, false), "googledrive").email, QString());
+        QCOMPARE(readIdentity(answer(QJsonObject{}), "googledrive").email, QString());
+        const Identity notAnAddress = readIdentity(answer(QJsonObject{{"user", QJsonObject{{"emailAddress", "not an address"}, {"displayName", "Jordan"}}}}), "googledrive");
+        QVERIFY(notAnAddress.email.isEmpty());
+        QCOMPARE(notAnAddress.name, QString("Jordan"));
+
+        const QJsonObject emptyAnswer{{"successful", true}, {"data", QJsonObject{}}};
+        const Identity me{"jordan@work.example", "Jordan Lee"};
+        Account unnamed{"ca_1", "ACTIVE", "", "", "", ""};
+        QCOMPARE(accountTitle(unnamed, 2, {}), QString("Account 2"));
+        QCOMPARE(accountTitle(unnamed, 2, Identity{QString(), QStringLiteral("Jordan Lee")}), QString("Account 2"));
+        QCOMPARE(accountTitle(unnamed, 2, me), QString("jordan@work.example"));
+        QVERIFY(accountEmailLine(unnamed, me).isEmpty());
+        Account named = unnamed;
+        named.alias = "work-drive";
+        QCOMPARE(accountTitle(named, 2, me), QString("Work Drive"));
+        QCOMPARE(accountEmailLine(named, me), QString("jordan@work.example"));
+        QVERIFY(accountEmailLine(named, {}).isEmpty());
+        Q_UNUSED(emptyAnswer);
+    }
+
+    void connectAppsSetUpHomeAndBrowse() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        ComposioMock mock;
+        QVERIFY(mock.running());
+        MemorySecretStore secrets;
+        Backend backend(&secrets);
+        backend.setSettingsPath(dir.path() + "/settings.json");
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        ConnectAppsPage *page = backend.connectApps();
+        page->setBaseUrl(mock.url());
+        page->setLogoBase(mock.url());
+        page->setSearchDebounce(10);
+        page->setReconcileDebounce(20);
+        page->start();
+        QTRY_COMPARE_WITH_TIMEOUT(page->phase(), QString("setup"), 5000);
+        QVERIFY(!page->keySaved());
+        page->setUp("short");
+        QTRY_COMPARE_WITH_TIMEOUT(page->setupNoticeTitle(), QString("Key Not Accepted"), 5000);
+        QCOMPARE(page->setupNoticeText(), QString("That doesn’t look like a Composio key."));
+        QVERIFY(mock.state().value("log").toArray().isEmpty());
+        page->setUp("ak_wrong_key_123");
+        QTRY_COMPARE_WITH_TIMEOUT(page->setupNoticeTitle(), QString("Key Not Accepted"), 5000);
+        QTRY_COMPARE(page->setupNoticeText(), QString("Composio didn’t accept this API key."));
+        QVERIFY(!page->keySaved());
+        QVERIFY(!secrets.lookup(ConnectApps::KeyName).has_value());
+        QVERIFY(!page->settingUp());
+        const QJsonArray failedLog = mock.state().value("log").toArray();
+        QVERIFY(!failedLog.isEmpty());
+        QVERIFY(failedLog.last().toObject().value("status").toInt() == 401);
+        page->setUp("  ak_mock_dispatch  ");
+        QTRY_VERIFY_WITH_TIMEOUT(page->phase() == "ready", 5000);
+        QVERIFY(page->keySaved());
+        QCOMPARE(page->keyHint(), QString("atch"));
+        QCOMPARE(secrets.lookup(ConnectApps::KeyName).value_or(QString()), QString("ak_mock_dispatch"));
+        QVERIFY(gateway.state().value("configures").toArray().isEmpty());
+        QVERIFY(gateway.state().value("env_writes").toArray().isEmpty());
+        QVERIFY(gateway.state().value("mcp_adds").toArray().isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(page->connectedLoaded() && page->popularLoaded() && page->botsLoaded(), 5000);
+        QVERIFY(page->connectedApps().isEmpty());
+        QCOMPARE(page->popularApps().size(), 8);
+        QCOMPARE(page->heroApps().size(), 5);
+        QCOMPARE(page->categories().size(), 6);
+        QCOMPARE(page->pageTitle(), QString("Connect Apps"));
+        QCOMPARE(page->botsRowTitle(), QString("No bots use your apps yet"));
+        QCOMPARE(page->botsRowSubtitle(), QString("Choose Bots"));
+        QVERIFY(page->botsRowChoose());
+        const QJsonObject setupState = mock.state();
+        const QJsonArray log = setupState.value("log").toArray();
+        QVERIFY(!requestsTo(log, "/api/v3.1/tool_router/session").isEmpty());
+        QVERIFY(!requestsTo(log, "/api/v3/toolkits").isEmpty());
+        QVERIFY(!requestsTo(log, "/api/v3/auth_configs").isEmpty());
+        for (const QJsonValue &entryValue : log) {
+            const QJsonObject line = entryValue.toObject();
+            QVERIFY(line.value("host").toString().startsWith("127.0.0.1"));
+            QVERIFY(!line.value("path").toString().contains("ak_mock_dispatch"));
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(page->saved().value("catalog").toObject().value("slugs").toArray().contains("twitter"), 5000);
+        QVERIFY(!page->saved().value("sessions").toObject().value("Test gateway").toObject().value("sessionId").toString().isEmpty());
+
+        // Accounts on the mock show as Connected, needs sign-in, and leave Popular; refresh reads them again.
+        mock.post("/__seed", {{"accounts", QJsonArray{
+            QJsonObject{{"toolkit", "gmail"}, {"status", "ACTIVE"}, {"created_at", "2026-09-29T20:00:00Z"}},
+            QJsonObject{{"toolkit", "github"}, {"status", "ACTIVE"}},
+            QJsonObject{{"toolkit", "slack"}, {"status", "EXPIRED"}, {"reason", "Token expired"}}}}});
+        page->refreshHome();
+        QTRY_COMPARE_WITH_TIMEOUT(page->connectedApps().size(), 3, 5000);
+        const QVariantList connected = page->connectedApps();
+        QCOMPARE(connected.at(0).toMap().value("name").toString(), QString("GitHub"));
+        QCOMPARE(connected.at(1).toMap().value("name").toString(), QString("Gmail"));
+        QCOMPARE(connected.at(2).toMap().value("name").toString(), QString("Slack"));
+        QVERIFY(connected.at(2).toMap().value("needsSignIn").toBool());
+        QVERIFY(!connected.at(2).toMap().value("connectedDate").toString().isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(page->popularApps().size(), 8, 5000);
+        QStringList popular;
+        for (const QVariant &row : page->popularApps())
+            popular << row.toMap().value("slug").toString();
+        QVERIFY(!popular.contains("gmail") && !popular.contains("github"));
+
+        // Search: results, nothing found, rate-limited words, and clearing brings the sections back.
+        page->setQuery("slack");
+        QTRY_VERIFY_WITH_TIMEOUT(page->resultsLoaded() && page->searchResults().size() == 1, 5000);
+        QCOMPARE(page->searchResults().at(0).toMap().value("slug").toString(), QString("slack"));
+        page->setQuery("zzzz");
+        QTRY_VERIFY_WITH_TIMEOUT(page->resultsLoaded() && page->searchResults().isEmpty(), 5000);
+        QVERIFY(page->searchError().isEmpty());
+        mock.post("/__fail", {{"match", "GET /toolkits"}, {"status", 429}, {"count", 1}, {"message", "slow down"}});
+        page->setQuery("git");
+        QTRY_COMPARE_WITH_TIMEOUT(page->searchError(), QString("Composio is rate-limiting requests. Try again in a minute."), 5000);
+        QVERIFY(page->searchResults().isEmpty());
+        page->setQuery("");
+        QVERIFY(!page->resultsLoaded());
+
+        // All Apps pages, Show More, no duplicates, server search, and the hidden app.
+        mock.post("/__seed", {{"extra_toolkits", 40}});
+        page->openAllApps();
+        QTRY_VERIFY_WITH_TIMEOUT(page->allAppsLoaded() && page->allApps().size() == 29, 5000);
+        QVERIFY(page->allAppsHasMore());
+        page->showMoreApps();
+        QTRY_COMPARE_WITH_TIMEOUT(page->allApps().size(), 59, 5000);
+        page->showMoreApps();
+        QTRY_COMPARE_WITH_TIMEOUT(page->allApps().size(), 64, 5000);
+        QVERIFY(!page->allAppsHasMore());
+        QSet<QString> slugs;
+        for (const QVariant &row : page->allApps())
+            slugs.insert(row.toMap().value("slug").toString());
+        QCOMPARE(slugs.size(), 64);
+        QVERIFY(!slugs.contains("twitter"));
+        page->setAllQuery("twitter");
+        QTRY_VERIFY_WITH_TIMEOUT(page->allAppsLoaded() && page->allQuery() == "twitter" && page->allApps().isEmpty(), 5000);
+        page->setAllQuery("extra");
+        QTRY_VERIFY_WITH_TIMEOUT(page->allAppsLoaded() && page->allApps().size() == 30, 5000);
+        for (const QVariant &row : page->allApps())
+            QVERIFY(row.toMap().value("slug").toString().startsWith("extra"));
+        page->back();
+        QCOMPARE(page->view(), QString("home"));
+
+        // A category: title, its apps, local search, and back.
+        page->openCategory("dev");
+        QTRY_VERIFY_WITH_TIMEOUT(page->categoryLoaded() && page->categoryError().isEmpty(), 5000);
+        QCOMPARE(page->categoryTitle(), QString("Developer Tools"));
+        QVERIFY(page->categoryApps().size() >= 4);
+        page->setCategoryFilter("git");
+        QCOMPARE(page->categoryApps().size(), 2);
+        for (const QVariant &row : page->categoryApps())
+            QVERIFY(row.toMap().value("name").toString().contains("git", Qt::CaseInsensitive));
+        page->back();
+        QCOMPARE(page->view(), QString("home"));
+
+        // The account menu's Remove item is wired; opening Composio uses the browser opener.
+        QStringList opened;
+        page->setBrowserOpener([&](const QUrl &url) { opened << url.toString(); return true; });
+        page->openComposio();
+        QCOMPARE(opened.last(), QString("https://platform.composio.dev"));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void connectAppsUseTheKeyOnTheGateway() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/env-key", {{"profile", "default"}, {"key", "COMPOSIO_API_KEY"}, {"value", "ak_mock_dispatch"}});
+        gateway.post("/__fixture/capabilities", {{"default", QJsonObject{{"servers", QJsonArray{
+            QJsonObject{{"name", "composio"}, {"url", "https://backend.composio.dev/tool_router/v3/trs_old/mcp"},
+                        {"transport", "http"}, {"enabled", true}}}}}}});
+        ComposioMock mock;
+        QVERIFY(mock.running());
+        MemorySecretStore secrets;
+        Backend backend(&secrets);
+        backend.setSettingsPath(dir.path() + "/settings.json");
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        ConnectAppsPage *page = backend.connectApps();
+        page->setBaseUrl(mock.url());
+        page->setSearchDebounce(10);
+        page->start();
+        QTRY_COMPARE_WITH_TIMEOUT(page->phase(), QString("setup"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(page->gatewayKeyAvailable(), 5000);
+        gateway.post("/__fixture/env", {{"reveal_status", 429}, {"reveal_detail", "slow down"}});
+        page->useGatewayKey();
+        QTRY_COMPARE_WITH_TIMEOUT(page->setupNoticeTitle(), QString("Couldn’t Set Up Composio"), 5000);
+        QCOMPARE(page->setupNoticeText(), QString("Your gateway is busy. Wait half a minute, then try again."));
+        QVERIFY(!page->keySaved());
+        QCOMPARE(gateway.state().value("env_reveals").toArray().size(), 1);
+        gateway.post("/__fixture/env", {{"reveal_status", 0}, {"reveal_detail", ""}});
+        page->useGatewayKey();
+        QTRY_VERIFY_WITH_TIMEOUT(page->phase() == "ready" && page->keySaved(), 5000);
+        QCOMPARE(secrets.lookup(ConnectApps::KeyName).value_or(QString()), QString("ak_mock_dispatch"));
+        const QJsonObject state = gateway.state();
+        QCOMPARE(state.value("env_reveals").toArray().size(), 2);
+        QCOMPARE(state.value("env_reveals").toArray().last().toObject().value("profile").toString(), QString("default"));
+        QVERIFY(state.value("configures").toArray().isEmpty());
+        QVERIFY(state.value("env_writes").toArray().isEmpty());
+        QVERIFY(state.value("mcp_adds").toArray().isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(page->connectedLoaded(), 5000);
+        QVERIFY(page->setupNoticeTitle().isEmpty());
+
+        // A bad key on the gateway is refused and nothing is saved.
+        MemorySecretStore freshSecrets;
+        QTemporaryDir secondDir;
+        gateway.post("/__fixture/env-key", {{"profile", "default"}, {"key", "COMPOSIO_API_KEY"}, {"value", "ak_wrong_key_123"}});
+        Backend second(&freshSecrets);
+        second.setSettingsPath(secondDir.path() + "/settings.json");
+        second.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(second.ready() && !second.busy(), 10000);
+        ConnectAppsPage *other = second.connectApps();
+        other->setBaseUrl(mock.url());
+        other->start();
+        QTRY_VERIFY_WITH_TIMEOUT(other->gatewayKeyAvailable(), 5000);
+        other->useGatewayKey();
+        QTRY_COMPARE_WITH_TIMEOUT(other->setupNoticeTitle(), QString("Key Not Accepted"), 5000);
+        QCOMPARE(other->setupNoticeText(), QString("Composio didn’t accept this API key."));
+        QVERIFY(!freshSecrets.lookup(ConnectApps::KeyName).has_value());
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void connectAppsBotsReconcileAndRemove() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/bots", {{"atlas", QJsonObject{}}, {"nova", QJsonObject{}}, {"research", QJsonObject{}}});
+        ComposioMock mock;
+        QVERIFY(mock.running());
+        QVERIFY(mock.running());
+        MemorySecretStore secrets;
+        Backend backend(&secrets);
+        backend.setSettingsPath(dir.path() + "/settings.json");
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        ConnectAppsPage *page = backend.connectApps();
+        page->setBaseUrl(mock.url());
+        page->setLogoBase(mock.url());
+        page->setSearchDebounce(10);
+        page->setReconcileDebounce(30);
+        page->setReconcilePollInterval(80);
+        page->setUp("ak_mock_dispatch");
+        QTRY_VERIFY_WITH_TIMEOUT(page->phase() == "ready", 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(page->botsLoaded(), 5000);
+        QCOMPARE(page->botRows().size(), 4);
+        QCOMPARE(page->botRows().at(0).toMap().value("profile").toString(), QString("default"));
+        const QString sessionId = page->saved().value("sessions").toObject().value("Test gateway").toObject().value("sessionId").toString();
+        QVERIFY(sessionId.startsWith("trs_"));
+
+        // One bot on: key in that bot's env, the composio server pointing at the session, a reload, then the record.
+        page->setBot("atlas", true);
+        QTRY_COMPARE_WITH_TIMEOUT(page->onBotCount(), 1, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("configures").toArray().size(), 1, 5000);
+        const QJsonObject onState = gateway.state();
+        const QJsonArray adds = onState.value("mcp_adds").toArray();
+        QCOMPARE(adds.size(), 1);
+        const QJsonObject add = adds.last().toObject();
+        QCOMPARE(add.value("profile").toString(), QString("atlas"));
+        QCOMPARE(add.value("name").toString(), QString("composio"));
+        const QJsonObject config = add.value("config").toObject();
+        QCOMPARE(config.value("url").toString(), mock.url().toString() + "/tool_router/v3/" + sessionId + "/mcp");
+        QCOMPARE(config.value("headers").toObject().value("x-api-key").toString(), QString("${COMPOSIO_API_KEY}"));
+        QVERIFY(!QString::fromUtf8(QJsonDocument(config).toJson(QJsonDocument::Compact)).contains("ak_mock_dispatch"));
+        const QJsonObject envWrite = onState.value("env_writes").toArray().last().toObject();
+        QCOMPARE(envWrite.value("verb").toString(), QString("PUT"));
+        QCOMPARE(envWrite.value("key").toString(), QString("COMPOSIO_API_KEY"));
+        QCOMPARE(envWrite.value("profile").toString(), QString("atlas"));
+        QVERIFY(envWrite.value("set").toBool());
+        QVERIFY(onState.value("reloads").toInt() >= 1);
+        const QJsonObject configure = onState.value("configures").toArray().last().toObject();
+        QCOMPARE(configure.value("name").toString(), QString("default"));
+        const QJsonObject record = configure.value("ui_meta").toObject().value("dispatch-composio").toObject();
+        QVERIFY(record.value("userId").toString().startsWith("dispatch-"));
+        QCOMPARE(record.value("sessionId").toString(), sessionId);
+        QVERIFY(!record.value("allBots").toBool());
+        QTRY_COMPARE_WITH_TIMEOUT(page->botsRowTitle(), QString("Used by Atlas"), 5000);
+        QCOMPARE(page->botsRowSubtitle(), QString("1 of 4 bots"));
+        QVERIFY(!page->botsRowChoose());
+
+        // A refused add shows on that bot's row only; Try Again works once the gateway stops refusing.
+        gateway.post("/__fixture/capabilities", {{"refuse", QJsonObject{{"nova/composio", QJsonArray{4090, "server blocked"}}}}});
+        page->setBot("nova", true);
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            for (const QVariant &row : page->botRows())
+                if (row.toMap().value("profile").toString() == "nova")
+                    return row.toMap().value("failed").toBool();
+            return false;
+        }(), 5000);
+        for (const QVariant &row : page->botRows())
+            if (row.toMap().value("profile").toString() == "nova") {
+                QCOMPARE(row.toMap().value("reason").toString(), QString("server blocked"));
+                QVERIFY(row.toMap().value("failedOn").toBool());
+                QVERIFY(!row.toMap().value("on").toBool());
+            }
+        gateway.post("/__fixture/capabilities", {{"refuse", QJsonObject{}}});
+        page->retryBot("nova");
+        QTRY_COMPARE_WITH_TIMEOUT(page->onBotCount(), 2, 5000);
+        for (const QVariant &row : page->botRows())
+            if (row.toMap().value("profile").toString() == "nova") {
+                QVERIFY(row.toMap().value("on").toBool());
+                QVERIFY(!row.toMap().value("failed").toBool());
+            }
+
+        // All Bots on: the record says so, then every other bot gets Composio (three at a time).
+        page->setAllBots(true);
+        QTRY_VERIFY_WITH_TIMEOUT(page->allBots() && !page->applyingAll(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(page->onBotCount(), 4, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(page->botsRowTitle(), QString("Used by all bots"), 5000);
+        QCOMPARE(page->botsRowSubtitle(), QString("4 bots, including new ones"));
+        QCOMPARE(page->botRows().size(), 4);
+        int addsBefore = gateway.state().value("mcp_adds").toArray().size();
+        QStringList addedProfiles;
+        for (const QJsonValue &value : gateway.state().value("mcp_adds").toArray()) {
+            const QString profile = value.toObject().value("profile").toString();
+            if (!addedProfiles.contains(profile))
+                addedProfiles << profile;
+        }
+        addedProfiles.sort();
+        QCOMPARE(addedProfiles, (QStringList{"atlas", "default", "nova", "research"}));
+        Q_UNUSED(addsBefore);
+
+        // With All Bots on, a new bot gets it from the reconciler without opening the Bots page.
+        gateway.post("/__fixture/bots", {{"ivy", QJsonObject{}}});
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            for (const QVariant &row : page->botRows())
+                if (row.toMap().value("profile").toString() == "ivy" && row.toMap().value("on").toBool())
+                    return true;
+            return false;
+        }(), 8000);
+        QTRY_COMPARE_WITH_TIMEOUT(page->onBotCount(), 5, 5000);
+        const QJsonObject ivyAdd = gateway.state().value("mcp_adds").toArray().last().toObject();
+        QCOMPARE(ivyAdd.value("profile").toString(), QString("ivy"));
+        QCOMPARE(ivyAdd.value("config").toObject().value("url").toString(),
+                 mock.url().toString() + "/tool_router/v3/" + sessionId + "/mcp");
+
+        // A bot turned off by hand stays off while All Bots is on.
+        page->setBot("research", false);
+        QTRY_COMPARE_WITH_TIMEOUT(page->onBotCount(), 4, 5000);
+        const int researchRemovals = [&] {
+            int n = 0;
+            for (const QJsonValue &value : gateway.state().value("mcp_removes").toArray())
+                if (value.toObject().value("profile").toString() == "research")
+                    ++n;
+            return n;
+        }();
+        QVERIFY(researchRemovals >= 1);
+        QTest::qWait(250);
+        for (const QVariant &row : page->botRows())
+            if (row.toMap().value("profile").toString() == "research")
+                QVERIFY(!row.toMap().value("on").toBool());
+        QCOMPARE(page->onBotCount(), 4);
+
+        // A refused record write leaves All Bots on and says why; turning it off keeps each bot's state.
+        gateway.post("/__fixture/profiles-configure", {{"applied_false", true}});
+        page->setAllBots(false);
+        QTRY_COMPARE_WITH_TIMEOUT(page->botsNoticeTitle(), QString("Couldn’t Change All Bots"), 5000);
+        QCOMPARE(page->botsNoticeText(), QString("This gateway couldn’t save the Connect Apps setting."));
+        QVERIFY(page->botsNoticeError());
+        QVERIFY(page->allBots());
+        QVERIFY(!page->applyingAll());
+        gateway.post("/__fixture/profiles-configure", {{"applied_false", false}});
+        page->dismissBotsNotice();
+        page->setAllBots(false);
+        QTRY_VERIFY_WITH_TIMEOUT(!page->allBots() && !page->applyingAll(), 5000);
+        QCOMPARE(page->onBotCount(), 4);
+        QTRY_VERIFY_WITH_TIMEOUT(page->botsRowTitle().startsWith("Used by"), 5000);
+        QCOMPARE(page->botsRowSubtitle(), QString("4 of 5 bots"));
+        page->setAllBots(true);
+        QTRY_VERIFY_WITH_TIMEOUT(page->allBots() && !page->applyingAll(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(page->onBotCount(), 5, 5000);
+
+        // Remove: every bot but the refused one loses Composio and its key; the gateway record is cleared; the
+        // computer forgets the key and says which bot the gateway wouldn't update.
+        mock.post("/__seed", {{"accounts", QJsonArray{QJsonObject{{"toolkit", "gmail"}, {"status", "ACTIVE"}}}}});
+        const QJsonObject accountsBefore = mock.state().value("accounts").toObject();
+        gateway.post("/__fixture/capabilities", {{"refuse", QJsonObject{{"atlas/composio", QJsonArray{4090, "atlas locked"}}}}});
+        page->removeComposio();
+        QTRY_VERIFY_WITH_TIMEOUT(!page->removing(), 8000);
+        QTRY_COMPARE_WITH_TIMEOUT(page->phase(), QString("setup"), 5000);
+        QCOMPARE(page->setupNoticeTitle(), QString("Removed From This Computer Only"));
+        QVERIFY(page->setupNoticeText().contains("atlas locked"));
+        QVERIFY(!page->keySaved());
+        QVERIFY(!secrets.lookup(ConnectApps::KeyName).has_value());
+        const QJsonObject afterRemove = gateway.state();
+        const QJsonObject clearConfigure = afterRemove.value("configures").toArray().last().toObject();
+        QVERIFY(clearConfigure.value("ui_meta").toObject().value("dispatch-composio").isNull());
+        QSet<QString> deletedProfiles;
+        for (const QJsonValue &value : afterRemove.value("env_writes").toArray()) {
+            const QJsonObject write = value.toObject();
+            if (write.value("verb").toString() == "DELETE" && write.value("key").toString() == "COMPOSIO_API_KEY")
+                deletedProfiles.insert(write.value("profile").toString());
+        }
+        QVERIFY(deletedProfiles.contains("default"));
+        QVERIFY(deletedProfiles.contains("nova"));
+        QVERIFY(deletedProfiles.contains("research"));
+        QVERIFY(deletedProfiles.contains("ivy"));
+        QVERIFY(!deletedProfiles.contains("atlas"));
+        QCOMPARE(mock.state().value("accounts").toObject(), accountsBefore);
+        QVERIFY(!page->saved().value("sessions").toObject().contains("Test gateway"));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void connectAppsConnectActionsAndAccounts() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        ComposioMock mock;
+        QVERIFY(mock.running());
+        mock.post("/__seed", {{"single_account", true}});
+        MemorySecretStore secrets;
+        Backend backend(&secrets);
+        backend.setSettingsPath(dir.path() + "/settings.json");
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        ConnectAppsPage *page = backend.connectApps();
+        page->setBaseUrl(mock.url());
+        page->setLogoBase(mock.url());
+        page->setSearchDebounce(10);
+        page->setConnectPollInterval(30);
+        page->setConnectCallbackWait(2000);
+        page->setUp("ak_mock_dispatch");
+        QTRY_VERIFY_WITH_TIMEOUT(page->phase() == "ready" && page->botsLoaded(), 5000);
+        page->setBot("default", true);
+        QTRY_COMPARE_WITH_TIMEOUT(page->onBotCount(), 1, 5000);
+        const QString oldSession = mock.state().value("sessions").toObject().keys().first();
+        QVERIFY(!mock.state().value("sessions").toObject().value(oldSession).toObject().value("multi").toObject().value("enable").toBool());
+
+        // Home: a connected app with its real identity, actions, Try It, and the account page.
+        mock.post("/__seed", {{"accounts", QJsonArray{QJsonObject{{"toolkit", "gmail"}, {"status", "ACTIVE"},
+                                                                {"created_at", "2026-09-29T20:00:00Z"},
+                                                                {"email", "jordan.lee@gmail.com"}, {"name", "Jordan Lee"}}}}});
+        page->refreshHome();
+        QTRY_VERIFY_WITH_TIMEOUT(page->connectedApps().size() == 1, 5000);
+        QCOMPARE(page->connectedApps().at(0).toMap().value("slug").toString(), QString("gmail"));
+        page->openApp("gmail");
+        QTRY_VERIFY_WITH_TIMEOUT(page->view() == "app" && page->appToolsLoaded() && page->appAccounts().size() == 1, 5000);
+        const QVariantMap gmail = page->app();
+        QCOMPARE(gmail.value("name").toString(), QString("Gmail"));
+        QVERIFY(gmail.value("connected").toBool() && gmail.value("fine").toBool() && gmail.value("hasAccount").toBool());
+        QCOMPARE(page->appTools().size(), 5);
+        QVERIFY(!page->tryItPrompts().isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(page->appAccounts().at(0).toMap().value("title").toString(),
+                                  QString("jordan.lee@gmail.com"), 5000);
+        QVERIFY(page->appAccounts().at(0).toMap().value("emailLine").toString().isEmpty());
+        const QString gmailId = page->appAccounts().at(0).toMap().value("id").toString();
+        QVERIFY(!gmailId.isEmpty());
+        QVERIFY(page->saved().value("identities").toObject().value("Test gateway").toObject()
+                    .value(gmailId).toObject().value("email").toString() == "jordan.lee@gmail.com");
+
+        page->openActions();
+        QCOMPARE(page->view(), QString("actions"));
+        QCOMPARE(page->actionRows().size(), 5);
+        page->setActionFilter("send");
+        QVERIFY(page->actionRows().size() >= 1 && page->actionRows().size() < 5);
+        page->setActionFilter("zzzz");
+        QVERIFY(page->actionRows().isEmpty());
+        page->back();
+        QCOMPARE(page->view(), QString("app"));
+
+        page->openAccount(gmailId);
+        QCOMPARE(page->view(), QString("account"));
+        QTRY_COMPARE_WITH_TIMEOUT(page->currentAccount().value("email").toString(), QString("jordan.lee@gmail.com"), 5000);
+        QVERIFY(page->currentAccount().value("nameInApp").toString().isEmpty());
+        QVERIFY(!page->currentAccount().value("wordId").toString().isEmpty());
+        QVERIFY(!page->currentAccount().value("connectedDate").toString().isEmpty());
+        page->renameAccount(gmailId, "!!!");
+        QTRY_VERIFY_WITH_TIMEOUT(!page->accountNotice().isEmpty(), 5000);
+        QCOMPARE(page->accountNotice(), QString("Use letters or numbers in the name."));
+        page->renameAccount(gmailId, "Work");
+        QTRY_VERIFY_WITH_TIMEOUT(page->appAccounts().at(0).toMap().value("alias").toString() == "work" && !page->accountBusy(), 5000);
+        QCOMPARE(page->appAccounts().at(0).toMap().value("title").toString(), QString("Work"));
+        QCOMPARE(page->appAccounts().at(0).toMap().value("emailLine").toString(), QString("jordan.lee@gmail.com"));
+        QCOMPARE(page->currentAccount().value("title").toString(), QString("Work"));
+        page->back();
+        QCOMPARE(page->view(), QString("app"));
+
+        // A second account of Gmail: the alias is checked, an older session is replaced, every bot moves, then the link.
+        page->addAnotherAccount("Work");
+        QTRY_VERIFY_WITH_TIMEOUT(!page->accountNotice().isEmpty(), 5000);
+        QCOMPARE(page->accountNotice(), QString("You already have a Gmail account named “Work”."));
+        QCOMPARE(page->appAccounts().size(), 1);
+        mock.post("/__seed", {{"single_account", false}});
+        QStringList opened;
+        bool allow = true;
+        bool follow = true;
+        page->setBrowserOpener([&](const QUrl &url) {
+            opened << url.toString();
+            if (follow)
+                browseConsent(url, allow);
+            return true;
+        });
+        const QString userId = page->saved().value("sessions").toObject().value("Test gateway").toObject().value("userId").toString();
+        page->addAnotherAccount("Personal");
+        QTRY_VERIFY_WITH_TIMEOUT(!opened.isEmpty(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(page->connectPhase(), QString("idle"), 8000);
+        QTRY_VERIFY_WITH_TIMEOUT(page->appAccounts().size() == 2, 8000);
+        QCOMPARE(page->connectOutcomeKind(), QString("connected"));
+        QVERIFY(!page->addingAccount());
+        const QJsonObject movedSessions = mock.state().value("sessions").toObject();
+        QCOMPARE(movedSessions.size(), 2);
+        const QString newSession = page->saved().value("sessions").toObject().value("Test gateway").toObject().value("sessionId").toString();
+        QVERIFY(newSession != oldSession);
+        QVERIFY(movedSessions.value(newSession).toObject().value("multi").toObject().value("enable").toBool());
+        QCOMPARE(movedSessions.value(newSession).toObject().value("user").toString(), userId);
+        QCOMPARE(page->saved().value("sessions").toObject().value("Test gateway").toObject().value("userId").toString(), userId);
+        const QJsonObject movedRecord = gateway.state().value("configures").toArray().last().toObject()
+                                           .value("ui_meta").toObject().value("dispatch-composio").toObject();
+        QCOMPARE(movedRecord.value("sessionId").toString(), newSession);
+        QCOMPARE(movedRecord.value("userId").toString(), userId);
+        const QJsonObject movedAdd = gateway.state().value("mcp_adds").toArray().last().toObject();
+        QCOMPARE(movedAdd.value("profile").toString(), QString("default"));
+        QCOMPARE(movedAdd.value("config").toObject().value("url").toString(),
+                 mock.url().toString() + "/tool_router/v3/" + newSession + "/mcp");
+        QTRY_VERIFY_WITH_TIMEOUT(page->appAccounts().size() == 2
+                                     && page->appAccounts().at(1).toMap().value("title").toString() == "Personal", 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(page->appAccounts().size() == 2
+                                     && page->appAccounts().at(1).toMap().value("emailLine").toString() == "jordan@personal.com", 5000);
+        page->renameAccount(page->appAccounts().at(1).toMap().value("id").toString(), "Work");
+        QTRY_VERIFY_WITH_TIMEOUT(!page->accountNotice().isEmpty(), 5000);
+        QCOMPARE(page->accountNotice(), QString("You already have a Gmail account named “Work”."));
+
+        // Try It opens the bot's chat and hands the prompt to the composer without sending.
+        QSignalSpy chatRequested(page, &ConnectAppsPage::openChatRequested);
+        QSignalSpy prefills(&backend, &Backend::prefillConnectApps);
+        const QString prompt = page->tryItPrompts().first().toString();
+        page->tryIt(prompt);
+        QCOMPARE(chatRequested.size(), 1);
+        QCOMPARE(chatRequested.last().at(0).toString(), QString("default"));
+        QCOMPARE(chatRequested.last().at(1).toString(), prompt);
+        QTRY_COMPARE_WITH_TIMEOUT(prefills.size(), 1, 5000);
+        QCOMPARE(prefills.last().at(0).toString(), prompt);
+        QVERIFY(gateway.state().value("prompts").toArray().isEmpty());
+
+        // Connect GitHub: the consent page allows it, the account becomes ACTIVE, and the app page turns Connected.
+        page->openApp("github");
+        QTRY_VERIFY_WITH_TIMEOUT(page->view() == "app" && page->appToolsLoaded(), 5000);
+        QVERIFY(!page->app().value("connected").toBool());
+        page->connectApp();
+        QTRY_VERIFY_WITH_TIMEOUT(!opened.isEmpty() && opened.last().contains("/link/"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(page->connectPhase() == "idle" && page->app().value("fine").toBool(), 8000);
+        QCOMPARE(page->connectOutcomeKind(), QString("connected"));
+        QTRY_VERIFY_WITH_TIMEOUT(page->appAccounts().size() == 1, 8000);
+        QTRY_VERIFY_WITH_TIMEOUT(page->connectedApps().size() == 2, 8000);
+        QStringList connectedSlugs;
+        for (const QVariant &row : page->connectedApps())
+            connectedSlugs << row.toMap().value("slug").toString();
+        QVERIFY(connectedSlugs.contains("github"));
+
+        // Deny: the mock's own reason is shown.
+        allow = false;
+        opened.clear();
+        page->openApp("slack");
+        QTRY_VERIFY_WITH_TIMEOUT(page->view() == "app" && page->appToolsLoaded(), 5000);
+        page->connectApp();
+        QTRY_VERIFY_WITH_TIMEOUT(!opened.isEmpty(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(page->connectOutcomeKind(), QString("failed"), 8000);
+        QCOMPARE(page->connectOutcome(), QString("The user denied access."));
+        QCOMPARE(page->connectPhase(), QString("idle"));
+        QVERIFY(!page->app().value("connected").toBool());
+
+        // Cancel: no callback arrives before the deadline, so the outcome is unfinished, not an error.
+        allow = true;
+        follow = false;
+        page->setConnectCallbackWait(120);
+        opened.clear();
+        page->connectApp();
+        QTRY_VERIFY_WITH_TIMEOUT(!opened.isEmpty(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(page->connectOutcomeKind(), QString("unfinished"), 5000);
+        QVERIFY(page->connectOutcome().isEmpty());
+        QCOMPARE(page->connectPhase(), QString("idle"));
+
+        // Connect Slack for real.
+        follow = true;
+        page->setConnectCallbackWait(3000);
+        opened.clear();
+        page->connectApp();
+        QTRY_VERIFY_WITH_TIMEOUT(!opened.isEmpty(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(page->connectPhase() == "idle" && page->app().value("fine").toBool()
+                                     && page->appAccounts().size() == 1, 8000);
+
+        // Disconnect a single account: confirm is UI; the call clears the account and returns to Connect.
+        const QString slackId = page->appAccounts().at(0).toMap().value("id").toString();
+        page->disconnectAccount(slackId);
+        QTRY_VERIFY_WITH_TIMEOUT(!page->app().value("connected").toBool() && page->appAccounts().isEmpty() && !page->disconnecting(), 8000);
+        QCOMPARE(page->view(), QString("app"));
+        QVERIFY(page->appError().isEmpty());
+
+        // Plain words when Composio provides no sign-in for the app.
+        page->openApp("notion");
+        QTRY_VERIFY_WITH_TIMEOUT(page->view() == "app" && page->appToolsLoaded(), 5000);
+        mock.post("/__fail", {{"match", "POST /link"}, {"status", 400}, {"count", 1},
+                              {"message", "Composio does not manage auth for toolkit notion and no auth config without required fields is available."}});
+        opened.clear();
+        page->connectApp();
+        QTRY_COMPARE_WITH_TIMEOUT(page->connectOutcomeKind(), QString("needsOwnApp"), 8000);
+        QVERIFY(page->connectOutcome().isEmpty());
+        QVERIFY(opened.isEmpty());
+
+        // Unknown app and back; the dashboard opens in the browser.
+        page->openApp("ghost");
+        QTRY_COMPARE_WITH_TIMEOUT(page->appError(), QString("Composio doesn’t list this app any more."), 5000);
+        QCOMPARE(page->view(), QString("app"));
+        page->back();
+        page->setBrowserOpener([&](const QUrl &url) {
+            opened << url.toString();
+            return true;
+        });
+        page->openComposio();
+        QCOMPARE(opened.last(), QString("https://platform.composio.dev"));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void windowShowsConnectApps() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        ComposioMock mock;
+        QVERIFY(mock.running());
+        MemorySecretStore secrets;
+        Backend backend(&secrets);
+        backend.setSettingsPath(dir.path() + "/settings.json");
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        ConnectAppsPage *page = backend.connectApps();
+        page->setBaseUrl(mock.url());
+        page->setLogoBase(mock.url());
+        page->setSearchDebounce(10);
+        page->setConnectPollInterval(30);
+        page->setConnectCallbackWait(2000);
+
+        auto *view = item(window->contentItem(), "capabilitiesView");
+        QVERIFY(view && !view->isVisible());
+        QMetaObject::invokeMethod(item(window->contentItem(), "capabilitiesPlace"), "clicked");
+        QTRY_VERIFY(view->isVisible());
+        auto *tab = item(window->contentItem(), "capabilitiesTab-connect");
+        QVERIFY(tab);
+        QMetaObject::invokeMethod(tab, "clicked");
+        QTRY_COMPARE(backend.capabilities()->tab(), QString("connect"));
+        QTRY_VERIFY(item(window->contentItem(), "connectAppsView")->isVisible());
+        QTRY_COMPARE_WITH_TIMEOUT(page->phase(), QString("setup"), 5000);
+        QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Connect Apps"));
+        QVERIFY(item(window->contentItem(), "connect-apps.setup")->isVisible());
+        QCOMPARE(item(window->contentItem(), "connect-apps.setup-title")->property("text").toString(),
+                 QString("Let your bots use your apps"));
+        QVERIFY(item(window->contentItem(), "connect-apps.key"));
+        QVERIFY(item(window->contentItem(), "connect-apps.continue"));
+        QVERIFY(!item(window->contentItem(), "connect-apps.home")->isVisible());
+
+        mock.post("/__seed", {{"accounts", QJsonArray{QJsonObject{{"toolkit", "gmail"}, {"status", "ACTIVE"},
+                                                                {"created_at", "2026-09-29T20:00:00Z"}}}}});
+        page->setUp("ak_mock_dispatch");
+        QTRY_VERIFY_WITH_TIMEOUT(page->phase() == "ready" && page->connectedLoaded() && page->popularLoaded(), 8000);
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "connect-apps.home")->isVisible(), 5000);
+        QCOMPARE(item(window->contentItem(), "connect-apps.count")->property("text").toString(), QString("1 app connected"));
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "connect-app-row-gmail"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "connect-app-tile-github"), 5000);
+        QVERIFY(!item(window->contentItem(), "connect-app-tile-gmail"));
+        QVERIFY(item(window->contentItem(), "connect-apps.bots-row"));
+        QVERIFY(item(window->contentItem(), "connect-apps.account"));
+        QVERIFY(item(window->contentItem(), "connectAppsSearch"));
+
+        // The bots page and back.
+        QMetaObject::invokeMethod(item(window->contentItem(), "connect-apps.bots-row"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(page->view(), QString("bots"), 5000);
+        QVERIFY(item(window->contentItem(), "connect-apps.bots")->isVisible());
+        QVERIFY(item(window->contentItem(), "connect-apps.all-bots"));
+        QMetaObject::invokeMethod(item(window->contentItem(), "connectAppsBack"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(page->view(), QString("home"), 5000);
+
+        // Run a bot so Try It is offered; the app page's actions and its Try It row.
+        page->setBot("default", true);
+        QTRY_COMPARE_WITH_TIMEOUT(page->onBotCount(), 1, 5000);
+        QMetaObject::invokeMethod(item(window->contentItem(), "connect-app-row-gmail"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(page->view() == "app" && page->appToolsLoaded() && page->appAccounts().size() == 1, 8000);
+        QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Gmail"));
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "connect-app.connected")->isVisible(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "connect-app.try-0"), 5000);
+        QVERIFY(item(window->contentItem(), "connect-app.actions")->isVisible());
+        QVERIFY(item(window->contentItem(), "connect-app.disconnect")->isVisible());
+        QMetaObject::invokeMethod(item(window->contentItem(), "connect-app.actions"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(page->view(), QString("actions"), 5000);
+        QVERIFY(item(window->contentItem(), "connect-app.actions-list")->isVisible());
+        QVERIFY(item(window->contentItem(), "actionsSearch"));
+        QMetaObject::invokeMethod(item(window->contentItem(), "connectAppsBack"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(page->view(), QString("app"), 5000);
+
+        // Try It keeps an existing composer draft and adds the prompt on a new line; nothing is sent.
+        auto *composer = item(window->contentItem(), "composer");
+        QVERIFY(composer);
+        composer->setProperty("text", QString("Existing draft"));
+        const QString prompt = ConnectApps::tryItPrompts("gmail", "Gmail").first();
+        QMetaObject::invokeMethod(item(window->contentItem(), "connect-app.try-0"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(composer->property("text").toString(), QString("Existing draft\n") + prompt, 5000);
+        QTRY_VERIFY(!view->isVisible());
+        QVERIFY(gateway.state().value("prompts").toArray().isEmpty());
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);

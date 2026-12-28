@@ -13,6 +13,7 @@
         <file alias="JobEditor.qml">JobEditor.qml</file>
         <file alias="ArtifactsView.qml">ArtifactsView.qml</file>
         <file alias="CapabilitiesView.qml">CapabilitiesView.qml</file>
+        <file alias="ConnectAppsView.qml">ConnectAppsView.qml</file>
         <file alias="SettingsView.qml">SettingsView.qml</file>
         <file alias="DiagnosticsView.qml">DiagnosticsView.qml</file>
         <file alias="StatusView.qml">StatusView.qml</file>

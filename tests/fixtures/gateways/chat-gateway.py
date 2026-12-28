@@ -129,7 +129,7 @@ STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'his
          'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': [],
          'process_reads': 0, 'process_params': [], 'compresses': [], 'side_tasks': [], 'inbox_calls': [],
          'toolset_config_reads': [], 'toolset_provider_writes': [], 'toolset_post_setups': [],
-         'toolset_model_reads': [], 'toolset_model_writes': [], 'terminal_writes': []}
+         'toolset_model_reads': [], 'toolset_model_writes': [], 'terminal_writes': [], 'env_reveals': []}
 QUEUE = {}       # request_id -> entry
 ASKS = {}        # srq id -> Ask, the questions and prompts still waiting
 DISPLAY = {'show_reasoning': True, 'tool_progress': 'all'}   # GET /api/config's display section
@@ -153,6 +153,7 @@ BOTS = {}        # more bots, by profile name: their ui_meta and description (PO
 # Bot Profiles (spec 3x-morepages §10): each profile's SOUL.md with a revision, and a switch to refuse a save.
 SOULS = {'default': {'content': 'You are Hermes, a helpful assistant.\n', 'rev': 1}}
 PROFILE_FAIL = {'soul': False}
+PROFILE_CONFIGURE = {'applied_false': False, 'refuse': '', 'code': 5064}   # POST /__fixture/profiles-configure
 DELETED_PROFILES = set()   # deleted here: gone from every list, even if a late chat still names it
 PROFILE_NAME = re.compile(r'^[a-z0-9][a-z0-9_-]*$')
 # Hermes 0.22.3's revision fence on session edits, off unless POST /__fixture/fence turns it on: every PATCH and
@@ -173,6 +174,10 @@ PROJECTS_OFF = set()
 # "servers": [...] (with "status"), "plugins": [...]}, and "refuse": {name: [status, detail]} to refuse a write.
 CAPS = {}
 CAPS_REFUSE = {}
+
+
+def caps_refused(profile, name):
+    return CAPS_REFUSE.get(f'{profile}/{name}') or CAPS_REFUSE.get(name)
 # POST /__fixture/skill-hub: uninstall_refuse / install_refuse are 409 details; install_outcomes maps an
 # identifier to {exit, lines} for its next install, like the security-scan gate refusing one.
 SKILL_HUB = {'uninstall_refuse': '', 'install_refuse': '', 'install_outcomes': {}}
@@ -201,8 +206,10 @@ TOOLSET_FIXTURE = {'config_fail': False, 'models_fail': False, 'terminal_fail': 
 TERMINAL_FIXTURE = {'active': 'local', 'backends': []}
 
 
-def sync_toolset_configured():
-    for profile, toolsets in TOOLSET_CONFIG.items():
+def sync_toolset_configured(profile=None):
+    profiles = [profile] if profile is not None else list(TOOLSET_CONFIG)
+    for profile in profiles:
+        toolsets = TOOLSET_CONFIG.get(profile, {})
         by_name = {row.get('name'): row for row in CAPS.get(profile, {}).get('toolsets', [])}
         for name, config in toolsets.items():
             toolset = by_name.get(name)
@@ -211,7 +218,7 @@ def sync_toolset_configured():
             active_name = config.get('active_provider')
             active = next((p for p in config.get('providers') or [] if p.get('name') == active_name), None)
             if active and active.get('env_vars'):
-                toolset['configured'] = all(bool(ENV.get(v.get('key'), {}).get('is_set'))
+                toolset['configured'] = all(env_is_set(profile, v.get('key'))
                                             for v in active['env_vars'])
             elif active and active.get('post_setup'):
                 toolset['configured'] = active.get('status') == 'ready'
@@ -482,7 +489,19 @@ ENV = {'ANTHROPIC_API_KEY': {'description': 'Anthropic API key', 'category': 'pr
        'DEEPSEEK_API_KEY': {'description': 'DeepSeek API key', 'category': 'provider', 'is_password': True, 'is_set': False,
                             'provider': 'deepseek', 'provider_label': 'DeepSeek', 'provider_primary': True},
        'FIRECRAWL_API_KEY': {'description': 'Firecrawl for web tools', 'category': 'tool', 'is_password': True, 'is_set': False}}
-ENV_FIXTURE = {'fail_put': False}   # POST /__fixture/env {fail_put: true} fails every PUT /api/env
+ENV_FIXTURE = {'fail_put': False, 'reveal_status': 0, 'reveal_detail': ''}   # POST /__fixture/env
+ENV_BY_PROFILE = {}   # profile -> key -> {'is_set', 'redacted_value', 'value'} (each bot has its own .env)
+
+
+def env_state(profile):
+    p = profile or 'default'
+    if p not in ENV_BY_PROFILE:
+        ENV_BY_PROFILE[p] = {k: dict(v) for k, v in ENV.items()}
+    return ENV_BY_PROFILE[p]
+
+
+def env_is_set(profile, key):
+    return bool(env_state(profile).get(key, {}).get('is_set'))
 OAUTH = [{'id': 'openai-codex', 'name': 'ChatGPT or Codex Subscription', 'logged_in': True, 'account': 'Pro plan',
           'disconnectable': True, 'flow': 'device_code'},
          {'id': 'nous', 'name': 'Nous Portal', 'logged_in': False, 'flow': 'device_code'},
@@ -496,12 +515,24 @@ ENDPOINTS = [{'id': 'home-server', 'name': 'Home Server', 'base_url': 'http://19
 
 
 def providers_rest(verb, path, body, profile='default'):
-    """/api/env, /api/providers/oauth and /api/providers/custom-endpoints, as Settings › Providers uses them."""
+    """/api/env, /api/env/reveal, /api/providers/oauth and /api/providers/custom-endpoints, as Settings › Providers uses them."""
     if path == '/api/env':
         if verb == 'GET':
-            return 200, {key: dict(row, is_set=row['is_set']) for key, row in ENV.items()}
+            state = env_state(profile)
+            answer = {}
+            for key, row in ENV.items():
+                out = dict(row)
+                cur = state.get(key)
+                out['is_set'] = bool(cur.get('is_set')) if cur is not None else False
+                if cur is not None and cur.get('redacted_value') and out['is_set']:
+                    out['redacted_value'] = cur['redacted_value']
+                else:
+                    out.pop('redacted_value', None)
+                answer[key] = out
+            return 200, answer
         key = (body or {}).get('key') or ''
-        if key not in ENV:
+        state = env_state(profile)
+        if key not in ENV and key not in state:
             if verb == 'PUT':
                 ENV[key] = {'description': key, 'category': 'custom', 'is_password': True, 'is_set': False}
             else:
@@ -514,15 +545,23 @@ def providers_rest(verb, path, body, profile='default'):
             value = (body or {}).get('value') or ''
             if not value:
                 return 422, {'detail': 'A value is required'}
-            ENV[key]['is_set'] = True
-            ENV[key]['redacted_value'] = value[:4] + '…' + value[-4:]
-            sync_toolset_configured()
+            state[key] = {'is_set': True, 'redacted_value': value[:4] + '…' + value[-4:], 'value': value}
+            sync_toolset_configured(profile)
             return 200, {'ok': True}
         if verb == 'DELETE':
-            ENV[key]['is_set'] = False
-            ENV[key].pop('redacted_value', None)
-            sync_toolset_configured()
+            state[key] = {'is_set': False}
+            sync_toolset_configured(profile)
             return 200, {'ok': True}
+    if path == '/api/env/reveal' and verb == 'POST':
+        key = (body or {}).get('key') or ''
+        STATE['env_reveals'].append({'profile': profile, 'key': key})
+        if ENV_FIXTURE.get('reveal_status'):
+            return int(ENV_FIXTURE['reveal_status']), {'detail': ENV_FIXTURE.get('reveal_detail') or 'reveal failed'}
+        cur = env_state(profile).get(key) or {}
+        value = cur.get('value') or ''
+        if not cur.get('is_set') or not value:
+            return 404, {'detail': f'{key} is not set on {profile}'}
+        return 200, {'ok': True, 'key': key, 'value': value}
     if path == '/api/providers/oauth' and verb == 'GET':
         return 200, {'providers': OAUTH}
     if path.startswith('/api/providers/oauth/sessions/') and verb == 'DELETE':
@@ -616,7 +655,7 @@ def toolset_rest(verb, path, profile, query, body):
                 for var in provider.get('env_vars') or []:
                     env_key = var.get('key')
                     if env_key in ENV:
-                        var['is_set'] = bool(ENV[env_key].get('is_set'))
+                        var['is_set'] = env_is_set(profile, env_key)
             sync_toolset_configured()
             return 200, answer
     if verb == 'PUT' and path.startswith('/api/tools/toolsets/') and path.endswith('/provider'):
@@ -834,7 +873,7 @@ def is_delegation_path(path):
 
 
 def is_providers_path(path):
-    return path == '/api/env' or path.startswith('/api/providers/oauth') or path.startswith('/api/providers/custom-endpoints')
+    return path in ('/api/env', '/api/env/reveal') or path.startswith('/api/providers/oauth') or path.startswith('/api/providers/custom-endpoints')
 
 
 class RpcError(Exception):
@@ -1902,16 +1941,30 @@ def rpc(sock, method, params):
             STATE['configures'].append(params)
             if BOTS.get('__fail_configure'):
                 raise RpcError(5064, 'profile.yaml is read-only')
+            if PROFILE_CONFIGURE.get('refuse'):
+                raise RpcError(int(PROFILE_CONFIGURE.get('code', 5064)), PROFILE_CONFIGURE['refuse'])
+            if PROFILE_CONFIGURE.get('applied_false'):
+                return {'ok': True, 'applied': {'ui_meta': False}}
             name = params['name']
+            updates = params.get('ui_meta') or {}
             if name == 'default':
-                DEFAULT_META.update(params.get('ui_meta') or {})
+                for key, value in updates.items():
+                    if value is None:
+                        DEFAULT_META.pop(key, None)
+                    else:
+                        DEFAULT_META[key] = value
                 if 'description' in params:
                     DEFAULT_PROFILE['description'] = params['description']
             else:
-                BOTS.setdefault(name, {}).setdefault('ui_meta', {}).update(params.get('ui_meta') or {})
+                meta = BOTS.setdefault(name, {}).setdefault('ui_meta', {})
+                for key, value in updates.items():
+                    if value is None:
+                        meta.pop(key, None)
+                    else:
+                        meta[key] = value
                 if 'description' in params:
                     BOTS[name]['description'] = params['description']
-        applied = {'ui_meta': list((params.get('ui_meta') or {}).keys())}
+        applied = {'ui_meta': True}
         if 'description' in params:
             applied['description'] = True
         return {'ok': True, 'applied': applied}
@@ -2004,7 +2057,7 @@ def rpc(sock, method, params):
                     raise RpcError(4064, f"server '{name}' not found")
                 if row.get('source') == 'plugin':
                     raise RpcError(4090, f"server '{name}' is provided by plugin '{row.get('plugin')}' and cannot be modified")
-                refused = CAPS_REFUSE.get(name)
+                refused = caps_refused(params.get('profile'), name)
                 if refused:
                     raise RpcError(refused[0], refused[1])
                 prev = next((s for s in mine['servers'] if s.get('name') == name), None)
@@ -2076,6 +2129,9 @@ def rpc(sock, method, params):
                 STATE['mcp_adds'].append(params)
                 name = params.get('name') or ''
                 cfg = params.get('config') or {}
+                refused = caps_refused(params.get('profile'), name)
+                if refused:
+                    raise RpcError(refused[0], refused[1])
                 if CONNECTOR_ADD.get('add_fail_count', 0) > 0:
                     CONNECTOR_ADD['add_fail_count'] -= 1
                     raise RpcError(CONNECTOR_ADD.get('add_code', 5000), CONNECTOR_ADD.get('add_message', 'add failed'))
@@ -2144,7 +2200,7 @@ def rpc(sock, method, params):
                         'activation': {'name': name, 'key': key}}
             if params.get('action') == 'toggle':
                 STATE['cap_writes'].append({'kind': 'plugin', **params})
-                refused = CAPS_REFUSE.get(params.get('key'))
+                refused = caps_refused(params.get('profile'), params.get('key'))
                 if refused:
                     raise RpcError(refused[0], refused[1])
                 for plugin in mine['plugins']:
@@ -2154,7 +2210,7 @@ def rpc(sock, method, params):
             if params.get('action') == 'update':
                 STATE['cap_writes'].append({'kind': 'plugin', **params})
                 name = params.get('name')
-                refused = CAPS_REFUSE.get(name)
+                refused = caps_refused(params.get('profile'), name)
                 if refused:
                     raise RpcError(refused[0], refused[1])
                 for plugin in mine['plugins']:
@@ -2173,7 +2229,7 @@ def rpc(sock, method, params):
             if params.get('action') == 'remove':
                 STATE['cap_writes'].append({'kind': 'plugin', **params})
                 name = params.get('name')
-                refused = CAPS_REFUSE.get(name)
+                refused = caps_refused(params.get('profile'), name)
                 if refused:
                     raise RpcError(refused[0], refused[1])
                 before = len(mine['plugins'])
@@ -2184,7 +2240,7 @@ def rpc(sock, method, params):
             if params.get('action') == 'settings':
                 STATE['cap_writes'].append({'kind': 'plugin', **params})
                 key = params.get('key')
-                refused = CAPS_REFUSE.get(key)
+                refused = caps_refused(params.get('profile'), key)
                 if refused:
                     raise RpcError(refused[0], refused[1])
                 values = params.get('values') or {}
@@ -3064,7 +3120,7 @@ def handler(gateway):
                     kind, name, rows = 'server', unquote(path[len('/api/mcp/servers/'):-len('/enabled')]), 'servers'
                 with LOCK:
                     STATE['cap_writes'].append({'kind': kind, 'name': name, 'profile': profile, 'enabled': body.get('enabled')})
-                    refused = CAPS_REFUSE.get(name)
+                    refused = caps_refused(profile, name)
                     if refused:
                         return self.reply(refused[0], {'detail': refused[1]})
                     for row in caps_of(profile)[rows]:
@@ -3095,6 +3151,8 @@ def handler(gateway):
                 body = self.body_json()
                 status, answer = toolset_rest('POST', path, profile, query, body)
                 return self.reply(status, answer)
+            if path == '/api/env/reveal':
+                return self.providers('POST', path, self.body_json())
             if path.startswith('/api/providers/oauth/'):
                 return self.providers('POST', path, self.body_json())
             if path == '/__fixture/oauth':
@@ -3557,6 +3615,30 @@ def handler(gateway):
                 with LOCK:
                     ENV_FIXTURE.update(body)
                     return self.reply(200, dict(ENV_FIXTURE))
+            if path == '/__fixture/env-key':
+                body = self.body_json()
+                with LOCK:
+                    if body.pop('reset', False):
+                        ENV_BY_PROFILE.clear()
+                    profile = body.get('profile', 'default')
+                    key = body.get('key') or 'COMPOSIO_API_KEY'
+                    value = body.get('value') or ''
+                    if key not in ENV:
+                        ENV[key] = {'description': key, 'category': 'custom', 'is_password': True, 'is_set': False}
+                    state = env_state(profile)
+                    if value:
+                        state[key] = {'is_set': True, 'redacted_value': value[:4] + '…' + value[-4:], 'value': value}
+                    else:
+                        state[key] = {'is_set': False}
+                    sync_toolset_configured(profile)
+                    return self.reply(200, {'ok': True, 'profile': profile, 'key': key, 'is_set': bool(value)})
+            if path == '/__fixture/profiles-configure':
+                body = self.body_json()
+                with LOCK:
+                    if body.pop('reset', False):
+                        PROFILE_CONFIGURE.update({'applied_false': False, 'refuse': '', 'code': 5064})
+                    PROFILE_CONFIGURE.update(body)
+                    return self.reply(200, dict(PROFILE_CONFIGURE))
             if path == '/api/skills/hub/install':
                 if not self.session():
                     self.body_json()

@@ -22,6 +22,7 @@
 #include "jobspage.h"
 #include "artifactspage.h"
 #include "capabilities.h"
+#include "connectapps.h"
 #include "diagnostics.h"
 #include "statuspages.h"
 #include "spawntree.h"
@@ -235,6 +236,7 @@ class Backend : public QObject {
     Q_PROPERTY(ArtifactsPage *artifacts READ artifacts CONSTANT)
     Q_PROPERTY(ProjectList *projects READ projects CONSTANT)
     Q_PROPERTY(CapabilitiesPage *capabilities READ capabilities CONSTANT)
+    Q_PROPERTY(ConnectAppsPage *connectApps READ connectApps CONSTANT)
     Q_PROPERTY(SettingsPage *settings READ settings CONSTANT)
     // "0.22.3", from GET /api/status; empty until read.
     Q_PROPERTY(QString hermesVersion READ hermesVersion NOTIFY versionChanged)
@@ -456,6 +458,7 @@ public:
     ArtifactsPage *artifacts() { return &m_artifacts; }
     ProjectList *projects() { return &m_projects; }
     CapabilitiesPage *capabilities() { return &m_capabilities; }
+    ConnectAppsPage *connectApps() { return &m_connectApps; }
     SettingsPage *settings() { return &m_settings; }
     QString hermesVersion() const { return m_hermesVersion; }
     DiagnosticsPage *diagnostics() { return &m_diagnostics; }
@@ -610,6 +613,7 @@ signals:
     void gatewayChanged();
     // A command's words for the message field, to finish and send.
     void prefill(const QString &text);
+    void prefillConnectApps(const QString &text);
     void gatewaysChanged();
     void retryChanged();
     void olderChanged();
@@ -896,6 +900,7 @@ private:
     ArtifactsPage m_artifacts{&m_client, &m_botModel};
     ProjectList m_projects{&m_client, &m_botModel};
     CapabilitiesPage m_capabilities{&m_client, &m_botModel};
+    ConnectAppsPage m_connectApps{&m_client, &m_botModel};
     SettingsPage m_settings;
     QString m_hermesVersion;
     DiagnosticsPage m_diagnostics;
