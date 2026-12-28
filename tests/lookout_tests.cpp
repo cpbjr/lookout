@@ -16148,6 +16148,202 @@ private slots:
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }
+
+    void browserPreviewsFollowRepliesAndOpenBeside() {
+        using namespace Browser;
+        QCOMPARE(previewUrls(QStringLiteral("Start it: http://localhost:5173/?view=one#top. API at http://127.0.0.1:3000/api, "
+                                            "IPv6 http://[::1]:8080/x; other https://example.com and ftp://localhost:21 and "
+                                            "again http://localhost:5173/?view=one#top and [app](http://localhost:4000/)")),
+                 (QStringList{QStringLiteral("http://localhost:5173/?view=one#top"), QStringLiteral("http://127.0.0.1:3000/api"),
+                              QStringLiteral("http://[::1]:8080/x"), QStringLiteral("http://localhost:4000/")}));
+        QVERIFY(isPreviewUrl(QStringLiteral("http://localhost:5173")));
+        QVERIFY(isPreviewUrl(QStringLiteral("https://127.0.0.1:8443/")));
+        QVERIFY(!isPreviewUrl(QStringLiteral("https://example.com")));
+        QVERIFY(!isPreviewUrl(QStringLiteral("file:///tmp/x")));
+        QCOMPARE(labelFor(QStringLiteral("http://localhost:5173/")), QStringLiteral("localhost:5173"));
+        QCOMPARE(labelFor(QStringLiteral("http://localhost:5173/?view=one#top")), QStringLiteral("localhost:5173/?view=one#top"));
+        const Placement available{0, 0, 1920, 1080};
+        const Placement right = beside({100, 100, 800, 600}, available);
+        QCOMPARE(right.x, 912);
+        QCOMPARE(right.y, 100);
+        QCOMPARE(right.width, 860);
+        QCOMPARE(right.height, 600);
+        const Placement left = beside({1100, 100, 800, 600}, available);
+        QCOMPARE(left.x, 228);
+        const Placement clamped = beside({0, 1000, 800, 600}, available);
+        QVERIFY(clamped.y + clamped.height <= 1080);
+
+        const QJsonArray history{
+            QJsonObject{{"id", 1}, {"role", "user"}, {"content", "Start the app"}},
+            QJsonObject{{"id", 2}, {"role", "assistant"},
+                        {"content", "Running at http://localhost:5173/?view=one#top and http://127.0.0.1:3000/api. "
+                                    "Docs are at https://example.com."}}};
+        Gateway gateway(history);
+        QVERIFY(gateway.running());
+        QTemporaryDir dir;
+        const QString settingsPath = dir.path() + "/settings.json";
+        Backend backend;
+        QSignalSpy notices(&backend, &Backend::notice);
+        backend.setSettingsPath(settingsPath);
+        backend.setCachePath(dir.path() + "/transcripts");
+        QList<QStringList> launched;
+        backend.browser()->setLauncher([&](const QStringList &args) {
+            launched << args;
+            return true;
+        });
+        bool openedExternal = false;
+        QString externalUrl;
+        backend.browser()->setLinkOpener([&](const QUrl &url) {
+            openedExternal = true;
+            externalUrl = url.toString();
+            return true;
+        });
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.browser()->previews().size(), 2, 5000);
+        QVariantList previews = backend.browser()->previews();
+        QCOMPARE(previews.at(0).toMap().value("url").toString(), QString("http://localhost:5173/?view=one#top"));
+        QCOMPARE(previews.at(0).toMap().value("label").toString(), QString("localhost:5173/?view=one#top"));
+        QCOMPARE(previews.at(1).toMap().value("url").toString(), QString("http://127.0.0.1:3000/api"));
+
+        // Dismissing one takes it off the strip and remembers it for this chat.
+        backend.browser()->dismissPreview("http://localhost:5173/?view=one#top");
+        QTRY_COMPARE_WITH_TIMEOUT(backend.browser()->previews().size(), 1, 5000);
+        QFile settings(settingsPath);
+        QVERIFY(settings.open(QIODevice::ReadOnly));
+        const QJsonObject savedBrowser = QJsonDocument::fromJson(settings.readAll()).object().value("browser_previews").toObject();
+        QVERIFY(!savedBrowser.isEmpty());
+        bool foundDismissed = false;
+        QString chatId;
+        for (auto it = savedBrowser.begin(); it != savedBrowser.end(); ++it) {
+            const QJsonObject entry = it.value().toObject();
+            const QJsonArray kept = entry.value("items").toArray();
+            if (kept.size() == 1)
+                QCOMPARE(kept.at(0).toString(), QString("http://127.0.0.1:3000/api"));
+            const QJsonArray dismissed = entry.value("dismissed").toArray();
+            for (const QJsonValue &value : dismissed)
+                if (value.toString() == "http://localhost:5173/?view=one#top") {
+                    foundDismissed = true;
+                    chatId = it.key().mid(it.key().lastIndexOf('/') + 1);
+                }
+        }
+        QVERIFY(foundDismissed);
+        QVERIFY(!chatId.isEmpty());
+
+        // Another window or a restart loads the same chat's list and keeps a dismissed address dismissed.
+        BrowserPage restored;
+        restored.setSaved(savedBrowser);
+        restored.setChat("Test gateway", "default", chatId);
+        QCOMPARE(restored.previews().size(), 1);
+        restored.seedFromHistory({QStringLiteral("Running at http://localhost:5173/?view=one#top and http://127.0.0.1:3000/api")});
+        QCOMPARE(restored.previews().size(), 1);
+        QCOMPARE(restored.previews().at(0).toMap().value("url").toString(), QString("http://127.0.0.1:3000/api"));
+
+        // A preview opens as a Chrome app window beside Lookout's window.
+        backend.browser()->setWindowGeometry(100, 80, 800, 600);
+        QVERIFY(backend.browser()->openPreview("http://127.0.0.1:3000/api"));
+        QCOMPARE(launched.size(), 1);
+        const QString joined = launched.first().join(' ');
+        QVERIFY(launched.first().contains("--app=http://127.0.0.1:3000/api"));
+        QVERIFY(joined.contains("--user-data-dir=") && joined.contains("/lookout/browser"));
+        QVERIFY(joined.contains("--window-position="));
+        QVERIFY(joined.contains("--window-size="));
+        // A local link in a reply does the same; other links open in the desktop's browser.
+        QVERIFY(backend.browser()->openLink("http://localhost:8080/"));
+        QCOMPARE(launched.size(), 2);
+        QVERIFY(launched.last().contains("--app=http://localhost:8080/"));
+        QVERIFY(!openedExternal);
+        QVERIFY(backend.browser()->openLink("https://example.com/docs"));
+        QVERIFY(openedExternal);
+        QCOMPARE(externalUrl, QString("https://example.com/docs"));
+        QCOMPARE(launched.size(), 2);
+
+        // A browser that won't open says so.
+        backend.browser()->setLauncher([&](const QStringList &) { return false; });
+        QVERIFY(!backend.browser()->openPreview("http://localhost:5173"));
+        QTRY_VERIFY(!notices.isEmpty());
+        QCOMPARE(notices.last().at(0).toString(), QString("Couldn’t open a browser window."));
+
+        // A new reply puts its addresses first, brings a dismissed one back, and keeps only the newest four.
+        backend.browser()->setLauncher([&](const QStringList &args) {
+            launched << args;
+            return true;
+        });
+        gateway.post("/__fixture/emit", {{"type", "message.complete"},
+                                         {"payload", QJsonObject{{"text", "Now at http://localhost:5173/?view=one#top and "
+                                                                                "http://localhost:4000/new"}}}});
+        QTRY_VERIFY_WITH_TIMEOUT(backend.browser()->previews().size() == 3, 5000);
+        previews = backend.browser()->previews();
+        QCOMPARE(previews.at(0).toMap().value("url").toString(), QString("http://localhost:5173/?view=one#top"));
+        QCOMPARE(previews.at(1).toMap().value("url").toString(), QString("http://localhost:4000/new"));
+        QCOMPARE(previews.at(2).toMap().value("url").toString(), QString("http://127.0.0.1:3000/api"));
+        for (int port = 5001; port <= 5005; ++port) {
+            const QString url = QStringLiteral("http://localhost:%1/").arg(port);
+            gateway.post("/__fixture/emit", {{"type", "message.complete"},
+                                             {"payload", QJsonObject{{"text", QStringLiteral("Serving ") + url}}}});
+            QTRY_VERIFY_WITH_TIMEOUT(backend.browser()->previews().size() == 4
+                                         && backend.browser()->previews().at(0).toMap().value("url").toString() == url,
+                                     5000);
+        }
+    }
+
+    void windowShowsBrowserPreviews() {
+        const QJsonArray history{
+            QJsonObject{{"id", 1}, {"role", "user"}, {"content", "Run the dev server"}},
+            QJsonObject{{"id", 2}, {"role", "assistant"},
+                        {"content", "Vite is at http://localhost:5173/ and the API at http://127.0.0.1:3000/api"}}};
+        Gateway gateway(history);
+        QVERIFY(gateway.running());
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Backend backend;
+        backend.setSettingsPath(dir.path() + "/settings.json");
+        backend.setCachePath(dir.path() + "/transcripts");
+        QList<QStringList> launched;
+        backend.browser()->setLauncher([&](const QStringList &args) {
+            launched << args;
+            return true;
+        });
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->resize(1100, 760);
+        QTest::qWait(50);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto *flow = item(window->contentItem(), "browserPreviews");
+        QVERIFY(flow);
+        QTRY_VERIFY_WITH_TIMEOUT(flow->isVisible(), 5000);
+        auto *open = item(window->contentItem(), "browserPreview-0");
+        auto *dismiss = item(window->contentItem(), "browserPreviewDismiss-0");
+        QVERIFY(open && dismiss);
+        QCOMPARE(open->property("text").toString(), QString("localhost:5173"));
+        QMetaObject::invokeMethod(open, "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(launched.size(), 1, 5000);
+        QVERIFY(launched.first().contains("--app=http://localhost:5173/"));
+        QVERIFY(launched.first().join(' ').contains("--window-position="));
+        QMetaObject::invokeMethod(dismiss, "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(backend.browser()->previews().size(), 1, 5000);
+        QTRY_VERIFY(item(window->contentItem(), "browserPreview-1") == nullptr);
+        QVERIFY(flow->isVisible());
+        QCOMPARE(item(window->contentItem(), "browserPreview-0")->property("text").toString(), QString("127.0.0.1:3000/api"));
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
 };
 
 QTEST_MAIN(LookoutTests)

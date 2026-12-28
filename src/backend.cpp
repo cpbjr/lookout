@@ -348,6 +348,11 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         if (!m_readingSettings)
             writeSettings();
     });
+    connect(&m_browser, &BrowserPage::notice, this, &Backend::notice);
+    connect(&m_browser, &BrowserPage::settingsChanged, this, [this] {
+        if (!m_readingSettings)
+            writeSettings();
+    });
     connect(&m_connectApps, &ConnectAppsPage::rosterRefreshRequested, this, [this] { refreshBots(); });
     connect(&m_connectApps, &ConnectAppsPage::openChatRequested, this, [this](const QString &profile, const QString &prompt) {
         const BotModel::Bot *bot = m_botModel.find(profile);
@@ -1034,6 +1039,7 @@ void Backend::resumeChat(const QString &stored, int generation) {
                 m_inboxResumeIdle = !result.value("info").toObject().value("running").toBool(false);
                 emit chatViewOnlyChanged();
             }
+            m_browser.setChat(m_config.name, m_profile, m_storedId.isEmpty() ? m_sessionId : m_storedId);
             emit chatChanged();
             watchProcesses();
         }
@@ -1075,6 +1081,7 @@ void Backend::readHistory() {
             m_messages.reset(messages);
             m_historyEntries = int(messages.size());
             m_liveRows = 0;
+            seedBrowserPreviews();
             if (m_sideResults.contains(sideChatKey())) {
                 const QList<SideResult> pending = m_sideResults.take(sideChatKey());
                 for (const SideResult &result : pending)
@@ -2033,6 +2040,9 @@ void Backend::onEvent(const QString &type, const QString &sessionId, const QJson
             m_messages.update(row, text.isEmpty() ? m_messages.at(row).text : text, false);
         else if (!text.isEmpty())
             m_messages.append({QStringLiteral("assistant"), text, false});
+        const QString replyText = !text.isEmpty() ? text : (row >= 0 ? m_messages.at(row).text : QString());
+        if (!replyText.isEmpty())
+            m_browser.addFromReply(replyText);
         if (!text.isEmpty())
             ++m_liveRows; // and the reply as another
         m_stopPending = false;
@@ -2051,7 +2061,9 @@ void Backend::onEvent(const QString &type, const QString &sessionId, const QJson
             } else {
                 m_stopPending = false;
                 m_awaitingStart = false;
-                sealReply();
+                const int sealed = sealReply();
+                if (sealed >= 0 && !m_messages.at(sealed).text.isEmpty())
+                    m_browser.addFromReply(m_messages.at(sealed).text);
                 setBusy(false);
             }
             saveCache();
@@ -2079,7 +2091,9 @@ void Backend::onEvent(const QString &type, const QString &sessionId, const QJson
                 // Stopped from another device: settle like a stop, with no error.
                 m_stopPending = false;
                 m_awaitingStart = false;
-                sealReply();
+                const int sealed = sealReply();
+                if (sealed >= 0 && !m_messages.at(sealed).text.isEmpty())
+                    m_browser.addFromReply(m_messages.at(sealed).text);
                 setBusy(false);
             }
             saveCache();
@@ -2196,6 +2210,8 @@ void Backend::settleInterrupted(const QString &text, const QString &status) {
         } else {
             m_messages.append({QStringLiteral("assistant"), text, false});
         }
+        if (!text.isEmpty())
+            m_browser.addFromReply(text);
     }
     settleStopped();
     saveCache();
@@ -2889,6 +2905,7 @@ void Backend::leaveGateway() {
     m_projects.reset();
     m_capabilities.reset();
     m_connectApps.leave();
+    m_browser.clearChat();
     forgetTurn();
     m_sessionId.clear();
     m_storedId.clear();
@@ -3005,6 +3022,15 @@ void Backend::paintCache() {
             m_threads.append(thread);
     }
     touchThreads();
+    seedBrowserPreviews();
+}
+
+void Backend::seedBrowserPreviews() {
+    QStringList texts;
+    for (const MessageModel::Message &message : m_messages.all())
+        if (message.kind == QLatin1String("assistant") && !message.text.isEmpty())
+            texts.append(message.text);
+    m_browser.seedFromHistory(texts);
 }
 
 // Written once a turn has something worth keeping, never for every delta.
@@ -3409,6 +3435,7 @@ void Backend::readSettings() {
     m_providersPage.setSaved(settings.value("providers").toObject());
     m_capabilities.setSavedSettings(settings.value("capabilities").toObject());
     m_connectApps.setSaved(settings.value("connect_apps").toObject());
+    m_browser.setSaved(settings.value("browser_previews").toObject());
     const QString starMode = settings.value("starmap_mode").toString();
     if (starMode == QLatin1String("map") || starMode == QLatin1String("list"))
         m_starMap.setMode(starMode);
@@ -3482,6 +3509,11 @@ void Backend::writeSettings() {
         settings.remove("connect_apps");
     else
         settings.insert("connect_apps", connectApps);
+    const QJsonObject browserPreviews = m_browser.saved();
+    if (browserPreviews.isEmpty())
+        settings.remove("browser_previews");
+    else
+        settings.insert("browser_previews", browserPreviews);
     settings.insert("group_by_project", m_groupByProject);
     settings.insert("starmap_mode", m_starMap.mode());
     QDir().mkpath(QFileInfo(m_settingsPath).absolutePath());
@@ -5122,6 +5154,7 @@ void Backend::leaveChat() {
     m_loadingOlder = false;
     emit olderChanged();
     m_messages.reset({});
+    m_browser.clearChat();
     m_model.clear();
     m_modelProvider.clear();
     m_reasoning.clear();
@@ -5167,6 +5200,7 @@ bool Backend::openChat(const QString &profile, const QString &id) {
         }
     }
     m_storedId = id;
+    m_browser.setChat(m_config.name, m_profile, id);
     m_chatTitle = id == m_botChatId ? QString() : title;
     m_sessionModel.setCurrent(id == m_botChatId ? QString() : id);
     rememberChat();

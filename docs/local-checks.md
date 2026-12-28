@@ -731,6 +731,26 @@ Restart the fake gateway first. It has three accounts Hermes isn't signed in to:
 4. Start one again and press Cancel: the sheet closes, and the fake ends that sign-in.
 5. On your own gateway, sign in to a provider you use only if you mean to.
 
+## O41: Browser beside a chat (Phase 5)
+
+Restart the fake gateway first. Omarchy has Chromium or Google Chrome.
+
+1. Put a reply with local dev-server addresses on screen in the fake gateway's open chat:
+
+```bash
+curl -s -X POST http://127.0.0.1:9400/__fixture/emit -d '{"type": "message.complete", "payload": {"text": "Vite is at http://localhost:5173/ and the API at http://127.0.0.1:3000/api. Docs are at https://example.com."}}'
+```
+
+Above the composer a chip reads localhost:5173 and one reads 127.0.0.1:3000/api; https://example.com is not offered.
+
+2. Start a page to open (`python3 -m http.server 5173 --bind 127.0.0.1 &`) and press the localhost:5173 chip: a Chrome app window (no tabs or address bar) opens showing the directory listing, beside Lookout, and Lookout is unchanged. Press it again: another Chrome app window opens the same address. Stop the server with `kill %1`.
+
+3. Press × on the localhost:5173 chip: it goes and only 127.0.0.1:3000/api remains. Emit another reply that mentions http://localhost:5173/ again: it comes back at the front. Emit five replies, `http://localhost:5001/` through `http://localhost:5005/`, one at a time: only the newest four are shown.
+
+4. In a reply's link, click a localhost address: it opens in the same Chrome app window; click https://example.com: it opens in your browser. On your own gateway, ask a bot to start a dev server and print its URL: the address appears above the composer and opens the same way.
+
+5. Quit and reopen Lookout, then open the same chat: the chips are still there, and any dismissed address stays dismissed. In ~/.config/lookout/settings.json, browser_previews holds the addresses per chat (no secrets).
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.
