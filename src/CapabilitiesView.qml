@@ -101,6 +101,7 @@ Item {
         id: mainColumn
         visible: !page.caps.skillOpen && !page.caps.pluginOpen && !page.caps.pluginInstallOpen && !page.caps.connectorOpen
             && !page.caps.connectorAddOpen && !page.caps.connectorAdvancedOpen && !page.caps.connectorLogsOpen
+            && !page.caps.toolOpen
         anchors.fill: parent
         spacing: 8
 
@@ -151,6 +152,33 @@ Item {
                 ToolTip.visible: hovered
                 ToolTip.text: qsTr("Refresh")
                 onClicked: page.caps.refresh()
+            }
+            Button {
+                objectName: "toolsSortButton"
+                visible: page.caps.tab === "tools"
+                flat: true
+                focusPolicy: Qt.NoFocus
+                text: qsTr("Sort: %1").arg(page.caps.toolsSort === "most" ? qsTr("Most Used") : qsTr("A–Z"))
+                onClicked: toolsSortMenu.popup(this, 0, height)
+                Menu {
+                    id: toolsSortMenu
+                    objectName: "toolsSortMenu"
+                    MenuItem {
+                        objectName: "toolsSortMost"
+                        text: qsTr("Most Used")
+                        checkable: true
+                        enabled: page.caps.toolsUsageAvailable
+                        checked: page.caps.toolsSort === "most"
+                        onTriggered: page.caps.setToolsSort("most")
+                    }
+                    MenuItem {
+                        objectName: "toolsSortAz"
+                        text: qsTr("A–Z")
+                        checkable: true
+                        checked: page.caps.toolsSort === "az"
+                        onTriggered: page.caps.setToolsSort("az")
+                    }
+                }
             }
         }
 
@@ -337,15 +365,44 @@ Item {
             clip: true
             model: page.caps.items
             ScrollBar.vertical: ScrollBar {}
-            header: Label {
-                objectName: "installedSkillsHeading"
-                visible: page.caps.tab === "skills" && list.count > 0
+            header: ColumnLayout {
                 width: list.width
-                leftPadding: 16
-                topPadding: 8
-                text: qsTr("Installed")
-                color: theme.colors.muted
-                font.pixelSize: 12
+                spacing: 0
+                Label {
+                    objectName: "installedSkillsHeading"
+                    visible: page.caps.tab === "skills" && list.count > 0
+                    Layout.fillWidth: true
+                    leftPadding: 16
+                    topPadding: 8
+                    text: qsTr("Installed")
+                    color: theme.colors.muted
+                    font.pixelSize: 12
+                }
+                RowLayout {
+                    objectName: "allToolsRow"
+                    visible: page.caps.tab === "tools" && list.count > 0 && page.caps.search.trim().length === 0
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.topMargin: 6
+                    spacing: 16
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("All Tools")
+                        font.bold: true
+                    }
+                    Switch {
+                        objectName: "allToolsSwitch"
+                        checked: page.caps.toolsAllOn
+                        enabled: backend.status === "connected"
+                        Accessible.name: qsTr("All Tools")
+                        onToggled: {
+                            const want = checked
+                            checked = Qt.binding(() => page.caps.toolsAllOn)
+                            page.caps.toggleAllTools(want)
+                        }
+                    }
+                }
             }
             footer: ColumnLayout {
                 width: list.width
@@ -515,6 +572,8 @@ Item {
                 onClicked: {
                     if (page.caps.tab === "skills")
                         page.caps.openSkill(row.key)
+                    else if (page.caps.tab === "tools")
+                        page.caps.openTool(row.key)
                     else if (page.caps.tab === "plugins")
                         page.caps.openPlugin(row.key)
                     else if (page.caps.tab === "connectors")
@@ -606,6 +665,983 @@ Item {
             }
         }
     }
+    // ---- A toolset's page: what it does, its tools, and how it is set up (HQ's spec 3x-capabilities §4, §4.3).
+    ColumnLayout {
+        objectName: "toolPage"
+        visible: page.caps.toolOpen
+        anchors.fill: parent
+        spacing: 8
+
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.leftMargin: 8
+            Layout.rightMargin: 16
+            Layout.topMargin: 8
+            spacing: 8
+            Button {
+                objectName: "toolBack"
+                flat: true
+                font.capitalization: Font.MixedCase
+                text: "‹  " + qsTr("Tools")
+                onClicked: page.caps.closeTool()
+            }
+            Label {
+                objectName: "toolTitle"
+                Layout.fillWidth: true
+                text: page.caps.toolTitle
+                font.pixelSize: 18
+                font.bold: true
+            }
+        }
+        ScrollView {
+            id: toolScroll
+            objectName: "toolScroll"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            ColumnLayout {
+                width: toolScroll.availableWidth
+                spacing: 8
+
+                Label {
+                    objectName: "toolDescription"
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    text: page.caps.toolDescription
+                }
+                Rectangle {
+                    objectName: "toolNeedsKeys"
+                    visible: page.caps.toolNeedsKeys
+                    Layout.leftMargin: 16
+                    color: Qt.rgba(theme.colors.orange.r, theme.colors.orange.g, theme.colors.orange.b, 0.16)
+                    radius: 8
+                    implicitWidth: needsKeysLabel.implicitWidth + 16
+                    implicitHeight: needsKeysLabel.implicitHeight + 6
+                    Label {
+                        id: needsKeysLabel
+                        anchors.centerIn: parent
+                        text: qsTr("Needs keys")
+                        color: theme.colors.orange
+                        font.pixelSize: 12
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.topMargin: 8
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("On for %1").arg(page.caps.botName)
+                    }
+                    Switch {
+                        objectName: "toolSwitch"
+                        checked: page.caps.toolOn
+                        enabled: backend.status === "connected"
+                        Accessible.name: qsTr("On for %1").arg(page.caps.botName)
+                        onToggled: {
+                            const want = checked
+                            checked = Qt.binding(() => page.caps.toolOn)
+                            page.caps.toggle(page.caps.toolKey, want)
+                        }
+                    }
+                }
+
+                Label {
+                    Layout.leftMargin: 16
+                    Layout.topMargin: 12
+                    text: qsTr("Tools")
+                    font.bold: true
+                }
+                Label {
+                    objectName: "toolToolsCount"
+                    Layout.leftMargin: 16
+                    color: theme.colors.muted
+                    font.pixelSize: 12
+                    text: qsTr("%1 Tools").arg(page.caps.toolToolRows.length)
+                }
+                Repeater {
+                    model: page.caps.toolShowAll ? page.caps.toolToolRows : page.caps.toolToolRows.slice(0, 30)
+                    delegate: RowLayout {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 16
+                        Layout.rightMargin: 16
+                        spacing: 8
+                        Label {
+                            Layout.fillWidth: true
+                            text: modelData.name
+                            font.family: "monospace"
+                        }
+                        Label {
+                            visible: text.length > 0
+                            text: modelData.countText
+                            color: theme.colors.muted
+                            font.pixelSize: 12
+                        }
+                    }
+                }
+                ItemDelegate {
+                    objectName: "toolShowAll"
+                    visible: !page.caps.toolShowAll && page.caps.toolHiddenCount > 0
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 8
+                    Layout.rightMargin: 8
+                    onClicked: page.caps.showAllToolTools()
+                    contentItem: Label {
+                        leftPadding: 8
+                        text: qsTr("Show All %1").arg(page.caps.toolToolRows.length)
+                        color: theme.accent
+                    }
+                }
+
+                Label {
+                    objectName: "toolVisionHint"
+                    visible: page.caps.toolKey === "vision"
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    color: theme.colors.muted
+                    font.pixelSize: 12
+                    text: qsTr("Vision uses your auxiliary model configuration — the image-capable model is picked there, not per-provider here.")
+                }
+
+                // Setup, loaded when the page opens.
+                RowLayout {
+                    objectName: "toolSetupLoading"
+                    visible: page.caps.toolSetupState === "loading"
+                    Layout.leftMargin: 16
+                    Layout.topMargin: 12
+                    spacing: 8
+                    BusyIndicator { running: visible; implicitWidth: 20; implicitHeight: 20 }
+                    Label {
+                        text: qsTr("Loading setup…")
+                        color: theme.colors.muted
+                    }
+                }
+                ColumnLayout {
+                    objectName: "toolSetupFailed"
+                    visible: page.caps.toolSetupState === "failed"
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.topMargin: 8
+                    spacing: 6
+                    Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        text: qsTr("Couldn’t load this tool’s setup.")
+                    }
+                    Button {
+                        objectName: "toolSetupRetry"
+                        font.capitalization: Font.MixedCase
+                        text: qsTr("Try Again")
+                        onClicked: page.caps.retryToolSetup()
+                    }
+                }
+                Button {
+                    objectName: "toolOpenKeys"
+                    visible: page.caps.toolSetupState === "unsupported" && page.caps.toolNeedsKeys
+                    Layout.leftMargin: 16
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Open Keys")
+                    onClicked: backend.settings.open("providers")
+                }
+
+                // Runs On: the provider choices.
+                ColumnLayout {
+                    objectName: "toolRunsOn"
+                    visible: page.caps.toolSetupState === "shown" && page.caps.toolHasCategory
+                        && page.caps.toolProviders.length > 0
+                    Layout.fillWidth: true
+                    Layout.topMargin: 8
+                    spacing: 4
+                    Label {
+                        Layout.leftMargin: 16
+                        text: qsTr("Runs On")
+                        font.bold: true
+                    }
+                    Repeater {
+                        model: page.caps.toolProviders
+                        delegate: RowLayout {
+                            id: providerRow
+                            required property var modelData
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 8
+                            Layout.rightMargin: 8
+                            spacing: 8
+                            ItemDelegate {
+                                objectName: "toolProvider-" + providerRow.modelData.name
+                                Layout.fillWidth: true
+                                hoverEnabled: false
+                                enabled: !providerRow.modelData.isSelecting
+                                onClicked: {
+                                    if (page.caps.toolKey !== "web")
+                                        page.caps.selectToolProvider(providerRow.modelData.name)
+                                }
+                                contentItem: RowLayout {
+                                    spacing: 10
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 2
+                                        RowLayout {
+                                            spacing: 6
+                                            Label {
+                                                text: providerRow.modelData.name
+                                                font.bold: true
+                                            }
+                                            Rectangle {
+                                                visible: providerRow.modelData.badge.length > 0
+                                                color: theme.colors.selection
+                                                radius: 6
+                                                implicitWidth: badgeLabel.implicitWidth + 10
+                                                implicitHeight: badgeLabel.implicitHeight + 2
+                                                Label {
+                                                    id: badgeLabel
+                                                    anchors.centerIn: parent
+                                                    text: providerRow.modelData.badge
+                                                    color: theme.colors.muted
+                                                    font.pixelSize: 10
+                                                }
+                                            }
+                                        }
+                                        Label {
+                                            visible: providerRow.modelData.tag.length > 0
+                                            Layout.fillWidth: true
+                                            wrapMode: Text.Wrap
+                                            text: providerRow.modelData.tag
+                                            color: theme.colors.muted
+                                            font.pixelSize: 12
+                                        }
+                                        Label {
+                                            visible: providerRow.modelData.statusWords.length > 0
+                                            text: providerRow.modelData.statusWords
+                                            color: providerRow.modelData.needsKeys || providerRow.modelData.needsSetup
+                                                   ? theme.colors.orange : theme.colors.green
+                                            font.pixelSize: 12
+                                        }
+                                        RowLayout {
+                                            visible: page.caps.toolKey === "web"
+                                            spacing: 8
+                                            Label {
+                                                objectName: "toolSearchBackend-" + providerRow.modelData.name
+                                                visible: providerRow.modelData.useSearch
+                                                text: qsTr("Search backend ✓")
+                                                color: theme.colors.green
+                                                font.pixelSize: 12
+                                            }
+                                            Button {
+                                                objectName: "toolUseSearch-" + providerRow.modelData.name
+                                                visible: providerRow.modelData.capabilities.indexOf("search") >= 0
+                                                    && !providerRow.modelData.useSearch
+                                                flat: true
+                                                font.capitalization: Font.MixedCase
+                                                text: qsTr("Use for Search")
+                                                onClicked: page.caps.selectToolCapability(providerRow.modelData.name, "search")
+                                            }
+                                            Label {
+                                                objectName: "toolExtractBackend-" + providerRow.modelData.name
+                                                visible: providerRow.modelData.useExtract
+                                                text: qsTr("Extract backend ✓")
+                                                color: theme.colors.green
+                                                font.pixelSize: 12
+                                            }
+                                            Button {
+                                                objectName: "toolUseExtract-" + providerRow.modelData.name
+                                                visible: providerRow.modelData.capabilities.indexOf("extract") >= 0
+                                                    && !providerRow.modelData.useExtract
+                                                flat: true
+                                                font.capitalization: Font.MixedCase
+                                                text: qsTr("Use for Extract")
+                                                onClicked: page.caps.selectToolCapability(providerRow.modelData.name, "extract")
+                                            }
+                                        }
+                                    }
+                                    BusyIndicator {
+                                        visible: providerRow.modelData.isSelecting
+                                        running: visible
+                                        implicitWidth: 18
+                                        implicitHeight: 18
+                                    }
+                                    Label {
+                                        visible: page.caps.toolKey !== "web" && providerRow.modelData.isCurrent
+                                        text: "✓"
+                                        color: theme.accent
+                                        font.bold: true
+                                    }
+                                }
+                            }
+                            Button {
+                                objectName: "toolProviderInfo-" + providerRow.modelData.name
+                                flat: true
+                                font.capitalization: Font.MixedCase
+                                text: providerRow.modelData.isExpanded ? qsTr("Keys") : qsTr("Info")
+                                onClicked: page.caps.expandToolProvider(providerRow.modelData.name)
+                            }
+                        }
+                    }
+                    Label {
+                        objectName: "toolSearchFooter"
+                        visible: text.length > 0
+                        Layout.leftMargin: 16
+                        Layout.rightMargin: 16
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        color: theme.colors.muted
+                        font.pixelSize: 12
+                        text: page.caps.toolSearchFooter
+                    }
+                    Rectangle {
+                        objectName: "toolNousNotice"
+                        visible: page.caps.toolNousNotice
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 16
+                        Layout.rightMargin: 16
+                        color: theme.colors.selection
+                        radius: theme.radius
+                        implicitHeight: nousColumn.implicitHeight + 16
+                        ColumnLayout {
+                            id: nousColumn
+                            anchors.fill: parent
+                            anchors.margins: 8
+                            spacing: 4
+                            Label {
+                                text: qsTr("Sign in with your Nous account")
+                                font.bold: true
+                            }
+                            Label {
+                                objectName: "toolNousNoticeText"
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                                text: page.caps.toolNousNoticeText
+                            }
+                            Button {
+                                objectName: "toolNousOpenGateway"
+                                font.capitalization: Font.MixedCase
+                                text: qsTr("Open Gateway")
+                                onClicked: backend.settings.open("")
+                            }
+                        }
+                    }
+                }
+                Label {
+                    objectName: "toolNoProviderNote"
+                    visible: text.length > 0
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    color: theme.colors.muted
+                    font.pixelSize: 12
+                    text: page.caps.toolNoProviderNote
+                }
+
+                // Keys for the expanded provider.
+                ColumnLayout {
+                    objectName: "toolKeysSection"
+                    visible: page.caps.toolSetupState === "shown" && page.caps.toolProviders.length > 0
+                    Layout.fillWidth: true
+                    Layout.topMargin: 8
+                    spacing: 4
+                    Label {
+                        Layout.leftMargin: 16
+                        text: qsTr("Keys")
+                        font.bold: true
+                    }
+                    Label {
+                        objectName: "toolNoKeys"
+                        visible: page.caps.toolKeys.length === 0
+                        Layout.leftMargin: 16
+                        color: theme.colors.muted
+                        font.pixelSize: 12
+                        text: qsTr("No API key required.")
+                    }
+                    Repeater {
+                        model: page.caps.toolKeys
+                        delegate: RowLayout {
+                            id: keyRow
+                            required property var modelData
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 8
+                            Layout.rightMargin: 8
+                            spacing: 8
+                            ItemDelegate {
+                                objectName: "toolKey-" + keyRow.modelData.key
+                                Layout.fillWidth: true
+                                hoverEnabled: false
+                                onClicked: page.caps.openToolKeyEditor(keyRow.modelData.key)
+                                contentItem: RowLayout {
+                                    spacing: 8
+                                    Label {
+                                        Layout.fillWidth: true
+                                        wrapMode: Text.Wrap
+                                        text: keyRow.modelData.prompt
+                                    }
+                                    Label {
+                                        objectName: "toolKeyState-" + keyRow.modelData.key
+                                        text: keyRow.modelData.isSet ? qsTr("Set") : qsTr("Not set")
+                                        color: keyRow.modelData.isSet ? theme.colors.muted : theme.colors.orange
+                                        font.pixelSize: 12
+                                    }
+                                }
+                            }
+                            Button {
+                                objectName: "toolKeyGet-" + keyRow.modelData.key
+                                visible: keyRow.modelData.url.startsWith("https://")
+                                flat: true
+                                font.capitalization: Font.MixedCase
+                                text: qsTr("Get a Key")
+                                onClicked: Qt.openUrlExternally(keyRow.modelData.url)
+                            }
+                        }
+                    }
+                }
+
+                // One-Time Install.
+                ColumnLayout {
+                    objectName: "toolPostSetupSection"
+                    visible: page.caps.toolSetupState === "shown" && page.caps.toolPostSetupKey.length > 0
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.topMargin: 8
+                    spacing: 6
+                    Label {
+                        text: qsTr("One-Time Install")
+                        font.bold: true
+                    }
+                    Label {
+                        objectName: "toolPostSetupText"
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        color: theme.colors.muted
+                        font.pixelSize: 12
+                        text: page.caps.toolPostSetupReady
+                            ? qsTr("Installed. Run setup again only if something is broken.")
+                            : qsTr("This backend needs a one-time install (%1). It runs on the computer running Hermes and may take a few minutes.")
+                                .arg(page.caps.toolPostSetupKey)
+                    }
+                    RowLayout {
+                        spacing: 8
+                        Button {
+                            objectName: "toolPostSetup"
+                            font.capitalization: Font.MixedCase
+                            text: page.caps.toolPostSetupRunning ? qsTr("Installing…")
+                                : page.caps.toolPostSetupReady ? qsTr("Run Setup Again") : qsTr("Run Setup")
+                            enabled: !page.caps.toolPostSetupRunning && backend.status === "connected"
+                            onClicked: page.caps.runToolPostSetup()
+                        }
+                        BusyIndicator {
+                            visible: page.caps.toolPostSetupRunning
+                            running: visible
+                            implicitWidth: 18
+                            implicitHeight: 18
+                        }
+                    }
+                    Label {
+                        objectName: "toolPostSetupLastLine"
+                        visible: page.caps.toolPostSetupRunning && page.caps.toolPostSetupLastLine.length > 0
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
+                        color: theme.colors.muted
+                        font.family: "monospace"
+                        font.pixelSize: 11
+                        text: page.caps.toolPostSetupLastLine
+                    }
+                }
+                Rectangle {
+                    objectName: "toolSetupNotice"
+                    visible: page.caps.toolSetupNoticeTitle.length > 0
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    color: theme.colors.selection
+                    radius: theme.radius
+                    implicitHeight: setupNoticeColumn.implicitHeight + 16
+                    ColumnLayout {
+                        id: setupNoticeColumn
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        spacing: 4
+                        Label {
+                            objectName: "toolSetupNoticeTitle"
+                            Layout.fillWidth: true
+                            text: page.caps.toolSetupNoticeTitle
+                            font.bold: true
+                        }
+                        Label {
+                            objectName: "toolSetupNoticeText"
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            color: page.caps.toolSetupNoticeFailed ? theme.colors.red : theme.colors.muted
+                            text: page.caps.toolSetupNoticeText
+                        }
+                        Button {
+                            objectName: "toolPostSetupAgain"
+                            visible: page.caps.toolSetupNoticeFailed && page.caps.toolPostSetupKey.length > 0
+                            font.capitalization: Font.MixedCase
+                            text: qsTr("Run Again")
+                            enabled: !page.caps.toolPostSetupRunning && backend.status === "connected"
+                            onClicked: page.caps.runToolPostSetup()
+                        }
+                    }
+                }
+
+                // Model: image and video tools.
+                ColumnLayout {
+                    objectName: "toolModelsSection"
+                    visible: page.caps.toolModels.length > 0
+                    Layout.fillWidth: true
+                    Layout.topMargin: 8
+                    spacing: 4
+                    RowLayout {
+                        Layout.leftMargin: 16
+                        Layout.rightMargin: 16
+                        Layout.fillWidth: true
+                        Label {
+                            text: qsTr("Model")
+                            font.bold: true
+                        }
+                        Item { Layout.fillWidth: true }
+                        Label {
+                            objectName: "toolModelsCount"
+                            text: qsTr("%n models", "", page.caps.toolModels.length)
+                            color: theme.colors.muted
+                            font.pixelSize: 12
+                        }
+                    }
+                    Repeater {
+                        model: page.caps.toolModels
+                        delegate: ItemDelegate {
+                            id: modelRow
+                            required property var modelData
+                            objectName: "toolModel-" + modelData.id
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 8
+                            Layout.rightMargin: 8
+                            hoverEnabled: false
+                            enabled: page.caps.toolModelsActive && page.caps.toolSelectingModel.length === 0
+                            onClicked: page.caps.selectToolModel(modelRow.modelData.id)
+                            contentItem: RowLayout {
+                                spacing: 8
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 2
+                                    RowLayout {
+                                        spacing: 6
+                                        Label {
+                                            text: modelRow.modelData.display
+                                            font.bold: true
+                                        }
+                                        Label {
+                                            visible: modelRow.modelData.isDefault
+                                            text: qsTr("default")
+                                            color: theme.colors.muted
+                                            font.pixelSize: 11
+                                        }
+                                    }
+                                    Label {
+                                        visible: modelRow.modelData.caption.length > 0
+                                        Layout.fillWidth: true
+                                        wrapMode: Text.Wrap
+                                        text: modelRow.modelData.caption
+                                        color: theme.colors.muted
+                                        font.pixelSize: 12
+                                    }
+                                }
+                                BusyIndicator {
+                                    visible: modelRow.modelData.isSelecting
+                                    running: visible
+                                    implicitWidth: 18
+                                    implicitHeight: 18
+                                }
+                                Label {
+                                    visible: modelRow.modelData.isCurrent
+                                    text: "✓"
+                                    color: theme.accent
+                                    font.bold: true
+                                }
+                            }
+                        }
+                    }
+                    Label {
+                        objectName: "toolModelsFooter"
+                        Layout.leftMargin: 16
+                        Layout.rightMargin: 16
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        color: theme.colors.muted
+                        font.pixelSize: 12
+                        text: page.caps.toolModelsFooter
+                    }
+                }
+
+                // Terminal: the execution backend.
+                ColumnLayout {
+                    objectName: "toolTerminalSection"
+                    visible: page.caps.toolKey === "terminal" && page.caps.toolSetupState !== "unsupported"
+                    Layout.fillWidth: true
+                    Layout.topMargin: 8
+                    spacing: 4
+                    Label {
+                        Layout.leftMargin: 16
+                        text: qsTr("Execution Backend")
+                        font.bold: true
+                    }
+                    ColumnLayout {
+                        objectName: "terminalFailed"
+                        visible: page.caps.terminalState === "failed"
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 16
+                        Layout.rightMargin: 16
+                        spacing: 6
+                        Label {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            text: qsTr("Couldn’t load terminal backends")
+                        }
+                        Button {
+                            objectName: "terminalRetry"
+                            font.capitalization: Font.MixedCase
+                            text: qsTr("Try Again")
+                            onClicked: page.caps.retryTerminalBackends()
+                        }
+                    }
+                    Repeater {
+                        model: page.caps.terminalBackends
+                        delegate: ItemDelegate {
+                            id: terminalRow
+                            required property var modelData
+                            objectName: "terminalBackend-" + modelData.name
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 8
+                            Layout.rightMargin: 8
+                            hoverEnabled: false
+                            enabled: !modelData.isActive && page.caps.terminalSelecting.length === 0
+                                && backend.status === "connected"
+                            onClicked: page.caps.selectTerminalBackend(terminalRow.modelData.name)
+                            contentItem: RowLayout {
+                                spacing: 8
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 2
+                                    Label {
+                                        text: terminalRow.modelData.label
+                                        font.bold: true
+                                    }
+                                    Label {
+                                        visible: terminalRow.modelData.description.length > 0
+                                        Layout.fillWidth: true
+                                        wrapMode: Text.Wrap
+                                        text: terminalRow.modelData.description
+                                        color: theme.colors.muted
+                                        font.pixelSize: 12
+                                    }
+                                    Label {
+                                        text: terminalRow.modelData.statusWords
+                                        color: terminalRow.modelData.status === "ready" ? theme.colors.green
+                                            : terminalRow.modelData.status === "unavailable" ? theme.colors.red
+                                            : theme.colors.orange
+                                        font.pixelSize: 12
+                                    }
+                                    Label {
+                                        visible: terminalRow.modelData.detail.length > 0
+                                            && terminalRow.modelData.status !== "ready"
+                                        Layout.fillWidth: true
+                                        wrapMode: Text.Wrap
+                                        text: terminalRow.modelData.detail
+                                        color: theme.colors.muted
+                                        font.pixelSize: 12
+                                    }
+                                }
+                                BusyIndicator {
+                                    visible: terminalRow.modelData.isSelecting
+                                    running: visible
+                                    implicitWidth: 18
+                                    implicitHeight: 18
+                                }
+                                Label {
+                                    visible: terminalRow.modelData.isActive
+                                    text: "✓"
+                                    color: theme.accent
+                                    font.bold: true
+                                }
+                            }
+                        }
+                    }
+                    Label {
+                        objectName: "terminalBroken"
+                        visible: page.caps.terminalBroken
+                        Layout.leftMargin: 16
+                        Layout.rightMargin: 16
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        color: theme.colors.red
+                        font.pixelSize: 12
+                        text: qsTr("This backend is currently selected without full setup — commands will fail until setup is complete.")
+                    }
+                    Button {
+                        objectName: "terminalUseLocal"
+                        visible: page.caps.terminalBroken
+                        Layout.leftMargin: 16
+                        font.capitalization: Font.MixedCase
+                        text: qsTr("Use Local")
+                        enabled: page.caps.terminalSelecting.length === 0 && backend.status === "connected"
+                        onClicked: page.caps.useLocalTerminal()
+                    }
+                }
+
+                // Where setup stays on the gateway computer.
+                Label {
+                    objectName: "toolComputerUseNote"
+                    visible: page.caps.toolKey === "computer_use"
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    color: theme.colors.muted
+                    font.pixelSize: 12
+                    text: qsTr("Computer Use needs permissions granted on your gateway computer’s own screen. Set it up in Hermes there.")
+                }
+                Label {
+                    objectName: "toolBrowserNote"
+                    visible: page.caps.toolKey === "browser"
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    color: theme.colors.muted
+                    font.pixelSize: 12
+                    text: qsTr("To let %1 browse with your saved logins, turn on Use My Real Browser Profile in Hermes on the computer running Hermes.")
+                        .arg(page.caps.botName)
+                }
+
+                Label {
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.topMargin: 12
+                    Layout.bottomMargin: 16
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    color: theme.colors.muted
+                    font.pixelSize: 12
+                    text: qsTr("Changes apply to new chats.")
+                }
+            }
+        }
+    }
+
+    Dialog {
+        id: toolKeyDialog
+        objectName: "toolKeyDialog"
+        visible: page.caps.toolKeyEditorOpen
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: 440
+        modal: true
+        closePolicy: page.caps.toolKeyBusy ? Popup.NoAutoClose : Popup.CloseOnEscape
+        title: page.caps.toolKeyEditPrompt
+        background: Rectangle { color: theme.background; border.color: theme.colors.selection; radius: theme.radius }
+        contentItem: ColumnLayout {
+            spacing: 8
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: page.caps.toolKeyEditKey
+                color: theme.colors.muted
+                font.pixelSize: 12
+            }
+            RowLayout {
+                spacing: 8
+                TextField {
+                    id: toolKeyField
+                    objectName: "toolKeyValue"
+                    Layout.fillWidth: true
+                    enabled: !page.caps.toolKeyBusy
+                    echoMode: TextInput.Password
+                    selectByMouse: true
+                    placeholderText: page.caps.toolKeyEditPlaceholder
+                    text: page.caps.toolKeyEditValue
+                    onTextEdited: page.caps.setToolKeyValue(text)
+                    onAccepted: if (toolKeySave.enabled) toolKeySave.clicked()
+                }
+                Button {
+                    objectName: "toolKeyPaste"
+                    enabled: !page.caps.toolKeyBusy
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Paste")
+                    onClicked: {
+                        toolKeyField.paste()
+                        page.caps.setToolKeyValue(toolKeyField.text)
+                    }
+                }
+            }
+            Label {
+                objectName: "toolKeyError"
+                visible: text.length > 0
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: theme.colors.red
+                font.pixelSize: 12
+                text: page.caps.toolKeyError
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Button {
+                    objectName: "toolKeyRemove"
+                    visible: page.caps.toolKeyEditIsSet
+                    enabled: !page.caps.toolKeyBusy
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Remove")
+                    palette.buttonText: theme.colors.red
+                    onClicked: toolKeyRemoveDialog.open()
+                }
+                Item { Layout.fillWidth: true }
+                Button {
+                    objectName: "toolKeyCancel"
+                    enabled: !page.caps.toolKeyBusy
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Cancel")
+                    onClicked: page.caps.closeToolKeyEditor()
+                }
+                Button {
+                    id: toolKeySave
+                    objectName: "toolKeySave"
+                    font.capitalization: Font.MixedCase
+                    text: page.caps.toolKeyBusy ? qsTr("Saving…") : qsTr("Save")
+                    enabled: page.caps.toolKeyEditValue.trim().length > 0 && !page.caps.toolKeyBusy
+                    onClicked: page.caps.saveToolKey()
+                }
+            }
+        }
+    }
+
+    Dialog {
+        id: toolKeyRemoveDialog
+        objectName: "toolKeyRemoveDialog"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: 400
+        modal: true
+        title: qsTr("Remove %1?").arg(page.caps.toolKeyEditKey)
+        background: Rectangle { color: theme.background; border.color: theme.colors.selection; radius: theme.radius }
+        contentItem: ColumnLayout {
+            spacing: 12
+            Label {
+                objectName: "toolKeyRemoveMessage"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: qsTr("%1 loses this key.").arg(page.caps.botName)
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 8
+                Button {
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Cancel")
+                    onClicked: toolKeyRemoveDialog.close()
+                }
+                Button {
+                    objectName: "toolKeyRemoveYes"
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Remove")
+                    palette.buttonText: theme.colors.red
+                    onClicked: {
+                        toolKeyRemoveDialog.close()
+                        page.caps.removeToolKey()
+                    }
+                }
+            }
+        }
+    }
+
+    Dialog {
+        id: terminalConfirmDialog
+        objectName: "terminalConfirmDialog"
+        visible: page.caps.terminalConfirmOpen
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: 440
+        modal: true
+        closePolicy: Popup.NoAutoClose
+        title: qsTr("Select %1 anyway?").arg(page.caps.terminalConfirmLabel)
+        background: Rectangle { color: theme.background; border.color: theme.colors.selection; radius: theme.radius }
+        contentItem: ColumnLayout {
+            spacing: 12
+            Label {
+                objectName: "terminalConfirmMessage"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: page.caps.terminalConfirmMessage
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 8
+                Button {
+                    objectName: "terminalConfirmCancel"
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Cancel")
+                    onClicked: page.caps.cancelTerminalBackend()
+                }
+                Button {
+                    objectName: "terminalConfirmYes"
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Select Anyway")
+                    onClicked: page.caps.confirmTerminalBackend()
+                }
+            }
+        }
+    }
+
+    Dialog {
+        id: allToolsOffDialog
+        objectName: "allToolsOffDialog"
+        visible: page.caps.allToolsConfirmOpen
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: 420
+        modal: true
+        closePolicy: Popup.NoAutoClose
+        title: qsTr("Turn off all tools for %1?").arg(page.caps.botName)
+        background: Rectangle { color: theme.background; border.color: theme.colors.selection; radius: theme.radius }
+        contentItem: ColumnLayout {
+            spacing: 12
+            Label {
+                objectName: "allToolsOffMessage"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: qsTr("%1 won’t be able to use any tools in new chats.").arg(page.caps.botName)
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 8
+                Button {
+                    objectName: "allToolsOffCancel"
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Cancel")
+                    onClicked: page.caps.cancelAllToolsOff()
+                }
+                Button {
+                    objectName: "allToolsOffConfirm"
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Turn Off")
+                    palette.buttonText: theme.colors.red
+                    onClicked: page.caps.confirmAllToolsOff()
+                }
+            }
+        }
+    }
+
     // ---- A skill's page: its SKILL.md body, its switch, and Uninstall for a hub skill.
     ColumnLayout {
         objectName: "skillPage"

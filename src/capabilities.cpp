@@ -4,6 +4,7 @@
 #include "capabilities.h"
 
 #include <QClipboard>
+#include <QDateTime>
 #include <QDesktopServices>
 #include <QGuiApplication>
 #include <QJsonDocument>
@@ -493,7 +494,23 @@ QStringList mcpLogSection(const QStringList &lines, const QString &server) {
     return out;
 }
 
-QList<Item> toolsets(const QJsonArray &rows) {
+QHash<QString, qint64> toolUsage(const QJsonArray &rows) {
+    QHash<QString, qint64> out;
+    for (const QJsonValue &value : rows) {
+        const QJsonObject row = value.toObject();
+        QString name = row.value("tool").toString();
+        if (name.isEmpty())
+            name = row.value("name").toString();
+        if (name.isEmpty())
+            continue;
+        const qint64 count = row.value("count").toInteger();
+        if (count > 0)
+            out.insert(name, out.value(name) + count);
+    }
+    return out;
+}
+
+QList<Item> toolsets(const QJsonArray &rows, const QHash<QString, qint64> &usage, const QString &sort) {
     static const QSet<QString> hidden{"discord", "discord_admin", "yuanbao", "context_engine", "moa"};
     QList<Item> out;
     for (const QJsonValue &value : rows) {
@@ -506,14 +523,39 @@ QList<Item> toolsets(const QJsonArray &rows) {
         item.title = stripLabel(label.isEmpty() ? item.key : label);
         item.description = r.value("description").toString();
         item.on = r.value("enabled").toBool();
-        const int tools = int(r.value("tools").toArray().size());
-        item.meta = QObject::tr("%n tools", nullptr, tools);
+        const QJsonArray toolRows = r.value("tools").toArray();
+        for (const QJsonValue &tool : toolRows) {
+            const QString name = tool.isString() ? tool.toString() : tool.toObject().value("name").toString();
+            if (!name.isEmpty()) {
+                item.toolNames << name;
+                item.calls += usage.value(name);
+            }
+        }
+        const int tools = int(toolRows.size());
+        item.meta = item.calls > 0 ? QObject::tr("%1 uses").arg(compact(item.calls))
+                                   : QObject::tr("%n tools", nullptr, tools);
         if (r.contains("configured") && !r.value("configured").toBool())
             item.warn = QObject::tr("Needs keys");
         out << item;
     }
-    std::sort(out.begin(), out.end(), [](const Item &a, const Item &b) { return a.title.compare(b.title, Qt::CaseInsensitive) < 0; });
+    std::sort(out.begin(), out.end(), [sort](const Item &a, const Item &b) {
+        if (sort == QLatin1String("most") && a.calls != b.calls)
+            return a.calls > b.calls;
+        return a.title.compare(b.title, Qt::CaseInsensitive) < 0;
+    });
     return out;
+}
+
+QString toolProviderStatus(const QString &status) {
+    if (status == u"ready")
+        return QObject::tr("Ready");
+    if (status == u"needs_keys")
+        return QObject::tr("Needs keys");
+    if (status == u"needs_setup")
+        return QObject::tr("Setup required");
+    if (status == u"needs_auth")
+        return QObject::tr("Needs sign-in");
+    return {};
 }
 
 QString statusWords(const QString &status, int tools) {
@@ -796,7 +838,8 @@ SettingsSave pluginSettingsSave(const QJsonArray &schema, const QVariantMap &dra
 }
 
 bool matches(const Item &item, const QString &query) {
-    const QString text = item.title + QLatin1Char(' ') + item.description + QLatin1Char(' ') + item.meta;
+    const QString text = item.title + QLatin1Char(' ') + item.description + QLatin1Char(' ') + item.meta
+                         + QLatin1Char(' ') + item.toolNames.join(QLatin1Char(' '));
     for (const QString &word : query.simplified().split(QLatin1Char(' '), Qt::SkipEmptyParts))
         if (!text.contains(word, Qt::CaseInsensitive))
             return false;
@@ -894,6 +937,8 @@ CapabilitiesPage::CapabilitiesPage(GatewayClient *client, BotModel *bots, QObjec
     m_browserOpener = [](const QUrl &url) { return QDesktopServices::openUrl(url); };
     m_connectorLogsPoll.setInterval(m_connectorLogsNormalMs);
     connect(&m_connectorLogsPoll, &QTimer::timeout, this, &CapabilitiesPage::loadConnectorLogs);
+    m_toolPostSetupPoll.setInterval(1200);
+    connect(&m_toolPostSetupPoll, &QTimer::timeout, this, &CapabilitiesPage::pollToolPostSetup);
 }
 
 QString CapabilitiesPage::botName() const {
@@ -923,6 +968,59 @@ QString CapabilitiesPage::footer() const {
 
 void CapabilitiesPage::reset() {
     ++m_generation;
+    m_toolPostSetupPoll.stop();
+    ++m_toolPostSetupGeneration;
+    m_toolPostSetupRunning = false;
+    m_toolPostSetupKey.clear();
+    m_toolPostSetupBot.clear();
+    m_toolPostSetupLastLine.clear();
+    m_toolPostSetupPollsFailed = 0;
+    ++m_toolSetupGeneration;
+    ++m_toolGeneration;
+    ++m_toolModelsGeneration;
+    ++m_terminalGeneration;
+    m_toolOpen = false;
+    m_toolKey.clear();
+    m_toolShowAll = false;
+    m_toolSetupState.clear();
+    m_toolHasCategory = false;
+    m_toolProviders.clear();
+    m_toolActiveProvider.clear();
+    m_toolExpandedProvider.clear();
+    m_toolSelectingProvider.clear();
+    m_toolActiveSearch.clear();
+    m_toolActiveExtract.clear();
+    m_toolNousNotice = false;
+    m_toolNousNoticeText.clear();
+    m_toolKeyEditorOpen = false;
+    m_toolKeyEditKey.clear();
+    m_toolKeyEditPrompt.clear();
+    m_toolKeyEditUrl.clear();
+    m_toolKeyEditDefault.clear();
+    m_toolKeyEditValue.clear();
+    m_toolKeyEditEnv.clear();
+    m_toolKeyEditIsSet = false;
+    m_toolKeyBusy = false;
+    m_toolKeyError.clear();
+    m_toolSetupNoticeTitle.clear();
+    m_toolSetupNoticeText.clear();
+    m_toolSetupNoticeFailed = false;
+    m_toolModels.clear();
+    m_toolModelsProvider.clear();
+    m_toolModelsCurrent.clear();
+    m_toolSelectingModel.clear();
+    m_terminalBackends.clear();
+    m_terminalState.clear();
+    m_terminalSelecting.clear();
+    m_terminalConfirmOpen = false;
+    m_terminalConfirmName.clear();
+    m_terminalConfirmLabel.clear();
+    m_terminalConfirmMessage.clear();
+    m_allToolsConfirmOpen = false;
+    m_toolRaw.clear();
+    m_toolUsage.clear();
+    m_toolUsageAvailable.clear();
+    m_toolUsageAt.clear();
     m_actionPoll.stop();
     ++m_actionGeneration;
     m_actionName.clear();
@@ -1061,6 +1159,9 @@ void CapabilitiesPage::pickBot(const QString &bot) {
         closePlugin();
     if (m_pluginInstallOpen)
         closePluginInstall();
+    if (m_toolOpen)
+        closeTool();
+    m_allToolsConfirmOpen = false;
     if (m_connectorOpen)
         closeConnector();
     if (m_connectorAddOpen)
@@ -1088,6 +1189,9 @@ void CapabilitiesPage::pickTab(const QString &tab) {
         closePlugin();
     if (m_pluginInstallOpen)
         closePluginInstall();
+    if (m_toolOpen)
+        closeTool();
+    m_allToolsConfirmOpen = false;
     if (m_connectorOpen)
         closeConnector();
     if (m_connectorAddOpen)
@@ -1115,6 +1219,8 @@ void CapabilitiesPage::refresh() {
         m_pluginNoticeSetupKey.clear();
     }
     m_connectorNoticeText.clear();
+    if (m_tab == u"tools")
+        m_toolUsageAt.remove(m_bot);
     load(m_bot, m_tab);
 }
 
@@ -1215,18 +1321,41 @@ void CapabilitiesPage::load(const QString &bot, const QString &tab) {
     };
     QUrlQuery query;
     query.addQueryItem(QStringLiteral("profile"), bot);
-    if (tab == u"skills" || tab == u"tools") {
-        m_client->get(tab == u"skills" ? QStringLiteral("/api/skills") : QStringLiteral("/api/tools/toolsets"), query,
-                      [tab, done, restFailed](int status, const QByteArray &body) {
+    if (tab == u"skills") {
+        m_client->get(QStringLiteral("/api/skills"), query, [done, restFailed](int status, const QByteArray &body) {
             if (status != 200) {
                 done({}, restFailed(status, body));
                 return;
             }
             const QJsonDocument doc = QJsonDocument::fromJson(body);
-            const QJsonArray rows = doc.isArray() ? doc.array()
-                                    : doc.object().value(tab == u"skills" ? "skills" : "toolsets").toArray();
-            done(tab == u"skills" ? Capabilities::skills(rows) : Capabilities::toolsets(rows), {});
+            const QJsonArray rows = doc.isArray() ? doc.array() : doc.object().value("skills").toArray();
+            done(Capabilities::skills(rows), {});
         });
+        return;
+    }
+    if (tab == u"tools") {
+        const int toolGeneration = m_generation;
+        const QString toolBot = bot;
+        m_client->get(QStringLiteral("/api/tools/toolsets"), query,
+                      [this, key, toolGeneration, toolBot, restFailed](int status, const QByteArray &body) {
+            if (toolGeneration != m_generation)
+                return;
+            m_loading.remove(key);
+            if (status != 200) {
+                m_errors.insert(key, restFailed(status, body));
+                show_();
+                return;
+            }
+            m_errors.remove(key);
+            const QJsonDocument doc = QJsonDocument::fromJson(body);
+            const QJsonArray rows = doc.isArray() ? doc.array() : doc.object().value("toolsets").toArray();
+            m_toolRaw.insert(toolBot, rows);
+            rebuildToolsList(toolBot);
+            show_();
+        });
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (!m_toolUsageAt.contains(toolBot) || now - m_toolUsageAt.value(toolBot) > 10 * 60 * 1000)
+            loadToolUsage(toolBot);
         return;
     }
     const auto rpcFailed = [](const QJsonObject &error) {
@@ -1272,6 +1401,8 @@ void CapabilitiesPage::toggle(const QString &key, bool on) {
         m_pluginOn = on;
     if (m_tab == u"connectors" && m_connectorOpen && key == m_connectorKey)
         m_connectorOn = on;
+    if (m_tab == u"tools" && m_toolOpen && key == m_toolKey)
+        syncToolPage();
     show_();
     next();
 }
@@ -1357,7 +1488,15 @@ void CapabilitiesPage::written(const Write &w, bool ok, const QString &reason, b
             }
     if (w.tab == u"connectors" && m_connectorOpen && w.bot == m_bot && w.key == m_connectorKey)
         syncConnectorPage();
-    if (!ok)
+    if (w.tab == u"tools" && m_toolOpen && w.bot == m_bot)
+        syncToolPage();
+    if (!ok && w.bulk) {
+        // A bulk change stops at the first refusal.
+        m_queue.erase(std::remove_if(m_queue.begin(), m_queue.end(), [&](const Write &item) {
+            return item.bulk && item.bot == w.bot && item.tab == w.tab;
+        }), m_queue.end());
+        emit notice(Diagnostics::failed(tr("Couldn’t Update %1: %2").arg(title, reason.isEmpty() ? tr("the gateway refused it.") : reason)));
+    } else if (!ok)
         emit notice(Diagnostics::failed(tr("Couldn’t Change %1: %2").arg(title, reason.isEmpty() ? tr("the gateway refused it.") : reason)));
     else if (restart)
         emit notice(w.on ? tr("%1 is on. Restart your gateway to apply it.").arg(title)
@@ -3173,4 +3312,1056 @@ void CapabilitiesPage::applyConnectorLogs(int status, const QByteArray &body, bo
             m_connectorLogsPoll.start();
     }
     emit changed();
+}
+
+// ---- Tools: the list's sort and All Tools, then a toolset's page and setup (HQ's spec 3x-capabilities §4)
+
+void CapabilitiesPage::setSavedSettings(const QJsonObject &saved) {
+    const QString sort = saved.value("tools").toObject().value("sort").toString();
+    const QString chosen = sort == u"az" ? QStringLiteral("az") : QStringLiteral("most");
+    if (chosen == m_toolsSortSaved)
+        return;
+    m_toolsSortSaved = chosen;
+    emit changed();
+}
+
+QJsonObject CapabilitiesPage::savedSettings() const {
+    return QJsonObject{{"tools", QJsonObject{{"sort", m_toolsSortSaved}}}};
+}
+
+QString CapabilitiesPage::toolsSort() const {
+    if (!m_toolUsageAvailable.value(m_bot, false))
+        return QStringLiteral("az");
+    return m_toolsSortSaved == u"az" ? QStringLiteral("az") : QStringLiteral("most");
+}
+
+bool CapabilitiesPage::toolsUsageAvailable() const {
+    return m_toolUsageAvailable.value(m_bot, false);
+}
+
+void CapabilitiesPage::setToolsSort(const QString &sort) {
+    if (sort != u"most" && sort != u"az")
+        return;
+    if (sort == u"most" && !m_toolUsageAvailable.value(m_bot, false))
+        return;
+    if (sort == m_toolsSortSaved)
+        return;
+    m_toolsSortSaved = sort;
+    emit settingsChanged();
+    rebuildToolsList(m_bot);
+    show_();
+}
+
+void CapabilitiesPage::rebuildToolsList(const QString &bot) {
+    if (!m_toolRaw.contains(bot))
+        return;
+    const bool available = m_toolUsageAvailable.value(bot, false);
+    const QString sort = available && m_toolsSortSaved == u"most" ? QStringLiteral("most") : QStringLiteral("az");
+    m_lists.insert(bot + QStringLiteral("/tools"),
+                   Capabilities::toolsets(m_toolRaw.value(bot), m_toolUsage.value(bot), sort));
+    if (bot == m_bot && m_toolOpen)
+        syncToolPage();
+}
+
+void CapabilitiesPage::loadToolUsage(const QString &bot) {
+    if (!m_client || m_client->status() != GatewayClient::Status::Connected || bot.isEmpty())
+        return;
+    m_toolUsageAt.insert(bot, QDateTime::currentMSecsSinceEpoch());
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("days"), QStringLiteral("365"));
+    query.addQueryItem(QStringLiteral("profile"), bot);
+    m_client->get(QStringLiteral("/api/analytics/usage"), query, [this, bot](int status, const QByteArray &body) {
+        const QJsonDocument doc = QJsonDocument::fromJson(body);
+        const bool ok = status == 200 && doc.isObject() && doc.object().contains("tools");
+        m_toolUsageAvailable.insert(bot, ok);
+        m_toolUsage.insert(bot, ok ? Capabilities::toolUsage(doc.object().value("tools").toArray()) : QHash<QString, qint64>{});
+        m_toolUsageAt.insert(bot, QDateTime::currentMSecsSinceEpoch());
+        if (m_toolRaw.contains(bot)) {
+            rebuildToolsList(bot);
+            if (bot == m_bot)
+                show_();
+        }
+    });
+}
+
+bool CapabilitiesPage::toolsAllOn() const {
+    const QList<Capabilities::Item> list = m_lists.value(m_bot + QStringLiteral("/tools"));
+    if (list.isEmpty())
+        return false;
+    QHash<QString, bool> pending;
+    for (const Write &w : m_queue)
+        if (w.bot == m_bot && w.tab == u"tools")
+            pending.insert(w.key, w.on);
+    for (const Capabilities::Item &item : list) {
+        const bool on = pending.contains(item.key) ? pending.value(item.key) : item.on;
+        if (!on)
+            return false;
+    }
+    return true;
+}
+
+void CapabilitiesPage::toggleAllTools(bool on) {
+    if (m_tab != u"tools" || m_client->status() != GatewayClient::Status::Connected)
+        return;
+    if (!on) {
+        const QList<Capabilities::Item> list = m_lists.value(slot());
+        const bool anyOn = std::any_of(list.begin(), list.end(), [](const Capabilities::Item &item) { return item.on; });
+        if (anyOn) {
+            m_allToolsConfirmOpen = true;
+            emit changed();
+        }
+        return;
+    }
+    QHash<QString, bool> pending;
+    for (const Write &w : m_queue)
+        if (w.bot == m_bot && w.tab == u"tools")
+            pending.insert(w.key, w.on);
+    bool added = false;
+    for (const Capabilities::Item &item : m_lists.value(slot())) {
+        const bool current = pending.contains(item.key) ? pending.value(item.key) : item.on;
+        if (!current && !item.key.isEmpty()) {
+            m_queue << Write{m_bot, QStringLiteral("tools"), item.key, true, true};
+            added = true;
+        }
+    }
+    m_allToolsConfirmOpen = false;
+    if (added)
+        next();
+    show_();
+}
+
+void CapabilitiesPage::confirmAllToolsOff() {
+    if (!m_allToolsConfirmOpen)
+        return;
+    m_allToolsConfirmOpen = false;
+    QHash<QString, bool> pending;
+    for (const Write &w : m_queue)
+        if (w.bot == m_bot && w.tab == u"tools")
+            pending.insert(w.key, w.on);
+    bool added = false;
+    for (const Capabilities::Item &item : m_lists.value(slot())) {
+        const bool current = pending.contains(item.key) ? pending.value(item.key) : item.on;
+        if (current && !item.key.isEmpty()) {
+            m_queue << Write{m_bot, QStringLiteral("tools"), item.key, false, true};
+            added = true;
+        }
+    }
+    if (added)
+        next();
+    show_();
+}
+
+void CapabilitiesPage::cancelAllToolsOff() {
+    if (!m_allToolsConfirmOpen)
+        return;
+    m_allToolsConfirmOpen = false;
+    emit changed();
+}
+
+QString CapabilitiesPage::toolTitle() const {
+    for (const Capabilities::Item &item : m_lists.value(m_bot + QStringLiteral("/tools")))
+        if (item.key == m_toolKey)
+            return item.title;
+    return m_toolKey;
+}
+
+QString CapabilitiesPage::toolDescription() const {
+    for (const Capabilities::Item &item : m_lists.value(m_bot + QStringLiteral("/tools")))
+        if (item.key == m_toolKey)
+            return item.description.isEmpty() ? tr("No description.") : item.description;
+    return tr("No description.");
+}
+
+bool CapabilitiesPage::toolOn() const {
+    for (const Capabilities::Item &item : m_lists.value(m_bot + QStringLiteral("/tools")))
+        if (item.key == m_toolKey) {
+            bool on = item.on;
+            bool pending = false;
+            for (const Write &w : m_queue)
+                if (w.bot == m_bot && w.tab == u"tools" && w.key == m_toolKey) {
+                    on = w.on;
+                    pending = true;
+                }
+            return pending ? on : item.on;
+        }
+    return false;
+}
+
+bool CapabilitiesPage::toolNeedsKeys() const {
+    for (const Capabilities::Item &item : m_lists.value(m_bot + QStringLiteral("/tools")))
+        if (item.key == m_toolKey)
+            return item.warn == tr("Needs keys");
+    return false;
+}
+
+QVariantList CapabilitiesPage::toolToolRows() const {
+    QStringList names;
+    for (const Capabilities::Item &item : m_lists.value(m_bot + QStringLiteral("/tools")))
+        if (item.key == m_toolKey)
+            names = item.toolNames;
+    const QHash<QString, qint64> usage = m_toolUsage.value(m_bot);
+    QList<QPair<QString, qint64>> rows;
+    for (const QString &name : std::as_const(names))
+        rows.append({name, usage.value(name)});
+    std::sort(rows.begin(), rows.end(), [](const auto &a, const auto &b) {
+        if (a.second != b.second)
+            return a.second > b.second;
+        return a.first.compare(b.first, Qt::CaseInsensitive) < 0;
+    });
+    QVariantList out;
+    for (const auto &row : rows)
+        out << QVariantMap{{"name", row.first}, {"count", row.second}, {"countText", row.second > 0 ? QStringLiteral("×") + Capabilities::compact(row.second) : QString()}};
+    return out;
+}
+
+int CapabilitiesPage::toolHiddenCount() const {
+    return m_toolShowAll ? 0 : qMax(0, int(toolToolRows().size()) - 30);
+}
+
+void CapabilitiesPage::showAllToolTools() {
+    if (m_toolShowAll)
+        return;
+    m_toolShowAll = true;
+    emit changed();
+}
+
+void CapabilitiesPage::openTool(const QString &key) {
+    if (key.isEmpty())
+        return;
+    const QList<Capabilities::Item> list = m_lists.value(slot());
+    if (std::none_of(list.begin(), list.end(), [&](const Capabilities::Item &i) { return i.key == key; }))
+        return;
+    ++m_toolGeneration;
+    ++m_toolSetupGeneration;
+    ++m_toolModelsGeneration;
+    ++m_terminalGeneration;
+    if (m_toolKeyEditorOpen)
+        closeToolKeyEditor();
+    m_toolOpen = true;
+    m_toolKey = key;
+    m_toolShowAll = false;
+    m_toolSetupState.clear();
+    m_toolHasCategory = false;
+    m_toolProviders.clear();
+    m_toolActiveProvider.clear();
+    m_toolExpandedProvider.clear();
+    m_toolSelectingProvider.clear();
+    m_toolActiveSearch.clear();
+    m_toolActiveExtract.clear();
+    m_toolNousNotice = false;
+    m_toolNousNoticeText.clear();
+    m_toolSetupNoticeTitle.clear();
+    m_toolSetupNoticeText.clear();
+    m_toolSetupNoticeFailed = false;
+    m_toolPostSetupKey.clear();
+    m_toolModels.clear();
+    m_toolModelsProvider.clear();
+    m_toolModelsCurrent.clear();
+    m_toolSelectingModel.clear();
+    m_terminalBackends.clear();
+    m_terminalState.clear();
+    m_terminalSelecting.clear();
+    m_terminalConfirmOpen = false;
+    emit changed();
+    loadToolSetup();
+    if (key == u"terminal")
+        loadTerminalBackends();
+}
+
+void CapabilitiesPage::closeTool() {
+    if (!m_toolOpen)
+        return;
+    ++m_toolGeneration;
+    ++m_toolSetupGeneration;
+    ++m_toolModelsGeneration;
+    ++m_terminalGeneration;
+    if (m_toolKeyEditorOpen)
+        closeToolKeyEditor();
+    m_toolOpen = false;
+    m_toolKey.clear();
+    m_toolShowAll = false;
+    m_toolSetupState.clear();
+    m_toolHasCategory = false;
+    m_toolProviders.clear();
+    m_toolActiveProvider.clear();
+    m_toolExpandedProvider.clear();
+    m_toolSelectingProvider.clear();
+    m_toolActiveSearch.clear();
+    m_toolActiveExtract.clear();
+    m_toolNousNotice = false;
+    m_toolNousNoticeText.clear();
+    m_toolSetupNoticeTitle.clear();
+    m_toolSetupNoticeText.clear();
+    m_toolSetupNoticeFailed = false;
+    m_toolPostSetupKey.clear();
+    m_toolModels.clear();
+    m_toolModelsProvider.clear();
+    m_toolModelsCurrent.clear();
+    m_toolSelectingModel.clear();
+    m_terminalBackends.clear();
+    m_terminalState.clear();
+    m_terminalSelecting.clear();
+    m_terminalConfirmOpen = false;
+    emit changed();
+}
+
+void CapabilitiesPage::syncToolPage() {
+    if (!m_toolOpen)
+        return;
+    emit changed();
+}
+
+void CapabilitiesPage::retryToolSetup() {
+    if (!m_toolOpen)
+        return;
+    loadToolSetup();
+    if (m_toolKey == u"terminal")
+        loadTerminalBackends();
+}
+
+void CapabilitiesPage::toolSetupDone(const QString &title, const QString &text, bool failed) {
+    m_toolSetupNoticeTitle = title;
+    m_toolSetupNoticeText = text;
+    m_toolSetupNoticeFailed = failed;
+    emit changed();
+}
+
+void CapabilitiesPage::loadToolSetup() {
+    if (!m_client || !m_toolOpen || m_client->status() != GatewayClient::Status::Connected)
+        return;
+    const int generation = ++m_toolSetupGeneration;
+    m_toolSetupState = QStringLiteral("loading");
+    m_toolProviders.clear();
+    m_toolActiveProvider.clear();
+    m_toolActiveSearch.clear();
+    m_toolActiveExtract.clear();
+    m_toolPostSetupKey.clear();
+    m_toolModels.clear();
+    m_toolModelsProvider.clear();
+    emit changed();
+    const QString bot = m_bot;
+    const QString key = m_toolKey;
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), bot);
+    m_client->get(QStringLiteral("/api/tools/toolsets/%1/config").arg(QString::fromLatin1(QUrl::toPercentEncoding(key))), query,
+                  [this, generation, bot, key](int status, const QByteArray &body) {
+        if (generation != m_toolSetupGeneration || !m_toolOpen || m_toolKey != key || m_bot != bot)
+            return;
+        if (status == 404) {
+            m_toolSetupState = QStringLiteral("unsupported");
+            emit changed();
+            return;
+        }
+        if (status != 200) {
+            m_toolSetupState = QStringLiteral("failed");
+            emit changed();
+            return;
+        }
+        const QJsonObject answer = QJsonDocument::fromJson(body).object();
+        readToolSetup(answer);
+    });
+}
+
+void CapabilitiesPage::readToolSetup(const QJsonObject &answer) {
+    m_toolHasCategory = answer.value("has_category").toBool();
+    m_toolProviders.clear();
+    const QJsonArray providers = answer.value("providers").toArray();
+    for (const QJsonValue &value : providers) {
+        const QJsonObject row = value.toObject();
+        ToolProviderState state;
+        state.name = row.value("name").toString();
+        if (state.name.isEmpty())
+            continue;
+        state.badge = row.value("badge").toString();
+        state.tag = row.value("tag").toString();
+        state.status = row.value("status").toString();
+        state.postSetup = row.value("post_setup").toString();
+        state.webBackend = row.value("web_backend").toString();
+        state.isActive = row.value("is_active").toBool();
+        state.requiresNousAuth = row.value("requires_nous_auth").toBool();
+        for (const QJsonValue &cap : row.value("capabilities").toArray())
+            state.capabilities << cap.toString();
+        for (const QJsonValue &envValue : row.value("env_vars").toArray()) {
+            const QJsonObject env = envValue.toObject();
+            const QString envKey = env.value("key").toString();
+            if (envKey.isEmpty())
+                continue;
+            const QString initial = env.value("default").isString() ? env.value("default").toString() : QString();
+            const QString placeholder = !initial.isEmpty() && Capabilities::maskMcpText(initial) == initial ? initial : QString();
+            state.envVars << QVariantMap{{"key", envKey},
+                                         {"prompt", env.value("prompt").toString(envKey)},
+                                         {"url", env.value("url").toString()},
+                                         {"isSet", env.value("is_set").toBool()},
+                                         {"placeholder", placeholder}};
+        }
+        m_toolProviders << state;
+    }
+    m_toolActiveProvider = answer.value("active_provider").toString();
+    if (m_toolActiveProvider.isEmpty())
+        for (const ToolProviderState &provider : std::as_const(m_toolProviders))
+            if (provider.isActive) {
+                m_toolActiveProvider = provider.name;
+                break;
+            }
+    if (m_toolActiveProvider.isEmpty() && !m_toolProviders.isEmpty())
+        m_toolActiveProvider = m_toolProviders.first().name;
+    m_toolActiveSearch = answer.value("active_search_backend").toString();
+    m_toolActiveExtract = answer.value("active_extract_backend").toString();
+    if (m_toolExpandedProvider.isEmpty()
+            || std::none_of(m_toolProviders.begin(), m_toolProviders.end(), [&](const ToolProviderState &p) { return p.name == m_toolExpandedProvider; }))
+        m_toolExpandedProvider = m_toolActiveProvider;
+    if (m_toolExpandedProvider.isEmpty() && !m_toolProviders.isEmpty())
+        m_toolExpandedProvider = m_toolProviders.first().name;
+    m_toolPostSetupKey.clear();
+    for (const ToolProviderState &provider : std::as_const(m_toolProviders))
+        if (provider.name == m_toolExpandedProvider)
+            m_toolPostSetupKey = provider.postSetup;
+    m_toolSetupState = QStringLiteral("shown");
+    emit changed();
+    if (!m_toolExpandedProvider.isEmpty())
+        loadToolModels(m_toolExpandedProvider);
+}
+
+QVariantList CapabilitiesPage::toolProviders() const {
+    QVariantList out;
+    for (const ToolProviderState &provider : m_toolProviders) {
+        QVariantList caps;
+        for (const QString &cap : provider.capabilities)
+            caps << cap;
+        out << QVariantMap{{"name", provider.name}, {"badge", provider.badge}, {"tag", provider.tag},
+                           {"status", provider.status}, {"statusWords", Capabilities::toolProviderStatus(provider.status)},
+                           {"isActive", provider.isActive},
+                           {"isCurrent", provider.name == m_toolActiveProvider},
+                           {"isExpanded", provider.name == m_toolExpandedProvider},
+                           {"needsKeys", provider.status == u"needs_keys"},
+                           {"needsSetup", provider.status == u"needs_setup" || provider.status == u"needs_auth"},
+                           {"postSetup", provider.postSetup}, {"requiresNousAuth", provider.requiresNousAuth},
+                           {"capabilities", caps}, {"webBackend", provider.webBackend},
+                           {"useSearch", !provider.webBackend.isEmpty() && provider.webBackend == m_toolActiveSearch},
+                           {"useExtract", !provider.webBackend.isEmpty() && provider.webBackend == m_toolActiveExtract},
+                           {"isSelecting", provider.name == m_toolSelectingProvider}};
+    }
+    return out;
+}
+
+QString CapabilitiesPage::toolNoProviderNote() const {
+    if (m_toolSetupState != u"shown")
+        return {};
+    if (!m_toolHasCategory)
+        return tr("This toolset has no provider options — enable it and it works with your current setup.");
+    if (m_toolProviders.isEmpty())
+        return tr("No providers are available for this toolset right now.");
+    return {};
+}
+
+QString CapabilitiesPage::toolSearchFooter() const {
+    if (m_toolSetupState != u"shown" || m_toolKey != u"web")
+        return {};
+    return tr("Search: %1 · Extract: %2")
+        .arg(m_toolActiveSearch.isEmpty() ? tr("not set") : m_toolActiveSearch,
+             m_toolActiveExtract.isEmpty() ? tr("not set") : m_toolActiveExtract);
+}
+
+QVariantList CapabilitiesPage::toolKeys() const {
+    QVariantList out;
+    for (const ToolProviderState &provider : m_toolProviders)
+        if (provider.name == m_toolExpandedProvider)
+            return provider.envVars;
+    return out;
+}
+
+QString CapabilitiesPage::toolKeyEditPlaceholder() const {
+    if (m_toolKeyEditDefault.isEmpty())
+        return {};
+    return Capabilities::maskMcpText(m_toolKeyEditDefault) == m_toolKeyEditDefault ? m_toolKeyEditDefault : QString();
+}
+
+bool CapabilitiesPage::toolPostSetupReady() const {
+    for (const ToolProviderState &provider : m_toolProviders)
+        if (provider.name == m_toolExpandedProvider)
+            return provider.status == u"ready";
+    return false;
+}
+
+void CapabilitiesPage::expandToolProvider(const QString &name) {
+    if (name.isEmpty())
+        return;
+    if (std::none_of(m_toolProviders.begin(), m_toolProviders.end(), [&](const ToolProviderState &p) { return p.name == name; }))
+        return;
+    if (name == m_toolExpandedProvider)
+        return;
+    m_toolExpandedProvider = name;
+    m_toolPostSetupKey.clear();
+    for (const ToolProviderState &provider : std::as_const(m_toolProviders))
+        if (provider.name == m_toolExpandedProvider)
+            m_toolPostSetupKey = provider.postSetup;
+    if (m_toolKeyEditorOpen)
+        closeToolKeyEditor();
+    emit changed();
+    loadToolModels(name);
+}
+
+void CapabilitiesPage::sendToolProvider(const QString &name, const QString &capability) {
+    if (!m_client || !m_toolOpen || m_client->status() != GatewayClient::Status::Connected || !m_toolSelectingProvider.isEmpty())
+        return;
+    const ToolProviderState *provider = nullptr;
+    for (const ToolProviderState &row : std::as_const(m_toolProviders))
+        if (row.name == name)
+            provider = &row;
+    if (!provider)
+        return;
+    const bool webCap = !capability.isEmpty() && (capability == u"search" || capability == u"extract");
+    if (!capability.isEmpty() && !webCap)
+        return;
+    if (webCap && capability == u"search" && m_toolActiveSearch == provider->webBackend)
+        return;
+    if (webCap && capability == u"extract" && m_toolActiveExtract == provider->webBackend)
+        return;
+    if (!webCap && name == m_toolActiveProvider)
+        return;
+    const QString bot = m_bot;
+    const QString key = m_toolKey;
+    const QString previousActive = m_toolActiveProvider;
+    const QString previousSearch = m_toolActiveSearch;
+    const QString previousExtract = m_toolActiveExtract;
+    const QList<ToolProviderState> previousProviders = m_toolProviders;
+    m_toolSelectingProvider = name;
+    m_toolNousNotice = false;
+    m_toolNousNoticeText.clear();
+    if (webCap) {
+        if (capability == u"search")
+            m_toolActiveSearch = provider->webBackend;
+        else
+            m_toolActiveExtract = provider->webBackend;
+    } else {
+        m_toolActiveProvider = name;
+        m_toolExpandedProvider = name;
+        m_toolPostSetupKey = provider->postSetup;
+        for (ToolProviderState &row : m_toolProviders)
+            row.isActive = row.name == name;
+    }
+    emit changed();
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), bot);
+    QJsonObject body{{"provider", name}};
+    if (webCap)
+        body.insert(QStringLiteral("capability"), capability);
+    const int generation = m_toolGeneration;
+    m_client->send("PUT", QStringLiteral("/api/tools/toolsets/%1/provider").arg(QString::fromLatin1(QUrl::toPercentEncoding(key))),
+                   query, body, [this, generation, name, bot, key, capability, previousActive, previousSearch, previousExtract](
+                   int status, const QByteArray &bodyBytes) {
+        if (generation != m_toolGeneration || !m_toolOpen || m_toolKey != key || m_bot != bot)
+            return;
+        m_toolSelectingProvider.clear();
+        const QJsonObject answer = QJsonDocument::fromJson(bodyBytes).object();
+        const bool ok = status == 200 && answer.value("ok") != QJsonValue(false);
+        if (!ok) {
+            const QString detail = answer.value("detail").toString();
+            emit notice(Diagnostics::failed(tr("Couldn’t Select %1: %2")
+                                                .arg(name, status == 0 ? tr("Your gateway didn't answer.")
+                                                     : !detail.isEmpty() ? detail : tr("the gateway refused it."))));
+            emit changed();
+            // Re-read what the gateway has now.
+            m_toolExpandedProvider = name;
+            loadToolSetup();
+            return;
+        }
+        if (answer.value("needs_nous_auth").toBool()) {
+            m_toolNousNotice = true;
+            m_toolNousNoticeText = tr("%1 is saved but will only work once you sign in with your Nous account.").arg(name);
+        }
+        emit changed();
+        loadToolSetup();
+        load(bot, QStringLiteral("tools"));
+        Q_UNUSED(capability)
+        Q_UNUSED(previousActive)
+        Q_UNUSED(previousSearch)
+        Q_UNUSED(previousExtract)
+    });
+}
+
+void CapabilitiesPage::selectToolProvider(const QString &name) {
+    sendToolProvider(name, {});
+}
+
+void CapabilitiesPage::selectToolCapability(const QString &name, const QString &capability) {
+    sendToolProvider(name, capability);
+}
+
+void CapabilitiesPage::openToolKeyEditor(const QString &key) {
+    if (!m_toolOpen || key.isEmpty())
+        return;
+    for (const ToolProviderState &provider : m_toolProviders)
+        if (provider.name == m_toolExpandedProvider)
+            for (const QVariant &value : provider.envVars) {
+                const QVariantMap row = value.toMap();
+                if (row.value("key").toString() != key)
+                    continue;
+                m_toolKeyEditorOpen = true;
+                m_toolKeyEditKey = key;
+                m_toolKeyEditPrompt = row.value("prompt").toString();
+                m_toolKeyEditUrl = row.value("url").toString();
+                m_toolKeyEditIsSet = row.value("isSet").toBool();
+                m_toolKeyEditValue.clear();
+                m_toolKeyError.clear();
+                m_toolKeyEditDefault.clear();
+                emit changed();
+                return;
+            }
+}
+
+void CapabilitiesPage::closeToolKeyEditor() {
+    if (!m_toolKeyEditorOpen && m_toolKeyEditKey.isEmpty())
+        return;
+    m_toolKeyEditorOpen = false;
+    m_toolKeyEditKey.clear();
+    m_toolKeyEditPrompt.clear();
+    m_toolKeyEditUrl.clear();
+    m_toolKeyEditValue.clear();
+    m_toolKeyEditIsSet = false;
+    m_toolKeyError.clear();
+    ++m_toolKeyGeneration;
+    emit changed();
+}
+
+void CapabilitiesPage::setToolKeyValue(const QString &value) {
+    if (value == m_toolKeyEditValue)
+        return;
+    m_toolKeyEditValue = value;
+    m_toolKeyError.clear();
+    emit changed();
+}
+
+void CapabilitiesPage::saveToolKey() {
+    if (!m_client || !m_toolKeyEditorOpen || m_toolKeyBusy || m_client->status() != GatewayClient::Status::Connected)
+        return;
+    const QString value = m_toolKeyEditValue.trimmed();
+    if (value.isEmpty())
+        return;
+    const QString key = m_toolKeyEditKey;
+    const QString bot = m_bot;
+    const int generation = ++m_toolKeyGeneration;
+    m_toolKeyBusy = true;
+    m_toolKeyError.clear();
+    emit changed();
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), bot);
+    m_client->send("PUT", QStringLiteral("/api/env"), query, QJsonObject{{"key", key}, {"value", value}},
+                   [this, generation, bot](int status, const QByteArray &body) {
+        if (generation != m_toolKeyGeneration)
+            return;
+        m_toolKeyBusy = false;
+        const QJsonObject answer = QJsonDocument::fromJson(body).object();
+        if (status != 200 || answer.value("ok") == QJsonValue(false)) {
+            const QString detail = answer.value("detail").toString();
+            m_toolKeyError = !detail.isEmpty() ? detail
+                             : status == 0 ? tr("Your gateway didn't answer.")
+                             : tr("The gateway answered %1.").arg(status);
+            emit changed();
+            return;
+        }
+        m_toolKeyEditorOpen = false;
+        m_toolKeyEditKey.clear();
+        m_toolKeyEditPrompt.clear();
+        m_toolKeyEditUrl.clear();
+        m_toolKeyEditValue.clear();
+        m_toolKeyEditIsSet = false;
+        emit changed();
+        loadToolSetup();
+        load(bot, QStringLiteral("tools"));
+    });
+}
+
+void CapabilitiesPage::removeToolKey() {
+    if (!m_client || !m_toolKeyEditorOpen || m_toolKeyBusy || !m_toolKeyEditIsSet
+            || m_client->status() != GatewayClient::Status::Connected)
+        return;
+    const QString key = m_toolKeyEditKey;
+    const QString bot = m_bot;
+    const int generation = ++m_toolKeyGeneration;
+    m_toolKeyBusy = true;
+    m_toolKeyError.clear();
+    emit changed();
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), bot);
+    m_client->send("DELETE", QStringLiteral("/api/env"), query, QJsonObject{{"key", key}},
+                   [this, generation, bot](int status, const QByteArray &body) {
+        if (generation != m_toolKeyGeneration)
+            return;
+        m_toolKeyBusy = false;
+        const QJsonObject answer = QJsonDocument::fromJson(body).object();
+        if ((status != 200 && status != 404) || answer.value("ok") == QJsonValue(false)) {
+            const QString detail = answer.value("detail").toString();
+            m_toolKeyError = !detail.isEmpty() ? detail
+                             : status == 0 ? tr("Your gateway didn't answer.")
+                             : tr("The gateway answered %1.").arg(status);
+            emit changed();
+            return;
+        }
+        m_toolKeyEditorOpen = false;
+        m_toolKeyEditKey.clear();
+        m_toolKeyEditPrompt.clear();
+        m_toolKeyEditUrl.clear();
+        m_toolKeyEditValue.clear();
+        m_toolKeyEditIsSet = false;
+        emit changed();
+        loadToolSetup();
+        load(bot, QStringLiteral("tools"));
+    });
+}
+
+void CapabilitiesPage::runToolPostSetup() {
+    if (!m_client || !m_toolOpen || m_toolPostSetupRunning || m_toolSetupState != u"shown"
+            || m_client->status() != GatewayClient::Status::Connected)
+        return;
+    QString postKey;
+    for (const ToolProviderState &provider : m_toolProviders)
+        if (provider.name == m_toolExpandedProvider)
+            postKey = provider.postSetup;
+    if (postKey.isEmpty())
+        return;
+    const QString bot = m_bot;
+    const QString key = m_toolKey;
+    const int generation = ++m_toolPostSetupGeneration;
+    m_toolPostSetupBot = bot;
+    m_toolPostSetupKey = postKey;
+    m_toolPostSetupRunning = true;
+    m_toolPostSetupLastLine.clear();
+    m_toolPostSetupPollsFailed = 0;
+    m_toolSetupNoticeTitle.clear();
+    m_toolSetupNoticeText.clear();
+    m_toolSetupNoticeFailed = false;
+    emit changed();
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), bot);
+    m_client->post(QStringLiteral("/api/tools/toolsets/%1/post-setup").arg(QString::fromLatin1(QUrl::toPercentEncoding(key))),
+                   query, QJsonObject{{"key", postKey}}, [this, generation, postKey](int status, const QByteArray &body) {
+        if (generation != m_toolPostSetupGeneration)
+            return;
+        const QJsonObject answer = QJsonDocument::fromJson(body).object();
+        if (status != 200 || answer.value("ok") == QJsonValue(false)) {
+            m_toolPostSetupRunning = false;
+            const QString detail = answer.value("detail").toString();
+            toolSetupDone(tr("Setup finished with errors"),
+                          tr("Setting up %1 did not finish. Run it again, or check Hermes on your computer.").arg(postKey), true);
+            if (!detail.isEmpty())
+                m_toolSetupNoticeText += QLatin1Char(' ') + detail;
+            emit changed();
+            return;
+        }
+        m_toolPostSetupPoll.start();
+        pollToolPostSetup();
+    });
+}
+
+void CapabilitiesPage::pollToolPostSetup() {
+    if (!m_client || !m_toolPostSetupRunning || m_toolPostSetupBot.isEmpty())
+        return;
+    const int generation = m_toolPostSetupGeneration;
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("lines"), QStringLiteral("300"));
+    query.addQueryItem(QStringLiteral("profile"), m_toolPostSetupBot);
+    m_client->get(QStringLiteral("/api/actions/tools-post-setup/status"), query,
+                  [this, generation](int status, const QByteArray &body) {
+        if (generation != m_toolPostSetupGeneration || !m_toolPostSetupRunning)
+            return;
+        if (status != 200) {
+            if (++m_toolPostSetupPollsFailed >= 5) {
+                m_toolPostSetupPoll.stop();
+                m_toolPostSetupRunning = false;
+                toolSetupDone(tr("Setup finished with errors"),
+                              tr("Setting up %1 did not finish. Run it again, or check Hermes on your computer.")
+                                  .arg(m_toolPostSetupKey), true);
+            }
+            return;
+        }
+        m_toolPostSetupPollsFailed = 0;
+        const QJsonObject answer = QJsonDocument::fromJson(body).object();
+        QStringList lines;
+        for (const QJsonValue &value : answer.value("lines").toArray()) {
+            QString line = value.toString();
+            while (line.endsWith(QLatin1Char('\n')) || line.endsWith(QLatin1Char('\r')))
+                line.chop(1);
+            if (!line.isEmpty())
+                lines << Capabilities::maskMcpText(line);
+        }
+        if (!lines.isEmpty())
+            m_toolPostSetupLastLine = lines.last();
+        if (answer.value("running").toBool()) {
+            emit changed();
+            return;
+        }
+        m_toolPostSetupPoll.stop();
+        m_toolPostSetupRunning = false;
+        const bool ok = answer.value("exit_code").toInt(-1) == 0;
+        if (ok) {
+            m_toolSetupNoticeTitle = tr("Setup complete");
+            m_toolSetupNoticeText = tr("%1 installed.").arg(m_toolPostSetupKey);
+            m_toolSetupNoticeFailed = false;
+            const QString bot = m_toolPostSetupBot;
+            emit changed();
+            if (m_toolOpen && m_bot == bot)
+                loadToolSetup();
+            load(bot, QStringLiteral("tools"));
+        } else {
+            toolSetupDone(tr("Setup finished with errors"),
+                          tr("Setting up %1 did not finish. Run it again, or check Hermes on your computer.")
+                              .arg(m_toolPostSetupKey), true);
+        }
+    });
+}
+
+void CapabilitiesPage::loadToolModels(const QString &provider) {
+    if (!m_client || !m_toolOpen || provider.isEmpty() || m_client->status() != GatewayClient::Status::Connected) {
+        m_toolModels.clear();
+        m_toolModelsProvider.clear();
+        m_toolModelsCurrent.clear();
+        return;
+    }
+    const int generation = ++m_toolModelsGeneration;
+    m_toolModels.clear();
+    m_toolModelsProvider = provider;
+    m_toolModelsCurrent.clear();
+    emit changed();
+    const QString bot = m_bot;
+    const QString key = m_toolKey;
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("provider"), provider);
+    query.addQueryItem(QStringLiteral("profile"), bot);
+    m_client->get(QStringLiteral("/api/tools/toolsets/%1/models").arg(QString::fromLatin1(QUrl::toPercentEncoding(key))),
+                  query, [this, generation, bot, key](int status, const QByteArray &body) {
+        if (generation != m_toolModelsGeneration || !m_toolOpen || m_toolKey != key || m_bot != bot)
+            return;
+        if (status != 200)
+            return;
+        const QJsonObject answer = QJsonDocument::fromJson(body).object();
+        if (!answer.value("has_models").toBool()) {
+            m_toolModels.clear();
+            emit changed();
+            return;
+        }
+        const QString defaultValue = answer.value("default").toString();
+        m_toolModelsCurrent = answer.value("current").toString();
+        QVariantList rows;
+        for (const QJsonValue &value : answer.value("models").toArray()) {
+            const QJsonObject row = value.toObject();
+            const QString id = row.value("id").toString();
+            if (id.isEmpty())
+                continue;
+            QStringList parts;
+            for (const char *field : {"speed", "strengths", "price"}) {
+                const QString part = row.value(QLatin1String(field)).toString().trimmed();
+                if (!part.isEmpty())
+                    parts << part;
+            }
+            rows << QVariantMap{{"id", id}, {"display", row.value("display").toString(id)},
+                                {"caption", parts.join(QStringLiteral(" · "))},
+                                {"isDefault", id == defaultValue}, {"isCurrent", id == m_toolModelsCurrent},
+                                {"isSelecting", id == m_toolSelectingModel}};
+        }
+        m_toolModels = rows;
+        emit changed();
+    });
+}
+
+bool CapabilitiesPage::toolModelsActive() const {
+    if (m_toolModelsProvider.isEmpty())
+        return false;
+    return m_toolActiveProvider.compare(m_toolModelsProvider, Qt::CaseInsensitive) == 0;
+}
+
+QString CapabilitiesPage::toolModelsFooter() const {
+    if (m_toolModels.isEmpty())
+        return {};
+    return toolModelsActive() ? tr("Applies to %1 only.").arg(botName())
+                              : tr("Select this backend first to change its model.");
+}
+
+void CapabilitiesPage::selectToolModel(const QString &id) {
+    if (!m_client || !m_toolOpen || !toolModelsActive() || !m_toolSelectingModel.isEmpty()
+            || m_toolModelsProvider.isEmpty() || m_client->status() != GatewayClient::Status::Connected)
+        return;
+    QString display = id;
+    for (const QVariant &value : std::as_const(m_toolModels)) {
+        const QVariantMap row = value.toMap();
+        if (row.value("id").toString() == id) {
+            display = row.value("display").toString().isEmpty() ? id : row.value("display").toString();
+            if (row.value("isCurrent").toBool())
+                return;
+        }
+    }
+    const QString bot = m_bot;
+    const QString key = m_toolKey;
+    const QString provider = m_toolModelsProvider;
+    m_toolSelectingModel = id;
+    emit changed();
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), bot);
+    m_client->send("PUT", QStringLiteral("/api/tools/toolsets/%1/model").arg(QString::fromLatin1(QUrl::toPercentEncoding(key))),
+                   query, QJsonObject{{"model", id}, {"provider", provider}}, [this, id, display, bot, key, provider](int status, const QByteArray &body) {
+        if (!m_toolOpen || m_toolKey != key || m_bot != bot)
+            return;
+        m_toolSelectingModel.clear();
+        const QJsonObject answer = QJsonDocument::fromJson(body).object();
+        if (status != 200 || answer.value("ok") == QJsonValue(false)) {
+            const QString detail = answer.value("detail").toString();
+            emit notice(Diagnostics::failed(tr("Couldn’t Select %1: %2")
+                                                .arg(display, status == 0 ? tr("Your gateway didn't answer.")
+                                                     : !detail.isEmpty() ? detail : tr("the gateway refused it."))));
+            emit changed();
+            return;
+        }
+        m_toolModelsCurrent = id;
+        QVariantList updated;
+        for (const QVariant &value : std::as_const(m_toolModels)) {
+            QVariantMap row = value.toMap();
+            row.insert("isCurrent", row.value("id").toString() == id);
+            row.insert("isSelecting", false);
+            updated << row;
+        }
+        m_toolModels = updated;
+        emit changed();
+        emit notice(tr("%1 applies to new chats.").arg(display));
+        Q_UNUSED(provider)
+    });
+}
+
+void CapabilitiesPage::loadTerminalBackends() {
+    if (!m_client || !m_toolOpen || m_client->status() != GatewayClient::Status::Connected)
+        return;
+    const int generation = ++m_terminalGeneration;
+    m_terminalState = QStringLiteral("loading");
+    m_terminalBackends.clear();
+    emit changed();
+    const QString bot = m_bot;
+    const QString key = m_toolKey;
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), bot);
+    m_client->get(QStringLiteral("/api/tools/terminal/backends"), query,
+                  [this, generation, bot, key](int status, const QByteArray &body) {
+        if (generation != m_terminalGeneration || !m_toolOpen || m_toolKey != key || m_bot != bot)
+            return;
+        if (status != 200) {
+            m_terminalState = QStringLiteral("failed");
+            emit changed();
+            return;
+        }
+        const QJsonObject answer = QJsonDocument::fromJson(body).object();
+        QVariantList rows;
+        for (const QJsonValue &value : answer.value("backends").toArray()) {
+            const QJsonObject row = value.toObject();
+            const QString name = row.value("name").toString();
+            if (name.isEmpty())
+                continue;
+            rows << QVariantMap{{"name", name}, {"label", row.value("label").toString(name)},
+                                {"description", row.value("description").toString()},
+                                {"status", row.value("status").toString()},
+                                {"statusWords", row.value("status").toString() == u"ready" ? tr("Ready")
+                                                 : row.value("status").toString() == u"unavailable" ? tr("Unavailable")
+                                                 : tr("Needs setup")},
+                                {"detail", row.value("detail").toString()},
+                                {"isActive", row.value("active").toBool()},
+                                {"isSelecting", name == m_terminalSelecting}};
+        }
+        m_terminalBackends = rows;
+        m_terminalState = QStringLiteral("shown");
+        emit changed();
+    });
+}
+
+void CapabilitiesPage::retryTerminalBackends() {
+    if (!m_toolOpen)
+        return;
+    loadTerminalBackends();
+}
+
+bool CapabilitiesPage::terminalBroken() const {
+    for (const QVariant &value : m_terminalBackends) {
+        const QVariantMap row = value.toMap();
+        if (row.value("isActive").toBool() && row.value("status").toString() != u"ready")
+            return true;
+    }
+    return false;
+}
+
+void CapabilitiesPage::selectTerminalBackend(const QString &name) {
+    if (!m_toolOpen || !m_terminalSelecting.isEmpty())
+        return;
+    QVariantMap found;
+    for (const QVariant &value : m_terminalBackends) {
+        const QVariantMap row = value.toMap();
+        if (row.value("name").toString() == name)
+            found = row;
+    }
+    if (found.isEmpty() || found.value("isActive").toBool())
+        return;
+    if (found.value("status").toString() == u"ready") {
+        sendTerminalBackend(name, found.value("label").toString().isEmpty() ? name : found.value("label").toString());
+        return;
+    }
+    m_terminalConfirmOpen = true;
+    m_terminalConfirmName = name;
+    m_terminalConfirmLabel = found.value("label").toString().isEmpty() ? name : found.value("label").toString();
+    const QString detail = found.value("detail").toString();
+    m_terminalConfirmMessage = detail.isEmpty()
+        ? tr("This backend isn’t set up yet. Sessions that start after this change will have no terminal or file tools until setup is finished.")
+        : tr("%1 Sessions that start after this change will have no terminal or file tools until setup is finished.").arg(detail);
+    emit changed();
+}
+
+void CapabilitiesPage::confirmTerminalBackend() {
+    if (!m_terminalConfirmOpen)
+        return;
+    const QString name = m_terminalConfirmName;
+    const QString label = m_terminalConfirmLabel;
+    m_terminalConfirmOpen = false;
+    m_terminalConfirmName.clear();
+    m_terminalConfirmLabel.clear();
+    m_terminalConfirmMessage.clear();
+    sendTerminalBackend(name, label);
+}
+
+void CapabilitiesPage::cancelTerminalBackend() {
+    if (!m_terminalConfirmOpen)
+        return;
+    m_terminalConfirmOpen = false;
+    m_terminalConfirmName.clear();
+    m_terminalConfirmLabel.clear();
+    m_terminalConfirmMessage.clear();
+    emit changed();
+}
+
+void CapabilitiesPage::useLocalTerminal() {
+    sendTerminalBackend(QStringLiteral("local"), tr("Local"));
+}
+
+void CapabilitiesPage::sendTerminalBackend(const QString &name, const QString &label) {
+    if (!m_client || !m_toolOpen || !m_terminalSelecting.isEmpty()
+            || m_client->status() != GatewayClient::Status::Connected)
+        return;
+    const QString bot = m_bot;
+    const QString key = m_toolKey;
+    m_terminalSelecting = name;
+    emit changed();
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), bot);
+    m_client->send("PUT", QStringLiteral("/api/tools/terminal/backend"), query, QJsonObject{{"backend", name}},
+                   [this, name, label, bot, key](int status, const QByteArray &body) {
+        if (!m_toolOpen || m_toolKey != key || m_bot != bot)
+            return;
+        m_terminalSelecting.clear();
+        const QJsonObject answer = QJsonDocument::fromJson(body).object();
+        if (status != 200 || answer.value("ok") == QJsonValue(false)) {
+            const QString detail = answer.value("detail").toString();
+            emit notice(Diagnostics::failed(tr("Couldn’t Select %1: %2")
+                                                .arg(label, status == 0 ? tr("Your gateway didn't answer.")
+                                                     : !detail.isEmpty() ? detail : tr("the gateway refused it."))));
+            emit changed();
+            return;
+        }
+        emit changed();
+        emit notice(name == u"local" ? tr("Terminal commands now run locally. Applies to new sessions.")
+                                     : tr("Terminal commands now run via %1. Applies to new chats.").arg(label));
+        loadTerminalBackends();
+    });
 }

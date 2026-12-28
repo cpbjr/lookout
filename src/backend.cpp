@@ -364,6 +364,10 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         if (!m_readingSettings)
             writeSettings();
     });
+    connect(&m_capabilities, &CapabilitiesPage::settingsChanged, this, [this] {
+        if (!m_readingSettings)
+            writeSettings();
+    });
     // A provider turned off, renamed, added or removed: the model menus read again.
     connect(&m_providersPage, &ProvidersPage::catalogChanged, this, [this] { loadModels(true); });
     // Settings › Subagents: the open bot's delegation routing, with the catalog's names in each route.
@@ -3373,6 +3377,7 @@ void Backend::readSettings() {
     m_readingSettings = true;
     m_projects.setSaved(settings.value("projects").toObject());
     m_providersPage.setSaved(settings.value("providers").toObject());
+    m_capabilities.setSavedSettings(settings.value("capabilities").toObject());
     const QString starMode = settings.value("starmap_mode").toString();
     if (starMode == QLatin1String("map") || starMode == QLatin1String("list"))
         m_starMap.setMode(starMode);
@@ -3440,6 +3445,7 @@ void Backend::writeSettings() {
         settings.remove("projects");
     else
         settings.insert("projects", projects);
+    settings.insert("capabilities", m_capabilities.savedSettings());
     settings.insert("group_by_project", m_groupByProject);
     settings.insert("starmap_mode", m_starMap.mode());
     QDir().mkpath(QFileInfo(m_settingsPath).absolutePath());
