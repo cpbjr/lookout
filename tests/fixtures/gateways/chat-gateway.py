@@ -123,7 +123,7 @@ LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
          'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'mutates': [], 'model_options': [],
-         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'env_writes': [], 'delegation_writes': [], 'vault_calls': [], 'vault_secrets': [], 'config_issue_reads': [], 'auth_checks': [], 'update_channels': [], 'update_cancels': [], 'profile_writes': [], 'model_writes': [], 'model_catalog_reads': [], 'skill_hub': [], 'skill_content_reads': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'graph_reads': [], 'node_reads': [], 'foreign': [], 'workspace': [], 'workspace_writes': 0,
+         'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'env_writes': [], 'delegation_writes': [], 'vault_calls': [], 'vault_secrets': [], 'config_issue_reads': [], 'auth_checks': [], 'update_channels': [], 'update_cancels': [], 'profile_writes': [], 'model_writes': [], 'model_catalog_reads': [], 'skill_hub': [], 'skill_content_reads': [], 'mcp_tests': [], 'mcp_removes': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'graph_reads': [], 'node_reads': [], 'foreign': [], 'workspace': [], 'workspace_writes': 0,
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
          'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': [],
          'process_reads': 0, 'process_params': [], 'compresses': [], 'side_tasks': [], 'inbox_calls': []}
@@ -1737,8 +1737,10 @@ def rpc(sock, method, params):
             raise RpcError(4000, 'invalid params for setup.runtime_check')
         with LOCK:
             return {'ok': not BOTS.get(params.get('profile'), {}).get('_no_model', False)}
-    if method in ('mcp.servers.list', 'mcp.servers.status', 'reload.mcp', 'plugins.manage'):
+    if method in ('mcp.servers.list', 'mcp.servers.status', 'mcp.servers.test', 'mcp.servers.remove',
+                  'reload.mcp', 'plugins.manage'):
         allowed = {'mcp.servers.list': {'profile'}, 'mcp.servers.status': {'profile'}, 'reload.mcp': {'confirm'},
+                   'mcp.servers.test': {'profile', 'name'}, 'mcp.servers.remove': {'profile', 'name'},
                    'plugins.manage': {'action', 'profile', 'key', 'enable', 'name', 'accept_capabilities', 'values',
                                       'identifier', 'force', 'ref'}}[method]
         if set(params) - allowed:
@@ -1751,10 +1753,49 @@ def rpc(sock, method, params):
             if method == 'mcp.servers.list':
                 return {'servers': [{k: v for k, v in s.items() if k != 'status'} for s in mine['servers']]}
             if method == 'mcp.servers.status':
-                return {'servers': [{'name': s['name'], 'transport': s.get('transport', 'http'), 'tools': s.get('tools', 0),
-                                     'connected': s.get('status') == 'ok', 'disabled': not s.get('enabled', True),
-                                     'status': s.get('status', 'unknown'), 'source': s.get('source', 'config'),
-                                     'plugin': s.get('plugin')} for s in mine['servers']], 'checked_at': int(time.time())}
+                rows = []
+                for s in mine['servers']:
+                    row = {'name': s['name'], 'transport': s.get('transport', 'http'), 'tools': s.get('tools', 0),
+                           'connected': s.get('status') == 'ok', 'disabled': not s.get('enabled', True),
+                           'status': s.get('status', 'unknown'), 'source': s.get('source', 'config'),
+                           'plugin': s.get('plugin')}
+                    if s.get('detail') is not None:
+                        row['detail'] = s.get('detail')
+                    if s.get('error') is not None:
+                        row['error'] = s.get('error')
+                    rows.append(row)
+                return {'servers': rows, 'checked_at': int(time.time())}
+            if method == 'mcp.servers.test':
+                STATE['mcp_tests'].append(params)
+                name = params.get('name')
+                row = next((s for s in mine['servers'] if s.get('name') == name), None)
+                if row is None:
+                    raise RpcError(4064, f"server '{name}' not found")
+                if row.get('test_delay'):
+                    time.sleep(float(row['test_delay']))
+                if row.get('test_oauth'):
+                    row['status'] = 'needs-auth'
+                    return {'ok': False, 'tools': [], 'error': 'OAuth authentication required — no token found.', 'oauth_needed': True}
+                if row.get('test_ok') or row.get('status') in ('ok', 'connected'):
+                    row['status'] = 'ok'
+                    tools = [{'name': 'test_tool', 'description': 'A test tool.'}]
+                    row['tools'] = len(tools)
+                    return {'ok': True, 'tools': tools, 'error': None, 'oauth_needed': False}
+                row['status'] = 'failed'
+                return {'ok': False, 'tools': [], 'error': row.get('detail', 'The server refused the connection.'), 'oauth_needed': False}
+            if method == 'mcp.servers.remove':
+                STATE['mcp_removes'].append(params)
+                name = params.get('name')
+                row = next((s for s in mine['servers'] if s.get('name') == name), None)
+                if row is None:
+                    raise RpcError(4064, f"server '{name}' not found")
+                if row.get('source') == 'plugin':
+                    raise RpcError(4090, f"server '{name}' is provided by plugin '{row.get('plugin')}' and cannot be modified")
+                refused = CAPS_REFUSE.get(name)
+                if refused:
+                    raise RpcError(refused[0], refused[1])
+                mine['servers'][:] = [s for s in mine['servers'] if s.get('name') != name]
+                return {'ok': True, 'removed': True}
             if params.get('action') == 'list':
                 return {'plugins': mine['plugins']}
             if params.get('action') == 'install':

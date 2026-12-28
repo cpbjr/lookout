@@ -41,6 +41,10 @@ struct Item {
     QString updateTo;
     bool canUninstall = false;
     QJsonArray settingsSchema;
+    // A connector's failure detail, and the plugin that provides it (which can't be removed here).
+    QString detail;
+    QString plugin;
+    bool fromPlugin = false;
 };
 
 // Installed skills, most used first, then by name: "<category> · used 12×".
@@ -189,6 +193,19 @@ class CapabilitiesPage : public QObject {
     Q_PROPERTY(QString pluginNoticeTitle READ pluginNoticeTitle NOTIFY changed)
     Q_PROPERTY(QString pluginNoticeText READ pluginNoticeText NOTIFY changed)
     Q_PROPERTY(QString pluginNoticeSetupKey READ pluginNoticeSetupKey NOTIFY changed)
+    // A connector's page: its status in words and why, its switch, Try Again/Check Now and Remove.
+    Q_PROPERTY(bool connectorOpen READ connectorOpen NOTIFY changed)
+    Q_PROPERTY(QString connectorKey READ connectorKey NOTIFY changed)
+    Q_PROPERTY(QString connectorName READ connectorName NOTIFY changed)
+    Q_PROPERTY(QString connectorDescription READ connectorDescription NOTIFY changed)
+    Q_PROPERTY(QString connectorState READ connectorState NOTIFY changed)
+    Q_PROPERTY(QString connectorStatusWords READ connectorStatusWords NOTIFY changed)
+    Q_PROPERTY(QString connectorStatusDetail READ connectorStatusDetail NOTIFY changed)
+    Q_PROPERTY(bool connectorOn READ connectorOn NOTIFY changed)
+    Q_PROPERTY(bool connectorChecking READ connectorChecking NOTIFY changed)
+    Q_PROPERTY(bool connectorRemoving READ connectorRemoving NOTIFY changed)
+    Q_PROPERTY(bool connectorCanRemove READ connectorCanRemove NOTIFY changed)
+    Q_PROPERTY(QString connectorPlugin READ connectorPlugin NOTIFY changed)
 
 public:
     CapabilitiesPage(GatewayClient *client, BotModel *bots, QObject *parent = nullptr);
@@ -255,6 +272,18 @@ public:
     QString pluginNoticeTitle() const { return m_pluginNoticeTitle; }
     QString pluginNoticeText() const { return m_pluginNoticeText; }
     QString pluginNoticeSetupKey() const { return m_pluginNoticeSetupKey; }
+    bool connectorOpen() const { return m_connectorOpen; }
+    QString connectorKey() const { return m_connectorKey; }
+    QString connectorName() const { return m_connectorName; }
+    QString connectorDescription() const { return m_connectorDescription; }
+    QString connectorState() const;
+    QString connectorStatusWords() const;
+    QString connectorStatusDetail() const;
+    bool connectorOn() const { return m_connectorOn; }
+    bool connectorChecking() const { return m_connectorChecking; }
+    bool connectorRemoving() const { return m_connectorRemoving; }
+    bool connectorCanRemove() const { return m_connectorOpen && !m_connectorFromPlugin && !m_connectorRemoving && !m_connectorChecking; }
+    QString connectorPlugin() const { return m_connectorPlugin; }
     // Tests shorten the wait between action status reads.
     void setActionPollInterval(int ms) { m_actionPoll.setInterval(ms); m_installPoll.setInterval(ms); }
     // Tests shorten the wait for an install answer and the pause before trying again.
@@ -262,6 +291,7 @@ public:
         m_pluginInstallTimeout.setInterval(timeoutMs);
         m_pluginInstallCooldown.setInterval(cooldownMs);
     }
+    void setConnectorTestTimeout(int ms) { m_connectorTestTimeout.setInterval(ms); }
 
     // Shows the page for this bot (the one in use, when the page first opens).
     Q_INVOKABLE void show(const QString &bot = {});
@@ -293,6 +323,11 @@ public:
     Q_INVOKABLE void closePluginInstall();
     Q_INVOKABLE void startPluginInstall();
     Q_INVOKABLE void dismissPluginNotice();
+    // A connector's page.
+    Q_INVOKABLE void openConnector(const QString &key);
+    Q_INVOKABLE void closeConnector();
+    Q_INVOKABLE void testConnector();
+    Q_INVOKABLE void removeConnector();
 
     void reset();
 
@@ -327,6 +362,8 @@ private:
     void refreshPluginInstallCheck();
     void finishPluginInstallFail(const QString &why);
     void timeoutPluginInstall();
+    void syncConnectorPage();
+    void timeoutConnectorTest();
 
     GatewayClient *m_client;
     BotModel *m_bots;
@@ -415,5 +452,19 @@ private:
     QString m_pluginNoticeTitle;
     QString m_pluginNoticeText;
     QString m_pluginNoticeSetupKey;
+    bool m_connectorOpen = false;
+    QString m_connectorKey;
+    QString m_connectorName;
+    QString m_connectorDescription;
+    QString m_connectorLiveStatus;
+    int m_connectorTools = 0;
+    QString m_connectorDetail;
+    bool m_connectorOn = false;
+    bool m_connectorFromPlugin = false;
+    QString m_connectorPlugin;
+    bool m_connectorChecking = false;
+    bool m_connectorRemoving = false;
+    int m_connectorGeneration = 0;
+    QTimer m_connectorTestTimeout;
     int m_pluginGeneration = 0;
 };
