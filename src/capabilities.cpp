@@ -3,8 +3,10 @@
 #include "diagnostics.h"
 #include "capabilities.h"
 
+#include <QDesktopServices>
 #include <QJsonDocument>
 #include <QRegularExpression>
+#include <QTcpSocket>
 #include <QUrl>
 #include <QUrlQuery>
 #include <algorithm>
@@ -324,6 +326,18 @@ QList<Item> servers(const QJsonArray &list, const QJsonArray &status) {
         if (item.plugin.isEmpty())
             item.plugin = state.value("plugin").toString();
         item.fromPlugin = r.value("source").toString() == u"plugin" || state.value("source").toString() == u"plugin";
+        item.auth = r.value("auth").toString();
+        if (item.auth.isEmpty())
+            item.auth = state.value("auth").toString();
+        item.isUrl = !r.value("url").toString().isEmpty()
+                     || (r.value("command").toString().isEmpty() && r.value("transport").toString() == u"http");
+        const QJsonValue headers = r.value("headers");
+        if (headers.isArray())
+            item.hasHeaders = !headers.toArray().isEmpty();
+        else if (headers.isObject())
+            item.hasHeaders = !headers.toObject().isEmpty();
+        if (r.value("has_headers").toBool())
+            item.hasHeaders = true;
         if (word == u"error" || word == u"failed" || word == u"needs-auth" || word == u"needs_auth")
             item.warn = words;
         else
@@ -631,6 +645,17 @@ CapabilitiesPage::CapabilitiesPage(GatewayClient *client, BotModel *bots, QObjec
     m_connectorTestTimeout.setSingleShot(true);
     m_connectorTestTimeout.setInterval(60000);
     connect(&m_connectorTestTimeout, &QTimer::timeout, this, &CapabilitiesPage::timeoutConnectorTest);
+    m_mcpOAuthPoll.setInterval(1000);
+    connect(&m_mcpOAuthPoll, &QTimer::timeout, this, &CapabilitiesPage::mcpOAuthPoll);
+    m_mcpOAuthTimeout.setSingleShot(true);
+    m_mcpOAuthTimeout.setInterval(360000);
+    connect(&m_mcpOAuthTimeout, &QTimer::timeout, this, [this] {
+        if (!m_connectorSigningIn)
+            return;
+        failConnectorSignIn(tr("The sign-in took too long. Try again."));
+    });
+    connect(&m_mcpOAuthServer, &QTcpServer::newConnection, this, &CapabilitiesPage::onMcpOAuthConnection);
+    m_browserOpener = [](const QUrl &url) { return QDesktopServices::openUrl(url); };
 }
 
 QString CapabilitiesPage::botName() const {
@@ -720,6 +745,7 @@ void CapabilitiesPage::reset() {
     m_pluginNoticeText.clear();
     m_pluginNoticeSetupKey.clear();
     m_connectorTestTimeout.stop();
+    cancelConnectorSignIn(false);
     ++m_connectorGeneration;
     m_connectorOpen = false;
     m_connectorKey.clear();
@@ -731,6 +757,9 @@ void CapabilitiesPage::reset() {
     m_connectorOn = false;
     m_connectorFromPlugin = false;
     m_connectorPlugin.clear();
+    m_connectorAuth.clear();
+    m_connectorHasHeaders = false;
+    m_connectorIsUrl = false;
     m_connectorChecking = false;
     m_connectorRemoving = false;
     resetConnectorAdd();
@@ -1983,6 +2012,9 @@ void CapabilitiesPage::syncConnectorPage() {
         m_connectorOn = false;
         m_connectorFromPlugin = false;
         m_connectorPlugin.clear();
+        m_connectorAuth.clear();
+        m_connectorHasHeaders = false;
+        m_connectorIsUrl = false;
         m_connectorChecking = false;
         m_connectorRemoving = false;
         return;
@@ -1995,6 +2027,9 @@ void CapabilitiesPage::syncConnectorPage() {
     m_connectorOn = it->on;
     m_connectorFromPlugin = it->fromPlugin;
     m_connectorPlugin = it->plugin;
+    m_connectorAuth = it->auth;
+    m_connectorHasHeaders = it->hasHeaders;
+    m_connectorIsUrl = it->isUrl;
 }
 
 void CapabilitiesPage::openConnector(const QString &key) {
@@ -2004,6 +2039,8 @@ void CapabilitiesPage::openConnector(const QString &key) {
     const auto it = std::find_if(list.begin(), list.end(), [&](const Capabilities::Item &i) { return i.key == key; });
     if (it == list.end())
         return;
+    if (m_connectorSigningIn)
+        cancelConnectorSignIn(true);
     ++m_connectorGeneration;
     m_connectorOpen = true;
     m_connectorKey = key;
@@ -2017,6 +2054,7 @@ void CapabilitiesPage::openConnector(const QString &key) {
 void CapabilitiesPage::closeConnector() {
     if (!m_connectorOpen)
         return;
+    cancelConnectorSignIn(true);
     ++m_connectorGeneration;
     m_connectorTestTimeout.stop();
     m_connectorOpen = false;
@@ -2029,6 +2067,9 @@ void CapabilitiesPage::closeConnector() {
     m_connectorOn = false;
     m_connectorFromPlugin = false;
     m_connectorPlugin.clear();
+    m_connectorAuth.clear();
+    m_connectorHasHeaders = false;
+    m_connectorIsUrl = false;
     m_connectorChecking = false;
     m_connectorRemoving = false;
     emit changed();
@@ -2117,6 +2158,9 @@ void CapabilitiesPage::removeConnector() {
         m_connectorOn = false;
         m_connectorFromPlugin = false;
         m_connectorPlugin.clear();
+        m_connectorAuth.clear();
+        m_connectorHasHeaders = false;
+        m_connectorIsUrl = false;
         m_connectorChecking = false;
         m_connectorRemoving = false;
         load(bot, QStringLiteral("connectors"));
@@ -2400,4 +2444,240 @@ void CapabilitiesPage::dismissConnectorNotice() {
         return;
     m_connectorNoticeText.clear();
     emit changed();
+}
+
+// ---- Sign in to a connector with OAuth (HQ's spec 3x-capabilities §5.4)
+
+bool CapabilitiesPage::connectorCanSignIn() const {
+    if (!m_connectorOpen || !m_connectorIsUrl || m_connectorHasHeaders)
+        return false;
+    const QString state = connectorState();
+    if (m_connectorAuth == u"oauth")
+        return state == u"needs-auth" || state == u"error";
+    if (m_connectorAuth.isEmpty() || m_connectorAuth == u"none")
+        return state == u"needs-auth";
+    return false;
+}
+
+void CapabilitiesPage::signInConnector() {
+    if (!m_client || !m_connectorOpen || m_connectorSigningIn || !connectorCanSignIn()
+            || m_client->status() != GatewayClient::Status::Connected)
+        return;
+    if (!m_mcpOAuthServer.listen(QHostAddress::LocalHost, 0)) {
+        emit notice(Diagnostics::failed(tr("Couldn’t Sign In to %1: %2").arg(m_connectorName, m_mcpOAuthServer.errorString())));
+        return;
+    }
+    const int generation = ++m_mcpOAuthGeneration;
+    m_mcpOAuthBot = m_bot;
+    m_mcpOAuthKey = m_connectorKey;
+    m_mcpOAuthName = m_connectorName;
+    m_mcpOAuthRedirect = QStringLiteral("http://127.0.0.1:%1/callback").arg(m_mcpOAuthServer.serverPort());
+    m_mcpOAuthSession.clear();
+    m_mcpOAuthAuthUrl.clear();
+    m_mcpOAuthCallbackSent = false;
+    m_mcpOAuthPollsFailed = 0;
+    m_mcpOAuthConnections = 0;
+    m_connectorSigningIn = true;
+    emit changed();
+    m_client->call(QStringLiteral("mcp.servers.oauth.start"),
+                   QJsonObject{{"profile", m_mcpOAuthBot}, {"name", m_mcpOAuthKey},
+                               {"client_redirect_uri", m_mcpOAuthRedirect}},
+                   [this, generation](const QJsonValue &result, const QJsonObject &error) {
+        if (generation != m_mcpOAuthGeneration || !m_connectorSigningIn)
+            return;
+        if (!error.isEmpty()) {
+            const QString why = error.value("message").toString().trimmed();
+            failConnectorSignIn(why.isEmpty() ? tr("the gateway refused it.") : why);
+            return;
+        }
+        const QJsonObject answer = result.toObject();
+        if (answer.value("ok") == QJsonValue(false)) {
+            QString why = answer.value("detail").toString().trimmed();
+            if (why.isEmpty())
+                why = answer.value("error").toString().trimmed();
+            if (why.isEmpty())
+                why = tr("the gateway refused it.");
+            failConnectorSignIn(why);
+            return;
+        }
+        m_mcpOAuthSession = answer.value("session_id").toString();
+        m_mcpOAuthAuthUrl = answer.value("auth_url").toString();
+        const QUrl authUrl(m_mcpOAuthAuthUrl);
+        const bool loopback = authUrl.scheme() == u"http"
+                              && (authUrl.host() == u"127.0.0.1" || authUrl.host() == u"localhost"
+                                  || authUrl.host() == u"::1");
+        const bool schemeOk = authUrl.isValid() && (authUrl.scheme() == u"https" || loopback);
+        const QUrlQuery query(authUrl);
+        const QString redirectInUrl = query.queryItemValue(QStringLiteral("redirect_uri"), QUrl::FullyDecoded);
+        if (!schemeOk || redirectInUrl != m_mcpOAuthRedirect) {
+            failConnectorSignIn(tr("This gateway’s Hermes is too old to sign in to connectors from Lookout. Update Hermes on your computer, or sign in there."));
+            return;
+        }
+        if (!m_browserOpener || !m_browserOpener(authUrl)) {
+            failConnectorSignIn(tr("Couldn’t open the sign-in sheet. Try again."));
+            return;
+        }
+        m_mcpOAuthPollsFailed = 0;
+        m_mcpOAuthPoll.start();
+        m_mcpOAuthTimeout.start();
+        emit changed();
+    });
+}
+
+void CapabilitiesPage::onMcpOAuthConnection() {
+    while (QTcpSocket *socket = m_mcpOAuthServer.nextPendingConnection()) {
+        if (++m_mcpOAuthConnections > 4 || !m_connectorSigningIn) {
+            socket->abort();
+            socket->deleteLater();
+            continue;
+        }
+        auto *deadline = new QTimer(socket);
+        deadline->setSingleShot(true);
+        connect(deadline, &QTimer::timeout, socket, &QTcpSocket::abort);
+        deadline->start(10000);
+        connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+        connect(socket, &QTcpSocket::readyRead, this, [this, socket] {
+            QByteArray head = socket->property("head").toByteArray() + socket->readAll();
+            socket->setProperty("head", head);
+            if (head.size() > 8192) {
+                socket->abort();
+                return;
+            }
+            if (!head.contains("\r\n\r\n"))
+                return;
+            const QList<QByteArray> line = head.left(head.indexOf("\r\n")).split(' ');
+            const QByteArray body(
+                "<!doctype html><meta charset=utf-8><title>Signed in</title>"
+                "<body style=\"font-family:sans-serif;text-align:center;margin-top:20vh\">"
+                "<h1>&#10003; Signed in</h1><p>Return to Lookout to finish connecting. You can close this tab.</p>");
+            socket->write("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n"
+                          "Connection: close\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+            socket->disconnectFromHost();
+            if (line.size() < 2 || line.at(0) != "GET")
+                return;
+            const QUrl target(QString::fromLatin1(line.at(1)));
+            const QUrlQuery query(target);
+            if (target.path() != QLatin1String("/callback"))
+                return;
+            const QString code = query.queryItemValue(QStringLiteral("code"), QUrl::FullyDecoded);
+            const QString error = query.queryItemValue(QStringLiteral("error"), QUrl::FullyDecoded);
+            if (code.isEmpty() && error.isEmpty())
+                return;
+            mcpOAuthRelayCallback(code, error,
+                                  query.queryItemValue(QStringLiteral("state"), QUrl::FullyDecoded),
+                                  query.queryItemValue(QStringLiteral("iss"), QUrl::FullyDecoded));
+        });
+    }
+}
+
+void CapabilitiesPage::mcpOAuthRelayCallback(const QString &code, const QString &error, const QString &state,
+                                             const QString &iss) {
+    if (!m_connectorSigningIn || m_mcpOAuthSession.isEmpty() || m_mcpOAuthCallbackSent)
+        return;
+    if (code.isEmpty() && error.isEmpty())
+        return;
+    m_mcpOAuthCallbackSent = true;
+    QJsonObject params{{"profile", m_mcpOAuthBot}, {"name", m_mcpOAuthKey}, {"session_id", m_mcpOAuthSession}};
+    if (!code.isEmpty())
+        params.insert(QStringLiteral("code"), code);
+    if (!state.isEmpty())
+        params.insert(QStringLiteral("state"), state);
+    if (!error.isEmpty())
+        params.insert(QStringLiteral("error"), error);
+    if (!iss.isEmpty())
+        params.insert(QStringLiteral("iss"), iss);
+    m_client->call(QStringLiteral("mcp.servers.oauth.callback"), params);
+}
+
+void CapabilitiesPage::mcpOAuthPoll() {
+    if (!m_connectorSigningIn || m_mcpOAuthSession.isEmpty() || !m_client)
+        return;
+    const int generation = m_mcpOAuthGeneration;
+    m_client->call(QStringLiteral("mcp.servers.oauth.poll"),
+                   QJsonObject{{"profile", m_mcpOAuthBot}, {"name", m_mcpOAuthKey}, {"session_id", m_mcpOAuthSession}},
+                   [this, generation](const QJsonValue &result, const QJsonObject &error) {
+        if (generation != m_mcpOAuthGeneration || !m_connectorSigningIn)
+            return;
+        if (!error.isEmpty()) {
+            if (++m_mcpOAuthPollsFailed >= 3)
+                failConnectorSignIn(tr("Lost the gateway while signing in. Try again."));
+            return;
+        }
+        m_mcpOAuthPollsFailed = 0;
+        const QJsonObject answer = result.toObject();
+        if (answer.value("ok") == QJsonValue(false)) {
+            QString why = answer.value("detail").toString().trimmed();
+            if (why.isEmpty())
+                why = answer.value("error").toString().trimmed();
+            if (why.isEmpty())
+                why = tr("The sign-in didn’t finish. Try again.");
+            failConnectorSignIn(why);
+            return;
+        }
+        const QString status = answer.value("status").toString();
+        if (status == u"approved") {
+            finishConnectorSignIn();
+            return;
+        }
+        if (status == u"error") {
+            QString why = answer.value("error_message").toString().trimmed();
+            if (why.isEmpty())
+                why = tr("The sign-in didn’t finish. Try again.");
+            failConnectorSignIn(why);
+        }
+    });
+}
+
+void CapabilitiesPage::cancelConnectorSignIn(bool tellGateway) {
+    const bool was = m_connectorSigningIn;
+    const QString session = m_mcpOAuthSession;
+    const QString bot = m_mcpOAuthBot;
+    const QString key = m_mcpOAuthKey;
+    ++m_mcpOAuthGeneration;
+    m_mcpOAuthPoll.stop();
+    m_mcpOAuthTimeout.stop();
+    m_mcpOAuthServer.close();
+    m_connectorSigningIn = false;
+    m_mcpOAuthSession.clear();
+    m_mcpOAuthRedirect.clear();
+    m_mcpOAuthAuthUrl.clear();
+    m_mcpOAuthBot.clear();
+    m_mcpOAuthKey.clear();
+    m_mcpOAuthName.clear();
+    m_mcpOAuthCallbackSent = false;
+    m_mcpOAuthPollsFailed = 0;
+    m_mcpOAuthConnections = 0;
+    if (tellGateway && m_client && !session.isEmpty()
+            && m_client->status() == GatewayClient::Status::Connected)
+        m_client->call(QStringLiteral("mcp.servers.oauth.cancel"),
+                       QJsonObject{{"profile", bot}, {"name", key}, {"session_id", session}});
+    if (was)
+        emit changed();
+}
+
+void CapabilitiesPage::failConnectorSignIn(const QString &why) {
+    const QString name = m_mcpOAuthName.isEmpty() ? m_connectorName : m_mcpOAuthName;
+    cancelConnectorSignIn(true);
+    emit notice(Diagnostics::failed(tr("Couldn’t Sign In to %1: %2").arg(name, why)));
+}
+
+void CapabilitiesPage::finishConnectorSignIn() {
+    const QString bot = m_mcpOAuthBot;
+    ++m_mcpOAuthGeneration;
+    m_mcpOAuthPoll.stop();
+    m_mcpOAuthTimeout.stop();
+    m_mcpOAuthServer.close();
+    m_connectorSigningIn = false;
+    m_mcpOAuthSession.clear();
+    m_mcpOAuthRedirect.clear();
+    m_mcpOAuthAuthUrl.clear();
+    m_mcpOAuthBot.clear();
+    m_mcpOAuthKey.clear();
+    m_mcpOAuthName.clear();
+    m_mcpOAuthCallbackSent = false;
+    m_mcpOAuthPollsFailed = 0;
+    m_mcpOAuthConnections = 0;
+    emit changed();
+    m_client->call(QStringLiteral("reload.mcp"), QJsonObject{{"confirm", true}});
+    load(bot, QStringLiteral("connectors"));
 }

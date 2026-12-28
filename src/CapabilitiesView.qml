@@ -1423,8 +1423,19 @@ Item {
                 font.capitalization: Font.MixedCase
                 text: page.caps.connectorChecking ? qsTr("Checking…")
                     : page.caps.connectorState === "unknown" ? qsTr("Check Now") : qsTr("Try Again")
-                enabled: !page.caps.connectorChecking && !page.caps.connectorRemoving && backend.status === "connected"
+                enabled: !page.caps.connectorChecking && !page.caps.connectorRemoving
+                    && !page.caps.connectorSigningIn && backend.status === "connected"
                 onClicked: page.caps.testConnector()
+            }
+            Button {
+                objectName: "connectorSignIn"
+                visible: page.caps.connectorCanSignIn
+                flat: true
+                font.capitalization: Font.MixedCase
+                text: page.caps.connectorSigningIn ? qsTr("Signing in…") : qsTr("Sign In")
+                enabled: !page.caps.connectorSigningIn && !page.caps.connectorChecking
+                    && !page.caps.connectorRemoving && backend.status === "connected"
+                onClicked: page.caps.signInConnector()
             }
         }
         RowLayout {
@@ -1439,7 +1450,8 @@ Item {
             Switch {
                 objectName: "connectorSwitch"
                 checked: page.caps.connectorOn
-                enabled: !page.caps.connectorChecking && !page.caps.connectorRemoving && backend.status === "connected"
+                enabled: !page.caps.connectorChecking && !page.caps.connectorRemoving
+                    && !page.caps.connectorSigningIn && backend.status === "connected"
                 Accessible.name: qsTr("On for %1").arg(page.caps.botName)
                 onToggled: {
                     const want = checked
