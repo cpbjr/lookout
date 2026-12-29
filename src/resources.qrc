@@ -30,6 +30,7 @@
         <file alias="StarMapView.qml">StarMapView.qml</file>
         <file alias="ImportView.qml">ImportView.qml</file>
         <file alias="WorkspaceView.qml">WorkspaceView.qml</file>
+        <file alias="BrowserWatchView.qml">BrowserWatchView.qml</file>
         <file alias="KanbanView.qml">KanbanView.qml</file>
         <file alias="KanbanNewTask.qml">KanbanNewTask.qml</file>
         <file alias="KanbanTask.qml">KanbanTask.qml</file>

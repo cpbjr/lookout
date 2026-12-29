@@ -130,7 +130,7 @@ STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'his
          'process_reads': 0, 'process_params': [], 'compresses': [], 'side_tasks': [], 'inbox_calls': [],
          'toolset_config_reads': [], 'toolset_provider_writes': [], 'toolset_post_setups': [],
          'toolset_model_reads': [], 'toolset_model_writes': [], 'terminal_writes': [], 'env_reveals': [],
-         'worktree_reads': [], 'presence_health_reads': 0}
+         'worktree_reads': [], 'presence_health_reads': 0, 'watch_calls': [], 'watch_acks': []}
 QUEUE = {}       # request_id -> entry
 ASKS = {}        # srq id -> Ask, the questions and prompts still waiting
 DISPLAY = {'show_reasoning': True, 'tool_progress': 'all'}   # GET /api/config's display section
@@ -176,6 +176,21 @@ WORKTREES = {'unsupported': False, 'sessions': {}}
 # Presence (spec 3x-presence): the browser plugin's list and its activity sockets, POST /__fixture/presence.
 PRESENCE = {'plugin': True, 'browsers': []}
 PLUGIN_SOCKETS = []
+# Shared browser (browser plugin protocol 3): the watch socket's state and calls, POST /__fixture/browser-watch.
+WATCH_SOCKETS = []
+WATCH_STATE = {
+    'tabs': [{'id': 'tab-1', 'title': 'Example Sign In', 'url': 'https://www.example.test/sign-in'},
+             {'id': 'tab-2', 'title': 'Docs', 'url': 'https://example.test/docs'}],
+    'tab': 'tab-1', 'follow': True, 'control': {'state': 'bot', 'mine': False, 'epoch': 1}, 'ask': None,
+    'view': None, 'frame_seq': 0,
+}
+WATCH_JPEG_B64 = ('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/'
+                  '2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAACAAIDASIAAhEBAxEB/8QAHwAAAQUBAQEB'
+                  'AQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6'
+                  'Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP0'
+                  '9fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl'
+                  '8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna'
+                  '4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDi6KKK+ZP3E//Z')
 # Each bot's capabilities, by profile (POST /__fixture/capabilities): {"skills": [...], "toolsets": [...],
 # "servers": [...] (with "status"), "plugins": [...]}, and "refuse": {name: [status, detail]} to refuse a write.
 CAPS = {}
@@ -2819,6 +2834,104 @@ def broadcast_presence():
             pass
 
 
+def watch_state_message():
+    with LOCK:
+        tabs = copy.deepcopy(WATCH_STATE['tabs'])
+        state = {'type': 'state', 'tabs': tabs, 'tab': WATCH_STATE['tab'], 'follow': WATCH_STATE['follow'],
+                 'control': copy.deepcopy(WATCH_STATE['control']), 'ask': WATCH_STATE['ask']}
+    return state
+
+
+def broadcast_watch_state():
+    message = watch_state_message()
+    with LOCK:
+        live = list(WATCH_SOCKETS)
+    for sock in live:
+        try:
+            sock.send(message)
+        except OSError:
+            pass
+
+
+def watch_frame_message(seq, tab, epoch):
+    return {'type': 'frame', 'seq': seq, 'tab': tab, 'epoch': epoch, 'width': 2, 'height': 2,
+            'image': 'data:image/jpeg;base64,' + WATCH_JPEG_B64}
+
+
+def watch_websocket(connection, key, row_id):
+    accept = auth.base64.b64encode(auth.hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
+    connection.sendall(('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+                        f'Sec-WebSocket-Accept: {accept}\r\n\r\n').encode())
+    sock = Socket(connection)
+    with LOCK:
+        WATCH_SOCKETS.append(sock)
+    try:
+        sock.send(watch_state_message())
+    except OSError:
+        pass
+
+    def read(count):
+        data = b''
+        while len(data) < count:
+            chunk = connection.recv(count - len(data))
+            if not chunk:
+                raise ConnectionError
+            data += chunk
+        return data
+
+    try:
+        while True:
+            first, second = read(2)
+            opcode, length = first & 0x0F, second & 0x7F
+            if length == 126:
+                length = struct.unpack('>H', read(2))[0]
+            elif length == 127:
+                length = struct.unpack('>Q', read(8))[0]
+            mask = read(4) if second & 0x80 else b'\0\0\0\0'
+            data = bytes(b ^ mask[i % 4] for i, b in enumerate(read(length)))
+            if opcode == 8:
+                connection.sendall(b'\x88\x00')
+                return
+            if opcode == 9:
+                connection.sendall(bytes([0x8A, len(data)]) + data)
+                continue
+            if opcode not in (1, 2):
+                continue
+            try:
+                message = json.loads(data)
+            except ValueError:
+                continue
+            if not isinstance(message, dict):
+                continue
+            with LOCK:
+                STATE['watch_calls'].append({'row': row_id, **copy.deepcopy(message)})
+                kind = message.get('type')
+                if kind == 'ack':
+                    STATE['watch_acks'].append(message.get('seq'))
+                elif kind == 'view':
+                    WATCH_STATE['view'] = {'width': message.get('width'), 'height': message.get('height'),
+                                           'scale': message.get('scale')}
+                elif kind == 'take':
+                    WATCH_STATE['control'] = {'state': 'person', 'mine': True,
+                                              'epoch': int(WATCH_STATE['control'].get('epoch') or 0) + 1}
+                elif kind == 'give':
+                    WATCH_STATE['control'] = {'state': 'bot', 'mine': False,
+                                              'epoch': int(WATCH_STATE['control'].get('epoch') or 0) + 1}
+                elif kind == 'follow':
+                    WATCH_STATE['follow'] = True
+                elif kind == 'tab' and any(t.get('id') == message.get('id') for t in WATCH_STATE['tabs']):
+                    WATCH_STATE['tab'] = message.get('id')
+                reply_state = kind in ('take', 'give', 'follow', 'tab')
+            if reply_state:
+                broadcast_watch_state()
+    except (ConnectionError, OSError):
+        return
+    finally:
+        with LOCK:
+            if sock in WATCH_SOCKETS:
+                WATCH_SOCKETS.remove(sock)
+
+
 def plugin_websocket(connection, key):
     accept = auth.base64.b64encode(auth.hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
     connection.sendall(('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
@@ -3514,6 +3627,55 @@ def handler(gateway):
                 if changed:
                     broadcast_presence()
                 return self.reply(200, answer)
+            if path == '/__fixture/browser-watch':
+                body = self.body_json()
+                frame = None
+                state_changed = False
+                with LOCK:
+                    if body.pop('reset', False):
+                        WATCH_STATE['tabs'] = [{'id': 'tab-1', 'title': 'Example Sign In', 'url': 'https://www.example.test/sign-in'},
+                                               {'id': 'tab-2', 'title': 'Docs', 'url': 'https://example.test/docs'}]
+                        WATCH_STATE['tab'] = 'tab-1'
+                        WATCH_STATE['follow'] = True
+                        WATCH_STATE['control'] = {'state': 'bot', 'mine': False, 'epoch': 1}
+                        WATCH_STATE['ask'] = None
+                        WATCH_STATE['view'] = None
+                        WATCH_STATE['frame_seq'] = 0
+                        STATE['watch_calls'].clear()
+                        STATE['watch_acks'].clear()
+                    if 'tabs' in body:
+                        WATCH_STATE['tabs'] = list(body['tabs'] or [])
+                        state_changed = True
+                    if 'tab' in body:
+                        WATCH_STATE['tab'] = body['tab']
+                        state_changed = True
+                    if 'follow' in body:
+                        WATCH_STATE['follow'] = bool(body['follow'])
+                        state_changed = True
+                    if 'control' in body:
+                        WATCH_STATE['control'] = dict(body['control'] or {})
+                        state_changed = True
+                    if 'ask' in body:
+                        WATCH_STATE['ask'] = body['ask']
+                        state_changed = True
+                    if body.get('frame'):
+                        step = body['frame'] if isinstance(body['frame'], int) and not isinstance(body['frame'], bool) else 1
+                        WATCH_STATE['frame_seq'] += max(1, step)
+                        frame = watch_frame_message(WATCH_STATE['frame_seq'], WATCH_STATE['tab'],
+                                                    WATCH_STATE['control']['epoch'])
+                    answer = {'sockets': len(WATCH_SOCKETS), 'calls': copy.deepcopy(STATE['watch_calls']),
+                              'acks': list(STATE['watch_acks']), 'state': copy.deepcopy(WATCH_STATE)}
+                if frame is not None:
+                    with LOCK:
+                        live = list(WATCH_SOCKETS)
+                    for sock in live:
+                        try:
+                            sock.send(frame)
+                        except OSError:
+                            pass
+                if state_changed:
+                    broadcast_watch_state()
+                return self.reply(200, answer)
             if path == '/__fixture/compress':
                 with LOCK:
                     COMPRESS.update(self.body_json())
@@ -3888,6 +4050,14 @@ def handler(gateway):
                 if not self.session() and 'ticket=' not in self.path:
                     return self.reply(401, {'detail': 'unauthorized'})
                 plugin_websocket(self.connection, self.headers['Sec-WebSocket-Key'])
+                self.close_connection = True
+                return
+            watch = re.fullmatch(r'/api/plugins/(?:hermes-hq-browser|dispatch-browser)/sessions/([0-9a-f]{24})/watch',
+                                 path)
+            if watch and (self.headers.get('Upgrade') or '').lower() == 'websocket':
+                if not self.session() and 'ticket=' not in self.path:
+                    return self.reply(401, {'detail': 'unauthorized'})
+                watch_websocket(self.connection, self.headers['Sec-WebSocket-Key'], watch.group(1))
                 self.close_connection = True
                 return
             if path in ('/api/plugins/hermes-hq-browser/health', '/api/plugins/dispatch-browser/health'):

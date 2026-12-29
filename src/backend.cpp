@@ -305,6 +305,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     });
     connect(&m_jobs, &JobsPage::shownChanged, this, [this] {
         if (m_jobs.shown()) {
+            m_browserWatch.close();
             m_groups.close();
             m_kanban.hide();
             m_artifacts.hide();
@@ -314,6 +315,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     });
     connect(&m_kanban, &KanbanPage::shownChanged, this, [this] {
         if (m_kanban.shown()) {
+            m_browserWatch.close();
             m_groups.close();
             m_jobs.hide();
             m_artifacts.hide();
@@ -323,6 +325,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     });
     connect(&m_artifacts, &ArtifactsPage::shownChanged, this, [this] {
         if (m_artifacts.shown()) {
+            m_browserWatch.close();
             m_groups.close();
             m_jobs.hide();
             m_kanban.hide();
@@ -332,6 +335,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     });
     connect(&m_capabilities, &CapabilitiesPage::shownChanged, this, [this] {
         if (m_capabilities.shown()) {
+            m_browserWatch.close();
             m_groups.close();
             m_jobs.hide();
             m_kanban.hide();
@@ -353,6 +357,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         if (!m_readingSettings)
             writeSettings();
     });
+    m_browserWatch.setClient(&m_client);
     m_presence.setClient(&m_client);
     connect(&m_presence, &PresencePage::changed, this, &Backend::applyPresence);
     connect(&m_botModel, &QAbstractItemModel::modelReset, this, &Backend::applyPresence);
@@ -376,6 +381,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     });
     connect(&m_settings, &SettingsPage::shownChanged, this, [this] {
         if (m_settings.shown()) {
+            m_browserWatch.close();
             m_groups.close();
             m_jobs.hide();
             m_kanban.hide();
@@ -647,6 +653,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_diagnostics.refresh();
         if (status != GatewayClient::Status::Connected) {
             m_presence.connectionClosed();
+            m_browserWatch.connectionClosed();
             // Whatever turn was running or ending went with the socket, and so did a held message.
             forgetTurn();
             m_historyRead = false; // read again once back, since the chat may have moved on meanwhile
@@ -759,6 +766,7 @@ void Backend::start(const GatewayConfig &config) {
 void Backend::start(const GatewayConfig &config, const QString &secret) {
     m_client.stop();
     m_presence.reset();
+    m_browserWatch.reset();
     m_processTimer.stop();
     m_processPolling = false;
     m_processEmpty = 0;
@@ -963,6 +971,7 @@ void Backend::refreshBots(const QString &renamedFrom, const QString &renamedTo) 
 
 void Backend::onReady() {
     m_presence.connectionReady();
+    m_browserWatch.connectionReady();
     m_client.call(QStringLiteral("profiles.list"), {}, [this](const QJsonValue &result, const QJsonObject &error) {
         if (!error.isEmpty())
             return;
@@ -2923,6 +2932,7 @@ void Backend::forgetTurn() {
 void Backend::leaveGateway() {
     m_client.stop();
     m_presence.reset();
+    m_browserWatch.reset();
     m_botModel.setPresence({}, {});
     m_groups.reset();
     m_jobs.reset();
@@ -5199,6 +5209,7 @@ void Backend::leaveChat() {
 bool Backend::openChat(const QString &profile, const QString &id) {
     if (m_client.status() != GatewayClient::Status::Connected || id.trimmed().isEmpty())
         return false;
+    m_browserWatch.close();
     m_groups.close();
     m_jobs.hide();
     m_kanban.hide();
@@ -5251,6 +5262,7 @@ bool Backend::openChat(const QString &profile, const QString &id) {
 bool Backend::openChatFiles(const QString &profile, const QString &id, const QString &mode) {
     if (m_client.status() != GatewayClient::Status::Connected || id.trimmed().isEmpty())
         return false;
+    m_browserWatch.close();
     const QString wantedProfile = profile.isEmpty() ? QStringLiteral("default") : profile;
     const Sessions::Row *hit = nullptr;
     const auto findIn = [&](const QList<Sessions::Row> &rows) {
@@ -5289,6 +5301,30 @@ void Backend::closeChatWorkspace() {
         m_settings.hide();
     else
         m_settings.back();
+}
+
+bool Backend::watchBrowser(const QString &profile) {
+    if (m_client.status() != GatewayClient::Status::Connected)
+        return false;
+    const QString wanted = profile.isEmpty() ? m_profile : profile;
+    const BotModel::Bot *bot = m_botModel.find(wanted);
+    const QString name = bot ? bot->name : wanted;
+    m_groups.close();
+    m_jobs.hide();
+    m_kanban.hide();
+    m_artifacts.hide();
+    m_capabilities.hide();
+    m_settings.hide();
+    const Presence::BrowserRow *newest = nullptr;
+    const QList<Presence::BrowserRow> rows = m_presence.rows();
+    for (const Presence::BrowserRow &row : rows)
+        if (row.profile == wanted && (!newest || row.agentAt > newest->agentAt))
+            newest = &row;
+    return m_browserWatch.watchFor(wanted, name, newest ? newest->id : QString());
+}
+
+void Backend::closeBrowserWatch() {
+    m_browserWatch.close();
 }
 
 bool Backend::openBotChat() {
@@ -5339,6 +5375,7 @@ bool Backend::newChat() { return startChat(m_sessionBotFilter.isEmpty() ? m_prof
 bool Backend::startChat(const QString &bot, const QString &cwd) {
     if (m_client.status() != GatewayClient::Status::Connected)
         return false;
+    m_browserWatch.close();
     m_groups.close();
     m_jobs.hide();
     m_kanban.hide();
@@ -5813,6 +5850,7 @@ bool Backend::openBot(const QString &profile) {
     const BotModel::Bot *bot = m_botModel.find(profile);
     if (!bot || m_client.status() != GatewayClient::Status::Connected)
         return false;
+    m_browserWatch.close();
     m_groups.close();
     m_jobs.hide();
     m_kanban.hide();

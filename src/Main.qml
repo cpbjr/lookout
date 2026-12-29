@@ -563,6 +563,8 @@ ApplicationWindow {
     readonly property bool capabilitiesOpen: backend.capabilities.shown
     // And Settings.
     readonly property bool settingsOpen: backend.settings.shown
+    // Watch Browser: a bot's live browser in the main pane.
+    readonly property bool watchOpen: backend.browserWatch.open
     readonly property bool pageOpen: jobsOpen || kanbanOpen || artifactsOpen || capabilitiesOpen || settingsOpen
     readonly property bool sidebarOver: width < 760
     function toggleSidebar() { sidebarOpen = !sidebarOpen }
@@ -668,7 +670,7 @@ ApplicationWindow {
                 }
                 Label {
                     objectName: "botName"
-                    text: win.settingsOpen ? ({"diagnostics": qsTr("Diagnostics"), "status": qsTr("Status & Maintenance"), "usage": qsTr("Usage"), "spawn": qsTr("Spawn Tree"), "profiles": qsTr("Bot Profiles"), "providers": qsTr("Providers"), "subagents": qsTr("Subagents"), "passwords": qsTr("Passwords"), "webhooks": qsTr("Webhooks"), "messaging": qsTr("Messaging"), "starmap": qsTr("Star Map"), "import": qsTr("Import Sessions"), "files": qsTr("Files"), "review": backend.settings.fromChat ? qsTr("Changes") : qsTr("Review")}[backend.settings.section] || qsTr("Settings")) : win.capabilitiesOpen ? (backend.capabilities.tab === "connect" ? backend.connectApps.pageTitle : qsTr("Capabilities")) : win.artifactsOpen ? qsTr("Artifacts") : win.kanbanOpen ? qsTr("Kanban") : win.jobsOpen ? (backend.jobs.inboxShown ? qsTr("Inbox") : qsTr("Jobs")) : win.roomOpen ? backend.groups.openName : backend.botName.length > 0 ? backend.botName : "Lookout"
+                    text: win.settingsOpen ? ({"diagnostics": qsTr("Diagnostics"), "status": qsTr("Status & Maintenance"), "usage": qsTr("Usage"), "spawn": qsTr("Spawn Tree"), "profiles": qsTr("Bot Profiles"), "providers": qsTr("Providers"), "subagents": qsTr("Subagents"), "passwords": qsTr("Passwords"), "webhooks": qsTr("Webhooks"), "messaging": qsTr("Messaging"), "starmap": qsTr("Star Map"), "import": qsTr("Import Sessions"), "files": qsTr("Files"), "review": backend.settings.fromChat ? qsTr("Changes") : qsTr("Review")}[backend.settings.section] || qsTr("Settings")) : win.watchOpen ? qsTr("Watch Browser") : win.capabilitiesOpen ? (backend.capabilities.tab === "connect" ? backend.connectApps.pageTitle : qsTr("Capabilities")) : win.artifactsOpen ? qsTr("Artifacts") : win.kanbanOpen ? qsTr("Kanban") : win.jobsOpen ? (backend.jobs.inboxShown ? qsTr("Inbox") : qsTr("Jobs")) : win.roomOpen ? backend.groups.openName : backend.botName.length > 0 ? backend.botName : "Lookout"
                     font.pixelSize: 20
                     font.bold: true
                 }
@@ -686,7 +688,7 @@ ApplicationWindow {
                 // A chat besides the bot's own goes by its name.
                 Label {
                     objectName: "chatTitle"
-                    visible: !win.roomOpen && !win.pageOpen && backend.chatTitle.length > 0
+                    visible: !win.roomOpen && !win.pageOpen && !win.watchOpen && backend.chatTitle.length > 0
                     Layout.maximumWidth: 260
                     text: "· " + backend.chatTitle
                     font.pixelSize: 20
@@ -703,7 +705,7 @@ ApplicationWindow {
                 // What the open chat's bot is doing outside its chat (spec 3x-presence).
                 Label {
                     objectName: "chatPresence"
-                    visible: !win.roomOpen && !win.pageOpen && backend.presenceText.length > 0
+                    visible: !win.roomOpen && !win.pageOpen && !win.watchOpen && backend.presenceText.length > 0
                     text: backend.presenceText
                     color: theme.accent
                     font.bold: true
@@ -720,7 +722,7 @@ ApplicationWindow {
                 Button {
                     id: modelButton
                     objectName: "modelButton"
-                    visible: !win.roomOpen && !win.pageOpen && backend.model.length > 0
+                    visible: !win.roomOpen && !win.pageOpen && !win.watchOpen && backend.model.length > 0
                     flat: true
                     focusPolicy: Qt.NoFocus
                     font.capitalization: Font.MixedCase
@@ -874,7 +876,7 @@ ApplicationWindow {
                 id: chatColumn
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                visible: !win.roomOpen && !win.pageOpen
+                visible: !win.roomOpen && !win.pageOpen && !win.watchOpen
                 spacing: 12
 
                 RowLayout {
@@ -1518,6 +1520,12 @@ ApplicationWindow {
                 // The window's own questions take the composer's place, which keeps its draft meanwhile.
             }
 
+            BrowserWatchView {
+                id: browserWatchView
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                visible: win.watchOpen && !win.pageOpen && !win.roomOpen
+            }
             RoomView {
                 id: roomView
                 Layout.fillWidth: true
@@ -1561,7 +1569,7 @@ ApplicationWindow {
                 id: composerColumn
                 Layout.fillWidth: true
                 Layout.fillHeight: false
-                visible: !win.roomOpen && !win.pageOpen
+                visible: !win.roomOpen && !win.pageOpen && !win.watchOpen
                 spacing: 12
 
                 QueueCard {

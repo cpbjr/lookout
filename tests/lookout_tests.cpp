@@ -1,3 +1,4 @@
+#include <QBuffer>
 #include <QClipboard>
 #include <QDir>
 #include <QGuiApplication>
@@ -48,6 +49,7 @@
 #include "artifacts.h"
 #include "artifactspage.h"
 #include "projects.h"
+#include "browserwatch.h"
 #include "presence.h"
 #include "capabilities.h"
 #include "connectapps.h"
@@ -16721,6 +16723,288 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(presence->isVisible(), 5000);
         QCOMPARE(presence->property("text").toString(), QString("Browsing example.test"));
         QTRY_COMPARE_WITH_TIMEOUT(line->property("text").toString(), QString("Browsing example.test"), 5000);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void browserWatchRulesFollowHQsSpec() {
+        QVERIFY(BrowserWatch::isBrowserId("0123456789abcdef01234567"));
+        QVERIFY(!BrowserWatch::isBrowserId("0123456789ABCDEF01234567"));
+        QVERIFY(!BrowserWatch::isBrowserId("0123456789abcdef"));
+        QVERIFY(!BrowserWatch::isBrowserId(QString()));
+        QCOMPARE(BrowserWatch::watchPath("0123456789abcdef01234567"),
+                 QString("/api/plugins/hermes-hq-browser/sessions/0123456789abcdef01234567/watch"));
+        QCOMPARE(BrowserWatch::watchPath("0123456789abcdef01234567", "/api/plugins/dispatch-browser"),
+                 QString("/api/plugins/dispatch-browser/sessions/0123456789abcdef01234567/watch"));
+        QVERIFY(BrowserWatch::watchPath("not-an-id").isEmpty());
+        QCOMPARE(BrowserWatch::normalizeUrl("https://example.test/a"), QString("https://example.test/a"));
+        QCOMPARE(BrowserWatch::normalizeUrl("example.test/a"), QString("https://example.test/a"));
+        QCOMPARE(BrowserWatch::normalizeUrl("what is lookout"),
+                 QString("https://duckduckgo.com/?q=what%20is%20lookout"));
+        QVERIFY(BrowserWatch::normalizeUrl("   ").isEmpty());
+        QCOMPARE(BrowserWatch::pasteChunks("a\r\nb\rc", 2), (QStringList{"a\n", "b\n", "c"}));
+        const QString big(5000, QLatin1Char('x'));
+        QCOMPARE(BrowserWatch::pasteChunks(big, 100).size(), 50);
+        QCOMPARE(BrowserWatch::retryDelayMs(1), 1000);
+        QCOMPARE(BrowserWatch::retryDelayMs(2), 2000);
+        QCOMPARE(BrowserWatch::retryDelayMs(4), 8000);
+        QCOMPARE(BrowserWatch::retryDelayMs(9), 10000);
+
+        const QJsonObject state{{"type", "state"},
+                                {"tabs", QJsonArray{QJsonObject{{"id", "t1"}, {"title", "Example Sign In"},
+                                                                 {"url", "https://www.example.test/sign-in"}},
+                                                     QJsonObject{{"id", ""}, {"title", "Bad"}, {"url", "x"}}}},
+                                {"tab", "t1"}, {"follow", false},
+                                {"control", QJsonObject{{"state", "person"}, {"mine", true}, {"epoch", 4}}},
+                                {"ask", "  Sign in to Example  "}};
+        const auto parsed = BrowserWatch::parseState(state);
+        QVERIFY(parsed);
+        QCOMPARE(parsed->tabs.size(), 1);
+        QCOMPARE(parsed->tabs.first().title, QString("Example Sign In"));
+        QCOMPARE(parsed->tab, QString("t1"));
+        QVERIFY(!parsed->follow);
+        QCOMPARE(parsed->control, QString("person"));
+        QVERIFY(parsed->mine);
+        QCOMPARE(parsed->epoch, 4);
+        QCOMPARE(parsed->ask, QString("Sign in to Example"));
+        QVERIFY(!BrowserWatch::parseState(QJsonObject{{"tabs", QJsonArray{}}, {"control", QJsonObject{{"state", "other"}}}}));
+        QVERIFY(!BrowserWatch::parseState(QJsonObject{{"tabs", "nope"}, {"control", QJsonObject{{"state", "bot"}}}}));
+
+        // A tiny real JPEG decodes and parses; a wrong or oversized frame is refused.
+        QImage image(2, 2, QImage::Format_RGB32);
+        image.fill(Qt::red);
+        QByteArray bytes;
+        QBuffer buffer(&bytes);
+        QVERIFY(buffer.open(QIODevice::WriteOnly));
+        QVERIFY(image.save(&buffer, "JPEG"));
+        buffer.close();
+        const QJsonObject frame{{"type", "frame"}, {"seq", 3}, {"tab", "t1"}, {"epoch", 2}, {"width", 2}, {"height", 2},
+                                {"image", "data:image/jpeg;base64," + QString::fromLatin1(bytes.toBase64())}};
+        const auto parsedFrame = BrowserWatch::parseFrame(frame);
+        QVERIFY(parsedFrame);
+        QCOMPARE(parsedFrame->seq, 3);
+        QCOMPARE(parsedFrame->width, 2.0);
+        QCOMPARE(parsedFrame->height, 2.0);
+        QVERIFY(parsedFrame->jpeg.startsWith(QByteArray::fromHex("ffd8")));
+        QJsonObject bad = frame;
+        bad.insert("image", "data:image/png;base64,AAAA");
+        QVERIFY(!BrowserWatch::parseFrame(bad));
+        bad = frame;
+        bad.insert("width", 9000);
+        QVERIFY(!BrowserWatch::parseFrame(bad));
+        bad = frame;
+        bad.insert("seq", 0);
+        QVERIFY(!BrowserWatch::parseFrame(bad));
+    }
+
+    void browserWatchShowsFramesAndTakesControl() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double now = double(QDateTime::currentSecsSinceEpoch());
+        gateway.post("/__fixture/presence", {{"browsers", QJsonArray{QJsonObject{
+            {"id", "0123456789abcdef01234567"}, {"profile", "default"}, {"session_id", "s1"},
+            {"url", "https://www.example.test/sign-in"}, {"busy", 1}, {"active", true}, {"agent_at", now}}}}});
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        BotModel *bots = backend.bots();
+        QTRY_COMPARE_WITH_TIMEOUT(bots->data(bots->index(0), BotModel::PresenceRole).toString(),
+                                  QString("Browsing example.test"), 5000);
+        BrowserWatchPage *watch = backend.browserWatch();
+        QVERIFY(backend.watchBrowser("default"));
+        QVERIFY(watch->open());
+        QTRY_COMPARE_WITH_TIMEOUT(watch->link(), QString("live"), 5000);
+        QCOMPARE(watch->botName(), QString("Hermes"));
+        QCOMPARE(watch->rowId(), QString("0123456789abcdef01234567"));
+        QCOMPARE(watch->title(), QString("Example Sign In"));
+        QCOMPARE(watch->url(), QString("https://www.example.test/sign-in"));
+        QCOMPARE(watch->tabs().size(), 2);
+        QCOMPARE(watch->controlState(), QString("bot"));
+        QVERIFY(!watch->mine());
+        QCOMPARE(watch->statusText(), QString("Watching"));
+        watch->setViewSize(640, 480, 1.5);
+
+        // Input does nothing while the bot holds the browser.
+        watch->pointer("tap", 0.25, 0.5);
+        QTest::qWait(100);
+        QJsonObject seen = gateway.post("/__fixture/browser-watch");
+        QCOMPARE(seen.value("state").toObject().value("view").toObject().value("width").toInt(), 640);
+        QVERIFY(seen.value("calls").toArray().size() >= 2); // hello and view, no tap
+        bool tapSent = false;
+        for (const QJsonValue &value : seen.value("calls").toArray())
+            tapSent |= value.toObject().value("type").toString() == "tap";
+        QVERIFY(!tapSent);
+
+        // Take Control makes input work, with the holder's epoch on each message.
+        watch->takeControl();
+        QTRY_VERIFY_WITH_TIMEOUT(watch->mine(), 5000);
+        QCOMPARE(watch->controlState(), QString("person"));
+        QCOMPARE(watch->statusText(), QString("You’re using its browser"));
+        watch->pointer("tap", 0.25, 0.55555);
+        watch->scroll(0.1, 0.2, 0, -3);
+        watch->text("hello");
+        watch->key("Enter");
+        watch->go("example.test/path");
+        watch->nav("back");
+        watch->copy();
+        watch->selectAll();
+        QTRY_VERIFY_WITH_TIMEOUT(gateway.post("/__fixture/browser-watch").value("calls").toArray().size() >= 10, 5000);
+        seen = gateway.post("/__fixture/browser-watch");
+        const auto findCall = [&](const QString &type, const QString &extra = {}) {
+            QJsonObject found;
+            for (const QJsonValue &value : seen.value("calls").toArray()) {
+                const QJsonObject call = value.toObject();
+                if (call.value("type").toString() == type && (extra.isEmpty() || call.value("action").toString() == extra))
+                    found = call;
+            }
+            return found;
+        };
+        const QJsonObject tap = findCall("tap");
+        QCOMPARE(tap.value("x").toDouble(), 0.25);
+        QCOMPARE(tap.value("y").toDouble(), 0.5556);
+        QCOMPARE(tap.value("epoch").toInt(), 2);
+        QCOMPARE(findCall("scroll").value("dy").toInt(), -3);
+        QCOMPARE(findCall("text").value("text").toString(), QString("hello"));
+        QCOMPARE(findCall("key").value("key").toString(), QString("Enter"));
+        QCOMPARE(findCall("go").value("url").toString(), QString("https://example.test/path"));
+        QCOMPARE(findCall("nav", "back").value("action").toString(), QString("back"));
+        QVERIFY(!findCall("copy").isEmpty());
+        QVERIFY(!findCall("select_all").isEmpty());
+
+        // Tabs switch, and frames show with their ack.
+        watch->selectTab("tab-2");
+        QTRY_COMPARE_WITH_TIMEOUT(watch->currentTab(), QString("tab-2"), 5000);
+        QCOMPARE(watch->title(), QString("Docs"));
+        gateway.post("/__fixture/browser-watch", {{"frame", true}});
+        QTRY_VERIFY_WITH_TIMEOUT(watch->hasFrame() && watch->frameCount() == 1, 5000);
+        QCOMPARE(watch->frameImage().size(), QSize(2, 2));
+        QCOMPARE(watch->pageWidth(), 2);
+        QCOMPARE(watch->pageHeight(), 2);
+        QCOMPARE(watch->frameSource(), QString("image://browserwatch/1"));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.post("/__fixture/browser-watch").value("acks").toArray().size(), 1, 5000);
+        QCOMPARE(gateway.post("/__fixture/browser-watch").value("acks").toArray().at(0).toInt(), 1);
+
+        watch->giveBack();
+        QTRY_VERIFY_WITH_TIMEOUT(!watch->mine(), 5000);
+        QCOMPARE(watch->controlState(), QString("bot"));
+        QCOMPARE(watch->statusText(), QString("Watching"));
+        watch->close();
+        QVERIFY(!watch->open());
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.post("/__fixture/browser-watch").value("sockets").toInt(), 0, 5000);
+
+        // A bot with no browser row opens on "No Browser Open", without dialling.
+        BrowserWatchPage fresh;
+        fresh.setClient(backend.client());
+        QVERIFY(fresh.watchFor("research", "Research", QString()));
+        QVERIFY(fresh.open());
+        QCOMPARE(fresh.link(), QString("empty"));
+        QCOMPARE(fresh.statusText(), QString("No Browser Open"));
+        fresh.close();
+    }
+
+    void browserWatchStaysQuietWithoutPlugin() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/presence", {{"plugin", "missing"}});
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        BrowserWatchPage *watch = backend.browserWatch();
+        QVERIFY(watch->watchFor("default", "Hermes", "0123456789abcdef01234567"));
+        QTRY_COMPARE_WITH_TIMEOUT(watch->link(), QString("missing"), 5000);
+        QCOMPARE(watch->statusText(), QString("Needs the Browser Add-on"));
+        QTest::qWait(300);
+        QJsonObject seen = gateway.post("/__fixture/browser-watch");
+        QCOMPARE(seen.value("sockets").toInt(), 0);
+        QVERIFY(seen.value("calls").toArray().isEmpty());
+        watch->close();
+    }
+
+    void windowShowsBrowserWatch() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double now = double(QDateTime::currentSecsSinceEpoch());
+        gateway.post("/__fixture/presence", {{"browsers", QJsonArray{QJsonObject{
+            {"id", "0123456789abcdef01234567"}, {"profile", "default"}, {"session_id", "s1"},
+            {"url", "https://www.example.test/sign-in"}, {"busy", 1}, {"active", true}, {"agent_at", now}}}}});
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.addImageProvider("browserwatch", new BrowserWatchProvider(backend.browserWatch()));
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.bots()->data(backend.bots()->index(0), BotModel::PresenceRole).toString(),
+                                  QString("Browsing example.test"), 5000);
+        auto *botRow = item(window->contentItem(), "botRow-0");
+        QVERIFY(botRow);
+        auto *botMenu = window->findChild<QObject *>("botMenu");
+        QVERIFY(botMenu && QMetaObject::invokeMethod(botMenu, "show", Q_ARG(QVariant, QVariant::fromValue<QObject *>(botRow->parentItem())),
+                                                     Q_ARG(QVariant, 5), Q_ARG(QVariant, 5)));
+        QTRY_VERIFY(botMenu->property("opened").toBool());
+        auto *watchItem = botMenu->findChild<QQuickItem *>("botWatchBrowser");
+        QVERIFY(watchItem);
+        QCOMPARE(watchItem->property("text").toString(), QString("Watch Browser…"));
+        QVERIFY(QMetaObject::invokeMethod(watchItem, "triggered"));
+        QMetaObject::invokeMethod(botMenu, "close");
+        auto *view = item(window->contentItem(), "browserWatchView");
+        QVERIFY(view);
+        QTRY_VERIFY_WITH_TIMEOUT(view->isVisible(), 5000);
+        QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Watch Browser"));
+        BrowserWatchPage *watch = backend.browserWatch();
+        QTRY_COMPARE_WITH_TIMEOUT(watch->link(), QString("live"), 5000);
+        QCOMPARE(item(window->contentItem(), "watchStatus")->property("text").toString(), QString("Watching"));
+        QTRY_VERIFY(item(window->contentItem(), "watchTab-0") && item(window->contentItem(), "watchTab-0")->isVisible());
+        QCOMPARE(item(window->contentItem(), "watchTab-0")->property("text").toString(), QString("Example Sign In"));
+        QCOMPARE(item(window->contentItem(), "watchAddress")->property("text").toString(),
+                 QString("https://www.example.test/sign-in"));
+        QVERIFY(item(window->contentItem(), "watchTake")->isVisible());
+        QMetaObject::invokeMethod(item(window->contentItem(), "watchTake"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(watch->mine(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(item(window->contentItem(), "watchStatus")->property("text").toString(),
+                                  QString("You’re using its browser"), 5000);
+        QTRY_VERIFY(item(window->contentItem(), "watchGive")->isVisible());
+        auto *typeField = item(window->contentItem(), "watchType");
+        QTRY_VERIFY(typeField && typeField->isVisible());
+        typeField->setProperty("text", QString("typed"));
+        QMetaObject::invokeMethod(typeField, "accepted");
+        gateway.post("/__fixture/browser-watch", {{"frame", true}});
+        QTRY_VERIFY_WITH_TIMEOUT(watch->hasFrame(), 5000);
+        auto *frame = item(window->contentItem(), "watchFrame");
+        QVERIFY(frame && frame->property("source").toString().startsWith("image://browserwatch/"));
+        QTRY_VERIFY_WITH_TIMEOUT(gateway.post("/__fixture/browser-watch").value("calls").toArray().size() > 0, 5000);
+        bool typed = false;
+        for (const QJsonValue &value : gateway.post("/__fixture/browser-watch").value("calls").toArray())
+            typed |= value.toObject().value("type").toString() == "text"
+                     && value.toObject().value("text").toString() == "typed";
+        QVERIFY(typed);
+        QMetaObject::invokeMethod(item(window->contentItem(), "watchBack"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(!watch->open(), 5000);
+        QTRY_VERIFY(!view->isVisible());
+        const auto gaveBack = [&] {
+            for (const QJsonValue &value : gateway.post("/__fixture/browser-watch").value("calls").toArray())
+                if (value.toObject().value("type").toString() == "give")
+                    return true;
+            return false;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(gaveBack(), 5000);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }

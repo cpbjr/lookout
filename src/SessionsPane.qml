@@ -447,6 +447,7 @@ Rectangle {
                     bottomPadding: 6
                     onClicked: {
                         const list = pane
+                        backend.closeBrowserWatch()
                         backend.groups.open(roomKey)
                         list.opened()
                     }
@@ -560,6 +561,12 @@ Rectangle {
                 pinned = from.pinned
                 hidden = from.hidden
                 popup(from, x, y)
+            }
+            MenuItem {
+                objectName: "botWatchBrowser"
+                text: qsTr("Watch Browser…")
+                enabled: backend.status === "connected"
+                onTriggered: backend.watchBrowser(botMenu.profile)
             }
             MenuItem {
                 objectName: "botPin"
