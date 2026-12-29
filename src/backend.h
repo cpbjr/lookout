@@ -19,6 +19,7 @@
 
 #include "attachments.h"
 #include "browser.h"
+#include "browserwatch.h"
 #include "grouprooms.h"
 #include "jobspage.h"
 #include "artifactspage.h"
@@ -242,6 +243,7 @@ class Backend : public QObject {
     Q_PROPERTY(CapabilitiesPage *capabilities READ capabilities CONSTANT)
     Q_PROPERTY(ConnectAppsPage *connectApps READ connectApps CONSTANT)
     Q_PROPERTY(BrowserPage *browser READ browser CONSTANT)
+    Q_PROPERTY(BrowserWatchPage *browserWatch READ browserWatch CONSTANT)
     Q_PROPERTY(SettingsPage *settings READ settings CONSTANT)
     // "0.22.3", from GET /api/status; empty until read.
     Q_PROPERTY(QString hermesVersion READ hermesVersion NOTIFY versionChanged)
@@ -444,6 +446,9 @@ public:
     // A chat's menu › Files or Changes ("files"/"review"): that chat's folder in the workspace, Back to the chat.
     Q_INVOKABLE bool openChatFiles(const QString &profile, const QString &id, const QString &mode);
     Q_INVOKABLE void closeChatWorkspace();
+    // A bot's menu › Watch Browser…: its newest browser in the shared-browser pane.
+    Q_INVOKABLE bool watchBrowser(const QString &profile);
+    Q_INVOKABLE void closeBrowserWatch();
     Q_INVOKABLE bool openBotChat();
     // A bot's own chat: the one it has, or a new one made for it (hidden from Sessions, as HQ makes it).
     Q_INVOKABLE bool openBot(const QString &profile);
@@ -469,6 +474,7 @@ public:
     CapabilitiesPage *capabilities() { return &m_capabilities; }
     ConnectAppsPage *connectApps() { return &m_connectApps; }
     BrowserPage *browser() { return &m_browser; }
+    BrowserWatchPage *browserWatch() { return &m_browserWatch; }
     SettingsPage *settings() { return &m_settings; }
     QString hermesVersion() const { return m_hermesVersion; }
     DiagnosticsPage *diagnostics() { return &m_diagnostics; }
@@ -914,6 +920,7 @@ private:
     CapabilitiesPage m_capabilities{&m_client, &m_botModel};
     ConnectAppsPage m_connectApps{&m_client, &m_botModel};
     BrowserPage m_browser;
+    BrowserWatchPage m_browserWatch;
     SettingsPage m_settings;
     QString m_hermesVersion;
     DiagnosticsPage m_diagnostics;

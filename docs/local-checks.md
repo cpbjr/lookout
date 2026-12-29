@@ -777,6 +777,24 @@ Restart the fake gateway first. Its browser plugin's activity list starts empty.
 3. Put a browser in use: `curl -s -X POST http://127.0.0.1:9400/__fixture/presence -d '{"browsers": [{"id": "0123456789abcdef01234567", "profile": "default", "session_id": "s1", "url": "https://www.example.test/sign-in", "busy": 1, "active": true, "agent_at": 1}]}'`. The header and row say "Browsing example.test" and the bar shows it. Change `url` to `about:blank`: "Using its browser". Add `"ask": "Sign in to Example"`: "Needs you in its browser". Use `"control": "person"`: "You’re using its browser"; `"control": "waiting"`: "Handing you its browser…". Set `"active": false` and `"busy": 0`: the line goes.
 4. Restart the fake with the plugin missing (`POST /__fixture/presence {"plugin": "missing"}` before launching Lookout): no browser line appears and no error or retry loop; screen tools still show "Using its computer". On your own gateway with the browser plugin installed and a bot browsing, the row, chat header and bar follow its list; without the plugin they stay quiet.
 
+## O44: Shared browser (Phase 5)
+
+Restart the fake gateway first. The fake browser add-on speaks HQ's watch protocol.
+
+1. Seed a browser for the default bot, then open its menu in the sidebar and press Watch Browser…:
+
+```bash
+curl -s -X POST http://127.0.0.1:9400/__fixture/presence -d '{"browsers": [{"id": "0123456789abcdef01234567", "profile": "default", "session_id": "s1", "url": "https://www.example.test/sign-in", "busy": 1, "active": true, "agent_at": 1}]}'
+```
+
+The pane opens headed Watch Browser, says Watching, lists Example Sign In and Docs, and shows the address. Send a frame with `curl -s -X POST http://127.0.0.1:9400/__fixture/browser-watch -d '{"frame": true}'`: a small red picture appears in the stage. Press Docs: the address changes to `https://example.test/docs`. Press ‹ Back to close the pane.
+
+2. Open Watch Browser… again and press Take Control: the line says "You’re using its browser" and a type box appears. Type a message and press Enter; click and scroll in the stage; use ‹, ›, ⟳ and the address box. Check with `curl -s -X POST http://127.0.0.1:9400/__fixture/browser-watch`: the calls include `take`, `text`, `tap`/`down`/`up`/`move`, `scroll`, `nav` and `go` with the epoch from the new control block. Press Give Back: the line returns to Watching and the calls include `give`. Closing the pane while holding control also gives it back.
+
+3. Put the browser in a waiting or someone-else state with `curl -s -X POST http://127.0.0.1:9400/__fixture/browser-watch -d '{"control": {"state": "waiting", "mine": true, "epoch": 3}}'` and `{"control": {"state": "person", "mine": false, "epoch": 4}}`, and add `"ask": "Sign in to Example"`: the status line shows each in turn, and typing waits until control is yours. An ask line in the status is highlighted.
+
+4. Restart the fake with the plugin missing (`POST /__fixture/presence {"plugin": "missing"}`) and open Watch Browser…: the pane says "Needs the Browser Add-on", with no spinner or retry loop. With the plugin but no browser row for that bot, it says "No Browser Open" without dialling. On your own gateway with HQ's browser add-on and a bot browsing, its live browser appears and takes pointer, wheel and keyboard input the same way.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.
