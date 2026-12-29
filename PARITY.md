@@ -48,7 +48,7 @@ The HQ sources name folders in HQ's `docs/spec/` and its app code, read 2026-12-
 | Not started | Shared browser: watch a bot's browser and take control | README, `docs/browser-workspace.md` | A live view in a pane. Needs HQ's browser add-on on the gateway. | 5 |
 | In progress: local dev-server addresses from the bot's replies offered above the composer, up to four recent per chat, each dismissed with its ×; pressing one or clicking a local link in a reply opens it in a Chrome app window beside Lookout; other links open in your browser; to check locally (O41) | Browser beside a chat, for previews of local dev servers | `docs/browser-workspace.md` | Previews open as Chrome app windows beside Lookout. | 5 |
 | Not started | Bot Screen: watch and control the whole computer | `3x-screen` | A native VNC client in a pane, built from HQ's own spec for one. | 5 |
-| Not started | Presence: a bot's browser and screen use | `3x-presence` | A presence line in the chat and in the bar. | 5 |
+| In progress: from `tool.start` screen tools and `message.complete` a bot shows "Using its computer" for 90 seconds or until its reply finishes; the browser plugin's activity list shows "Browsing host", "Using its browser", "Needs you in its browser", "You’re using its browser" and "Handing you its browser…" on the bot row and in the chat header, and the bar gives a display glyph and presence lines in its tooltip; a missing plugin stays quiet; to check locally (O43). No notices, Watch Browser or the per-bot alert switch yet | Presence: a bot's browser and screen use | `3x-presence` | A presence line in the chat and in the bar. | 5 |
 
 ### Voice
 

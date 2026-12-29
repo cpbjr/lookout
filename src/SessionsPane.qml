@@ -231,6 +231,8 @@ Rectangle {
                     required property bool tile
                     required property bool pinned
                     required property bool hidden
+                    required property string presence
+                    required property bool presenceBrowser
                     objectName: "botTile-" + index
                     visible: tile.tile
                     width: 64
@@ -247,12 +249,33 @@ Rectangle {
                     }
                     contentItem: ColumnLayout {
                         spacing: 2
-                        Image {
+                        Item {
                             Layout.alignment: Qt.AlignHCenter
                             Layout.preferredWidth: 40
                             Layout.preferredHeight: 40
-                            sourceSize: Qt.size(80, 80)
-                            source: tile.head + (theme.light ? "" : "&dark=1")
+                            Image {
+                                anchors.fill: parent
+                                sourceSize: Qt.size(80, 80)
+                                source: tile.head + (theme.light ? "" : "&dark=1")
+                            }
+                            // What it's doing outside its chat (spec 3x-presence): dots for its browser, a display for its computer.
+                            Rectangle {
+                                objectName: "botTilePresence-" + tile.index
+                                visible: tile.presence.length > 0
+                                anchors.right: parent.right
+                                anchors.bottom: parent.bottom
+                                width: 15
+                                height: 15
+                                radius: 7.5
+                                color: theme.accent
+                                Label {
+                                    anchors.centerIn: parent
+                                    text: tile.presenceBrowser ? "•••" : "▣"
+                                    color: theme.background
+                                    font.pixelSize: 8
+                                    font.bold: true
+                                }
+                            }
                         }
                         Label {
                             Layout.fillWidth: true
@@ -287,6 +310,8 @@ Rectangle {
                     required property bool pinned
                     required property bool hidden
                     required property bool first
+                    required property string presence
+                    required property bool presenceBrowser
                     width: botColumn.width
                     visible: !tile
                     // A heading over its first row; Hidden folds its rows away.
@@ -359,9 +384,11 @@ Rectangle {
                                     }
                                 }
                                 Label {
+                                    objectName: "botLine-" + entry.index
                                     Layout.fillWidth: true
-                                    text: entry.working ? qsTr("Working…") : entry.line
-                                    color: theme.colors.muted
+                                    text: entry.presence.length > 0 ? entry.presence
+                                          : entry.working ? qsTr("Working…") : entry.line
+                                    color: entry.presence.length > 0 || entry.working ? theme.accent : theme.colors.muted
                                     font.pixelSize: 12
                                     elide: Text.ElideRight
                                 }

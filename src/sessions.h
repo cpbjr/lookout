@@ -122,7 +122,7 @@ public:
         QString sectionName() const { return meta.value("sectionName").toString(); }
     };
     enum Role { ProfileRole = Qt::UserRole + 1, NameRole, LineRole, HeadRole, CurrentRole, WorkingRole, TileRole, SectionRole,
-                PinnedRole, HiddenRole, TimeRole, FirstRole };
+                PinnedRole, HiddenRole, TimeRole, FirstRole, PresenceRole, PresenceBrowserRole };
     static constexpr int MaxTiles = 6;
     static inline const QString PinnedSection = QStringLiteral("hermes-hq-pinned");
     using QAbstractListModel::QAbstractListModel;
@@ -138,6 +138,8 @@ public:
     const Bot *find(const QString &profile) const;
     // Which bot's own chat is open (none: another chat), and whether it's replying.
     void setCurrent(const QString &profile, bool working);
+    // What each bot is doing outside its chat (spec 3x-presence): its line, and whether it's browser use.
+    void setPresence(const QHash<QString, QString> &lines, const QSet<QString> &browsers = {});
 
 signals:
     void countChanged();
@@ -149,6 +151,8 @@ private:
     QDateTime m_now;
     QString m_current;
     bool m_working = false;
+    QHash<QString, QString> m_presence;
+    QSet<QString> m_presenceBrowsers;
 };
 
 namespace Heads {
