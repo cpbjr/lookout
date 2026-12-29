@@ -12,6 +12,7 @@ Item {
     readonly property var ws: backend.workspace
     readonly property bool reviewing: ws.mode === "review"
     readonly property bool reading: ws.file.path !== undefined
+    readonly property string rootWord: reviewing ? (backend.settings.fromChat ? qsTr("Changes") : qsTr("Review")) : qsTr("Files")
 
     // Choose Folder…: folders only, from the root's parent.
     Dialog {
@@ -107,8 +108,9 @@ Item {
                 objectName: "workspaceBack"
                 flat: true
                 font.capitalization: Font.MixedCase
-                text: "‹  " + (page.reading ? (page.reviewing ? qsTr("Review") : qsTr("Files")) : qsTr("Settings"))
-                onClicked: page.reading ? page.ws.closeFile() : backend.settings.back()
+                text: "‹  " + (page.reading ? page.rootWord : backend.settings.fromChat ? qsTr("Back") : qsTr("Settings"))
+                onClicked: page.reading ? page.ws.closeFile()
+                           : backend.settings.fromChat ? backend.closeChatWorkspace() : backend.settings.back()
             }
             Item { Layout.fillWidth: true }
             ComboBox {
@@ -157,11 +159,58 @@ Item {
             }
             Button {
                 objectName: "workspaceUseChat"
-                visible: page.ws.chosen
+                visible: page.ws.chosen || page.ws.rootSource === "worktree"
                 flat: true
                 font.capitalization: Font.MixedCase
                 text: qsTr("Use Chat’s Folder")
                 onClicked: page.ws.useChatsFolder()
+            }
+        }
+
+        // The chat's git worktrees (Hermes 1.0, session.worktrees): each opens its checkout.
+        ColumnLayout {
+            objectName: "workspaceWorktrees"
+            visible: !page.reading && !page.reviewing && page.ws.worktrees.length > 0
+            Layout.fillWidth: true
+            Layout.leftMargin: 16
+            Layout.rightMargin: 16
+            spacing: 2
+            Label { text: qsTr("Worktrees"); font.bold: true }
+            Repeater {
+                model: page.ws.worktrees
+                delegate: ItemDelegate {
+                    required property var modelData
+                    required property int index
+                    objectName: "workspaceWorktree-" + index
+                    Layout.fillWidth: true
+                    contentItem: ColumnLayout {
+                        spacing: 2
+                        Label {
+                            Layout.fillWidth: true
+                            elide: Text.ElideMiddle
+                            font.bold: true
+                            text: (modelData.branch.length > 0 ? modelData.branch : modelData.path) + "  ·  " + modelData.repo
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            elide: Text.ElideMiddle
+                            font: win.monoFont
+                            color: theme.colors.muted
+                            text: modelData.path
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            visible: modelData.subagentId.length > 0 || modelData.goal.length > 0
+                            wrapMode: Text.Wrap
+                            color: theme.colors.muted
+                            font.pixelSize: 12
+                            text: (modelData.subagentId.length > 0 ? qsTr("Subagent") + " " + modelData.subagentId : "")
+                                  + (modelData.subagentId.length > 0 && modelData.goal.length > 0 ? "  ·  " : "")
+                                  + modelData.goal
+                        }
+                    }
+                    onClicked: page.ws.openWorktree(modelData.path)
+                }
             }
         }
 

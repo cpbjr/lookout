@@ -11,24 +11,42 @@ class SettingsPage : public QObject {
     Q_PROPERTY(bool shown READ shown NOTIFY shownChanged)
     // A page within Settings: "" for Settings itself, "diagnostics", "status", "usage", "spawn", "webhooks", "messaging", "starmap", "import", "files" or "review".
     Q_PROPERTY(QString section READ section NOTIFY sectionChanged)
+    // Files or Changes opened from a chat's menu: Back returns to the chat instead of Settings.
+    Q_PROPERTY(bool fromChat READ fromChat NOTIFY fromChatChanged)
 
 public:
     using QObject::QObject;
     bool shown() const { return m_shown; }
     QString section() const { return m_section; }
+    bool fromChat() const { return m_fromChat; }
     bool diagnosticsShown() const { return m_shown && m_section == QLatin1String("diagnostics"); }
     Q_INVOKABLE void showDiagnostics() {
+        clearFromChat();
         show();
         setSection(QStringLiteral("diagnostics"));
     }
     // Diagnostics, Status & Maintenance ("status") or Usage.
     Q_INVOKABLE void open(const QString &section) {
+        clearFromChat();
         show();
         setSection(section);
     }
-    Q_INVOKABLE void back() { setSection({}); }
+    // Files ("files") or Changes ("review") opened from a chat's menu.
+    Q_INVOKABLE void openFromChat(const QString &section) {
+        if (!m_fromChat) {
+            m_fromChat = true;
+            emit fromChatChanged();
+        }
+        show();
+        setSection(section);
+    }
+    Q_INVOKABLE void back() {
+        clearFromChat();
+        setSection({});
+    }
     // Settings, with New Bot open (from Ctrl+K).
     Q_INVOKABLE void askNewBot() {
+        clearFromChat();
         show();
         setSection({});
         emit newBotAsked();
@@ -40,19 +58,29 @@ public:
         emit shownChanged();
     }
     Q_INVOKABLE void hide() {
-        if (!m_shown)
+        if (!m_shown && !m_fromChat)
             return;
+        const bool wasShown = m_shown;
         m_shown = false;
+        clearFromChat();
         setSection({});
-        emit shownChanged();
+        if (wasShown)
+            emit shownChanged();
     }
 
 signals:
     void shownChanged();
+    void fromChatChanged();
     void newBotAsked();
     void sectionChanged();
 
 private:
+    void clearFromChat() {
+        if (!m_fromChat)
+            return;
+        m_fromChat = false;
+        emit fromChatChanged();
+    }
     void setSection(const QString &section) {
         if (m_section == section)
             return;
@@ -61,5 +89,6 @@ private:
     }
 
     bool m_shown = false;
+    bool m_fromChat = false;
     QString m_section;
 };

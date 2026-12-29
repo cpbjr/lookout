@@ -751,6 +751,23 @@ Above the composer a chip reads localhost:5173 and one reads 127.0.0.1:3000/api;
 
 5. Quit and reopen Lookout, then open the same chat: the chips are still there, and any dismissed address stays dismissed. In ~/.config/lookout/settings.json, browser_previews holds the addresses per chat (no secrets).
 
+## O42: Files, Changes and session worktrees from a chat's menu (Phase 5)
+
+Restart the fake gateway first.
+
+```bash
+NOW=$(date +%s)
+curl -s -X POST http://127.0.0.1:9400/__fixture/chats -d '{"c-site": {"title": "Site work", "cwd": "/home/hermes/projects/site", "last_active": '$((NOW-60))', "messages": [{"role": "user", "content": "Open the files"}]}, "c-nofolder": {"title": "No folder chat", "last_active": '$((NOW-120))', "messages": [{"role": "user", "content": "Hello"}]}}'
+curl -s -X POST http://127.0.0.1:9400/__fixture/worktrees -d '{"session_id": "c-site", "worktrees": [{"path": "/home/hermes/projects/notes", "branch": "feat/menu", "repo": "/home/hermes/projects/site", "subagent_id": "sub-1", "goal": "Fix the menu"}]}'
+```
+
+1. In the Chats list, right-click Site work: Files and Changes are in the menu. Press Files: the header says Files, the folder is /home/hermes/projects/site with "The folder of “Site work”", and Worktrees lists feat/menu · /home/hermes/projects/site, its path, and Subagent sub-1 · Fix the menu.
+2. Press the worktree row: Files shows /home/hermes/projects/notes with "Session worktree" and todo.txt. Press Use Chat’s Folder: back to site.
+3. Press ‹ Back: it returns to the chat, not Settings.
+4. Right-click Site work and press Changes: the header says Changes, with src/app.py "+3 −1" and NEW.md "+5"; open src/app.py and see the coloured diff. Press ‹ Back: back to the chat.
+5. Right-click No folder chat and press Files: "No Folder Yet" with "This chat has no folder on your gateway yet. Its files show here once it has one." rather than the gateway's default folder. Press ‹ Back.
+6. Run `curl -s -X POST http://127.0.0.1:9400/__fixture/worktrees -d '{"unsupported": true}'` and open Site work › Files again: no Worktrees section and no error. On your own gateway, a Hermes with session.worktrees lists the chat's worktrees and opens their checkouts; an older gateway hides the section with no error.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

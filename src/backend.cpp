@@ -520,7 +520,8 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_messaging.back();
             m_messaging.load(m_profile);
         }
-        if (m_settings.section() == QLatin1String("files") || m_settings.section() == QLatin1String("review")) {
+        if ((m_settings.section() == QLatin1String("files") || m_settings.section() == QLatin1String("review"))
+            && !m_settings.fromChat()) {
             // The chat on screen, for "the folder of your chat".
             QString cwd, title;
             for (const Sessions::Row &row : m_sessionRows)
@@ -528,7 +529,8 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
                     cwd = row.cwd;
                     title = Sessions::titleOf(row);
                 }
-            m_workspace.setChat(m_profile, cwd, title);
+            const QString session = !m_sessionId.isEmpty() ? m_sessionId : m_storedId;
+            m_workspace.setChat(m_profile, cwd, title, session);
             m_workspace.open(m_settings.section(), m_profile);
         }
         if (m_settings.section() == QLatin1String("import")) {
@@ -5220,6 +5222,49 @@ bool Backend::openChat(const QString &profile, const QString &id) {
         });
     }
     return true;
+}
+
+bool Backend::openChatFiles(const QString &profile, const QString &id, const QString &mode) {
+    if (m_client.status() != GatewayClient::Status::Connected || id.trimmed().isEmpty())
+        return false;
+    const QString wantedProfile = profile.isEmpty() ? QStringLiteral("default") : profile;
+    const Sessions::Row *hit = nullptr;
+    const auto findIn = [&](const QList<Sessions::Row> &rows) {
+        for (const Sessions::Row &row : rows) {
+            const QString rowProfile = row.profile.isEmpty() ? QStringLiteral("default") : row.profile;
+            if (row.id == id && rowProfile == wantedProfile) {
+                hit = &row;
+                return true;
+            }
+        }
+        return false;
+    };
+    if (!findIn(m_sessionRows) && !findIn(m_archivedRows))
+        for (const QList<Sessions::Row> &hits : std::as_const(m_searchHits))
+            if (findIn(hits))
+                break;
+    QString cwd;
+    QString title;
+    if (hit) {
+        cwd = hit->cwd;
+        title = Sessions::titleOf(*hit);
+    } else if (id == m_storedId || id == m_sessionId) {
+        cwd = currentChatFolder();
+        title = m_chatTitle.isEmpty() ? m_botName : m_chatTitle;
+    }
+    const bool openNow = (id == m_storedId || id == m_sessionId) && !m_sessionId.isEmpty();
+    const QString session = openNow ? m_sessionId : id;
+    const QString section = mode == QLatin1String("review") ? QStringLiteral("review") : QStringLiteral("files");
+    m_settings.openFromChat(section);
+    m_workspace.openForChat(section, wantedProfile, cwd, title, session);
+    return true;
+}
+
+void Backend::closeChatWorkspace() {
+    if (m_settings.fromChat())
+        m_settings.hide();
+    else
+        m_settings.back();
 }
 
 bool Backend::openBotChat() {
