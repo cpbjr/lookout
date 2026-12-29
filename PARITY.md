@@ -43,7 +43,7 @@ The HQ sources name folders in HQ's `docs/spec/` and its app code, read 2026-12-
 
 | Status | HQ feature | HQ source | Lookout on Omarchy | Phase |
 |---|---|---|---|---|
-| In progress: Files and Review under Settings (see the More pages row). No Files or Changes from a chat's menu, or session worktrees, yet | Files, Changes (diffs) and session worktrees | README, parity ledger | A file browser and a diff view. | 5 |
+| In progress: Files and Review under Settings (see the More pages row), and from a chat's menu: Files and Changes open that chat's folder in place with Back to the chat, the chat's folder only (No Folder Yet when it has none), and its session worktrees from session.worktrees listed under Worktrees (branch, repo, path, subagent, goal) to open their checkout, hidden with no error on older gateways; to check locally (O42) | Files, Changes (diffs) and session worktrees | README, parity ledger | A file browser and a diff view. | 5 |
 | Not started | Terminal with tabs and copy and paste | `docs/spec/terminal.md` | A terminal pane in the window. | 5 |
 | Not started | Shared browser: watch a bot's browser and take control | README, `docs/browser-workspace.md` | A live view in a pane. Needs HQ's browser add-on on the gateway. | 5 |
 | In progress: local dev-server addresses from the bot's replies offered above the composer, up to four recent per chat, each dismissed with its ×; pressing one or clicking a local link in a reply opens it in a Chrome app window beside Lookout; other links open in your browser; to check locally (O41) | Browser beside a chat, for previews of local dev servers | `docs/browser-workspace.md` | Previews open as Chrome app windows beside Lookout. | 5 |

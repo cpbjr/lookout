@@ -129,7 +129,8 @@ STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'his
          'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': [],
          'process_reads': 0, 'process_params': [], 'compresses': [], 'side_tasks': [], 'inbox_calls': [],
          'toolset_config_reads': [], 'toolset_provider_writes': [], 'toolset_post_setups': [],
-         'toolset_model_reads': [], 'toolset_model_writes': [], 'terminal_writes': [], 'env_reveals': []}
+         'toolset_model_reads': [], 'toolset_model_writes': [], 'terminal_writes': [], 'env_reveals': [],
+         'worktree_reads': []}
 QUEUE = {}       # request_id -> entry
 ASKS = {}        # srq id -> Ask, the questions and prompts still waiting
 DISPLAY = {'show_reasoning': True, 'tool_progress': 'all'}   # GET /api/config's display section
@@ -170,6 +171,8 @@ FILES = {}       # the gateway's files, by path: what uploads stored and downloa
 # PROJECTS_OFF answers -32601 to projects.*, like a Hermes without projects.
 PROJECTS = {}
 PROJECTS_OFF = set()
+# Session worktrees (Hermes 1.0, session.worktrees): POST /__fixture/worktrees {"sessions": {id: [...]}, "unsupported": bool}.
+WORKTREES = {'unsupported': False, 'sessions': {}}
 # Each bot's capabilities, by profile (POST /__fixture/capabilities): {"skills": [...], "toolsets": [...],
 # "servers": [...] (with "status"), "plugins": [...]}, and "refuse": {name: [status, detail]} to refuse a write.
 CAPS = {}
@@ -2518,6 +2521,24 @@ def rpc(sock, method, params):
             return {'logged_in': True, 'free_tier_account': False, 'error': 'portal timeout'}
         return {'logged_in': True, 'free_tier_account': False,
                 'usage': {'available': True, 'total_spendable_display': '$7.50'}, 'balance_display': '$3.40'}
+    if method == 'session.worktrees':
+        if set(params) - {'session_id', 'profile'} or not params.get('session_id'):
+            raise RpcError(4000, 'invalid params for session.worktrees')
+        sid = params['session_id']
+        with LOCK:
+            STATE['worktree_reads'].append(dict(params))
+            if WORKTREES['unsupported']:
+                raise RpcError(-32601, 'Method not found: session.worktrees')
+            rows = WORKTREES['sessions'].get(sid)
+            if rows is None:
+                for stored, chat in CHATS.items():
+                    if chat.get('runtime') == sid and stored in WORKTREES['sessions']:
+                        rows = WORKTREES['sessions'][stored]
+                        break
+                    if stored == sid and stored in WORKTREES['sessions']:
+                        rows = WORKTREES['sessions'][stored]
+                        break
+            return {'worktrees': list(rows or [])}
     if method == 'session.compress':
         if set(params) - {'session_id', 'profile', 'focus_topic'} or not params.get('session_id'):
             raise RpcError(4000, 'invalid params for session.compress')
@@ -3704,6 +3725,16 @@ def handler(gateway):
                     for profile, projects in body.items():
                         PROJECTS[profile] = list(projects)
                     return self.reply(200, {'projects': PROJECTS, 'off': sorted(PROJECTS_OFF)})
+            if path == '/__fixture/worktrees':
+                body = self.body_json()
+                with LOCK:
+                    if 'unsupported' in body:
+                        WORKTREES['unsupported'] = bool(body['unsupported'])
+                    if 'sessions' in body:
+                        WORKTREES['sessions'] = {str(k): list(v) for k, v in body['sessions'].items()}
+                    if 'session_id' in body:
+                        WORKTREES['sessions'][str(body['session_id'])] = list(body.get('worktrees', []))
+                    return self.reply(200, {'unsupported': WORKTREES['unsupported'], 'sessions': WORKTREES['sessions']})
             if path == '/api/files/mkdir':
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})

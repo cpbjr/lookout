@@ -3,6 +3,7 @@
 #pragma once
 
 #include <QHash>
+#include <QJsonObject>
 #include <QObject>
 #include <QPointer>
 #include <QUrl>
@@ -50,6 +51,9 @@ QString statusLetter(const QString &status);
 bool isNotGit(const QString &reason);
 // A file read as text first (a text extension, or none); anything else is opened in its app.
 bool opensAsText(const QString &name);
+// The session's git worktrees from session.worktrees (Hermes 1.0): [{path, branch, repo, subagentId, goal}].
+// A row without a path and repo is left out.
+QVariantList worktrees(const QJsonObject &answer);
 
 } // namespace Workspace
 
@@ -60,9 +64,13 @@ class WorkspacePage : public QObject {
     Q_PROPERTY(QString mode READ mode NOTIFY changed)
     Q_PROPERTY(QString root READ root NOTIFY changed)
     Q_PROPERTY(QString rootShown READ rootShown NOTIFY changed)
-    // Where the root came from, in words.
+    // Where the root came from, in words, and "chosen", "chat", "gateway" or "worktree".
     Q_PROPERTY(QString rootLine READ rootLine NOTIFY changed)
+    Q_PROPERTY(QString rootSource READ rootSource NOTIFY changed)
+    Q_PROPERTY(bool forChat READ forChat NOTIFY changed)
     Q_PROPERTY(bool chosen READ chosen NOTIFY changed)
+    // The open chat's git worktrees (Hermes 1.0, session.worktrees), empty on older gateways.
+    Q_PROPERTY(QVariantList worktrees READ worktrees NOTIFY worktreesChanged)
     Q_PROPERTY(bool loading READ loading NOTIFY changed)
     // Files: the folder being looked at, and what's in it.
     Q_PROPERTY(QString dir READ dir NOTIFY changed)
@@ -89,8 +97,8 @@ public:
     void setClient(GatewayClient *client) { m_client = client; }
     // Where the chosen folders are kept (per gateway); none keeps them for this run only.
     void setStore(const QString &directory);
-    // The chat on screen: its bot, folder and title, for "the folder of your chat".
-    void setChat(const QString &profile, const QString &cwd, const QString &title);
+    // The chat on screen: its bot, folder, title and session, for "the folder of your chat" and its worktrees.
+    void setChat(const QString &profile, const QString &cwd, const QString &title, const QString &sessionId = {});
     void setHome(const QString &home) { m_home = home; }
     // For tests: what opens a downloaded file, and where downloads go.
     void setOpener(std::function<void(const QUrl &)> opener) { m_opener = std::move(opener); }
@@ -101,7 +109,10 @@ public:
     QString root() const { return m_root.path; }
     QString rootShown() const { return Workspace::display(m_root.path, m_home); }
     QString rootLine() const;
+    QString rootSource() const { return m_root.source; }
+    bool forChat() const { return m_forChat; }
     bool chosen() const { return m_root.source == QLatin1String("chosen"); }
+    QVariantList worktrees() const { return m_worktrees; }
     bool loading() const { return m_loading; }
     QString dir() const { return m_dir; }
     QString dirShown() const { return Workspace::display(m_dir, m_home); }
@@ -121,6 +132,11 @@ public:
 
     // Opens Files or Review for a bot, from its root.
     Q_INVOKABLE void open(const QString &mode, const QString &profile = {});
+    // Opens Files or Review for a chat from its menu: that chat's folder only (No Folder Yet when it has none),
+    // and returns Back to the chat rather than Settings.
+    void openForChat(const QString &mode, const QString &profile, const QString &cwd, const QString &title,
+                     const QString &sessionId);
+    Q_INVOKABLE void openWorktree(const QString &path);
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void openDir(const QString &path);
     Q_INVOKABLE void up();
@@ -137,6 +153,7 @@ public:
 signals:
     void changed();
     void listChanged();
+    void worktreesChanged();
     void fileChanged();
     void pickChanged();
     void notice(const QString &text);
@@ -145,6 +162,7 @@ private:
     void start();
     void readDir(const QString &path);
     void readReview();
+    void readWorktrees();
     void readPick(const QString &path);
     void downloadAndOpen(const QString &path);
     void saveStore() const;
@@ -158,10 +176,13 @@ private:
     QString m_chatProfile;
     QString m_chatCwd;
     QString m_chatTitle;
+    QString m_chatSession;
+    bool m_forChat = false;
     QString m_home;
     QString m_profile = QStringLiteral("default");
     QString m_mode = QStringLiteral("files");
     Workspace::Root m_root;
+    QVariantList m_worktrees;
     bool m_loading = false;
     QString m_dir;
     QList<Workspace::Entry> m_entries;
@@ -175,6 +196,7 @@ private:
     QVariantList m_pickFolders;
     QString m_pickError;
     int m_generation = 0;
+    int m_worktreeGeneration = 0;
     int m_fileGeneration = 0;
     int m_pickGeneration = 0;
 };

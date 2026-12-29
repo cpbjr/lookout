@@ -166,6 +166,23 @@ bool opensAsText(const QString &fileName) {
     return text.contains(base.mid(dot + 1).toLower());
 }
 
+QVariantList worktrees(const QJsonObject &answer) {
+    QVariantList out;
+    for (const QJsonValue &value : answer.value("worktrees").toArray()) {
+        const QJsonObject item = value.toObject();
+        const QString path = item.value("path").toString().trimmed();
+        const QString repo = item.value("repo").toString().trimmed();
+        if (path.isEmpty() || repo.isEmpty())
+            continue;
+        out.append(QVariantMap{{"path", path},
+                               {"branch", item.value("branch").toString().trimmed()},
+                               {"repo", repo},
+                               {"subagentId", item.value("subagent_id").toString().trimmed()},
+                               {"goal", item.value("goal").toString().trimmed()}});
+    }
+    return out;
+}
+
 } // namespace Workspace
 
 namespace {
@@ -214,10 +231,11 @@ void WorkspacePage::saveStore() const {
     }
 }
 
-void WorkspacePage::setChat(const QString &profile, const QString &cwd, const QString &title) {
+void WorkspacePage::setChat(const QString &profile, const QString &cwd, const QString &title, const QString &sessionId) {
     m_chatProfile = profile.isEmpty() ? QStringLiteral("default") : profile;
     m_chatCwd = cwd;
     m_chatTitle = title;
+    m_chatSession = sessionId;
 }
 
 QString WorkspacePage::chatFolderFor(const QString &profile) const {
@@ -231,6 +249,8 @@ QString WorkspacePage::rootLine() const {
         return m_chatTitle.trimmed().isEmpty() ? tr("The folder of your last chat") : tr("The folder of “%1”").arg(m_chatTitle.trimmed());
     if (m_root.source == QLatin1String("gateway"))
         return tr("The default folder on the computer running Hermes");
+    if (m_root.source == QLatin1String("worktree"))
+        return tr("Session worktree");
     return {};
 }
 
@@ -246,12 +266,46 @@ QVariantList WorkspacePage::entries() const {
 }
 
 void WorkspacePage::open(const QString &mode, const QString &profile) {
+    m_forChat = false;
     m_mode = mode == QLatin1String("review") ? QStringLiteral("review") : QStringLiteral("files");
     if (!profile.isEmpty())
         m_profile = profile;
     closeFile();
     cancelPick();
+    readWorktrees();
     start();
+}
+
+void WorkspacePage::openForChat(const QString &mode, const QString &profile, const QString &cwd, const QString &title,
+                                const QString &sessionId) {
+    m_forChat = true;
+    m_mode = mode == QLatin1String("review") ? QStringLiteral("review") : QStringLiteral("files");
+    m_profile = profile.isEmpty() ? QStringLiteral("default") : profile;
+    m_chatProfile = m_profile;
+    m_chatCwd = cwd;
+    m_chatTitle = title;
+    m_chatSession = sessionId;
+    closeFile();
+    cancelPick();
+    readWorktrees();
+    start();
+}
+
+void WorkspacePage::openWorktree(const QString &path) {
+    const QString folder = Workspace::folder(path);
+    if (folder.isEmpty() || !m_client)
+        return;
+    m_mode = QStringLiteral("files");
+    m_root = {folder, QStringLiteral("worktree")};
+    m_dir = folder;
+    m_problem.clear();
+    m_entries.clear();
+    m_changes.clear();
+    m_notGit = false;
+    closeFile();
+    emit changed();
+    emit listChanged();
+    readDir(folder);
 }
 
 void WorkspacePage::refresh() {
@@ -270,7 +324,7 @@ void WorkspacePage::start() {
     m_entries.clear();
     m_changes.clear();
     m_notGit = false;
-    const QString chosenFolder = chosenFor(m_profile);
+    const QString chosenFolder = m_forChat ? QString() : chosenFor(m_profile);
     const QString chat = chatFolderFor(m_profile);
     const int generation = ++m_generation;
     const auto go = [this](const Workspace::Root &root) {
@@ -278,7 +332,14 @@ void WorkspacePage::start() {
         m_dir = root.path;
         if (root.path.isEmpty()) {
             m_loading = false;
-            m_problem = {{"title", tr("No Folder")}, {"body", tr("Choose a folder on the computer running Hermes to look in.")}};
+            if (m_forChat) {
+                m_problem = {{"title", tr("No Folder Yet")},
+                             {"body", m_mode == QLatin1String("review")
+                                          ? tr("This chat has no folder on your gateway yet. Its changes show here once it has one.")
+                                          : tr("This chat has no folder on your gateway yet. Its files show here once it has one.")}};
+            } else {
+                m_problem = {{"title", tr("No Folder")}, {"body", tr("Choose a folder on the computer running Hermes to look in.")}};
+            }
             emit changed();
             emit listChanged();
             return;
@@ -289,6 +350,11 @@ void WorkspacePage::start() {
         else
             readDir(root.path);
     };
+    if (m_forChat) {
+        if (!chat.isEmpty())
+            return go(Workspace::resolve({}, chat, {}));
+        return go({});
+    }
     if (!chosenFolder.isEmpty() || !chat.isEmpty())
         return go(Workspace::resolve(chosenFolder, chat, {}));
     m_loading = true;
@@ -331,6 +397,31 @@ void WorkspacePage::readDir(const QString &path) {
         m_entries = Workspace::sorted(entries);
         emit changed();
         emit listChanged();
+    });
+}
+
+void WorkspacePage::readWorktrees() {
+    const int generation = ++m_worktreeGeneration;
+    if (!m_client || m_chatSession.isEmpty() || m_chatProfile != m_profile) {
+        if (!m_worktrees.isEmpty()) {
+            m_worktrees.clear();
+            emit worktreesChanged();
+        }
+        return;
+    }
+    if (!m_worktrees.isEmpty()) {
+        m_worktrees.clear();
+        emit worktreesChanged();
+    }
+    m_client->call(QStringLiteral("session.worktrees"), QJsonObject{{"session_id", m_chatSession}, {"profile", m_chatProfile}},
+                   [this, generation](const QJsonValue &result, const QJsonObject &error) {
+        if (generation != m_worktreeGeneration)
+            return;
+        const QVariantList next = error.isEmpty() ? Workspace::worktrees(result.toObject()) : QVariantList{};
+        if (next != m_worktrees) {
+            m_worktrees = next;
+            emit worktreesChanged();
+        }
     });
 }
 
@@ -546,8 +637,12 @@ void WorkspacePage::useThisFolder() {
 }
 
 void WorkspacePage::useChatsFolder() {
-    if (!m_chosen.remove(m_profile))
-        return;
-    saveStore();
-    start();
+    bool removed = false;
+    if (!m_forChat) {
+        removed = m_chosen.remove(m_profile);
+        if (removed)
+            saveStore();
+    }
+    if (removed || m_root.source == QLatin1String("worktree"))
+        start();
 }

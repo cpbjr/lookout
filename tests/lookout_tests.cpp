@@ -16344,6 +16344,153 @@ private slots:
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }
+
+    void chatMenuOpensFilesChangesAndWorktrees() {
+        const QVariantList parsed = Workspace::worktrees(QJsonObject{{"worktrees", QJsonArray{
+            QJsonObject{{"path", " /tmp/wt "}, {"repo", " /repo "}, {"branch", " feat/x "}, {"subagent_id", " sub-1 "},
+                        {"goal", " Fix it "}},
+            QJsonObject{{"path", "/tmp/no-repo"}},
+            QJsonValue("bad")}}});
+        QCOMPARE(parsed.size(), 1);
+        const QVariantMap parsedTree = parsed.at(0).toMap();
+        QCOMPARE(parsedTree.value("path").toString(), QString("/tmp/wt"));
+        QCOMPARE(parsedTree.value("repo").toString(), QString("/repo"));
+        QCOMPARE(parsedTree.value("branch").toString(), QString("feat/x"));
+        QCOMPARE(parsedTree.value("subagentId").toString(), QString("sub-1"));
+        QCOMPARE(parsedTree.value("goal").toString(), QString("Fix it"));
+        QVERIFY(Workspace::worktrees(QJsonObject{}).isEmpty());
+
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double now = QDateTime::currentSecsSinceEpoch();
+        gateway.post("/__fixture/chats", {
+            {"c-site", QJsonObject{{"title", "Site work"}, {"cwd", "/home/hermes/projects/site"}, {"last_active", now - 60},
+                                   {"messages", QJsonArray{QJsonObject{{"role", "user"}, {"content", "Open files"}}}}}},
+            {"c-nofolder", QJsonObject{{"title", "No folder chat"}, {"last_active", now - 120},
+                                       {"messages", QJsonArray{QJsonObject{{"role", "user"}, {"content", "Hello"}}}}}}});
+        const QJsonObject tree{{"path", "/home/hermes/projects/notes"}, {"branch", "feat/menu"},
+                               {"repo", "/home/hermes/projects/site"}, {"subagent_id", "sub-1"}, {"goal", "Fix the menu"}};
+        gateway.post("/__fixture/worktrees", {{"session_id", "c-site"}, {"worktrees", QJsonArray{tree}}});
+
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.sessions()->count(), 2, 5000);
+        const auto rowOf = [&](const QString &id) {
+            for (int i = 0; i < backend.sessions()->count(); ++i)
+                if (backend.sessions()->rows().at(i).id == id)
+                    return i;
+            return -1;
+        };
+        const int siteRow = rowOf("c-site");
+        QVERIFY(siteRow >= 0);
+
+        // A chat's menu offers Files and Changes, opening that chat's folder in the workspace, Back to the chat.
+        auto *row = item(window->contentItem(), "sessionRow-" + QString::number(siteRow));
+        QVERIFY(row);
+        QVERIFY(QMetaObject::invokeMethod(row, "showMenu", Q_ARG(QVariant, 10), Q_ARG(QVariant, 10)));
+        auto *menu = window->findChild<QObject *>("sessionMenu");
+        QTRY_VERIFY(menu->property("opened").toBool());
+        auto *filesItem = window->findChild<QQuickItem *>("sessionFiles");
+        auto *changesItem = window->findChild<QQuickItem *>("sessionChanges");
+        QVERIFY(filesItem && changesItem);
+        QCOMPARE(filesItem->property("text").toString(), QString("Files"));
+        QCOMPARE(changesItem->property("text").toString(), QString("Changes"));
+        QVERIFY(filesItem->property("enabled").toBool());
+        QVERIFY(QMetaObject::invokeMethod(filesItem, "triggered"));
+        QMetaObject::invokeMethod(menu, "close");
+        QTRY_VERIFY(!menu->property("opened").toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(backend.settings()->shown() && backend.settings()->fromChat()
+                                     && backend.settings()->section() == "files", 5000);
+        auto *ws = backend.workspace();
+        auto *view = item(window->contentItem(), "workspaceView");
+        QTRY_VERIFY(view->isVisible());
+        QTRY_COMPARE_WITH_TIMEOUT(ws->root(), QString("/home/hermes/projects/site"), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(item(view, "workspaceRootLine")->property("text").toString(),
+                                  QString("The folder of “Site work”"), 5000);
+        QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Files"));
+        QTRY_COMPARE_WITH_TIMEOUT(ws->worktrees().size(), 1, 5000);
+        const QVariantMap treeRow = ws->worktrees().at(0).toMap();
+        QCOMPARE(treeRow.value("path").toString(), QString("/home/hermes/projects/notes"));
+        QCOMPARE(treeRow.value("branch").toString(), QString("feat/menu"));
+        QCOMPARE(treeRow.value("repo").toString(), QString("/home/hermes/projects/site"));
+        QCOMPARE(treeRow.value("subagentId").toString(), QString("sub-1"));
+        QCOMPARE(treeRow.value("goal").toString(), QString("Fix the menu"));
+        const QJsonArray reads = gateway.state().value("worktree_reads").toArray();
+        QVERIFY(!reads.isEmpty());
+        QCOMPARE(reads.last().toObject().value("session_id").toString(), QString("c-site"));
+        auto *trees = item(view, "workspaceWorktrees");
+        QTRY_VERIFY(trees->isVisible());
+        auto *firstTree = item(view, "workspaceWorktree-0");
+        QVERIFY(firstTree);
+        QMetaObject::invokeMethod(firstTree, "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(ws->root(), QString("/home/hermes/projects/notes"), 5000);
+        QCOMPARE(ws->rootLine(), QString("Session worktree"));
+        QTRY_VERIFY(item(view, "workspaceEntry-0") && item(view, "workspaceEntry-0")->isVisible());
+        QTRY_VERIFY(item(view, "workspaceUseChat")->isVisible());
+        QMetaObject::invokeMethod(item(view, "workspaceUseChat"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(ws->root(), QString("/home/hermes/projects/site"), 5000);
+        auto *back = item(view, "workspaceBack");
+        QCOMPARE(back->property("text").toString(), QString("‹  Back"));
+        QMetaObject::invokeMethod(back, "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.settings()->shown() && !backend.settings()->fromChat(), 5000);
+        QTRY_VERIFY(!view->isVisible());
+
+        QVERIFY(QMetaObject::invokeMethod(changesItem, "triggered"));
+        QTRY_VERIFY_WITH_TIMEOUT(backend.settings()->shown() && backend.settings()->fromChat()
+                                     && backend.settings()->section() == "review", 5000);
+        QTRY_VERIFY(view->isVisible());
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "botName")->property("text").toString() == "Changes", 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(ws->changes().size(), 2, 5000);
+        QVERIFY(!item(view, "workspaceWorktrees")->isVisible());
+        QMetaObject::invokeMethod(item(view, "workspaceBack"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.settings()->shown(), 5000);
+
+        // A chat without a folder says so instead of falling back to the gateway's default.
+        QVERIFY(backend.openChatFiles("default", "c-nofolder", "files"));
+        QTRY_VERIFY_WITH_TIMEOUT(backend.settings()->shown() && backend.settings()->fromChat(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(ws->problem().value("title").toString(), QString("No Folder Yet"), 5000);
+        QCOMPARE(ws->problem().value("body").toString(),
+                 QString("This chat has no folder on your gateway yet. Its files show here once it has one."));
+        QVERIFY(ws->root().isEmpty());
+        QTRY_VERIFY(item(view, "workspaceProblem")->isVisible());
+        QVERIFY(backend.openChatFiles("default", "c-nofolder", "review"));
+        QTRY_VERIFY_WITH_TIMEOUT(ws->mode() == "review", 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(ws->problem().value("body").toString(),
+                                  QString("This chat has no folder on your gateway yet. Its changes show here once it has one."), 5000);
+        backend.closeChatWorkspace();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.settings()->shown(), 5000);
+
+        // An older gateway without session.worktrees shows no worktrees and no error.
+        gateway.post("/__fixture/worktrees", {{"unsupported", true}});
+        QVERIFY(backend.openChatFiles("default", "c-site", "files"));
+        QTRY_VERIFY_WITH_TIMEOUT(backend.settings()->shown() && ws->root() == "/home/hermes/projects/site", 5000);
+        QTRY_VERIFY(ws->worktrees().isEmpty());
+        QTRY_VERIFY(!item(view, "workspaceWorktrees")->isVisible());
+        backend.closeChatWorkspace();
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
 };
 
 QTEST_MAIN(LookoutTests)

@@ -437,6 +437,9 @@ public:
     Q_INVOKABLE void loadSessions();
     Q_INVOKABLE void searchSessions(const QString &query);
     Q_INVOKABLE bool openChat(const QString &profile, const QString &id);
+    // A chat's menu › Files or Changes ("files"/"review"): that chat's folder in the workspace, Back to the chat.
+    Q_INVOKABLE bool openChatFiles(const QString &profile, const QString &id, const QString &mode);
+    Q_INVOKABLE void closeChatWorkspace();
     Q_INVOKABLE bool openBotChat();
     // A bot's own chat: the one it has, or a new one made for it (hidden from Sessions, as HQ makes it).
     Q_INVOKABLE bool openBot(const QString &profile);

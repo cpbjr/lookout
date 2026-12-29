@@ -1110,6 +1110,20 @@ Rectangle {
                         onTriggered: projectDialog.ask(rowMenu.row.profile, rowMenu.row.sessionId)
                     }
                 }
+                MenuSeparator {}
+                MenuItem {
+                    objectName: "sessionFiles"
+                    text: qsTr("Files")
+                    enabled: rowMenu.row !== null && backend.status === "connected"
+                    onTriggered: backend.openChatFiles(rowMenu.row.profile, rowMenu.row.sessionId, "files")
+                }
+                MenuItem {
+                    objectName: "sessionChanges"
+                    text: qsTr("Changes")
+                    enabled: rowMenu.row !== null && backend.status === "connected"
+                    onTriggered: backend.openChatFiles(rowMenu.row.profile, rowMenu.row.sessionId, "review")
+                }
+                MenuSeparator {}
                 MenuItem {
                     objectName: "sessionArchive"
                     text: rowMenu.row && rowMenu.row.archived ? qsTr("Unarchive") : qsTr("Archive")
