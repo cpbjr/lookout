@@ -8406,9 +8406,9 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "capabilityRow-0"), 5000);
         QTRY_VERIFY_WITH_TIMEOUT(item(view, "allToolsRow") && item(view, "allToolsRow")->isVisible(), 5000);
         QVERIFY(item(view, "toolsSortButton")->isVisible());
-        QCOMPARE(item(view, "capabilityRow-0")->property("title").toString(), QString("Web"));
         QTRY_VERIFY_WITH_TIMEOUT(backend.capabilities()->toolsUsageAvailable()
                                  && backend.capabilities()->items()->rows().at(0).title == "Web", 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(item(view, "capabilityRow-0")->property("title").toString(), QString("Web"), 5000);
         // A tool's page: tools, providers, keys dialog, one-time install and Back.
         QMetaObject::invokeMethod(item(window->contentItem(), "capabilityRow-0"), "clicked");
         QTRY_VERIFY_WITH_TIMEOUT(backend.capabilities()->toolOpen(), 5000);
