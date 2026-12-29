@@ -34,6 +34,7 @@
 #include "providers.h"
 #include "delegation.h"
 #include "passwords.h"
+#include "presence.h"
 #include "messaging.h"
 #include "palette.h"
 #include "starmap.h"
@@ -182,6 +183,8 @@ class Backend : public QObject {
     Q_PROPERTY(bool hasOlder READ hasOlder NOTIFY olderChanged)
     Q_PROPERTY(bool loadingOlder READ loadingOlder NOTIFY olderChanged)
     Q_PROPERTY(QString botName READ botName NOTIFY botChanged)
+    // What the open chat's bot is doing outside its chat (spec 3x-presence), or empty.
+    Q_PROPERTY(QString presenceText READ presenceText NOTIFY presenceChanged)
     // The bot in use, by profile.
     Q_PROPERTY(QString botProfile READ botProfile NOTIFY botChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
@@ -298,6 +301,7 @@ public:
     bool hasOlder() const { return m_hasOlder; }
     bool loadingOlder() const { return m_loadingOlder; }
     QString botName() const { return m_botName; }
+    QString presenceText() const { return m_presenceText; }
     bool busy() const { return m_busy; }
     // Signed in, the chat bound, and its stored history read (or found unreadable).
     bool ready() const {
@@ -616,6 +620,7 @@ public:
 
 signals:
     void statusChanged();
+    void presenceChanged();
     void gatewayChanged();
     // A command's words for the message field, to finish and send.
     void prefill(const QString &text);
@@ -939,8 +944,14 @@ private:
     // An event of a thread live on this connection; true when it was one.
     bool threadEvent(const QString &type, const QString &sessionId, const QJsonObject &payload);
     void showBots();
+    void applyPresence();
+    void updatePresenceText();
+    QString presenceOwner(const QString &runtimeId) const;
     // profiles.configure with the bot's whole merged meta, as HQ writes it (no compare-and-swap for this key).
     void writeBotMeta(const QString &profile, const QJsonObject &patch, const QString &failed);
+    PresencePage m_presence;
+    QHash<QString, QString> m_presenceLines;
+    QString m_presenceText;
     QString m_botChatId;
     QString m_chatTitle; // the open chat's, as the list or the opener named it
     QList<Sessions::Row> m_sessionRows;

@@ -48,6 +48,7 @@
 #include "artifacts.h"
 #include "artifactspage.h"
 #include "projects.h"
+#include "presence.h"
 #include "capabilities.h"
 #include "connectapps.h"
 #include "botnames.h"
@@ -5177,7 +5178,8 @@ private slots:
             backend.setBarPath(path);
             backend.start(gateway.config(), gateway.password);
             QTRY_COMPARE_WITH_TIMEOUT(bar().value("connected").toInt(), 1, 10000);
-            QCOMPARE(bar(), QJsonObject({{"running", true}, {"waiting", 0}, {"gateways", 1}, {"connected", 1}}));
+            QCOMPARE(bar(), QJsonObject({{"running", true}, {"waiting", 0}, {"gateways", 1}, {"connected", 1},
+                                         {"present", QJsonArray()}}));
             QCOMPARE(mode(path), 0600);
             // An approval and a prompt both count as waiting.
             QTRY_VERIFY(backend.ready());
@@ -16488,6 +16490,237 @@ private slots:
         QTRY_VERIFY(ws->worktrees().isEmpty());
         QTRY_VERIFY(!item(view, "workspaceWorktrees")->isVisible());
         backend.closeChatWorkspace();
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void presenceRulesFollowHQsSpec() {
+        // Screen tools are browser_ and computer_use; nothing else changes presence.
+        QVERIFY(!Presence::isScreenTool(QString()));
+        QVERIFY(Presence::isScreenTool("computer_use_click"));
+        QVERIFY(Presence::isScreenTool("browser_navigate"));
+        QVERIFY(Presence::isBrowserTool("browser_navigate"));
+        QVERIFY(!Presence::isBrowserTool("computer_use_click"));
+        QVERIFY(!Presence::isScreenTool("terminal"));
+        QVERIFY(!Presence::isScreenTool("BROWSER_navigate"));
+        QCOMPARE(Presence::webHost("https://www.example.test/sign-in"), QString("example.test"));
+        QCOMPARE(Presence::webHost("http://localhost:5173/"), QString("localhost:5173"));
+        QVERIFY(Presence::webHost("about:blank").isEmpty());
+        QVERIFY(Presence::webHost(QString()).isEmpty());
+        QVERIFY(Presence::webHost("javascript:alert(1)").isEmpty());
+
+        // The plugin's list: active/inactive rows, hosts, asking, held, handed over and absent active.
+        const QJsonObject row{{"id", "0123456789abcdef01234567"}, {"profile", "ivy"}, {"session_id", "s1"},
+                              {"url", "https://www.example.test/sign-in"}, {"busy", 1}, {"active", true}, {"agent_at", 1000}};
+        const QJsonObject frame{{"schema", "dispatch-browser.list.v3"}, {"protocol", 3}, {"browsers", QJsonArray{row}}};
+        const auto parsed = Presence::parseList(frame, 1000000);
+        QVERIFY(parsed && parsed->size() == 1);
+        QCOMPARE(parsed->first().profile, QString("ivy"));
+        QCOMPARE(parsed->first().sessionId, QString("s1"));
+        QVERIFY(parsed->first().inUse());
+        QString host;
+        QCOMPARE(Presence::statusOf(&parsed->first(), &host), Presence::BrowserStatus::Browsing);
+        QCOMPARE(host, QString("example.test"));
+        Presence::BrowserRow changed = parsed->first();
+        changed.ask = "Sign in to Example";
+        QCOMPARE(Presence::statusOf(&changed), Presence::BrowserStatus::Asking);
+        changed.control = "person";
+        QCOMPARE(Presence::statusOf(&changed), Presence::BrowserStatus::Person);
+        changed.control = "bot";
+        changed.ask.clear();
+        changed.control = "waiting";
+        QCOMPARE(Presence::statusOf(&changed), Presence::BrowserStatus::Waiting);
+        changed.control = "bot";
+        changed.url = "about:blank";
+        QCOMPARE(Presence::statusOf(&changed), Presence::BrowserStatus::Using);
+        changed.active = false;
+        changed.busy = 0;
+        QVERIFY(!changed.inUse());
+        QCOMPARE(Presence::statusOf(&changed), Presence::BrowserStatus::None);
+        QVERIFY(Presence::newestInUse(*parsed, "ivy") != nullptr);
+        QVERIFY(Presence::newestInUse(*parsed, "hermes") == nullptr);
+
+        // Older frames with no active flag infer it from agent_at, inside 90 seconds.
+        QJsonObject inferred = row;
+        inferred.remove("active");
+        inferred.insert("busy", 0);
+        const QJsonObject oldFrame{{"schema", "dispatch-browser.list.v3"}, {"protocol", 3}, {"browsers", QJsonArray{inferred}}};
+        const auto fresh = Presence::parseList(oldFrame, 1000 * 1000 + 5000);
+        QVERIFY(fresh && fresh->first().active);
+        const auto stale = Presence::parseList(oldFrame, 1000 * 1000 + 95000);
+        QVERIFY(stale && !stale->first().active);
+        QVERIFY(!Presence::parseList(QJsonObject{{"schema", "other"}, {"browsers", QJsonArray()}}, 0));
+        QVERIFY(!Presence::parseList(QJsonObject{{"schema", "dispatch-browser.list.v3"}}, 0));
+
+        // Screen use lasts 90 seconds, moves with a new tool start, and clears when the reply finishes.
+        Presence::ComputerActivity activity;
+        activity.started("ivy", 1000);
+        QVERIFY(activity.active("ivy", 1000 + 89999));
+        QVERIFY(!activity.active("ivy", 1000 + 90000));
+        QCOMPARE(activity.nextExpiry(), qint64(91000));
+        activity.started("ivy", 1000 + 60000);
+        QCOMPARE(activity.nextExpiry(), qint64(1000 + 150000));
+        QVERIFY(activity.replyFinished("ivy"));
+        QVERIFY(!activity.replyFinished("ivy"));
+        QVERIFY(activity.isEmpty());
+        activity.started("a", 0);
+        activity.started("b", 100000);
+        QVERIFY(activity.prune(90000));
+        QCOMPARE(activity.activeProfiles(90000), QSet<QString>{"b"});
+    }
+
+    void presenceLinesFollowScreenAndBrowserUse() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/bots", {{"research", QJsonObject{{"description", "Looks things up"},
+            {"ui_meta", QJsonObject{{"hermes-bots", QJsonObject{{"display_name", "Research"}}}}}}}});
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/lookout/bar.json";
+        const auto bar = [&] {
+            QFile file(path);
+            return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object() : QJsonObject();
+        };
+        Backend backend;
+        backend.setBarPath(path);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        BotModel *bots = backend.bots();
+        QCOMPARE(bots->count(), 2);
+        const int researchRow = bots->data(bots->index(0), BotModel::ProfileRole).toString() == "research" ? 0 : 1;
+        QCOMPARE(bots->data(bots->index(researchRow), BotModel::ProfileRole).toString(), QString("research"));
+        // The browser plugin's activity list is connected and starts empty.
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.post("/__fixture/presence").value("activity_sockets").toInt(), 1, 5000);
+        QVERIFY(backend.presenceText().isEmpty());
+        QCOMPARE(bots->data(bots->index(0), BotModel::PresenceRole).toString(), QString());
+
+        // A screen tool in the open chat marks its bot for 90 seconds, in the row, the chat and the bar.
+        gateway.post("/__fixture/emit", {{"type", "tool.start"}, {"session_id", "c0ffee01"},
+            {"payload", QJsonObject{{"tool_id", "t1"}, {"name", "computer_use_click"}}}});
+        QTRY_COMPARE_WITH_TIMEOUT(backend.presenceText(), QString("Using its computer"), 5000);
+        QCOMPARE(bots->data(bots->index(0), BotModel::PresenceRole).toString(), QString("Using its computer"));
+        QCOMPARE(bots->data(bots->index(researchRow), BotModel::PresenceRole).toString(), QString());
+        QTRY_VERIFY_WITH_TIMEOUT(bar().value("present").toArray().size() == 1, 5000);
+        QJsonObject present = bar().value("present").toArray().at(0).toObject();
+        QCOMPARE(present.value("profile").toString(), QString("default"));
+        QCOMPARE(present.value("name").toString(), QString("Hermes"));
+        QCOMPARE(present.value("line").toString(), QString("Using its computer"));
+        // A non-screen tool changes nothing; the reply finishing clears it.
+        gateway.post("/__fixture/emit", {{"type", "tool.start"}, {"session_id", "c0ffee01"},
+            {"payload", QJsonObject{{"tool_id", "t2"}, {"name", "terminal"}}}});
+        QTest::qWait(100);
+        QCOMPARE(backend.presenceText(), QString("Using its computer"));
+        gateway.post("/__fixture/emit", {{"type", "message.complete"}, {"session_id", "c0ffee01"},
+            {"payload", QJsonObject{{"text", ""}}}});
+        QTRY_VERIFY_WITH_TIMEOUT(backend.presenceText().isEmpty(), 5000);
+        QCOMPARE(bots->data(bots->index(0), BotModel::PresenceRole).toString(), QString());
+        QTRY_VERIFY_WITH_TIMEOUT(bar().value("present").toArray().isEmpty(), 5000);
+
+        // The browser plugin's list gives the bot's row its browser line, with the exact words.
+        const double now = double(QDateTime::currentSecsSinceEpoch());
+        const auto browser = [&](const QJsonObject &extra) {
+            QJsonObject row{{"id", "0123456789abcdef01234567"}, {"profile", "research"}, {"session_id", "s1"},
+                            {"url", "https://www.example.test/sign-in"}, {"busy", 1}, {"active", true}, {"agent_at", now}};
+            for (auto it = extra.begin(); it != extra.end(); ++it)
+                row.insert(it.key(), it.value());
+            gateway.post("/__fixture/presence", {{"browsers", QJsonArray{row}}});
+        };
+        browser({});
+        QTRY_COMPARE_WITH_TIMEOUT(bots->data(bots->index(researchRow), BotModel::PresenceRole).toString(),
+                                  QString("Browsing example.test"), 5000);
+        QVERIFY(bots->data(bots->index(researchRow), BotModel::PresenceBrowserRole).toBool());
+        browser({{"ask", "Sign in to Example"}});
+        QTRY_COMPARE_WITH_TIMEOUT(bots->data(bots->index(researchRow), BotModel::PresenceRole).toString(),
+                                  QString("Needs you in its browser"), 5000);
+        browser({{"ask", QJsonValue()}, {"control", "person"}});
+        QTRY_COMPARE_WITH_TIMEOUT(bots->data(bots->index(researchRow), BotModel::PresenceRole).toString(),
+                                  QString("You’re using its browser"), 5000);
+        browser({{"control", "waiting"}});
+        QTRY_COMPARE_WITH_TIMEOUT(bots->data(bots->index(researchRow), BotModel::PresenceRole).toString(),
+                                  QString("Handing you its browser…"), 5000);
+        browser({{"control", "bot"}, {"url", "about:blank"}});
+        QTRY_COMPARE_WITH_TIMEOUT(bots->data(bots->index(researchRow), BotModel::PresenceRole).toString(),
+                                  QString("Using its browser"), 5000);
+        browser({{"active", false}, {"busy", 0}});
+        QTRY_VERIFY_WITH_TIMEOUT(bots->data(bots->index(researchRow), BotModel::PresenceRole).toString().isEmpty(), 5000);
+        QVERIFY(!bots->data(bots->index(researchRow), BotModel::PresenceBrowserRole).toBool());
+        // Browser use for the open chat's bot also shows in the chat header and the bar.
+        QJsonObject chatBrowser{{"id", "abcdef0123456789abcdef01"}, {"profile", "default"}, {"session_id", "s1"},
+                                {"url", "https://www.example.test/"}, {"busy", 1}, {"active", true}, {"agent_at", now}};
+        gateway.post("/__fixture/presence", {{"browsers", QJsonArray{chatBrowser}}});
+        QTRY_COMPARE_WITH_TIMEOUT(backend.presenceText(), QString("Browsing example.test"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(bar().value("present").toArray().size() == 1, 5000);
+        QCOMPARE(bar().value("present").toArray().at(0).toObject().value("line").toString(), QString("Browsing example.test"));
+    }
+
+    void presenceStaysQuietWithoutTheBrowserPlugin() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/presence", {{"plugin", "missing"}});
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.post("/__fixture/presence").value("health_reads").toInt(), 2, 5000);
+        QTest::qWait(400);
+        QJsonObject seen = gateway.post("/__fixture/presence");
+        QCOMPARE(seen.value("health_reads").toInt(), 2); // tried new and legacy once, then stayed quiet
+        QCOMPARE(seen.value("activity_sockets").toInt(), 0);
+        QVERIFY(backend.presenceText().isEmpty());
+        // Screen tools still show without the browser plugin.
+        gateway.post("/__fixture/emit", {{"type", "tool.start"}, {"session_id", "c0ffee01"},
+            {"payload", QJsonObject{{"tool_id", "t1"}, {"name", "computer_use_click"}}}});
+        QTRY_COMPARE_WITH_TIMEOUT(backend.presenceText(), QString("Using its computer"), 5000);
+    }
+
+    void windowShowsPresenceInChat() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto *presence = item(window->contentItem(), "chatPresence");
+        auto *line = item(window->contentItem(), "botLine-0");
+        QVERIFY(presence && line);
+        QVERIFY(!presence->isVisible());
+
+        gateway.post("/__fixture/emit", {{"type", "tool.start"}, {"session_id", "c0ffee01"},
+            {"payload", QJsonObject{{"tool_id", "t1"}, {"name", "computer_use_click"}}}});
+        QTRY_VERIFY_WITH_TIMEOUT(presence->isVisible(), 5000);
+        QCOMPARE(presence->property("text").toString(), QString("Using its computer"));
+        QTRY_COMPARE_WITH_TIMEOUT(line->property("text").toString(), QString("Using its computer"), 5000);
+        QCOMPARE(line->property("color").value<QColor>(), theme.accent());
+        gateway.post("/__fixture/emit", {{"type", "message.complete"}, {"session_id", "c0ffee01"},
+            {"payload", QJsonObject{{"text", ""}}}});
+        QTRY_VERIFY_WITH_TIMEOUT(!presence->isVisible(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(line->property("text").toString() != "Using its computer", 5000);
+
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.post("/__fixture/presence").value("activity_sockets").toInt(), 1, 5000);
+        const double now = double(QDateTime::currentSecsSinceEpoch());
+        gateway.post("/__fixture/presence", {{"browsers", QJsonArray{QJsonObject{
+            {"id", "0123456789abcdef01234567"}, {"profile", "default"}, {"session_id", "s1"},
+            {"url", "https://www.example.test/sign-in"}, {"busy", 1}, {"active", true}, {"agent_at", now}}}}});
+        QTRY_VERIFY_WITH_TIMEOUT(presence->isVisible(), 5000);
+        QCOMPARE(presence->property("text").toString(), QString("Browsing example.test"));
+        QTRY_COMPARE_WITH_TIMEOUT(line->property("text").toString(), QString("Browsing example.test"), 5000);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }

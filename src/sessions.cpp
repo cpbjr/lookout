@@ -313,6 +313,8 @@ QVariant BotModel::data(const QModelIndex &index, int role) const {
     // The first row under its heading, which draws the heading.
     case FirstRole: return !m_tiles.value(index.row()) && (index.row() == 0 || m_tiles.value(index.row() - 1)
                                                            || m_sections.value(index.row() - 1) != m_sections.value(index.row()));
+    case PresenceRole: return m_presence.value(bot.profile);
+    case PresenceBrowserRole: return m_presenceBrowsers.contains(bot.profile);
     }
     return {};
 }
@@ -320,7 +322,8 @@ QVariant BotModel::data(const QModelIndex &index, int role) const {
 QHash<int, QByteArray> BotModel::roleNames() const {
     return {{ProfileRole, "profile"}, {NameRole, "name"}, {LineRole, "line"}, {HeadRole, "head"}, {CurrentRole, "current"},
             {WorkingRole, "working"}, {TileRole, "tile"}, {SectionRole, "section"}, {PinnedRole, "pinned"},
-            {HiddenRole, "hidden"}, {TimeRole, "time"}, {FirstRole, "first"}};
+            {HiddenRole, "hidden"}, {TimeRole, "time"}, {FirstRole, "first"}, {PresenceRole, "presence"},
+            {PresenceBrowserRole, "presenceBrowser"}};
 }
 
 void BotModel::set(const QList<Bot> &bots, const QDateTime &now) {
@@ -391,6 +394,15 @@ void BotModel::setCurrent(const QString &profile, bool working) {
     m_working = working;
     if (!m_bots.isEmpty())
         emit dataChanged(index(0), index(int(m_bots.size()) - 1), {CurrentRole, WorkingRole, HeadRole});
+}
+
+void BotModel::setPresence(const QHash<QString, QString> &lines, const QSet<QString> &browsers) {
+    if (lines == m_presence && browsers == m_presenceBrowsers)
+        return;
+    m_presence = lines;
+    m_presenceBrowsers = browsers;
+    if (!m_bots.isEmpty())
+        emit dataChanged(index(0), index(int(m_bots.size()) - 1), {PresenceRole, PresenceBrowserRole});
 }
 
 namespace Heads {

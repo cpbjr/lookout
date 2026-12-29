@@ -353,6 +353,10 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         if (!m_readingSettings)
             writeSettings();
     });
+    m_presence.setClient(&m_client);
+    connect(&m_presence, &PresencePage::changed, this, &Backend::applyPresence);
+    connect(&m_botModel, &QAbstractItemModel::modelReset, this, &Backend::applyPresence);
+    connect(this, &Backend::chatChanged, this, &Backend::updatePresenceText);
     connect(&m_connectApps, &ConnectAppsPage::rosterRefreshRequested, this, [this] { refreshBots(); });
     connect(&m_connectApps, &ConnectAppsPage::openChatRequested, this, [this](const QString &profile, const QString &prompt) {
         const BotModel::Bot *bot = m_botModel.find(profile);
@@ -642,6 +646,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         if (m_settings.diagnosticsShown())
             m_diagnostics.refresh();
         if (status != GatewayClient::Status::Connected) {
+            m_presence.connectionClosed();
             // Whatever turn was running or ending went with the socket, and so did a held message.
             forgetTurn();
             m_historyRead = false; // read again once back, since the chat may have moved on meanwhile
@@ -753,6 +758,7 @@ void Backend::start(const GatewayConfig &config) {
 
 void Backend::start(const GatewayConfig &config, const QString &secret) {
     m_client.stop();
+    m_presence.reset();
     m_processTimer.stop();
     m_processPolling = false;
     m_processEmpty = 0;
@@ -956,6 +962,7 @@ void Backend::refreshBots(const QString &renamedFrom, const QString &renamedTo) 
 }
 
 void Backend::onReady() {
+    m_presence.connectionReady();
     m_client.call(QStringLiteral("profiles.list"), {}, [this](const QJsonValue &result, const QJsonObject &error) {
         if (!error.isEmpty())
             return;
@@ -1962,6 +1969,15 @@ void Backend::onEvent(const QString &type, const QString &sessionId, const QJson
         onSideComplete(type, payload);
         return;
     }
+    if (type == QLatin1String("tool.start") || type == QLatin1String("message.complete")) {
+        const QString owner = presenceOwner(sessionId);
+        if (!owner.isEmpty()) {
+            if (type == QLatin1String("tool.start"))
+                m_presence.toolStarted(owner, payload.value("name").toString());
+            else
+                m_presence.replyFinished(owner);
+        }
+    }
     if (!sessionId.isEmpty() && sessionId != m_sessionId && threadEvent(type, sessionId, payload))
         return; // a thread's reply, running beside this chat
     if (!sessionId.isEmpty() && !m_sessionId.isEmpty() && sessionId != m_sessionId)
@@ -2651,8 +2667,14 @@ QJsonObject Backend::barState() const {
         ++gateways;
         connected += watch->client().status() == GatewayClient::Status::Connected;
     }
+    QJsonArray present;
+    for (const BotModel::Bot &bot : m_botModel.bots()) {
+        const QString line = m_presenceLines.value(bot.profile);
+        if (!line.isEmpty())
+            present.append(QJsonObject{{"profile", bot.profile}, {"name", bot.name}, {"line", line}});
+    }
     return {{"running", true}, {"waiting", m_approvals.count() + m_prompts.count()}, {"gateways", gateways},
-            {"connected", connected}};
+            {"connected", connected}, {"present", present}};
 }
 
 void Backend::writeBar() {
@@ -2900,6 +2922,8 @@ void Backend::forgetTurn() {
 
 void Backend::leaveGateway() {
     m_client.stop();
+    m_presence.reset();
+    m_botModel.setPresence({}, {});
     m_groups.reset();
     m_jobs.reset();
     m_kanban.reset();
@@ -5740,6 +5764,44 @@ void Backend::showBots() {
         }
     }
     m_botModel.setCurrent(onBotChat() ? m_profile : QString(), m_busy);
+    updatePresenceText();
+}
+
+QString Backend::presenceOwner(const QString &runtimeId) const {
+    if (runtimeId.isEmpty())
+        return {};
+    if (!m_sessionId.isEmpty() && runtimeId == m_sessionId && !m_profile.isEmpty())
+        return m_profile;
+    for (const Threads::Thread &thread : m_threads)
+        if (!thread.runtimeId.isEmpty() && thread.runtimeId == runtimeId && !thread.profile.isEmpty())
+            return thread.profile;
+    return {};
+}
+
+void Backend::applyPresence() {
+    QHash<QString, QString> lines;
+    QSet<QString> browsers;
+    for (const BotModel::Bot &bot : m_botModel.bots()) {
+        const QString browser = m_presence.browserLine(bot.profile);
+        if (!browser.isEmpty()) {
+            lines.insert(bot.profile, browser);
+            browsers.insert(bot.profile);
+        } else if (m_presence.usingComputer(bot.profile)) {
+            lines.insert(bot.profile, tr("Using its computer"));
+        }
+    }
+    m_presenceLines = lines;
+    m_botModel.setPresence(lines, browsers);
+    updatePresenceText();
+    m_barTimer.start();
+}
+
+void Backend::updatePresenceText() {
+    const QString text = m_presenceLines.value(m_profile);
+    if (text == m_presenceText)
+        return;
+    m_presenceText = text;
+    emit presenceChanged();
 }
 
 QString Backend::botHead() const {

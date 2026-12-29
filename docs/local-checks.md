@@ -768,6 +768,15 @@ curl -s -X POST http://127.0.0.1:9400/__fixture/worktrees -d '{"session_id": "c-
 5. Right-click No folder chat and press Files: "No Folder Yet" with "This chat has no folder on your gateway yet. Its files show here once it has one." rather than the gateway's default folder. Press ‹ Back.
 6. Run `curl -s -X POST http://127.0.0.1:9400/__fixture/worktrees -d '{"unsupported": true}'` and open Site work › Files again: no Worktrees section and no error. On your own gateway, a Hermes with session.worktrees lists the chat's worktrees and opens their checkouts; an older gateway hides the section with no error.
 
+## O43: Presence (Phase 5)
+
+Restart the fake gateway first. Its browser plugin's activity list starts empty.
+
+1. In the open chat, run `curl -s -X POST http://127.0.0.1:9400/__fixture/emit -d '{"type": "tool.start", "session_id": "c0ffee01", "payload": {"tool_id": "t1", "name": "computer_use_click"}}'`: within a second the header shows a tinted "Using its computer", the bot's row in the sidebar shows it too, and the bar's Lookout icon turns to a display with that bot and line in its tooltip.
+2. Run `curl -s -X POST http://127.0.0.1:9400/__fixture/emit -d '{"type": "message.complete", "session_id": "c0ffee01", "payload": {"text": ""}}'`: the line goes from the header, row and bar, and the row returns to its normal preview. A `computer_use` start without a finish goes back by itself after 90 seconds.
+3. Put a browser in use: `curl -s -X POST http://127.0.0.1:9400/__fixture/presence -d '{"browsers": [{"id": "0123456789abcdef01234567", "profile": "default", "session_id": "s1", "url": "https://www.example.test/sign-in", "busy": 1, "active": true, "agent_at": 1}]}'`. The header and row say "Browsing example.test" and the bar shows it. Change `url` to `about:blank`: "Using its browser". Add `"ask": "Sign in to Example"`: "Needs you in its browser". Use `"control": "person"`: "You’re using its browser"; `"control": "waiting"`: "Handing you its browser…". Set `"active": false` and `"busy": 0`: the line goes.
+4. Restart the fake with the plugin missing (`POST /__fixture/presence {"plugin": "missing"}` before launching Lookout): no browser line appears and no error or retry loop; screen tools still show "Using its computer". On your own gateway with the browser plugin installed and a bot browsing, the row, chat header and bar follow its list; without the plugin they stay quiet.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

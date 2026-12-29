@@ -700,6 +700,15 @@ ApplicationWindow {
                          : backend.status === "sign-in-failed" || backend.status === "no-password" ? theme.colors.red
                          : theme.colors.muted
                 }
+                // What the open chat's bot is doing outside its chat (spec 3x-presence).
+                Label {
+                    objectName: "chatPresence"
+                    visible: !win.roomOpen && !win.pageOpen && backend.presenceText.length > 0
+                    text: backend.presenceText
+                    color: theme.accent
+                    font.bold: true
+                    elide: Text.ElideRight
+                }
                 Label {
                     objectName: "status"
                     Layout.fillWidth: true

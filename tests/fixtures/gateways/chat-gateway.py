@@ -130,7 +130,7 @@ STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'his
          'process_reads': 0, 'process_params': [], 'compresses': [], 'side_tasks': [], 'inbox_calls': [],
          'toolset_config_reads': [], 'toolset_provider_writes': [], 'toolset_post_setups': [],
          'toolset_model_reads': [], 'toolset_model_writes': [], 'terminal_writes': [], 'env_reveals': [],
-         'worktree_reads': []}
+         'worktree_reads': [], 'presence_health_reads': 0}
 QUEUE = {}       # request_id -> entry
 ASKS = {}        # srq id -> Ask, the questions and prompts still waiting
 DISPLAY = {'show_reasoning': True, 'tool_progress': 'all'}   # GET /api/config's display section
@@ -173,6 +173,9 @@ PROJECTS = {}
 PROJECTS_OFF = set()
 # Session worktrees (Hermes 1.0, session.worktrees): POST /__fixture/worktrees {"sessions": {id: [...]}, "unsupported": bool}.
 WORKTREES = {'unsupported': False, 'sessions': {}}
+# Presence (spec 3x-presence): the browser plugin's list and its activity sockets, POST /__fixture/presence.
+PRESENCE = {'plugin': True, 'browsers': []}
+PLUGIN_SOCKETS = []
 # Each bot's capabilities, by profile (POST /__fixture/capabilities): {"skills": [...], "toolsets": [...],
 # "servers": [...] (with "status"), "plugins": [...]}, and "refuse": {name: [status, detail]} to refuse a write.
 CAPS = {}
@@ -2799,6 +2802,64 @@ def rpc(sock, method, params):
     raise LookupError(method)
 
 
+def presence_frame():
+    with LOCK:
+        browsers = copy.deepcopy(PRESENCE['browsers'])
+    return {'schema': 'dispatch-browser.list.v3', 'protocol': 3, 'browsers': browsers}
+
+
+def broadcast_presence():
+    frame = presence_frame()
+    with LOCK:
+        live = list(PLUGIN_SOCKETS)
+    for sock in live:
+        try:
+            sock.send(frame)
+        except OSError:
+            pass
+
+
+def plugin_websocket(connection, key):
+    accept = auth.base64.b64encode(auth.hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
+    connection.sendall(('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+                        f'Sec-WebSocket-Accept: {accept}\r\n\r\n').encode())
+    sock = Socket(connection)
+    with LOCK:
+        PLUGIN_SOCKETS.append(sock)
+    sock.send(presence_frame())
+
+    def read(count):
+        data = b''
+        while len(data) < count:
+            chunk = connection.recv(count - len(data))
+            if not chunk:
+                raise ConnectionError
+            data += chunk
+        return data
+
+    try:
+        while True:
+            first, second = read(2)
+            opcode, length = first & 0x0F, second & 0x7F
+            if length == 126:
+                length = struct.unpack('>H', read(2))[0]
+            elif length == 127:
+                length = struct.unpack('>Q', read(8))[0]
+            mask = read(4) if second & 0x80 else b'\0\0\0\0'
+            data = bytes(b ^ mask[i % 4] for i, b in enumerate(read(length)))
+            if opcode == 8:
+                connection.sendall(b'\x88\x00')
+                return
+            if opcode == 9:
+                connection.sendall(bytes([0x8A, len(data)]) + data)
+    except (ConnectionError, OSError):
+        return
+    finally:
+        with LOCK:
+            if sock in PLUGIN_SOCKETS:
+                PLUGIN_SOCKETS.remove(sock)
+
+
 def websocket(connection, key):
     accept = auth.base64.b64encode(auth.hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
     connection.sendall(('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
@@ -3438,6 +3499,21 @@ def handler(gateway):
                            'params': {'type': body.get('type', ''), 'session_id': body.get('session_id', ''),
                                       'payload': body.get('payload', {})}})
                 return self.reply(200, {'ok': True})
+            if path == '/__fixture/presence':
+                body = self.body_json()
+                changed = False
+                with LOCK:
+                    if 'plugin' in body:
+                        PRESENCE['plugin'] = body['plugin'] not in (False, None, 'missing', 'off')
+                    if 'browsers' in body:
+                        PRESENCE['browsers'] = list(body['browsers'] or [])
+                        changed = True
+                    answer = {'plugin': PRESENCE['plugin'], 'browsers': copy.deepcopy(PRESENCE['browsers']),
+                              'activity_sockets': len(PLUGIN_SOCKETS),
+                              'health_reads': STATE['presence_health_reads']}
+                if changed:
+                    broadcast_presence()
+                return self.reply(200, answer)
             if path == '/__fixture/compress':
                 with LOCK:
                     COMPRESS.update(self.body_json())
@@ -3807,6 +3883,29 @@ def handler(gateway):
 
         def do_GET(self):
             path = self.path.split('?')[0]
+            if path in ('/api/plugins/hermes-hq-browser/activity', '/api/plugins/dispatch-browser/activity') \
+                    and (self.headers.get('Upgrade') or '').lower() == 'websocket':
+                if not self.session() and 'ticket=' not in self.path:
+                    return self.reply(401, {'detail': 'unauthorized'})
+                plugin_websocket(self.connection, self.headers['Sec-WebSocket-Key'])
+                self.close_connection = True
+                return
+            if path in ('/api/plugins/hermes-hq-browser/health', '/api/plugins/dispatch-browser/health'):
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                with LOCK:
+                    STATE['presence_health_reads'] += 1
+                    ok = bool(PRESENCE['plugin'])
+                if not ok:
+                    return self.reply(404, {'detail': 'Not Found'})
+                return self.reply(200, {'ok': True, 'protocol': 3, 'installed': True,
+                                        'features': {'control': True}})
+            if path == '/__fixture/presence':
+                with LOCK:
+                    answer = {'plugin': PRESENCE['plugin'], 'browsers': copy.deepcopy(PRESENCE['browsers']),
+                              'activity_sockets': len(PLUGIN_SOCKETS),
+                              'health_reads': STATE['presence_health_reads']}
+                return self.reply(200, answer)
             if path == '/models.dev.json':
                 return self.reply(200, MODELS_DEV)
             if (path.startswith('/api/tools/toolsets/') and (path.endswith('/config') or path.endswith('/models'))) \

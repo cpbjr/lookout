@@ -20,7 +20,10 @@ BarWidget {
   property int waiting: 0
   property int gateways: 0
   property int reached: 0
+  // "Ivy · Using its computer", one line for each bot doing something outside its chat (spec 3x-presence).
+  property var present: []
   readonly property bool offline: running && gateways > 0 && reached < gateways
+  readonly property string presentText: present.length > 0 ? present.join("\n") : ""
 
   Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
@@ -42,10 +45,20 @@ BarWidget {
       root.waiting = root.count(parsed.waiting)
       root.gateways = root.count(parsed.gateways)
       root.reached = root.count(parsed.connected)
+      var lines = []
+      if (Array.isArray(parsed.present)) {
+        for (var i = 0; i < parsed.present.length && lines.length < 5; ++i) {
+          var item = parsed.present[i]
+          if (item && typeof item.name === "string" && typeof item.line === "string" && item.name.length > 0 && item.line.length > 0)
+            lines.push(item.name.slice(0, 80) + " · " + item.line.slice(0, 120))
+        }
+      }
+      root.present = lines
     }
     onLoadFailed: {
       root.running = false
       root.waiting = 0
+      root.present = []
     }
     onFileChanged: reload()
   }
@@ -63,15 +76,19 @@ BarWidget {
     anchors.fill: parent
     bar: root.bar
     // Binoculars, with the count beside them when something waits; an eye struck through when a
-    // gateway can't be reached.
+    // gateway can't be reached; a display when a bot is using its browser or computer.
     text: root.waiting > 0 ? "\u{F00A5} " + Commons.I18n.formatNumber(root.waiting)
-        : root.offline ? "\u{F06D1}" : "\u{F00A5}"
-    active: root.waiting > 0
+        : root.offline ? "\u{F06D1}"
+        : root.present.length > 0 ? "\u{F108}" : "\u{F00A5}"
+    active: root.waiting > 0 || (root.present.length > 0 && !root.offline)
     opacity: root.running ? 1 : 0.5
     tooltipText: !root.running ? strings.t("tooltip.stopped")
         : root.waiting > 0 ? strings.tn("tooltip.waiting", root.waiting).arg(Commons.I18n.formatNumber(root.waiting))
+                             + (root.presentText.length > 0 ? "\n" + root.presentText : "")
         : root.offline ? strings.t("tooltip.offline").arg(Commons.I18n.formatNumber(root.gateways - root.reached))
-                                                     .arg(Commons.I18n.formatNumber(root.gateways))
+                                             .arg(Commons.I18n.formatNumber(root.gateways))
+                          + (root.presentText.length > 0 ? "\n" + root.presentText : "")
+        : root.presentText.length > 0 ? root.presentText
         : strings.t("tooltip.connected")
     onPressed: function(mouseButton) {
       root.bar.run("lookout open")
