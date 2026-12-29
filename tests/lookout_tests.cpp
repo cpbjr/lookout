@@ -11330,6 +11330,101 @@ private slots:
         QVERIFY(writes().filter("CANCEL_SIGNIN").isEmpty());
     }
 
+    void yourOwnEndpointIsTestedSavedAndMadeDefault() {
+        // The form's checks, as HQ's CustomProviderDraft makes them.
+        QVariantMap draft{{"name", " "}, {"baseUrl", "ftp://box"}, {"model", ""}, {"context", "lots"}};
+        const auto problems = Providers::endpointProblems(draft);
+        QCOMPARE(QSet<QString>(problems.keyBegin(), problems.keyEnd()), (QSet<QString>{"name", "address", "model", "context"}));
+        draft = {{"id", "lab"}, {"name", " Lab "}, {"baseUrl", "https://lab.example/v1//"}, {"model", "qwen-2.5"}, {"mode", "chat_completions"},
+                 {"context", ""}, {"key", ""}, {"removeKey", false}};
+        QVERIFY(Providers::endpointProblems(draft).isEmpty());
+        QJsonObject body = Providers::endpointBody(draft, true);
+        QCOMPARE(body.value("name").toString(), QString("Lab"));
+        QCOMPARE(body.value("base_url").toString(), QString("https://lab.example/v1"));
+        QVERIFY(body.value("context_length").isNull() && body.contains("context_length"));
+        QVERIFY(!body.contains("api_key"));
+        QVERIFY(!Providers::endpointBody(draft, false).contains("context_length"));
+        draft["removeKey"] = true;
+        QCOMPARE(Providers::endpointBody(draft, false).value("api_key"), QJsonValue(QString()));
+        draft["key"] = " sk-typed ";
+        QCOMPARE(Providers::endpointBody(draft, false).value("api_key").toString(), QString("sk-typed"));
+
+        QTemporaryDir dir;
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.setSettingsPath(dir.path() + "/settings.json");
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        ProvidersPage *p = backend.providersPage();
+        backend.settings()->open("providers");
+        QTRY_VERIFY_WITH_TIMEOUT(p->loaded(), 5000);
+        const auto writes = [&gateway](const QString &verb) {
+            QList<QJsonObject> out;
+            for (const QJsonValue &w : gateway.state().value("env_writes").toArray())
+                if (w.toObject().value("verb").toString() == verb)
+                    out << w.toObject();
+            return out;
+        };
+        const auto row = [&](const QString &name) {
+            for (const QVariant &r : p->rows())
+                if (r.toMap().value("name").toString() == name)
+                    return r.toMap();
+            return QVariantMap();
+        };
+
+        // Test Connection: what didn't answer, then the models a root address finds, at the /v1 that answered.
+        QVariantMap fresh = p->endpointDraft("");
+        QVERIFY(fresh.value("id").toString().isEmpty());
+        fresh["name"] = "Lab Box";
+        fresh["baseUrl"] = "http://unreachable.example";
+        p->testEndpoint(fresh);
+        QTRY_VERIFY_WITH_TIMEOUT(!p->testing() && !p->tested().isEmpty(), 5000);
+        QCOMPARE(p->tested().value("ok").toBool(), false);
+        QCOMPARE(p->tested().value("message").toString(), QString("Nothing answered at that address."));
+        fresh["baseUrl"] = "http://lab.example:8000";
+        p->testEndpoint(fresh);
+        QTRY_VERIFY_WITH_TIMEOUT(!p->testing() && p->tested().value("ok").toBool(), 5000);
+        QCOMPARE(p->tested().value("models").toStringList(), (QStringList{"qwen-2.5", "llama-3.3"}));
+        QCOMPARE(p->tested().value("address").toString(), QString("http://lab.example:8000/v1"));
+
+        // Save is held back until the form is whole, then adds it with its typed key.
+        QVERIFY(!p->saveEndpoint(fresh));
+        fresh["baseUrl"] = "http://lab.example:8000/v1";
+        fresh["model"] = "llama-3.3";
+        fresh["key"] = "sk-lab";
+        fresh["context"] = "32000";
+        QSignalSpy saved(p, &ProvidersPage::endpointSaved);
+        QVERIFY(p->saveEndpoint(fresh));
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!row("Lab Box").isEmpty(), 5000);
+        QCOMPARE(writes("SAVE_ENDPOINT").size(), 1);
+        QVERIFY(writes("SAVE_ENDPOINT").first().value("key_sent").toBool());
+        QCOMPARE(writes("SAVE_ENDPOINT").first().value("context").toInt(), 32000);
+        const QString id = row("Lab Box").value("endpointId").toString();
+        QCOMPARE(id, QString("lab-box"));
+
+        // Editing keeps its id; an emptied context window is cleared, and no key goes when none was typed.
+        QVariantMap edit = p->endpointDraft(id);
+        QCOMPARE(edit.value("context").toString(), QString("32000"));
+        QVERIFY(edit.value("hasKey").toBool());
+        edit["context"] = "";
+        edit["name"] = "Lab";
+        QVERIFY(p->saveEndpoint(edit));
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 2, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!row("Lab").isEmpty(), 5000);
+        QCOMPARE(writes("SAVE_ENDPOINT").last().value("key").toString(), QString("lab-box"));
+        QVERIFY(!writes("SAVE_ENDPOINT").last().value("key_sent").toBool());
+        QVERIFY(writes("SAVE_ENDPOINT").last().value("context").isNull());
+
+        // Make Default.
+        QVERIFY(!row("Lab").value("isDefault").toBool());
+        p->makeDefault(id);
+        QTRY_VERIFY_WITH_TIMEOUT(row("Lab").value("isDefault").toBool(), 5000);
+        QCOMPARE(writes("ACTIVATE_ENDPOINT").size(), 1);
+        QVERIFY(!row("Home Server").value("isDefault").toBool());
+    }
+
     void cancellingASignInEndsItOnTheGateway() {
         QTemporaryDir dir;
         Gateway gateway;
@@ -11391,6 +11486,30 @@ private slots:
         // Your own endpoint keeps the name it has on the gateway.
         QVERIFY(!item(view, "providerRenameButton-2")->isVisible());
         QVERIFY(item(view, "providerRenameButton-0")->isVisible());
+        QVERIFY(item(view, "providerEditButton-2")->isVisible());
+        QVERIFY(!item(view, "providerEditButton-0")->isVisible());
+
+        // Edit opens your own endpoint's form filled in; Test Connection says what it found; a bad address is named.
+        QMetaObject::invokeMethod(item(view, "providerEditButton-2"), "clicked");
+        auto *own = window->findChild<QObject *>("endpointEditor");
+        QTRY_VERIFY(own->property("opened").toBool());
+        QCOMPARE(own->property("title").toString(), QString("Edit Home Server"));
+        auto *ownContent = qvariant_cast<QQuickItem *>(own->property("contentItem"));
+        QCOMPARE(ownContent->findChild<QObject *>("endpointAddress")->property("text").toString(), QString("http://192.168.1.5:8080/v1"));
+        QCOMPARE(ownContent->findChild<QObject *>("endpointModel")->property("editText").toString(), QString("llama-3"));
+        QMetaObject::invokeMethod(ownContent->findChild<QObject *>("endpointTest"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(ownContent->findChild<QObject *>("endpointTested")->property("text").toString(), QString("Connected. 2 models found."), 5000);
+        ownContent->findChild<QObject *>("endpointAddress")->setProperty("text", "192.168.1.5");
+        QMetaObject::invokeMethod(ownContent->findChild<QObject *>("endpointSave"), "clicked");
+        QTRY_COMPARE(ownContent->findChild<QObject *>("endpointAddressProblem")->property("text").toString(),
+                     QString("Enter the whole address, starting with http:// or https://."));
+        QVERIFY(own->property("opened").toBool());
+        ownContent->findChild<QObject *>("endpointAddress")->setProperty("text", "http://192.168.1.5:8080/v1");
+        QMetaObject::invokeMethod(ownContent->findChild<QObject *>("endpointSave"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(!own->property("visible").toBool(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(item(view, "providerDefaultButton-2")->isVisible(), 5000);
+        QMetaObject::invokeMethod(item(view, "providerDefaultButton-2"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(!item(view, "providerDefaultButton-2")->isVisible(), 5000);
 
         // The switch turns one off.
         QMetaObject::invokeMethod(item(view, "providerSwitch-1"), "toggle");

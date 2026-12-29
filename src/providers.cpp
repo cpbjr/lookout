@@ -98,6 +98,60 @@ QList<Account> accounts(const QJsonObject &answer) {
     return out;
 }
 
+QString modeTitle(const QString &mode) {
+    if (mode == u"chat_completions")
+        return QObject::tr("Chat Completions");
+    if (mode == u"codex_responses")
+        return QObject::tr("Responses API");
+    if (mode == u"anthropic_messages")
+        return QObject::tr("Anthropic Messages");
+    return QObject::tr("Automatic");
+}
+
+QHash<QString, QString> endpointProblems(const QVariantMap &draft) {
+    QHash<QString, QString> out;
+    if (draft.value("name").toString().trimmed().isEmpty())
+        out.insert("name", QObject::tr("Give it a name."));
+    const QString address = draft.value("baseUrl").toString().trimmed();
+    const QUrl url(address, QUrl::StrictMode);
+    if (address.isEmpty())
+        out.insert("address", QObject::tr("Enter its address."));
+    else if (!url.isValid() || (url.scheme().toLower() != u"http" && url.scheme().toLower() != u"https") || url.host().isEmpty())
+        out.insert("address", QObject::tr("Enter the whole address, starting with http:// or https://."));
+    if (draft.value("model").toString().trimmed().isEmpty())
+        out.insert("model", QObject::tr("Choose or type its default model. Test Connection can find them."));
+    const QString context = draft.value("context").toString().trimmed();
+    bool number = false;
+    const int tokens = context.toInt(&number);
+    if (!context.isEmpty() && (!number || tokens <= 0))
+        out.insert("context", QObject::tr("Enter a whole number of tokens, like 128000."));
+    return out;
+}
+
+QJsonObject endpointBody(const QVariantMap &draft, bool hadContext) {
+    QString address = draft.value("baseUrl").toString().trimmed();
+    while (address.endsWith(QLatin1Char('/')))
+        address.chop(1);
+    QJsonObject body{{"name", draft.value("name").toString().trimmed()}, {"base_url", address},
+                     {"model", draft.value("model").toString().trimmed()}, {"api_mode", draft.value("mode").toString()},
+                     {"discover_models", true}, {"make_default", false}};
+    const QString id = draft.value("id").toString();
+    if (!id.isEmpty())
+        body.insert("id", id);
+    const QString key = draft.value("key").toString().trimmed();
+    if (!key.isEmpty())
+        body.insert("api_key", key);
+    else if (draft.value("removeKey").toBool())
+        body.insert("api_key", QString());
+    bool number = false;
+    const int tokens = draft.value("context").toString().trimmed().toInt(&number);
+    if (number && tokens > 0)
+        body.insert("context_length", tokens);
+    else if (hadContext && draft.value("context").toString().trimmed().isEmpty())
+        body.insert("context_length", QJsonValue::Null);
+    return body;
+}
+
 QString safeLink(const QString &raw) {
     const QString trimmed = raw.trimmed();
     for (const QChar c : trimmed)
@@ -127,6 +181,10 @@ QList<Endpoint> endpoints(const QJsonObject &answer) {
             e.models.prepend(model);
         e.isCurrent = o.value("is_current").toBool();
         e.source = o.value("source").toString(QStringLiteral("providers"));
+        e.model = model;
+        e.mode = text(o.value("api_mode"));
+        e.contextLength = qMax(0, o.value("context_length").toInt());
+        e.hasKey = o.value("has_api_key").toBool();
         out << e;
     }
     return out;
@@ -404,6 +462,7 @@ QVariantList ProvidersPage::rows() const {
                    + QLatin1Char(' ') + (health->cli.isEmpty() ? tr("Sign in again on your gateway.") : tr("To sign in again, run this on your gateway:"));
         out.append(QVariantMap{{"id", p.id}, {"name", shown(p)}, {"count", off ? tr("Off") : count(n)}, {"source", source},
                                {"off", off}, {"none", !off && n == 0 && !stale}, {"removable", !p.removal().isEmpty()}, {"own", p.hasEndpoint},
+                               {"isDefault", p.hasEndpoint && p.endpoint.isCurrent}, {"endpointId", p.hasEndpoint ? p.endpoint.id : QString()},
                                {"warn", warn}, {"cli", stale ? health->cli : QString()}});
     }
     return out;
@@ -798,4 +857,124 @@ void ProvidersPage::cancelSignIn() {
     emit signInChanged();
     if (open && m_client)
         m_client->send("DELETE", QStringLiteral("/api/providers/oauth/sessions/") + encoded(session), {}, {}, [](int, const QByteArray &) {});
+}
+
+QVariantList ProvidersPage::modeChoices() const {
+    QVariantList out;
+    for (const char *mode : {"", "chat_completions", "codex_responses", "anthropic_messages"})
+        out.append(QVariantMap{{"value", QString::fromLatin1(mode)}, {"label", modeTitle(QString::fromLatin1(mode))}});
+    return out;
+}
+
+QVariantMap ProvidersPage::endpointDraft(const QString &id) const {
+    for (const Endpoint &e : m_endpoints)
+        if (e.id == id || QStringLiteral("custom:") + e.id == id)
+            return {{"id", e.id}, {"name", e.name}, {"baseUrl", e.baseUrl}, {"model", e.model.isEmpty() && !e.models.isEmpty() ? e.models.first() : e.model},
+                    {"models", e.models}, {"mode", e.mode}, {"context", e.contextLength > 0 ? QString::number(e.contextLength) : QString()},
+                    {"hasKey", e.hasKey}, {"isCurrent", e.isCurrent}, {"hadContext", e.contextLength > 0}};
+    return {{"id", QString()}, {"name", QString()}, {"baseUrl", QString()}, {"model", QString()}, {"models", QStringList()}, {"mode", QString()},
+            {"context", QString()}, {"hasKey", false}, {"isCurrent", false}, {"hadContext", false}};
+}
+
+QVariantMap ProvidersPage::checkEndpoint(const QVariantMap &draft) const {
+    QVariantMap out;
+    const QHash<QString, QString> found = endpointProblems(draft);
+    for (auto it = found.cbegin(); it != found.cend(); ++it)
+        out.insert(it.key(), it.value());
+    return out;
+}
+
+void ProvidersPage::clearEndpointForm() {
+    ++m_endpointGeneration;
+    m_testing = false;
+    m_savingEndpoint = false;
+    m_tested.clear();
+    m_endpointError.clear();
+    emit endpointChanged();
+}
+
+void ProvidersPage::testEndpoint(const QVariantMap &draft) {
+    if (!m_client || m_testing || endpointProblems(draft).contains("address"))
+        return;
+    const int generation = ++m_endpointGeneration;
+    m_testing = true;
+    m_tested.clear();
+    emit endpointChanged();
+    m_client->post(QStringLiteral("/api/providers/custom-endpoints/validate"), {}, endpointBody(draft, false),
+                   [this, generation](int status, const QByteArray &body) {
+        if (generation != m_endpointGeneration)
+            return;
+        m_testing = false;
+        const QJsonObject answer = QJsonDocument::fromJson(body).object();
+        QStringList models;
+        for (const QJsonValue &m : answer.value("models").toArray())
+            if (!m.toString().trimmed().isEmpty() && !models.contains(m.toString().trimmed()))
+                models << m.toString().trimmed();
+        const bool ok = status == 200 && answer.value("ok").toBool();
+        QString message = answer.value("message").toString().trimmed();
+        if (message.isEmpty())
+            message = ok ? tr("Connected.") : status == 0 ? tr("Your gateway didn’t answer.") : answer.value("detail").toString(tr("Nothing answered at that address."));
+        m_tested = {{"ok", ok}, {"message", message}, {"models", models},
+                    {"address", answer.value("resolved_base_url").toString().trimmed()}, {"mode", answer.value("transport_checked").toString()}};
+        emit endpointChanged();
+    });
+}
+
+bool ProvidersPage::saveEndpoint(const QVariantMap &draft) {
+    if (!m_client || m_savingEndpoint || !endpointProblems(draft).isEmpty())
+        return false;
+    bool hadContext = false;
+    for (const Endpoint &e : m_endpoints)
+        if (e.id == draft.value("id").toString())
+            hadContext = e.contextLength > 0;
+    const int generation = ++m_endpointGeneration;
+    m_savingEndpoint = true;
+    m_endpointError.clear();
+    emit endpointChanged();
+    const QString name = draft.value("name").toString().trimmed();
+    const bool fresh = draft.value("id").toString().isEmpty();
+    m_client->post(QStringLiteral("/api/providers/custom-endpoints"), {}, endpointBody(draft, hadContext),
+                   [this, generation, name, fresh](int status, const QByteArray &body) {
+        if (generation != m_endpointGeneration)
+            return;
+        m_savingEndpoint = false;
+        const QJsonObject answer = QJsonDocument::fromJson(body).object();
+        if (status != 200 || answer.value("ok") == QJsonValue(false)) {
+            m_endpointError = reasonOf(answer, status == 0 ? tr("Your gateway didn’t answer.") : tr("Your gateway didn’t accept the change."));
+            emit endpointChanged();
+            return;
+        }
+        m_tested.clear();
+        emit endpointChanged();
+        emit notice(fresh ? tr("Added %1").arg(name) : tr("Saved %1").arg(name));
+        emit endpointSaved(name);
+        emit catalogChanged();
+        load();
+    });
+    return true;
+}
+
+void ProvidersPage::makeDefault(const QString &id) {
+    QString ident = id;
+    if (ident.startsWith(QLatin1String("custom:")))
+        ident = ident.mid(7);
+    const auto found = std::find_if(m_endpoints.cbegin(), m_endpoints.cend(), [&](const Endpoint &e) { return e.id == ident; });
+    if (!m_client || found == m_endpoints.cend() || found->isCurrent || m_busy)
+        return;
+    const QString name = found->name;
+    m_busy = true;
+    emit changed();
+    m_client->post(QStringLiteral("/api/providers/custom-endpoints/") + encoded(ident) + QStringLiteral("/activate"), {}, {},
+                   [this, name](int status, const QByteArray &body) {
+        m_busy = false;
+        const QJsonObject answer = QJsonDocument::fromJson(body).object();
+        if (status != 200 || answer.value("ok") == QJsonValue(false)) {
+            emit failed(tr("Couldn’t make %1 the default").arg(name), reasonOf(answer, QString()));
+            emit changed();
+            return;
+        }
+        emit notice(tr("%1 is the gateway’s default model now").arg(name));
+        emit catalogChanged();
+        load();
+    });
 }

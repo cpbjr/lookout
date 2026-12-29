@@ -635,6 +635,48 @@ def providers_rest(verb, path, body, profile='default'):
         return 404, {'detail': 'Unknown provider'}
     if path == '/api/providers/custom-endpoints' and verb == 'GET':
         return 200, {'endpoints': ENDPOINTS, 'current': {'provider': 'anthropic', 'model': 'claude-sonnet-5'}}
+    if path == '/api/providers/custom-endpoints/validate' and verb == 'POST':
+        body = body or {}
+        base = (body.get('base_url') or '').rstrip('/')
+        STATE['env_writes'].append({'verb': 'VALIDATE_ENDPOINT', 'key': base, 'key_sent': 'api_key' in body})
+        if 'unreachable' in base:
+            return 200, {'ok': False, 'reachable': False, 'message': 'Nothing answered at that address.'}
+        resolved = base if base.endswith('/v1') else base + '/v1'
+        return 200, {'ok': True, 'reachable': True, 'message': 'Connected. 2 models found.', 'models': ['qwen-2.5', 'llama-3.3'],
+                     'model_details': [{'id': 'qwen-2.5'}, {'id': 'llama-3.3'}], 'resolved_base_url': resolved,
+                     'transport_checked': 'chat_completions'}
+    if path == '/api/providers/custom-endpoints' and verb == 'POST':
+        body = body or {}
+        name, base, model = (body.get('name') or '').strip(), (body.get('base_url') or '').strip(), (body.get('model') or '').strip()
+        if not name or not base or not model:
+            return 422, {'detail': 'A name, an address and a model are needed'}
+        STATE['env_writes'].append({'verb': 'SAVE_ENDPOINT', 'key': body.get('id') or name,
+                                    'key_sent': 'api_key' in body, 'key_removed': body.get('api_key') == '',
+                                    'context': body.get('context_length', 'absent'), 'mode': body.get('api_mode')})
+        ident = body.get('id') or name.lower().replace(' ', '-')
+        row = next((r for r in ENDPOINTS if r['id'] == ident), None)
+        if row is None:
+            row = {'id': ident, 'models': [], 'has_api_key': False, 'is_current': False, 'source': 'providers'}
+            ENDPOINTS.append(row)
+        row.update({'name': name, 'base_url': base, 'model': model, 'api_mode': body.get('api_mode') or ''})
+        if model not in row['models']:
+            row['models'].insert(0, model)
+        if 'api_key' in body:
+            row['has_api_key'] = bool(body['api_key'])
+        if 'context_length' in body:
+            if body['context_length'] is None:
+                row.pop('context_length', None)
+            else:
+                row['context_length'] = body['context_length']
+        return 200, {'ok': True, 'endpoints': ENDPOINTS}
+    if path.startswith('/api/providers/custom-endpoints/') and path.endswith('/activate') and verb == 'POST':
+        ident = unquote(path[len('/api/providers/custom-endpoints/'):-len('/activate')])
+        if not any(r['id'] == ident for r in ENDPOINTS):
+            return 404, {'detail': 'Unknown endpoint'}
+        for r in ENDPOINTS:
+            r['is_current'] = r['id'] == ident
+        STATE['env_writes'].append({'verb': 'ACTIVATE_ENDPOINT', 'key': ident})
+        return 200, {'ok': True}
     if path.startswith('/api/providers/custom-endpoints/') and verb == 'DELETE':
         ident = unquote(path[len('/api/providers/custom-endpoints/'):])
         before = len(ENDPOINTS)
@@ -3348,7 +3390,7 @@ def handler(gateway):
                 return self.reply(status, answer)
             if path == '/api/env/reveal':
                 return self.providers('POST', path, self.body_json())
-            if path.startswith('/api/providers/oauth/'):
+            if path.startswith('/api/providers/oauth/') or path.startswith('/api/providers/custom-endpoints'):
                 return self.providers('POST', path, self.body_json())
             if path == '/__fixture/oauth':
                 with LOCK:

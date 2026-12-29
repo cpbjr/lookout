@@ -45,9 +45,13 @@ struct Endpoint {
     QString id;
     QString name;
     QString baseUrl;
+    QString model;
     QStringList models;
     bool isCurrent = false;
     QString source;
+    QString mode;        // api_mode: "" (automatic), "chat_completions", "codex_responses", "anthropic_messages"
+    int contextLength = 0;
+    bool hasKey = false;
 };
 struct CatalogRow {
     QString slug;
@@ -82,6 +86,15 @@ struct Provider {
     // What Remove does: "endpoint", "keys", "signOut", "keysAndSignOut", or "" with `why` when it can't be removed.
     QString removal(QString *why = nullptr) const;
 };
+// Your own endpoint's form (HQ's CustomProviderDraft): what's wrong with it, by field (name, address, model,
+// context); empty when it can be saved.
+QHash<QString, QString> endpointProblems(const QVariantMap &draft);
+// The body of POST /api/providers/custom-endpoints and of …/validate. A key goes only when one was typed, "" when
+// Remove Key was ticked; an emptied context window is sent as null only when the endpoint had one.
+QJsonObject endpointBody(const QVariantMap &draft, bool hadContext);
+// "Automatic", "Chat Completions", "Responses API", "Anthropic Messages".
+QString modeTitle(const QString &mode);
+
 // Every provider you have, one row each, A to Z by the name shown.
 QList<Provider> merge(const QList<Endpoint> &custom, const QList<Key> &keys, const QList<Account> &accounts,
                       const QList<CatalogRow> &catalog, const QHash<QString, QString> &names = {});
@@ -117,6 +130,13 @@ class ProvidersPage : public QObject {
     Q_PROPERTY(QString signInLink READ signInLink NOTIFY signInChanged)
     Q_PROPERTY(QString signInCode READ signInCode NOTIFY signInChanged)
     Q_PROPERTY(QString signInError READ signInError NOTIFY signInChanged)
+    // Your own endpoint's Test Connection: busy, and what it found ({ok, message, models, address, mode}).
+    Q_PROPERTY(bool testing READ testing NOTIFY endpointChanged)
+    Q_PROPERTY(QVariantMap tested READ tested NOTIFY endpointChanged)
+    Q_PROPERTY(bool savingEndpoint READ savingEndpoint NOTIFY endpointChanged)
+    Q_PROPERTY(QString endpointError READ endpointError NOTIFY endpointChanged)
+    // [{value, label}] for How It Connects.
+    Q_PROPERTY(QVariantList modeChoices READ modeChoices CONSTANT)
 
 public:
     explicit ProvidersPage(QObject *parent = nullptr);
@@ -146,6 +166,11 @@ public:
     QString signInLink() const { return m_signIn.link; }
     QString signInCode() const { return m_signIn.userCode; }
     QString signInError() const { return m_signIn.error; }
+    bool testing() const { return m_testing; }
+    QVariantMap tested() const { return m_tested; }
+    bool savingEndpoint() const { return m_savingEndpoint; }
+    QString endpointError() const { return m_endpointError; }
+    QVariantList modeChoices() const;
     // Tests shorten the wait between checks on a sign-in.
     void setSignInPollInterval(int ms) { m_signInPoll.setInterval(ms); }
 
@@ -167,6 +192,15 @@ public:
     // Closing the sheet before it finished ends the sign-in on the gateway too.
     Q_INVOKABLE void cancelSignIn();
 
+    // Your own endpoint (HQ's Your Providers): its fields for the form ({} for a new one), what's wrong with them,
+    // Test Connection, Save and Make Default. A key typed here goes to the gateway, which keeps it in its .env.
+    Q_INVOKABLE QVariantMap endpointDraft(const QString &id) const;
+    Q_INVOKABLE QVariantMap checkEndpoint(const QVariantMap &draft) const;
+    Q_INVOKABLE void testEndpoint(const QVariantMap &draft);
+    Q_INVOKABLE bool saveEndpoint(const QVariantMap &draft);
+    Q_INVOKABLE void makeDefault(const QString &id);
+    Q_INVOKABLE void clearEndpointForm();
+
 signals:
     void changed();
     // Choices kept in settings.json changed.
@@ -178,6 +212,8 @@ signals:
     void added(const QString &name);
     void signInChanged();
     void signedIn(const QString &name);
+    void endpointChanged();
+    void endpointSaved(const QString &name);
 
 private:
     const Providers::Provider *find(const QString &id) const;
@@ -218,6 +254,11 @@ private:
         QString error;
     };
     SignIn m_signIn;
+    bool m_testing = false;
+    QVariantMap m_tested;
+    bool m_savingEndpoint = false;
+    QString m_endpointError;
+    int m_endpointGeneration = 0;
     QTimer m_signInPoll;
     int m_signInGeneration = 0;
     void pollSignIn();

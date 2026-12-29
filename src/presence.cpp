@@ -187,7 +187,12 @@ PresencePage::PresencePage(QObject *parent) : QObject(parent) {
         if (m_connected && !m_pluginMissing)
             scheduleBrowserRetry(m_generation);
     });
+    // QWebSocket's error signal is errorOccurred from Qt 6.5; older Qt calls it error.
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
     connect(&m_socket, &QWebSocket::errorOccurred, this, [this](QAbstractSocket::SocketError) {
+#else
+    connect(&m_socket, qOverload<QAbstractSocket::SocketError>(&QWebSocket::error), this, [this](QAbstractSocket::SocketError) {
+#endif
         m_socketOpening = false;
         if (m_connected && !m_pluginMissing)
             scheduleBrowserRetry(m_generation);

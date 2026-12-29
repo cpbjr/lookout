@@ -208,6 +208,187 @@ Item {
         }
     }
 
+    // Your own endpoint (HQ's Your Providers): an OpenAI-compatible service, with Test Connection before Save. A key
+    // typed here goes to the gateway, which keeps it in its .env, and the field is cleared.
+    Dialog {
+        id: endpointDialog
+        objectName: "endpointEditor"
+        property string endpointId: ""
+        property bool hasKey: false
+        property var models: []
+        property var problems: ({})
+        function ask(id) {
+            const d = page.providers.endpointDraft(id)
+            endpointId = d.id
+            hasKey = d.hasKey
+            models = d.models
+            problems = ({})
+            endpointName.text = d.name
+            endpointAddress.text = d.baseUrl
+            endpointModel.editText = d.model
+            endpointMode.currentIndex = Math.max(0, page.providers.modeChoices.findIndex(c => c.value === d.mode))
+            endpointContext.text = d.context
+            endpointKey.text = ""
+            endpointRemoveKey.checked = false
+            page.providers.clearEndpointForm()
+            open()
+        }
+        function current() {
+            return {"id": endpointId, "name": endpointName.text, "baseUrl": endpointAddress.text, "model": endpointModel.editText,
+                    "mode": page.providers.modeChoices[Math.max(0, endpointMode.currentIndex)].value, "context": endpointContext.text,
+                    "key": endpointKey.text, "removeKey": endpointRemoveKey.checked}
+        }
+        Connections {
+            target: page.providers
+            function onEndpointSaved(name) { endpointDialog.close() }
+            function onEndpointChanged() {
+                const t = page.providers.tested
+                if (!t.ok)
+                    return
+                const merged = endpointDialog.models.slice()
+                for (const m of t.models)
+                    if (merged.indexOf(m) < 0)
+                        merged.push(m)
+                endpointDialog.models = merged
+                if (t.address.length > 0)
+                    endpointAddress.text = t.address
+                if (endpointModel.editText.trim().length === 0 && t.models.length > 0)
+                    endpointModel.editText = t.models[0]
+            }
+        }
+        onOpened: endpointName.forceActiveFocus()
+        onClosed: {
+            endpointKey.text = ""
+            page.providers.clearEndpointForm()
+        }
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: 480
+        modal: true
+        title: endpointId.length > 0 ? qsTr("Edit %1").arg(endpointName.text) : qsTr("Add Your Own Provider")
+        background: Rectangle { color: theme.background; border.color: theme.colors.selection; radius: theme.radius }
+        contentItem: ColumnLayout {
+            spacing: 4
+            Label { text: qsTr("Name"); font.pixelSize: 12; color: theme.colors.muted }
+            TextField { id: endpointName; objectName: "endpointName"; Layout.fillWidth: true; selectByMouse: true; placeholderText: qsTr("Home Server") }
+            Label { objectName: "endpointNameProblem"; visible: text.length > 0; text: endpointDialog.problems.name || ""; color: theme.colors.red; font.pixelSize: 12 }
+            Label { text: qsTr("Address"); font.pixelSize: 12; color: theme.colors.muted }
+            RowLayout {
+                Layout.fillWidth: true
+                TextField {
+                    id: endpointAddress
+                    objectName: "endpointAddress"
+                    Layout.fillWidth: true
+                    selectByMouse: true
+                    placeholderText: "http://192.168.1.5:8080/v1"
+                }
+                Button {
+                    objectName: "endpointTest"
+                    font.capitalization: Font.MixedCase
+                    text: page.providers.testing ? qsTr("Testing…") : qsTr("Test Connection")
+                    enabled: !page.providers.testing && endpointAddress.text.trim().length > 0 && backend.status === "connected"
+                    onClicked: {
+                        endpointDialog.problems = ({})
+                        const found = page.providers.checkEndpoint(endpointDialog.current())
+                        if (found.address) {
+                            endpointDialog.problems = {"address": found.address}
+                            return
+                        }
+                        page.providers.testEndpoint(endpointDialog.current())
+                    }
+                }
+            }
+            Label { objectName: "endpointAddressProblem"; visible: text.length > 0; Layout.fillWidth: true; wrapMode: Text.Wrap; text: endpointDialog.problems.address || ""; color: theme.colors.red; font.pixelSize: 12 }
+            Label {
+                objectName: "endpointTested"
+                visible: text.length > 0
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                font.pixelSize: 12
+                color: page.providers.tested.ok ? theme.colors.green : theme.colors.red
+                text: page.providers.tested.message || ""
+            }
+            Label { text: qsTr("Default model"); font.pixelSize: 12; color: theme.colors.muted }
+            ComboBox {
+                id: endpointModel
+                objectName: "endpointModel"
+                Layout.fillWidth: true
+                editable: true
+                model: endpointDialog.models
+            }
+            Label { objectName: "endpointModelProblem"; visible: text.length > 0; Layout.fillWidth: true; wrapMode: Text.Wrap; text: endpointDialog.problems.model || ""; color: theme.colors.red; font.pixelSize: 12 }
+            GridLayout {
+                columns: 2
+                Layout.fillWidth: true
+                Label { text: qsTr("How it connects"); font.pixelSize: 12; color: theme.colors.muted }
+                ComboBox {
+                    id: endpointMode
+                    objectName: "endpointMode"
+                    Layout.fillWidth: true
+                    model: page.providers.modeChoices
+                    textRole: "label"
+                }
+                Label { text: qsTr("Context window"); font.pixelSize: 12; color: theme.colors.muted }
+                TextField {
+                    id: endpointContext
+                    objectName: "endpointContext"
+                    Layout.fillWidth: true
+                    selectByMouse: true
+                    placeholderText: qsTr("Automatic")
+                    inputMethodHints: Qt.ImhDigitsOnly
+                }
+            }
+            Label { objectName: "endpointContextProblem"; visible: text.length > 0; text: endpointDialog.problems.context || ""; color: theme.colors.red; font.pixelSize: 12 }
+            Label { text: qsTr("API key"); font.pixelSize: 12; color: theme.colors.muted }
+            TextField {
+                id: endpointKey
+                objectName: "endpointKey"
+                Layout.fillWidth: true
+                echoMode: TextInput.Password
+                selectByMouse: true
+                enabled: !endpointRemoveKey.checked
+                placeholderText: endpointDialog.hasKey ? qsTr("Saved. Type a new one to replace it.") : qsTr("Optional")
+            }
+            CheckBox {
+                id: endpointRemoveKey
+                objectName: "endpointRemoveKey"
+                visible: endpointDialog.hasKey
+                text: qsTr("Remove the saved key")
+            }
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                font.pixelSize: 12
+                color: theme.colors.muted
+                text: qsTr("Hermes keeps the key on your gateway. Lookout never stores it.")
+            }
+            Label {
+                objectName: "endpointError"
+                visible: text.length > 0
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: theme.colors.red
+                text: page.providers.endpointError
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                Button { flat: true; font.capitalization: Font.MixedCase; text: qsTr("Cancel"); onClicked: endpointDialog.close() }
+                Button {
+                    objectName: "endpointSave"
+                    font.capitalization: Font.MixedCase
+                    text: page.providers.savingEndpoint ? qsTr("Saving…") : qsTr("Save")
+                    enabled: !page.providers.savingEndpoint && backend.status === "connected"
+                    onClicked: {
+                        const draft = endpointDialog.current()
+                        endpointDialog.problems = page.providers.checkEndpoint(draft)
+                        if (Object.keys(endpointDialog.problems).length === 0)
+                            page.providers.saveEndpoint(draft)
+                    }
+                }
+            }
+        }
+    }
+
     // Add Provider: a built-in provider's key, typed once and saved on the gateway.
     Dialog {
         id: addDialog
@@ -311,6 +492,14 @@ Item {
             }
             Item { Layout.fillWidth: true }
             Button {
+                objectName: "providerOwnButton"
+                flat: true
+                font.capitalization: Font.MixedCase
+                text: "+  " + qsTr("Add Your Own")
+                enabled: page.providers.loaded && backend.status === "connected"
+                onClicked: endpointDialog.ask("")
+            }
+            Button {
                 objectName: "providerAddButton"
                 flat: true
                 font.capitalization: Font.MixedCase
@@ -389,6 +578,24 @@ Item {
                         color: modelData.none ? theme.colors.orange : theme.colors.muted
                         text: modelData.count + " · " + modelData.source
                     }
+                }
+                Button {
+                    objectName: "providerEditButton-" + index
+                    visible: modelData.own
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Edit")
+                    enabled: backend.status === "connected"
+                    onClicked: endpointDialog.ask(modelData.endpointId)
+                }
+                Button {
+                    objectName: "providerDefaultButton-" + index
+                    visible: modelData.own && !modelData.isDefault
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Make Default")
+                    enabled: !page.providers.busy && backend.status === "connected"
+                    onClicked: page.providers.makeDefault(modelData.endpointId)
                 }
                 Button {
                     objectName: "providerRenameButton-" + index

@@ -795,6 +795,17 @@ The pane opens headed Watch Browser, says Watching, lists Example Sign In and Do
 
 4. Restart the fake with the plugin missing (`POST /__fixture/presence {"plugin": "missing"}`) and open Watch Browser…: the pane says "Needs the Browser Add-on", with no spinner or retry loop. With the plugin but no browser row for that bot, it says "No Browser Open" without dialling. On your own gateway with HQ's browser add-on and a bot browsing, its live browser appears and takes pointer, wheel and keyboard input the same way.
 
+## O45: Your own endpoint (Phase 4)
+
+Restart the fake gateway first. It has one endpoint of your own, Home Server.
+
+1. In Settings, press Providers ›. Home Server has Edit and Make Default; the built-in providers have neither.
+2. Press Edit on Home Server: "Edit Home Server" shows its address and llama-3 as the default model. Press Test Connection: "Connected. 2 models found." in green, and qwen-2.5 and llama-3.3 join the model menu.
+3. Change the address to `192.168.1.5` and press Save: "Enter the whole address, starting with http:// or https://." and the sheet stays open. Put the address back and press Save: the sheet closes and "Saved Home Server" shows.
+4. Press Make Default: Home Server's line ends with "· Default" and Make Default goes.
+5. Press + Add Your Own. Name it Lab, give the address `http://unreachable.example` and press Test Connection: "Nothing answered at that address." in red. Change it to `http://lab.example:8000` and test again: the address becomes `http://lab.example:8000/v1` and qwen-2.5 is filled in as the model. Type any key and 32000 for the context window, then press Save: Lab joins the list, and its key field is empty when you open it again, with "Saved. Type a new one to replace it."
+6. On your own gateway, add an endpoint only if you mean to.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.
