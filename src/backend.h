@@ -18,6 +18,7 @@
 #include <QUrl>
 
 #include "attachments.h"
+#include "browser.h"
 #include "grouprooms.h"
 #include "jobspage.h"
 #include "artifactspage.h"
@@ -237,6 +238,7 @@ class Backend : public QObject {
     Q_PROPERTY(ProjectList *projects READ projects CONSTANT)
     Q_PROPERTY(CapabilitiesPage *capabilities READ capabilities CONSTANT)
     Q_PROPERTY(ConnectAppsPage *connectApps READ connectApps CONSTANT)
+    Q_PROPERTY(BrowserPage *browser READ browser CONSTANT)
     Q_PROPERTY(SettingsPage *settings READ settings CONSTANT)
     // "0.22.3", from GET /api/status; empty until read.
     Q_PROPERTY(QString hermesVersion READ hermesVersion NOTIFY versionChanged)
@@ -459,6 +461,7 @@ public:
     ProjectList *projects() { return &m_projects; }
     CapabilitiesPage *capabilities() { return &m_capabilities; }
     ConnectAppsPage *connectApps() { return &m_connectApps; }
+    BrowserPage *browser() { return &m_browser; }
     SettingsPage *settings() { return &m_settings; }
     QString hermesVersion() const { return m_hermesVersion; }
     DiagnosticsPage *diagnostics() { return &m_diagnostics; }
@@ -681,6 +684,7 @@ private:
     int sealReply();
     void paintCache();
     void saveCache();
+    void seedBrowserPreviews();
     void onReady();
     void readHistory();
     // Leaves the gateway in use: the socket, its chat, its approvals and any turn in flight.
@@ -901,6 +905,7 @@ private:
     ProjectList m_projects{&m_client, &m_botModel};
     CapabilitiesPage m_capabilities{&m_client, &m_botModel};
     ConnectAppsPage m_connectApps{&m_client, &m_botModel};
+    BrowserPage m_browser;
     SettingsPage m_settings;
     QString m_hermesVersion;
     DiagnosticsPage m_diagnostics;

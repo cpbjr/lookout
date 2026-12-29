@@ -28,6 +28,16 @@ ApplicationWindow {
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
     readonly property bool connected: backend.status === "connected"
 
+    // Where Lookout's window is, so a browser preview opens as a Chrome window beside it.
+    function syncBrowserWindow() {
+        backend.browser.setWindowGeometry(x, y, width, height)
+    }
+    onXChanged: syncBrowserWindow()
+    onYChanged: syncBrowserWindow()
+    onWidthChanged: syncBrowserWindow()
+    onHeightChanged: syncBrowserWindow()
+    Component.onCompleted: syncBrowserWindow()
+
     function statusText() {
         switch (backend.status) {
         case "no-gateway": return qsTr("No gateway yet. Add one with lookout add-gateway in a terminal.")
@@ -1264,7 +1274,7 @@ ApplicationWindow {
                                                 }
                                                 onLinkActivated: link => {
                                                     if (/^https?:\/\//i.test(link))
-                                                        Qt.openUrlExternally(link)
+                                                        backend.browser.openLink(link)
                                                 }
                                                 HoverHandler {
                                                     enabled: words.hoveredLink.length > 0
@@ -1321,7 +1331,7 @@ ApplicationWindow {
                                 }
                                 onLinkActivated: link => {
                                     if (/^https?:\/\//i.test(link))
-                                        Qt.openUrlExternally(link)
+                                        backend.browser.openLink(link)
                                 }
                                 HoverHandler {
                                     enabled: body.hoveredLink.length > 0
@@ -1637,6 +1647,70 @@ ApplicationWindow {
                 AttachmentTray {
                     Layout.fillWidth: true
                     visible: backend.tray.count > 0 && !backend.asking
+                }
+
+                // Local dev-server addresses from the bot's replies, above the composer: press one to open it
+                // in a Chrome app window beside Lookout (HQ's docs/browser-workspace.md).
+                Flow {
+                    id: browserPreviews
+                    objectName: "browserPreviews"
+                    Layout.fillWidth: true
+                    spacing: 8
+                    visible: !backend.asking && backend.browser.previews.length > 0
+                    Accessible.role: Accessible.List
+                    Accessible.name: qsTr("Browser previews")
+
+                    Repeater {
+                        model: backend.browser.previews
+                        delegate: Rectangle {
+                            id: previewChip
+                            required property var modelData
+                            required property int index
+                            objectName: "browserPreviewChip-" + index
+                            height: 30
+                            width: previewRow.implicitWidth
+                            radius: theme.radius
+                            color: theme.colors.selection
+
+                            RowLayout {
+                                id: previewRow
+                                anchors.fill: parent
+                                spacing: 2
+
+                                Button {
+                                    id: previewOpen
+                                    objectName: "browserPreview-" + previewChip.index
+                                    flat: true
+                                    focusPolicy: Qt.NoFocus
+                                    text: previewChip.modelData.label
+                                    font.capitalization: Font.MixedCase
+                                    implicitWidth: Math.min(contentItem.implicitWidth + leftPadding + rightPadding, 300)
+                                    contentItem: Label {
+                                        text: previewOpen.text
+                                        color: theme.foreground
+                                        font: previewOpen.font
+                                        elide: Text.ElideMiddle
+                                        verticalAlignment: Text.AlignVCenter
+                                    }
+                                    Accessible.name: qsTr("Open %1").arg(previewChip.modelData.url)
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: previewChip.modelData.url
+                                    onClicked: backend.browser.openPreview(previewChip.modelData.url)
+                                }
+                                RoundButton {
+                                    objectName: "browserPreviewDismiss-" + previewChip.index
+                                    width: 24
+                                    height: 24
+                                    padding: 0
+                                    flat: true
+                                    focusPolicy: Qt.NoFocus
+                                    text: "×"
+                                    Accessible.name: qsTr("Dismiss %1").arg(previewChip.modelData.url)
+                                    onClicked: backend.browser.dismissPreview(previewChip.modelData.url)
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // The slash menu (HQ's spec 3x-composer §9): commands and skills as "/" is typed, then a command's
