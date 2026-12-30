@@ -83,7 +83,7 @@ class MessageModel : public QAbstractListModel {
 
 public:
     enum Role { KindRole = Qt::UserRole + 1, TextRole, StreamingRole, MarkdownRole, PartsRole, KeyRole, RowIdRole, ReactionsRole,
-                AttachmentsRole, SideBodyRole, SideOpenRole, SideMarkdownRole, MemoRole };
+                AttachmentsRole, SideBodyRole, SideOpenRole, SideMarkdownRole, MemoRole, VoiceChatRole, QuietRole };
     struct Message {
         QString kind; // "user", "assistant", "notice", "error", "slash", "btw" or "background"
         QString text;
@@ -906,6 +906,7 @@ private:
     QVariantMap m_grokLive;
     QElapsedTimer m_grokChecked;
     QString m_grokCheckedFor;
+    QString m_grokChat; // the chat a Grok Live conversation runs in
     void startStandardTalk(const QJsonObject &config, const QString &note = {});
     void startGrokTalk(const QJsonObject &config);
     void feedTalkReply(int row, bool pending);

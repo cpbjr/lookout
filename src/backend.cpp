@@ -2,6 +2,7 @@
 // Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
 #include "diagnostics.h"
 #include "backend.h"
+#include "voicerecord.h"
 #include "tables.h"
 
 #include "botnames.h"
@@ -100,6 +101,26 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const {
         return QVariantMap{{"path", memo->path}, {"transcript", memo->transcript}, {"state", memo->state}, {"rest", memo->rest},
                            {"title", memo->recorded ? QObject::tr("Voice Memo") : QFileInfo(memo->path).fileName()}};
     }
+    case VoiceChatRole: {
+        // A live voice chat's transcript (VoiceRecord): one line that opens on the words.
+        if (message.kind != QLatin1String("user"))
+            return QVariantMap();
+        const auto record = VoiceRecord::parse(message.text);
+        if (!record)
+            return QVariantMap();
+        return QVariantMap{{"title", record->title()}, {"words", record->words}};
+    }
+    case QuietRole: {
+        // The bot's NO_REPLY to a voice chat's transcript draws nothing.
+        if (message.kind != QLatin1String("assistant") || message.streaming || !VoiceRecord::isSilence(message.text))
+            return false;
+        for (int i = index.row() - 1; i >= 0; --i) {
+            const Message &before = m_messages.at(i);
+            if (before.kind == QLatin1String("user"))
+                return before.text.startsWith(VoiceRecord::MarkLead);
+        }
+        return false;
+    }
     case SideBodyRole: return message.sideBody;
     case SideOpenRole: return message.sideOpen;
     case SideMarkdownRole: return Transcript::prepareMarkdown(message.sideBody);
@@ -121,7 +142,8 @@ QHash<int, QByteArray> MessageModel::roleNames() const {
     return {{KindRole, "kind"}, {TextRole, "text"}, {StreamingRole, "streaming"}, {MarkdownRole, "markdown"},
             {PartsRole, "parts"}, {KeyRole, "key"}, {RowIdRole, "rowId"}, {ReactionsRole, "reactions"},
             {AttachmentsRole, "attachments"}, {SideBodyRole, "sideBody"}, {SideOpenRole, "sideOpen"},
-            {SideMarkdownRole, "sideMarkdown"}, {MemoRole, "memo"}};
+            {SideMarkdownRole, "sideMarkdown"}, {MemoRole, "memo"},
+            {VoiceChatRole, "voiceChat"}, {QuietRole, "quiet"}};
 }
 
 MessageModel::Message MessageModel::keyed(Message message) {
@@ -196,7 +218,7 @@ void MessageModel::update(int row, const QString &text, bool streaming) {
         return;
     m_messages[row].text = text;
     m_messages[row].streaming = streaming;
-    emit dataChanged(index(row), index(row), {TextRole, StreamingRole, MarkdownRole, PartsRole, MemoRole});
+    emit dataChanged(index(row), index(row), {TextRole, StreamingRole, MarkdownRole, PartsRole, MemoRole, VoiceChatRole, QuietRole});
 }
 
 void MessageModel::setSteps(int row, const QJsonArray &steps) {
@@ -549,6 +571,11 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             return ok;
         },
         [this] { stop(); },
+    });
+    connect(&m_grok, &GrokTalk::recorded, this, [this](const QString &message) {
+        // Kept with the chat it was said in, queued behind whatever runs there; a chat that went away keeps nothing.
+        if (memoChat() == m_grokChat)
+            send(message, QStringLiteral("queue"));
     });
     connect(&m_grok, &GrokTalk::fellBack, this, [this](const QString &reason) {
         // The same conversation carries on with the standard voice (spec 3x-grok-live, §4).
@@ -4461,6 +4488,7 @@ void Backend::startGrokTalk(const QJsonObject &config) {
             m_reader.stop();
             m_memoPlayer.stop();
             m_talk.beginLive();
+            m_grokChat = memoChat();
             m_grok.begin(*session, Grok::history(turns), Talk::Config::from(config), m_busy);
         });
     });

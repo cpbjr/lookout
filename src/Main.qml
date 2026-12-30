@@ -1019,6 +1019,12 @@ ApplicationWindow {
                         // A voice memo you sent: {path, transcript, state, rest, title}, or empty.
                         required property var memo
                         readonly property bool hasMemo: memo.path !== undefined
+                        // A live voice chat's transcript: {title, words}, or empty.
+                        required property var voiceChat
+                        readonly property bool hasVoiceChat: voiceChat.title !== undefined
+                        // The bot's NO_REPLY to that transcript, which draws nothing.
+                        required property bool quiet
+                        visible: !quiet
                         // A /btw or /bg result: one line that opens on its answer.
                         readonly property bool sideResult: kind === "btw" || kind === "background"
                         property bool sideToggled: false
@@ -1027,14 +1033,16 @@ ApplicationWindow {
                         // Markdown tables in a reply, for the Expand buttons and Table sheet.
                         readonly property var tables: kind === "assistant" && markdown.length > 0 ? backend.markdownTables(markdown) : []
                         readonly property bool stepped: parts.length > 0
-                        readonly property bool hasMedia: attachments.length > 0 || hasMemo
-                        // A message that was only photos, files or a memo has no words to draw.
-                        readonly property bool bare: hasMedia && kind === "user" && (hasMemo ? (memo.rest || "").length === 0 : text.length === 0)
+                        readonly property bool hasMedia: attachments.length > 0 || hasMemo || hasVoiceChat
+                        readonly property Item mediaItem: hasMemo ? memoCard : hasVoiceChat ? voiceCard : media
+                        // A message that was only photos, files, a memo or a voice chat has no words to draw.
+                        readonly property bool bare: hasMedia && kind === "user"
+                                                     && (hasMemo ? (memo.rest || "").length === 0 : hasVoiceChat || text.length === 0)
                         width: chat.width
                         // Threads hanging under it (spec 3x-threads), read again whenever one changes.
                         readonly property var threads: { backend.threadsVersion; return backend.threadsAt(key) }
-                        implicitHeight: sideResult ? sideCard.height
-                                        : (hasMedia ? (hasMemo ? memoCard.height : media.height) + 4 : 0) + (bare ? 0 : bubble.height)
+                        implicitHeight: quiet ? 0 : sideResult ? sideCard.height
+                                        : (hasMedia ? mediaItem.height + 4 : 0) + (bare ? 0 : bubble.height)
                                           + (reactions.length > 0 ? chips.height + 4 : 0)
                                           + (threads.length > 0 ? threadBox.height + 6 : 0)
 
@@ -1191,10 +1199,19 @@ ApplicationWindow {
                             anchors.right: parent.right
                             width: Math.min(360, row.width * 0.8)
                         }
+                        VoiceChatCard {
+                            id: voiceCard
+                            name: "voiceChat-" + row.index
+                            visible: row.hasVoiceChat
+                            record: row.hasVoiceChat ? row.voiceChat : ({})
+                            anchors.top: parent.top
+                            anchors.right: parent.right
+                            width: Math.min(360, row.width * 0.8)
+                        }
                         AttachmentList {
                             id: media
                             name: "attachments-" + row.index
-                            visible: row.hasMedia && !row.hasMemo
+                            visible: row.hasMedia && !row.hasMemo && !row.hasVoiceChat
                             items: row.attachments
                             mine: row.kind === "user"
                             anchors.top: parent.top
@@ -1207,7 +1224,7 @@ ApplicationWindow {
                             id: chips
                             objectName: "reactions-" + row.index
                             visible: row.reactions.length > 0
-                            anchors.top: row.bare ? (row.hasMemo ? memoCard.bottom : media.bottom) : bubble.bottom
+                            anchors.top: row.bare ? row.mediaItem.bottom : bubble.bottom
                             anchors.topMargin: 4
                             anchors.right: bubble.mine ? bubble.right : undefined
                             anchors.left: bubble.mine ? undefined : bubble.left
@@ -1237,7 +1254,7 @@ ApplicationWindow {
                             readonly property bool mine: row.kind === "user"
                             readonly property bool notice: row.kind === "notice"
                             visible: !row.bare && !row.sideResult
-                            anchors.top: row.hasMedia ? (row.hasMemo ? memoCard.bottom : media.bottom) : parent.top
+                            anchors.top: row.hasMedia ? row.mediaItem.bottom : parent.top
                             anchors.topMargin: row.hasMedia ? 4 : 0
                             anchors.right: mine ? parent.right : undefined
                             anchors.left: mine || notice ? undefined : parent.left

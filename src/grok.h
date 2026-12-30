@@ -14,6 +14,7 @@
 #include <QUrl>
 
 #include "talk.h"
+#include "voicerecord.h"
 
 #include <functional>
 #include <optional>
@@ -203,9 +204,12 @@ signals:
     void changed();
     void fellBack(const QString &reason); // the session couldn't open or dropped: the standard engine goes on
     void finished(const Talk::End &end);
+    // What was said, for the chat to keep: sent as the conversation ends or falls back (VoiceRecord).
+    void recorded(const QString &message);
 
 private:
     void stopVoice();
+    void flushRecord();
     void heard(const QString &text, bool final);
     void touch();
 
@@ -224,6 +228,7 @@ private:
     QString m_utterance;
     double m_level = 0;
     QList<std::pair<bool, QString>> m_heard; // since the last request: (the voice?, words)
+    QList<VoiceRecord::Turn> m_record;       // everything said in this session
     QElapsedTimer m_clock;
     QElapsedTimer m_quiet;
     QTimer m_ticker;

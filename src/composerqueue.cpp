@@ -1,6 +1,7 @@
 // Lookout: HQ for Hermes agents, as a native Omarchy app.
 // Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
 #include "composerqueue.h"
+#include "voicerecord.h"
 
 #include <QJsonObject>
 #include <QRegularExpression>
@@ -11,7 +12,12 @@ QVariant QueueModel::data(const QModelIndex &index, int role) const {
     const Item &item = m_items.at(index.row());
     switch (role) {
     case IdRole: return item.id;
-    case TextRole: return item.text;
+    case TextRole: {
+        // A voice chat's transcript waits as one line, "Voice Chat · 4:12".
+        if (const auto record = VoiceRecord::parse(item.text))
+            return record->title();
+        return item.text;
+    }
     case SendingRole: return item.id == m_sendingId;
     case EditingRole: return item.id == m_editingId;
     case SteerableRole: return item.attachments.isEmpty() && steerable(item.text);
@@ -165,7 +171,8 @@ bool QueueModel::isSlashCommand(const QString &text) {
 
 bool QueueModel::steerable(const QString &text) {
     const QString trimmed = text.trimmed();
-    return !trimmed.isEmpty() && !isSlashCommand(trimmed);
+    // A voice chat's transcript asks the bot not to answer: typed into a running reply, it would silence it.
+    return !trimmed.isEmpty() && !isSlashCommand(trimmed) && !trimmed.startsWith(VoiceRecord::MarkLead);
 }
 
 void QueueModel::rowChanged(const QString &id) {

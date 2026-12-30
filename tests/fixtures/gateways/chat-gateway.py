@@ -2102,6 +2102,9 @@ def turn(text):
 def run_turn(text):
     time.sleep(0.05)
     lowered = text.lower()
+    if text.startswith('[Voice chat transcript'):
+        reply('NO_REPLY')   # as a bot answers a voice chat's record
+        return
     if 'slow reply' in lowered:
         slow_reply()
         return

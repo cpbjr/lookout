@@ -4000,6 +4000,46 @@ private slots:
         QVERIFY(out.at(0).text.contains("No such tool."));
     }
 
+    void voiceChatsAreKeptWithTheChat() {
+        QList<VoiceRecord::Turn> turns;
+        VoiceRecord::add(turns, true, "What's the ");
+        VoiceRecord::add(turns, true, "weather?");
+        VoiceRecord::add(turns, false, "Checking now.");
+        VoiceRecord::add(turns, false, "It's sunny, 3.");
+        VoiceRecord::add(turns, false, "5 degrees warmer.");
+        QCOMPARE(turns.size(), 2);
+        QCOMPARE(turns.at(0).text, QString("What's the weather?"));
+        QCOMPARE(turns.at(1).text, QString("Checking now. It's sunny, 3.5 degrees warmer."));
+        const auto message = VoiceRecord::message(turns, 252, std::nullopt);
+        QVERIFY(message);
+        QVERIFY(message->startsWith("[Voice chat transcript · 4:12]\n(From the app, not typed by the user"));
+        QVERIFY(message->endsWith("\n\nUser: What's the weather?\nVoice assistant: Checking now. It's sunny, 3.5 degrees warmer."));
+        // Only the word that ended it, or nothing at all, isn't kept.
+        QVERIFY(!VoiceRecord::message({{true, "stop"}, {false, "Bye."}}, 3, std::nullopt));
+        QVERIFY(!VoiceRecord::message({{false, "Hi."}}, 3, std::nullopt));
+        // A long one keeps its newest part.
+        QList<VoiceRecord::Turn> many;
+        for (int i = 0; i < 60; ++i)
+            many.append({i % 2 == 0, QString(1000, QChar(char16_t(u'a' + i % 26)))});
+        const QString cut = *VoiceRecord::message(many, 1800, std::nullopt);
+        QVERIFY(cut.contains("(The earlier part of a long voice chat is left out.)"));
+        QVERIFY(cut.size() < 25000);
+        const auto found = VoiceRecord::parse(*message);
+        QVERIFY(found);
+        QCOMPARE(found->title(), QString("Voice Chat · 4:12"));
+        QCOMPARE(found->words, QString("You: What's the weather?\n\nVoice: Checking now. It's sunny, 3.5 degrees warmer."));
+        QVERIFY(!VoiceRecord::parse("[Voice chat transcripts are fun"));
+        for (const char *quiet : {"NO_REPLY", "no_reply.", "*NO_REPLY*", "[SILENT]", " NO REPLY "})
+            QVERIFY2(VoiceRecord::isSilence(quiet), quiet);
+        QVERIFY(!VoiceRecord::isSilence("No reply came from Dana."));
+        QVERIFY(!VoiceRecord::isSilence("[SILENT"));
+        // In the queue it's one line, and it's never typed into a running reply.
+        QueueModel queue;
+        queue.add(*message);
+        QCOMPARE(queue.data(queue.index(0), QueueModel::TextRole).toString(), QString("Voice Chat · 4:12"));
+        QVERIFY(!QueueModel::steerable(*message));
+    }
+
     void grokLiveTalksThroughTheChat() {
         Gateway gateway;
         QVERIFY(gateway.running());
@@ -4089,6 +4129,19 @@ private slots:
         talk->end();
         QTRY_VERIFY(!talk->active());
         QVERIFY(talk->endedCaption().startsWith("Voice chat ended"));
+        // What was said is kept with the chat: one message, which the chat draws as a Voice Chat line, and the bot's
+        // NO_REPLY to it draws nothing.
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("prompts").toArray().size(), 3, 8000);
+        const QString record = gateway.state().value("prompts").toArray().at(2).toObject().value("text").toString();
+        QVERIFY2(record.startsWith("[Voice chat transcript · 0:0"), qPrintable(record));
+        QVERIFY(record.contains("[folded: none] Do not act on this message"));
+        QVERIFY(record.contains("\nUser: What's on my calendar today?\nVoice assistant: Let me look."));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && backend.messages()->data(backend.messages()->index(backend.messages()->count() - 1),
+                                                                             MessageModel::QuietRole).toBool(), 8000);
+        const QModelIndex recordRow = backend.messages()->index(backend.messages()->count() - 2);
+        const QVariantMap card = backend.messages()->data(recordRow, MessageModel::VoiceChatRole).toMap();
+        QVERIFY(card.value("title").toString().startsWith("Voice Chat · 0:0"));
+        QVERIFY(card.value("words").toString().startsWith("You: What's on my calendar today?\n\nVoice: Let me look."));
 
         // A socket that drops once it's set up: the same conversation goes on with the standard voice.
         gateway.post("/__fixture/grok", {{"mode", "drop"}});
@@ -16938,6 +16991,21 @@ private slots:
         QVERIFY(item(voiceView, "voiceEngineNote")->property("text").toString().endsWith("No xAI login or key on this computer."));
         backend.setVoiceEngine("standard");
         backend.settings()->hide();
+
+        // A live voice chat's transcript is one Voice Chat line that opens on the words; the bot's NO_REPLY draws nothing.
+        QVERIFY(backend.send(*VoiceRecord::message({{true, "Book the dentist."}, {false, "Done, Tuesday at nine."}}, 75, std::nullopt)));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && backend.messages()->data(backend.messages()->index(backend.messages()->count() - 1),
+                                                                             MessageModel::QuietRole).toBool(), 8000);
+        const int recordAt = backend.messages()->count() - 2;
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "voiceChat-" + QString::number(recordAt)) != nullptr, 5000);
+        auto *voiceCard = item(window->contentItem(), "voiceChat-" + QString::number(recordAt));
+        QTRY_VERIFY(voiceCard->isVisible());
+        QCOMPARE(item(voiceCard, "voiceChat-" + QString::number(recordAt) + "-title")->property("text").toString(), QString("Voice Chat · 1:15"));
+        auto *words = item(voiceCard, "voiceChat-" + QString::number(recordAt) + "-words");
+        QVERIFY(!words->isVisible());
+        voiceCard->setProperty("open", true);
+        QTRY_VERIFY(words->isVisible());
+        QCOMPARE(words->property("text").toString(), QString("You: Book the dentist.\n\nVoice: Done, Tuesday at nine."));
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }

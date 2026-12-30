@@ -601,6 +601,7 @@ GrokTalk::GrokTalk(QObject *parent) : QObject(parent) {
             Talk::End e;
             e.kind = Talk::End::Kind::Paused;
             e.cause = QStringLiteral("silence");
+            flushRecord();
             stopVoice();
             emit finished(e);
             return;
@@ -618,6 +619,7 @@ void GrokTalk::begin(const Grok::Session &session, const QJsonArray &seed, const
     m_call.clear();
     m_utterance.clear();
     m_heard.clear();
+    m_record.clear();
     m_level = 0;
     m_voice = m_factory ? m_factory(this) : new GrokVoice(this);
     m_clock.start();
@@ -629,10 +631,12 @@ void GrokTalk::begin(const Grok::Session &session, const QJsonArray &seed, const
         emit changed();
     });
     connect(m_voice, &GrokVoice::failed, this, [this](const QString &reason) {
+        flushRecord();
         stopVoice();
         emit fellBack(reason);
     });
     connect(m_voice, &GrokVoice::closed, this, [this](const QString &reason) {
+        flushRecord();
         stopVoice();
         emit fellBack(reason);
     });
@@ -642,6 +646,7 @@ void GrokTalk::begin(const Grok::Session &session, const QJsonArray &seed, const
             m_heard.last().second += text;
         else
             m_heard.append({true, text});
+        VoiceRecord::add(m_record, false, text);
         touch();
     });
     connect(m_voice, &GrokVoice::askAgent, this, [this](const QString &callId, const QString &request) {
@@ -683,6 +688,12 @@ void GrokTalk::stopVoice() {
     m_ready = m_speaking = false;
 }
 
+void GrokTalk::flushRecord() {
+    if (const auto message = VoiceRecord::message(m_record, elapsedSeconds(), m_config.stopPhrases))
+        emit recorded(*message);
+    m_record.clear();
+}
+
 void GrokTalk::touch() {
     m_quiet.restart();
     emit changed();
@@ -693,6 +704,7 @@ void GrokTalk::heard(const QString &text, bool final) {
         m_heard.last().second += text;
     else
         m_heard.append({false, text});
+    VoiceRecord::add(m_record, true, text);
     m_utterance += text;
     if (final) {
         const QString said = m_utterance;
@@ -702,6 +714,7 @@ void GrokTalk::heard(const QString &text, bool final) {
             e.kind = Talk::End::Kind::Said;
             if (!m_call.isEmpty() && m_hooks.stopTurn && m_turn)
                 m_hooks.stopTurn();
+            flushRecord();
             stopVoice();
             emit finished(e);
             return;
@@ -791,6 +804,7 @@ void GrokTalk::pressCenter() {
 void GrokTalk::end() {
     if (!m_voice)
         return;
+    flushRecord();
     stopVoice();
     emit finished(Talk::End{});
 }

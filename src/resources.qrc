@@ -36,6 +36,7 @@
         <file alias="VoiceView.qml">VoiceView.qml</file>
         <file alias="MemoWave.qml">MemoWave.qml</file>
         <file alias="MemoCard.qml">MemoCard.qml</file>
+        <file alias="VoiceChatCard.qml">VoiceChatCard.qml</file>
         <file alias="TerminalView.qml">TerminalView.qml</file>
         <file alias="KanbanView.qml">KanbanView.qml</file>
         <file alias="TasksView.qml">TasksView.qml</file>
