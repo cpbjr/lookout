@@ -1981,10 +1981,230 @@ ApplicationWindow {
                     }
                 }
 
+                // "Voice chat ended · m:ss", for a moment after a conversation you ended.
+                Label {
+                    objectName: "talkEnded"
+                    Layout.alignment: Qt.AlignHCenter
+                    visible: backend.talk.endedCaption.length > 0
+                    text: backend.talk.endedCaption
+                    color: theme.colors.muted
+                    font.pixelSize: 12
+                }
+                // A conversation that ended by itself leaves its card in the composer's place (spec 3x-talk, §6.3).
+                Rectangle {
+                    objectName: "talkNotice"
+                    Layout.fillWidth: true
+                    visible: !backend.talk.active && backend.talk.notice.title !== undefined && !backend.asking
+                    implicitHeight: talkNoticeColumn.implicitHeight + 24
+                    radius: theme.radius
+                    color: theme.colors.selection
+                    border.color: backend.talk.notice.kind === "paused" ? theme.colors.orange : theme.colors.red
+                    ColumnLayout {
+                        id: talkNoticeColumn
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        spacing: 4
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Label {
+                                text: backend.talk.notice.kind === "paused" ? "⏸" : "⚠"
+                                color: backend.talk.notice.kind === "paused" ? theme.colors.orange : theme.colors.red
+                            }
+                            Label {
+                                objectName: "talkNoticeTitle"
+                                Layout.fillWidth: true
+                                text: backend.talk.notice.title || ""
+                                font.bold: true
+                                wrapMode: Text.Wrap
+                            }
+                            Button {
+                                flat: true
+                                focusPolicy: Qt.NoFocus
+                                font.capitalization: Font.MixedCase
+                                text: qsTr("Copy Details")
+                                onClicked: backend.talk.copyNotice()
+                            }
+                        }
+                        Label {
+                            objectName: "talkNoticeMessage"
+                            Layout.fillWidth: true
+                            text: backend.talk.notice.message || ""
+                            wrapMode: Text.Wrap
+                        }
+                        TextEdit {
+                            Layout.fillWidth: true
+                            visible: text.length > 0
+                            text: backend.talk.notice.detail || ""
+                            readOnly: true
+                            selectByMouse: true
+                            wrapMode: Text.Wrap
+                            font.family: "monospace"
+                            font.pixelSize: 11
+                            color: theme.colors.muted
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Button {
+                                objectName: "talkNoticePrimary"
+                                Layout.fillWidth: true
+                                visible: backend.talk.notice.action !== "settings"
+                                font.capitalization: Font.MixedCase
+                                text: backend.talk.notice.action === "resume" ? qsTr("Resume") : qsTr("Try Again")
+                                onClicked: { backend.talk.closeNotice(); backend.startTalk() }
+                            }
+                            Button {
+                                objectName: "talkNoticeDone"
+                                Layout.fillWidth: true
+                                font.capitalization: Font.MixedCase
+                                text: qsTr("Done")
+                                onClicked: backend.talk.closeNotice()
+                            }
+                        }
+                    }
+                }
+                // One turn's failure, above the bar, until the next change.
+                RowLayout {
+                    objectName: "talkProblem"
+                    Layout.fillWidth: true
+                    visible: backend.talk.active && backend.talk.problem.length > 0 && !backend.asking
+                    Label {
+                        Layout.fillWidth: true
+                        text: "⚠  " + backend.talk.problem
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                    }
+                    Button {
+                        flat: true
+                        focusPolicy: Qt.NoFocus
+                        font.capitalization: Font.MixedCase
+                        text: qsTr("Copy Details")
+                        onClicked: backend.talk.copyProblem()
+                    }
+                }
+                // The conversation bar in the composer's place: level and status, the bot and the time, then Speak
+                // Replies, Mute, Stop and End (spec 3x-talk, §6.1). What was typed waits underneath.
+                Rectangle {
+                    objectName: "talkBar"
+                    Layout.fillWidth: true
+                    visible: backend.talk.active && !backend.asking
+                    implicitHeight: 52
+                    radius: theme.radius
+                    color: "transparent"
+                    border.color: theme.colors.selection
+                    Accessible.name: qsTr("Voice conversation with %1").arg(backend.talk.name)
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 6
+                        spacing: 8
+                        Item {
+                            Layout.preferredWidth: 30
+                            Layout.preferredHeight: 26
+                            Row {
+                                anchors.centerIn: parent
+                                spacing: 3
+                                visible: backend.talk.visual === "listen" || backend.talk.visual === "speak"
+                                Repeater {
+                                    model: backend.talk.bars
+                                    delegate: Rectangle {
+                                        required property var modelData
+                                        width: 3
+                                        radius: 1.5
+                                        height: 26 * modelData
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        color: theme.accent
+                                        Behavior on height { NumberAnimation { duration: 90 } }
+                                    }
+                                }
+                            }
+                            BusyIndicator {
+                                anchors.centerIn: parent
+                                width: 22
+                                height: 22
+                                visible: backend.talk.visual === "think" || backend.talk.visual === "wait"
+                                running: visible
+                            }
+                            Label {
+                                anchors.centerIn: parent
+                                visible: backend.talk.visual === "muted"
+                                text: "🔇"
+                                color: theme.colors.muted
+                            }
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+                            Label {
+                                objectName: "talkTitle"
+                                Layout.fillWidth: true
+                                text: backend.talk.title
+                                elide: Text.ElideRight
+                                ToolTip.visible: talkTitleHover.hovered
+                                ToolTip.text: backend.talk.hint
+                                HoverHandler { id: talkTitleHover }
+                            }
+                            Label {
+                                objectName: "talkElapsed"
+                                Layout.fillWidth: true
+                                text: backend.talk.name + " · " + backend.talk.elapsed
+                                color: theme.colors.muted
+                                font.pixelSize: 12
+                                elide: Text.ElideLeft
+                            }
+                        }
+                        Button {
+                            objectName: "talkSpeak"
+                            flat: true
+                            focusPolicy: Qt.NoFocus
+                            checkable: true
+                            checked: backend.talk.speaksReplies
+                            text: backend.talk.speaksReplies ? "🔊" : "🔈"
+                            Accessible.name: qsTr("Speak Replies")
+                            ToolTip.visible: hovered
+                            ToolTip.text: backend.talk.speaksReplies ? qsTr("Replies are spoken. Click to keep them as text.")
+                                                                     : qsTr("Replies stay as text. Click to have them spoken.")
+                            onClicked: backend.talk.setSpeaksReplies(!backend.talk.speaksReplies)
+                        }
+                        Button {
+                            objectName: "talkMute"
+                            flat: true
+                            focusPolicy: Qt.NoFocus
+                            highlighted: backend.talk.muted
+                            text: backend.talk.muted ? "🔇" : "🎙"
+                            Accessible.name: backend.talk.muted ? qsTr("Unmute Microphone") : qsTr("Mute Microphone")
+                            onClicked: backend.talk.mute()
+                        }
+                        Button {
+                            objectName: "talkCenter"
+                            flat: true
+                            focusPolicy: Qt.NoFocus
+                            font.capitalization: Font.MixedCase
+                            // Its place is kept while it's hidden, so Mute never moves under the pointer.
+                            opacity: backend.talk.centerEnabled ? 1 : 0
+                            enabled: backend.talk.centerEnabled
+                            text: backend.talk.center === "interrupt" ? "✋" : backend.talk.center === "stop" ? "■" : "↑"
+                            Accessible.name: backend.talk.center === "sendNow" ? qsTr("Stop Listening and Send") : backend.talk.centerLabel
+                            ToolTip.visible: hovered
+                            ToolTip.text: backend.talk.centerLabel
+                            onClicked: backend.talk.pressCenter()
+                        }
+                        Button {
+                            objectName: "talkEnd"
+                            highlighted: true
+                            focusPolicy: Qt.NoFocus
+                            font.capitalization: Font.MixedCase
+                            text: qsTr("End")
+                            Accessible.name: qsTr("End Voice Conversation")
+                            onClicked: backend.talk.end()
+                        }
+                    }
+                }
+
                 RowLayout {
                     objectName: "composerRow"
                     Layout.fillWidth: true
-                    visible: !backend.asking
+                    visible: !backend.asking && !backend.talk.active && backend.talk.notice.title === undefined
                     spacing: 8
 
                     // Photos and files for the next message (spec 1x-attachments): pick them, or paste a picture.
@@ -2018,6 +2238,13 @@ ApplicationWindow {
                                 visible: backend.chatViewOnlyReason.length === 0 && backend.memo.phase === "idle" && !backend.memo.hasDraft
                                 height: visible ? implicitHeight : 0
                                 onTriggered: backend.memo.open()
+                            }
+                            MenuItem {
+                                objectName: "attachTalk"
+                                text: qsTr("Talk with %1").arg(backend.botName)
+                                visible: backend.chatViewOnlyReason.length === 0
+                                height: visible ? implicitHeight : 0
+                                onTriggered: backend.startTalk()
                             }
                             MenuItem {
                                 id: pasteItem
@@ -2255,6 +2482,11 @@ ApplicationWindow {
                             objectName: "voiceMenu"
                             title: qsTr("Voice with %1").arg(backend.botName)
                             MenuItem {
+                                objectName: "voiceMenuTalk"
+                                text: qsTr("Start Voice Conversation")
+                                onTriggered: backend.startTalk()
+                            }
+                            MenuItem {
                                 objectName: "voiceMenuMemo"
                                 text: qsTr("Record Voice Memo")
                                 onTriggered: backend.memo.open()
@@ -2292,20 +2524,24 @@ ApplicationWindow {
                         readonly property bool memoSends: backend.memo.phase === "locked" || backend.memo.phase === "review"
                         // While a dictation runs it's Stop Dictation: a tick, which stops and types the words.
                         readonly property bool dictating: backend.dictation.active
+                        // With nothing typed and nothing running, the circle is Talk (spec 3x-talk, §5.1).
+                        readonly property bool talks: !dictating && !memoSends && !typed && !stops && !win.editing && !backend.memo.hasDraft
+                                                      && backend.ready && backend.chatViewOnlyReason.length === 0 && backend.memo.phase === "idle"
                         readonly property bool typed: composer.text.trim().length > 0 || (backend.tray.count > 0 && !win.editing)
                                                       || (backend.memo.hasDraft && !win.editing)
                         readonly property bool stops: backend.busy && !typed && !win.editing
-                        text: dictating ? "✓" : memoSends ? qsTr("Send") : win.queueEditing ? qsTr("Save") : win.editingKey !== 0 ? qsTr("Send edit") : stops ? qsTr("Stop") : qsTr("Send")
-                        Accessible.name: dictating ? qsTr("Stop Dictation") : text
+                        text: dictating ? "✓" : memoSends ? qsTr("Send") : talks ? qsTr("Talk") : win.queueEditing ? qsTr("Save") : win.editingKey !== 0 ? qsTr("Send edit") : stops ? qsTr("Stop") : qsTr("Send")
+                        Accessible.name: dictating ? qsTr("Stop Dictation") : talks ? qsTr("Talk with %1").arg(backend.botName) : text
                         highlighted: true
                         // An edit of a sent message waits for the reply to end, like the rest of its menu.
                         // Photos and files go once every one of them is up.
                         visible: backend.memo.phase !== "holding"
-                        enabled: (dictating && backend.dictation.phase !== "transcribing") || (!dictating && memoSends) || (!dictating && backend.ready && backend.chatViewOnlyReason.length === 0
+                        enabled: talks || (dictating && backend.dictation.phase !== "transcribing") || (!dictating && memoSends) || (!dictating && backend.ready && backend.chatViewOnlyReason.length === 0
                                  && (stops || (typed && backend.tray.ready)) && !(win.editingKey !== 0 && backend.busy))
                         focusPolicy: Qt.NoFocus
                         Layout.alignment: Qt.AlignBottom
-                        onClicked: dictating ? backend.dictation.done() : memoSends ? backend.memo.send() : stops ? backend.stop() : win.sendComposer()
+                        onClicked: dictating ? backend.dictation.done() : memoSends ? backend.memo.send() : talks ? backend.startTalk()
+                                   : stops ? backend.stop() : win.sendComposer()
                         TapHandler {
                             acceptedButtons: Qt.RightButton
                             enabled: composer.text.trim().length > 0 && backend.tray.count === 0 && !win.editing && backend.ready

@@ -491,6 +491,54 @@ public:
     }
 };
 
+// A microphone for conversations: takes end when the test says, with words the fixture's speech to text answers.
+class FakeTalkCapture : public Talk::Capture {
+public:
+    QString dir;
+    bool taking = false;
+    bool barge = false;
+    int takes = 0;
+    QString failTitle, failMessage;
+    explicit FakeTalkCapture(const QString &where, QObject *parent = nullptr) : Talk::Capture(parent), dir(where) {}
+    void prepare() override {
+        QTimer::singleShot(0, this, [this] {
+            if (!failMessage.isEmpty())
+                emit failed(failTitle, failMessage, {});
+            else
+                emit ready();
+        });
+    }
+    void beginTake(int) override { taking = true; ++takes; }
+    void finishTake() override {
+        if (!taking)
+            return;
+        taking = false;
+        const QString path = file();
+        QTimer::singleShot(0, this, [this, path] { emit takeEnded(path, true, false, 1500); });
+    }
+    void cancelTake() override { taking = false; }
+    void armBarge(std::function<bool()>, std::optional<double>, int) override { barge = true; }
+    void disarmBarge() override { barge = false; }
+    void shutDown() override { taking = false; barge = false; }
+    QString file() {
+        QDir().mkpath(dir);
+        const QString path = dir + "/take-" + QString::number(takes) + ".wav";
+        QFile f(path);
+        f.open(QIODevice::WriteOnly);
+        f.write(Talk::QtCapture::wav(QByteArray(3200, '\x01')));
+        return path;
+    }
+    // The person says something and pauses.
+    void say() {
+        if (!taking)
+            return;
+        taking = false;
+        emit takeEnded(file(), true, false, 1500);
+    }
+    void interruptNow() { barge = false; emit bargeSpeech(); }
+    void utterance() { emit bargeUtterance(file()); }
+};
+
 class LookoutTests : public QObject {
     Q_OBJECT
 
@@ -3565,6 +3613,230 @@ private slots:
         QCOMPARE(backend.dictation()->phase(), QString("idle"));
         QCOMPARE(backend.memo()->notice().value("title").toString(), QString("Voice Unavailable"));
         gateway.post("/__fixture/stt", {{"enabled", true}});
+    }
+
+    void talkFollowsHQsRules() {
+        using namespace Talk;
+        // Stop phrases: only the whole utterance, optionally addressed to Hermes.
+        QVERIFY(StopWord::isStop("Stop.", std::nullopt));
+        QVERIFY(StopWord::isStop("Hey Hermes, that's all!", std::nullopt));
+        QVERIFY(!StopWord::isStop("stop the deploy", std::nullopt));
+        QVERIFY(!StopWord::isStop("stop", QStringList{}));
+        QVERIFY(StopWord::isStop("Enough now", QStringList{"enough now"}));
+        // The echo guard, as difflib reckons it.
+        QCOMPARE(Echo::ratio("abcd", "bcde"), 0.75);
+        QVERIFY(Echo::isEcho("your first meeting is at nine", "Sure. Your first meeting is at nine, then lunch with Dana."));
+        QVERIFY(!Echo::isEcho("no, tomorrow", "Sure. Your first meeting is at nine."));
+        // A take ends 1.25 s after speech, at 12 s of nothing, or at 60 s.
+        Endpoint e;
+        QCOMPARE(e.feed(0.2, 500), Endpoint::Verdict::None);
+        QCOMPARE(e.feed(0.01, 1200), Endpoint::Verdict::None);
+        QCOMPARE(e.feed(0.01, 100), Endpoint::Verdict::EndOfSpeech);
+        Endpoint idle;
+        QCOMPARE(idle.feed(0.01, 12000), Endpoint::Verdict::Idle);
+        // Barge-in: sustained speech above the quiet floor, never in the first half second of the bot's voice.
+        BargeMonitor barge;
+        double t = 0;
+        BargeMonitor::Event got = BargeMonitor::Event::None;
+        for (; t < 500; t += 33)
+            QCOMPARE(barge.feed(0.01, t, false), BargeMonitor::Event::None);
+        for (; t < 1100 && got == BargeMonitor::Event::None; t += 33)
+            got = barge.feed(0.3, t, false);
+        QCOMPARE(got, BargeMonitor::Event::Speech);
+        QVERIFY(barge.trigger(true) >= 0.14);
+        // Config: Hermes' defaults are HQ's own, and only a changed silence moves the 1.25 s.
+        QCOMPARE(Config::from({}).silenceMs, 1250);
+        QCOMPARE(Config::from(QJsonObject{{"voice", QJsonObject{{"silence_duration", 3.0}}}}).silenceMs, 1250);
+        QCOMPARE(Config::from(QJsonObject{{"voice", QJsonObject{{"silence_duration", 2.0}}}}).silenceMs, 2000);
+        QVERIFY(!Config::from(QJsonObject{{"voice", QJsonObject{{"barge_in", false}}}}).bargeIn);
+        QVERIFY(!Config::from(QJsonObject{{"voice", QJsonObject{{"stop_phrases", QJsonArray{"stop"}}}}}).stopPhrases.has_value());
+        QCOMPARE(*Config::from(QJsonObject{{"voice", QJsonObject{{"stop_phrases", QJsonArray{}}}}}).stopPhrases, QStringList{});
+        QCOMPARE(elapsed(7), QString("0:07"));
+        QCOMPARE(elapsed(3723), QString("1:02:03"));
+        // The bar's words, first match wins.
+        QCOMPARE(view(Status::Listening, true, false, false, Silence::Ok, true, "Ivy").hint, QString("Ivy can’t hear you. Click Mute to talk again."));
+        QCOMPARE(view(Status::Speaking, false, false, false, Silence::Ok, true, "Ivy").title, QString("Ivy is speaking"));
+        QCOMPARE(view(Status::Speaking, false, false, false, Silence::Ok, true, "Ivy", false).hint, QString("Click Interrupt to cut in."));
+        QCOMPARE(view(Status::Listening, false, false, false, Silence::Still, true, "Ivy").title, QString("Still Listening"));
+        QCOMPARE(view(Status::Idle, false, false, false, Silence::Ok, false, "Ivy").title, QString("Starting…"));
+        QCOMPARE(stoppedNotice("Voice Transcription Failed", "Voice Transcription Failed. Bad key").value("message").toString(), QString("Bad key"));
+        QCOMPARE(stoppedNotice({}, "Microphone access is off; allow it.").value("action").toString(), QString("settings"));
+        QCOMPARE(pausedNotice("silence", "Ivy").value("message").toString(),
+                 QString("Paused after 2 minutes of silence. Your chat with Ivy is saved."));
+        QVERIFY(shortReason("Bad request at https://x.test/a?key=1").isEmpty());
+
+        // The loop: a take with speech is transcribed, sent, spoken, then the microphone listens again.
+        State st;
+        QList<Effect> fx = reduce(st, {Input::Kind::Start}, 0);
+        fx = reduce(st, {Input::Kind::MicReady}, 0.1);
+        QCOMPARE(fx.size(), 1);
+        QCOMPARE(fx.at(0).kind, Effect::Kind::BeginTake);
+        Input take{Input::Kind::TakeEnded};
+        take.file = "/tmp/none.wav";
+        take.flag = true;
+        take.ms = 2000;
+        fx = reduce(st, take, 2);
+        QCOMPARE(st.status, Status::Transcribing);
+        Input words{Input::Kind::Transcript};
+        words.text = "what's on my calendar";
+        fx = reduce(st, words, 3);
+        QCOMPARE(st.status, Status::Thinking);
+        QCOMPARE(fx.at(0).kind, Effect::Kind::Submit);
+        QCOMPARE(fx.at(0).text, QString("what's on my calendar"));
+        QVERIFY(!fx.at(0).interrupted);
+        QCOMPARE(fx.at(1).kind, Effect::Kind::ArmBarge);
+        Input reply{Input::Kind::Reply};
+        reply.key = 7;
+        reply.text = "Your first meeting is at nine.";
+        fx = reduce(st, reply, 4);
+        QCOMPARE(fx.at(0).kind, Effect::Kind::Speak);
+        reduce(st, {Input::Kind::SpeechStarted}, 4.5);
+        QCOMPARE(st.status, Status::Speaking);
+        Input running{Input::Kind::TurnRunning};
+        running.flag = false;
+        reduce(st, running, 4.6);
+        QCOMPARE(st.status, Status::Speaking); // its voice isn't done yet
+        // A barge-in: the bot stops, and the next words go with interrupted.
+        fx = reduce(st, {Input::Kind::BargeSpeech}, 5);
+        QCOMPARE(fx.at(0).kind, Effect::Kind::StopSpeech);
+        QCOMPARE(st.status, Status::Listening);
+        Input utterance{Input::Kind::BargeUtterance};
+        utterance.file = "/tmp/none2.wav";
+        reduce(st, utterance, 6);
+        QCOMPARE(st.status, Status::Transcribing);
+        // An echo of the bot's own words is dropped.
+        Input echo{Input::Kind::Transcript};
+        echo.text = "your first meeting is at nine";
+        fx = reduce(st, echo, 7);
+        QCOMPARE(st.status, Status::Listening);
+        // The stop phrase ends it.
+        fx = reduce(st, take, 8);
+        Input stop{Input::Kind::Transcript};
+        stop.text = "Okay stop";
+        fx = reduce(st, stop, 9);
+        QVERIFY(st.ended);
+        QCOMPARE(fx.last().kind, Effect::Kind::Ended);
+        QCOMPARE(fx.last().end.kind, End::Kind::Said);
+        // Two minutes without speech pauses it; three failed transcriptions stop it.
+        State quiet;
+        reduce(quiet, {Input::Kind::Start}, 0);
+        reduce(quiet, {Input::Kind::MicReady}, 0);
+        reduce(quiet, {Input::Kind::Tick}, 31);
+        QCOMPARE(quiet.silence, Silence::Still);
+        fx = reduce(quiet, {Input::Kind::Tick}, 121);
+        QCOMPARE(fx.last().end.kind, End::Kind::Paused);
+        QCOMPARE(fx.last().end.cause, QString("silence"));
+        State failing;
+        reduce(failing, {Input::Kind::Start}, 0);
+        reduce(failing, {Input::Kind::MicReady}, 0);
+        Input failed{Input::Kind::TranscribeFailed};
+        failed.text = "No provider";
+        for (int i = 0; i < 2; ++i) {
+            reduce(failing, take, 1);
+            reduce(failing, failed, 2);
+            QVERIFY(!failing.ended);
+            QCOMPARE(failing.problem, QString("Voice Transcription Failed. No provider"));
+        }
+        reduce(failing, take, 3);
+        fx = reduce(failing, failed, 4);
+        QCOMPARE(fx.last().end.kind, End::Kind::Stopped);
+        QCOMPARE(fx.last().end.title, QString("Voice Transcription Failed"));
+        // A take said while the gateway was away is never sent.
+        State away;
+        reduce(away, {Input::Kind::Start}, 0);
+        reduce(away, {Input::Kind::MicReady}, 0);
+        Input down{Input::Kind::Connection};
+        reduce(away, down, 1);
+        fx = reduce(away, take, 2);
+        QCOMPARE(fx.at(0).kind, Effect::Kind::Discard);
+        QVERIFY(away.lostSpeech);
+        // A wav header is a proper one.
+        const QByteArray wav = Talk::QtCapture::wav(QByteArray(320, 0));
+        QVERIFY(wav.startsWith("RIFF") && wav.mid(8, 4) == "WAVE" && wav.size() == 364);
+    }
+
+    void talkHasAConversationInTheChat() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        QTemporaryDir dir;
+        const QString heard = dir.path() + "/heard";
+        Backend backend;
+        backend.reader()->setPlayer({"sh", "-c", "cat >> '" + heard + "'; sleep 0.3"});
+        QPointer<FakeTalkCapture> mic;
+        backend.talk()->setCaptureFactory([&](QObject *parent) {
+            mic = new FakeTalkCapture(dir.path() + "/takes", parent);
+            return mic.data();
+        });
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        TalkDock *talk = backend.talk();
+
+        backend.startTalk();
+        QTRY_VERIFY_WITH_TIMEOUT(talk->active(), 5000);
+        QTRY_COMPARE(talk->title(), QString("Listening"));
+        QCOMPARE(talk->hint(), QString("Go ahead. It sends when you pause."));
+        QVERIFY(mic && mic->taking);
+        // You talk and pause: it's transcribed and sent as an ordinary message.
+        mic->say();
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("prompts").toArray().size(), 1, 5000);
+        QCOMPARE(gateway.state().value("prompts").toArray().at(0).toObject().value("text").toString(), QString("Pick up milk on the way home."));
+        QCOMPARE(gateway.post("/__fixture/stt").value("calls").toArray().last().toObject().value("mime_type").toString(), QString("audio/wav"));
+        QTRY_VERIFY_WITH_TIMEOUT(talk->title() == QString("Thinking…") || talk->phase() == QString("speaking"), 5000);
+        QVERIFY(mic->barge);
+        // The reply is read out, then it listens again.
+        QTRY_COMPARE_WITH_TIMEOUT(talk->phase(), QString("speaking"), 8000);
+        QCOMPARE(talk->title(), QString("Hermes is speaking"));
+        QCOMPARE(talk->centerLabel(), QString("Interrupt"));
+        QTRY_COMPARE_WITH_TIMEOUT(talk->title(), QString("Listening"), 8000);
+        QVERIFY(mic->taking);
+        QVERIFY(!gateway.state().value("spoken").toArray().isEmpty());
+        // Read Replies Aloud doesn't read the reply a second time.
+        QCOMPARE(backend.reader()->state(), QString("idle"));
+
+        // Mute stops listening; Mute again listens.
+        talk->mute();
+        QCOMPARE(talk->title(), QString("Muted"));
+        QVERIFY(!mic->taking);
+        talk->mute();
+        QTRY_VERIFY(mic->taking);
+
+        // Send Now sends whatever was said.
+        talk->pressCenter();
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("prompts").toArray().size(), 2, 5000);
+        // Interrupting while it speaks: the next words go with interrupted.
+        QTRY_COMPARE_WITH_TIMEOUT(talk->phase(), QString("speaking"), 8000);
+        mic->interruptNow();
+        QTRY_COMPARE(talk->title(), QString("Listening"));
+        QCOMPARE(backend.reader()->state(), QString("idle"));
+        mic->utterance();
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("prompts").toArray().size(), 3, 8000);
+
+        // End: the bar goes, with how long it lasted.
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 8000);
+        talk->end();
+        QVERIFY(!talk->active());
+        QVERIFY(talk->endedCaption().startsWith("Voice chat ended · 0:"));
+        QVERIFY(talk->notice().isEmpty());
+
+        // Speech to Text off: a card, and nothing starts.
+        gateway.post("/__fixture/stt", {{"enabled", false}});
+        backend.startTalk();
+        QTRY_COMPARE_WITH_TIMEOUT(talk->notice().value("title").toString(), QString("Voice Unavailable"), 5000);
+        QVERIFY(!talk->active());
+        talk->closeNotice();
+        gateway.post("/__fixture/stt", {{"enabled", true}});
+
+        // A microphone that won't start leaves a card with Try Again.
+        backend.talk()->setCaptureFactory([&](QObject *parent) {
+            auto *broken = new FakeTalkCapture(dir.path() + "/takes", parent);
+            broken->failMessage = "Microphone failed. No microphone was found.";
+            return broken;
+        });
+        backend.startTalk();
+        QTRY_COMPARE_WITH_TIMEOUT(talk->notice().value("title").toString(), QString("Voice Stopped"), 5000);
+        QCOMPARE(talk->notice().value("message").toString(), QString("Microphone failed. No microphone was found."));
+        QCOMPARE(talk->notice().value("action").toString(), QString("tryAgain"));
+        QVERIFY(!talk->active());
     }
 
     void modelNamesReadLikeHQs() {
@@ -16180,6 +16452,92 @@ private slots:
         QTRY_VERIFY(item(view, "screenStart")->isVisible());
         QMetaObject::invokeMethod(item(view, "screenStart"), "clicked");
         QTRY_COMPARE_WITH_TIMEOUT(backend.screen()->state(), QString("live"), 8000);
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void windowTalksWithTheBot() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.reader()->setPlayer({"sh", "-c", "cat > /dev/null; sleep 0.3"});
+        QPointer<FakeTalkCapture> mic;
+        backend.talk()->setCaptureFactory([&](QObject *parent) {
+            mic = new FakeTalkCapture(dir.path() + "/takes", parent);
+            return mic.data();
+        });
+        QQmlApplicationEngine qml;
+        QStringList warnings;
+        connect(&qml, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        qml.rootContext()->setContextProperty("translator", &translator);
+        qml.rootContext()->setContextProperty("theme", &theme);
+        qml.rootContext()->setContextProperty("backend", &backend);
+        qml.addImageProvider("gateway", new MediaProvider(&backend));
+        qml.addImageProvider("head", new HeadProvider);
+        qml.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!qml.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(qml.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+
+        // With nothing typed, the circle is Talk; typing makes it Send again.
+        auto *send = item(window->contentItem(), "sendButton");
+        auto *composerField = item(window->contentItem(), "composer");
+        QTRY_COMPARE(send->property("text").toString(), QString("Talk"));
+        QVERIFY(send->property("enabled").toBool());
+        composerField->setProperty("text", "kept for later");
+        QTRY_COMPARE(send->property("text").toString(), QString("Send"));
+        composerField->setProperty("text", "");
+        QTRY_COMPARE(send->property("text").toString(), QString("Talk"));
+
+        // Talk: the bar takes the composer's place, with the bot and the time.
+        QMetaObject::invokeMethod(send, "clicked");
+        auto *bar = item(window->contentItem(), "talkBar");
+        QTRY_VERIFY_WITH_TIMEOUT(bar && bar->isVisible(), 5000);
+        QVERIFY(!item(window->contentItem(), "composerRow")->isVisible());
+        QTRY_COMPARE(item(bar, "talkTitle")->property("text").toString(), QString("Listening"));
+        QVERIFY(item(bar, "talkElapsed")->property("text").toString().startsWith("Hermes · 0:0"));
+        QVERIFY(item(bar, "talkCenter")->property("enabled").toBool());
+        QMetaObject::invokeMethod(item(bar, "talkMute"), "clicked");
+        QTRY_COMPARE(item(bar, "talkTitle")->property("text").toString(), QString("Muted"));
+        QVERIFY(!item(bar, "talkCenter")->property("enabled").toBool());
+        QMetaObject::invokeMethod(item(bar, "talkMute"), "clicked");
+        QTRY_COMPARE(item(bar, "talkTitle")->property("text").toString(), QString("Listening"));
+        mic->say();
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("prompts").toArray().size(), 1, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(item(bar, "talkTitle")->property("text").toString(), QString("Hermes is speaking"), 8000);
+        QTRY_COMPARE_WITH_TIMEOUT(item(bar, "talkTitle")->property("text").toString(), QString("Listening"), 8000);
+
+        // End: the composer comes back, with a word on how long it lasted.
+        QMetaObject::invokeMethod(item(bar, "talkEnd"), "clicked");
+        QTRY_VERIFY(!bar->isVisible());
+        QTRY_VERIFY(item(window->contentItem(), "composerRow")->isVisible());
+        QVERIFY(item(window->contentItem(), "talkEnded")->isVisible());
+
+        // A conversation that stops by itself leaves its card, with Try Again and Done.
+        backend.talk()->setCaptureFactory([&](QObject *parent) {
+            auto *broken = new FakeTalkCapture(dir.path() + "/takes", parent);
+            broken->failMessage = "Microphone failed. No microphone was found.";
+            return broken;
+        });
+        backend.startTalk();
+        auto *card = item(window->contentItem(), "talkNotice");
+        QTRY_VERIFY_WITH_TIMEOUT(card && card->isVisible(), 5000);
+        QCOMPARE(item(card, "talkNoticeTitle")->property("text").toString(), QString("Voice Stopped"));
+        QCOMPARE(item(card, "talkNoticePrimary")->property("text").toString(), QString("Try Again"));
+        QVERIFY(!item(window->contentItem(), "composerRow")->isVisible());
+        QMetaObject::invokeMethod(item(card, "talkNoticeDone"), "clicked");
+        QTRY_VERIFY(!card->isVisible());
+        QTRY_VERIFY(item(window->contentItem(), "composerRow")->isVisible());
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }

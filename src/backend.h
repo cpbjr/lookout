@@ -49,6 +49,7 @@
 #include "gatewaysync.h"
 #include "screen.h"
 #include "dictation.h"
+#include "talk.h"
 #include "memo.h"
 #include "projects.h"
 #include "sessions.h"
@@ -221,6 +222,8 @@ class Backend : public QObject {
     Q_PROPERTY(bool speechToTextOn READ speechToTextOn NOTIFY voiceConfigChanged)
     // Dictate with Hermes (spec 3x-talk, §8).
     Q_PROPERTY(QObject *dictation READ dictation CONSTANT)
+    // Talk with <bot> (spec 3x-talk, §4–6): the conversation bar and its cards.
+    Q_PROPERTY(QObject *talk READ talk CONSTANT)
     // The model the next reply uses, its provider, reasoning and Fast, as the gateway last said, with a
     // switch made here shown at once (spec 1x-menus, §2).
     Q_PROPERTY(QString model READ model NOTIFY modelChanged)
@@ -411,6 +414,9 @@ public:
     void setReadRepliesAloud(bool on);
     bool speechToTextOn() const { return m_sttOn; }
     Dictation *dictation() { return &m_dictation; }
+    TalkDock *talk() { return &m_talk; }
+    // Starts a spoken conversation in this chat, with the gateway's voice settings read fresh.
+    Q_INVOKABLE void startTalk();
     void setDictationEngine(Memo::Engine *engine) { m_dictation.setEngine(engine); }
     // Starts a dictation into this chat's message field, or stops the one running (its words are typed).
     Q_INVOKABLE void dictate();
@@ -852,6 +858,9 @@ private:
     QString m_readLease;              // the gateway and bot whose voice is held warm, or empty
     int m_readAfterMemo = 0;          // a reply that finished while a memo recorded
     Dictation m_dictation;
+    TalkDock m_talk;
+    bool m_talkInterrupted = false; // the next prompt follows a barge-in
+    void feedTalkReply(int row, bool pending);
     Memo::Engine *m_dictationEngine = nullptr;
     void voiceLease(const QString &kind, const QString &name, bool active);
     void readReplyIfAsked(int key);

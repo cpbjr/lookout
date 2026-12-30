@@ -908,6 +908,17 @@ With a microphone, and speech to text on at your gateway:
 3. Start again and press Esc: nothing is typed.
 4. Right-click the 🎙 (empty field): Dictate with Hermes is in the menu. With speech to text off at your gateway, it's greyed out and says so.
 
+## O53: Talk with a bot (Phase 6)
+
+With a microphone (headphones work best), and speech to text and text to speech on at your gateway:
+
+1. In a chat with nothing typed, the button beside the field reads Talk. Click it: the field turns into a bar with "Listening", moving bars, "Hermes · 0:01", 🔊, 🎙, ↑ and End.
+2. Say "what time is it" and pause: "Transcribing…", then your words appear as your message, "Thinking…", then "Hermes is speaking" while the reply is read out, then "Listening" again.
+3. While it speaks, start talking: it stops at once and listens. Or click ✋.
+4. Click 🎙: "Muted", and nothing you say is sent. Click it again to talk.
+5. Say "stop": the bar goes, and "Voice chat ended · m:ss" shows for a moment.
+6. Start again and stay quiet for two minutes: a "Voice Paused" card takes its place, with Resume and Done.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

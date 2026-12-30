@@ -404,11 +404,92 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             done(answer.value("transcript").toString(), {});
         });
     });
+    // Talk: a conversation in the chat on screen, through the gateway's speech to text and its voice.
+    m_talk.setCaptureFactory([](QObject *parent) -> Talk::Capture * {
+        return new Talk::QtCapture(QStandardPaths::writableLocation(QStandardPaths::TempLocation) + QStringLiteral("/lookout-talk"), parent);
+    });
+    m_talk.setHooks({
+        [this](const QString &path, std::function<void(const QString &, const QString &, const QString &)> done) {
+            QFile f(path);
+            if (!f.open(QIODevice::ReadOnly)) {
+                done({}, tr("Lookout can't read the recording."), {});
+                return;
+            }
+            QUrlQuery query;
+            query.addQueryItem(QStringLiteral("profile"), m_profile);
+            m_client.post(QStringLiteral("/api/audio/transcribe"), query,
+                          QJsonObject{{"data_url", QStringLiteral("data:audio/wav;base64,") + QString::fromLatin1(f.readAll().toBase64())},
+                                      {"mime_type", QStringLiteral("audio/wav")}},
+                          [done](int status, const QByteArray &body) {
+                const QJsonObject answer = QJsonDocument::fromJson(body).object();
+                if (status == 0) {
+                    done({}, tr("The computer running Hermes isn't reachable right now."), {});
+                    return;
+                }
+                if (status != 200 || answer.value("ok") == QJsonValue(false)) {
+                    const QString why = answer.value("detail").toString();
+                    done({}, why.isEmpty() ? tr("HTTP %1").arg(status) : why, tr("HTTP %1").arg(status));
+                    return;
+                }
+                done(answer.value("transcript").toString(), {}, {});
+            });
+        },
+        [this](const QString &text, bool interrupted) {
+            m_talkInterrupted = interrupted;
+            const bool ok = send(text);
+            if (!ok)
+                m_talkInterrupted = false;
+            return ok;
+        },
+        [this] { stop(); },
+        [this](int key) { readAloud(key); },
+        [this] { m_reader.stop(); },
+        [this] { return m_reader.state() == QLatin1String("speaking"); },
+    });
+    connect(&m_reader, &ReadAloud::changed, this, [this] {
+        const auto *session = m_talk.session();
+        if (!m_talk.active() || !session)
+            return;
+        const Talk::State &state = session->state();
+        if (state.speech == Talk::State::Speech::Open && m_reader.readingKey() == state.speechKey && m_reader.state() == QLatin1String("speaking"))
+            m_talk.feed({Talk::Input::Kind::SpeechStarted});
+        else if ((state.speech == Talk::State::Speech::Open || state.speech == Talk::State::Speech::Speaking) && m_reader.readingKey() == 0)
+            m_talk.feed({Talk::Input::Kind::SpeechFinished});
+    });
+    connect(this, &Backend::busyChanged, this, [this] {
+        Talk::Input in{Talk::Input::Kind::TurnRunning};
+        in.flag = m_busy;
+        m_talk.feed(in);
+    });
+    connect(this, &Backend::statusChanged, this, [this] {
+        Talk::Input in{Talk::Input::Kind::Connection};
+        in.flag = m_client.status() == GatewayClient::Status::Connected;
+        m_talk.feed(in);
+    });
+    for (QAbstractItemModel *model : {static_cast<QAbstractItemModel *>(&m_approvals), static_cast<QAbstractItemModel *>(&m_prompts)}) {
+        const auto waiting = [this] {
+            Talk::Input in{Talk::Input::Kind::QuestionWaiting};
+            in.flag = m_approvals.rowCount() + m_prompts.rowCount() > 0;
+            m_talk.feed(in);
+        };
+        connect(model, &QAbstractItemModel::rowsInserted, this, waiting);
+        connect(model, &QAbstractItemModel::rowsRemoved, this, waiting);
+    }
+    connect(&m_talk, &TalkDock::startAsked, this, &Backend::startTalk);
+    connect(&m_talk, &TalkDock::changed, this, [this] {
+        if (m_talk.active() && m_dictation.active())
+            m_dictation.cancel(); // one microphone
+    });
     // One sound at a time: a memo that records or plays stops a reading, and a reading stops a memo playing.
     connect(&m_memo, &MemoRecorder::recordingStarts, &m_reader, &ReadAloud::stop);
     connect(&m_memoPlayer, &MemoPlayer::changed, this, [this] {
-        if (m_memoPlayer.playing())
-            m_reader.stop();
+        if (!m_memoPlayer.playing())
+            return;
+        // Other audio during a conversation mutes it, and it stays muted until Mute is pressed (spec 3x-talk, T13).
+        Talk::Input in{Talk::Input::Kind::OtherAudio};
+        in.flag = true;
+        m_talk.feed(in);
+        m_reader.stop();
     });
     connect(&m_reader, &ReadAloud::changed, this, [this] {
         if (m_reader.readingKey() != 0)
@@ -431,12 +512,16 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     });
     connect(this, &Backend::chatChanged, this, [this] {
         holdReadLease();
+        m_talk.setChat(memoChat(), m_botName); // leaving the chat ends a conversation in it
         m_dictation.leave(memoChat()); // leaving the chat throws a take away
         m_memo.setChat(memoChat());
         m_memo.setBotName(m_botName);
         m_memoPlayer.setProfile(m_profile);
     });
-    connect(this, &Backend::botChanged, this, [this] { m_memo.setBotName(m_botName); });
+    connect(this, &Backend::botChanged, this, [this] {
+        m_memo.setBotName(m_botName);
+        m_talk.setChat(memoChat(), m_botName);
+    });
     // The chat open on a bot is that bot's own: its screenshots show on its Screen as they're taken.
     m_screen.setSessionOwner([this](const QString &sessionId, const QString &profile) {
         return !sessionId.isEmpty() && sessionId == m_sessionId && profile == m_profile;
@@ -899,6 +984,12 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         holdReadLease();
     });
     connect(&m_reader, &ReadAloud::failed, this, [this](const QString &reason) {
+        if (m_talk.active()) {
+            Talk::Input in{Talk::Input::Kind::SpeechFailed};
+            in.text = reason;
+            m_talk.feed(in);
+            return;
+        }
         emit notice(Diagnostics::failed(tr("Couldn't read aloud. %1").arg(reason)));
     });
     // The bar is told a moment after things settle, not on every change.
@@ -2059,6 +2150,8 @@ void Backend::submit(const QString &text, bool queued, bool autoNote, int key, c
         params.insert(it.key(), it.value());
     if (queued)
         params.insert("queued", true); // Held for the next turn, never a correction of this one.
+    if (std::exchange(m_talkInterrupted, false))
+        params.insert("interrupted", true); // spoken words that cut the reply off (spec 3x-talk, §3.6)
     const QString chat = m_storedId.isEmpty() ? m_sessionId : m_storedId;
     const bool noted = m_autoNoted.contains(chat);
     if (autoNote) {
@@ -2297,6 +2390,7 @@ void Backend::onEvent(const QString &type, const QString &sessionId, const QJson
             ++m_liveRows; // and the reply as another
         m_stopPending = false;
         const int finished = row >= 0 ? row : (!text.isEmpty() ? m_messages.count() - 1 : -1);
+        feedTalkReply(finished, false); // before the turn's end, so a conversation speaks it before it listens again
         setBusy(false);
         saveCache();
         if (finished >= 0 && finished < m_messages.count())
@@ -4122,7 +4216,7 @@ void Backend::dictate() {
         m_dictation.done();
         return;
     }
-    if (!ready() || !chatViewOnlyReason().isEmpty() || m_memo.phase() != QLatin1String("idle"))
+    if (!ready() || !chatViewOnlyReason().isEmpty() || m_memo.phase() != QLatin1String("idle") || m_talk.active())
         return;
     if (!m_sttOn) {
         m_memo.showNotice(QStringLiteral("warning"), tr("Voice Unavailable"),
@@ -4133,6 +4227,49 @@ void Backend::dictate() {
                                                  : m_memoDir + QStringLiteral("/takes"));
     m_memo.closeNotice();
     m_dictation.start(memoChat());
+}
+
+void Backend::startTalk() {
+    if (!ready() || !chatViewOnlyReason().isEmpty())
+        return;
+    m_memo.closeNotice();
+    m_dictation.cancel();
+    m_memo.leave();
+    m_talk.setChat(memoChat(), m_botName);
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), m_profile);
+    const QString chat = memoChat();
+    m_client.get(QStringLiteral("/api/config"), query, [this, chat](int status, const QByteArray &body) {
+        if (chat != memoChat())
+            return; // the chat changed while the settings came
+        // A read that fails doesn't block Talk: the defaults are used, and the first transcription says what's wrong.
+        const QJsonObject config = status == 200 ? QJsonDocument::fromJson(body).object() : QJsonObject();
+        const QJsonValue stt = config.value("stt").toObject().value("enabled");
+        if (stt == QJsonValue(false) || stt.toString().compare(QLatin1String("false"), Qt::CaseInsensitive) == 0) {
+            m_sttOn = false;
+            emit voiceConfigChanged();
+            m_talk.refuse({{"kind", "stopped"}, {"title", tr("Voice Unavailable")},
+                           {"message", tr("Speech to Text is off on your gateway. Turn it on in its voice settings, then try again.")},
+                           {"detail", QString()}, {"action", "tryAgain"}});
+            return;
+        }
+        m_reader.stop();
+        m_memoPlayer.stop();
+        m_talk.begin(Talk::Config::from(config), m_talk.speaksReplies());
+        Talk::Input running{Talk::Input::Kind::TurnRunning};
+        running.flag = m_busy;
+        m_talk.feed(running);
+    });
+}
+
+void Backend::feedTalkReply(int row, bool pending) {
+    if (!m_talk.active() || row < 0 || row >= m_messages.count() || m_messages.at(row).kind != QLatin1String("assistant"))
+        return;
+    Talk::Input in{Talk::Input::Kind::Reply};
+    in.key = m_messages.at(row).key;
+    in.text = ReadAloud::speechText(m_messages.at(row).text);
+    in.flag = pending;
+    m_talk.feed(in);
 }
 
 void Backend::noticeAction(const QString &action) {
@@ -4159,8 +4296,8 @@ void Backend::voiceLease(const QString &kind, const QString &name, bool active) 
 // A reply that has just finished in the chat on screen is read once, if Read Replies Aloud is on. Replies the
 // chat opened with, or that were there when the switch went on, never are: only a finish brings one here.
 void Backend::readReplyIfAsked(int key) {
-    if (!readRepliesAloud() || key == 0)
-        return;
+    if (!readRepliesAloud() || key == 0 || m_talk.active())
+        return; // a conversation speaks its own replies
     const int row = m_messages.rowOfKey(key);
     if (row < 0 || m_messages.at(row).kind != QLatin1String("assistant") || m_messages.at(row).streaming)
         return;
