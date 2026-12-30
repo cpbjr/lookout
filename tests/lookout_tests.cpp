@@ -50,6 +50,7 @@
 #include "artifactspage.h"
 #include "projects.h"
 #include "browserwatch.h"
+#include "terminal.h"
 #include "presence.h"
 #include "capabilities.h"
 #include "connectapps.h"
@@ -17124,6 +17125,519 @@ private slots:
             return false;
         };
         QTRY_VERIFY_WITH_TIMEOUT(gaveBack(), 5000);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+    void terminalRulesFollowHQsSpec() {
+        QVERIFY(Terminal::isSession(QString(32, QLatin1Char('a'))));
+        QVERIFY(!Terminal::isSession(QString(32, QLatin1Char('A'))));
+        QVERIFY(!Terminal::isSession(QString(31, QLatin1Char('a'))));
+        const QString fresh = Terminal::newSession();
+        QVERIFY(Terminal::isSession(fresh));
+        QVERIFY(!Terminal::isSession(QString()));
+        QCOMPARE(Terminal::statusPath(), QString("/api/plugins/hermes-hq-push/status"));
+        QCOMPARE(Terminal::socketPath(), QString("/api/plugins/hermes-hq-push/terminal"));
+        const QUrl url = Terminal::socketUrl(QUrl("https://hermes.example.com/base/"), "t+1",
+                                             QString(32, QLatin1Char('a')), 80, 24, 12);
+        QVERIFY(url.isValid());
+        QCOMPARE(url.scheme(), QString("wss"));
+        QCOMPARE(url.path(), QString("/base/api/plugins/hermes-hq-push/terminal"));
+        const QUrlQuery query(url);
+        QCOMPARE(query.queryItemValue("session", QUrl::FullyDecoded), QString(32, QLatin1Char('a')));
+        QCOMPARE(query.queryItemValue("cols", QUrl::FullyDecoded), QString("80"));
+        QCOMPARE(query.queryItemValue("rows", QUrl::FullyDecoded), QString("24"));
+        QCOMPARE(query.queryItemValue("since", QUrl::FullyDecoded), QString("12"));
+        QCOMPARE(query.queryItemValue("ticket", QUrl::FullyDecoded), QString("t+1"));
+        QVERIFY(url.toString().contains("ticket=t%2B1"));
+        QCOMPARE(Terminal::socketUrl(QUrl("http://127.0.0.1:9850/"), "t", fresh, 80, 24, 0).scheme(), QString("ws"));
+        QVERIFY(!Terminal::socketUrl(QUrl("ftp://x/"), "t", fresh, 80, 24, 0).isValid());
+
+        const Terminal::Message ready = Terminal::parse(
+            QStringLiteral("{\"type\":\"ready\",\"session\":\"x\",\"offset\":120,\"shell\":\"zsh\",\"resumed\":true}"));
+        QCOMPARE(ready.kind, Terminal::Message::Kind::Ready);
+        QCOMPARE(ready.offset, 120);
+        QCOMPARE(ready.shell, QString("zsh"));
+        QVERIFY(ready.resumed);
+        const Terminal::Message ended = Terminal::parse(QStringLiteral("{\"type\":\"exit\",\"code\":3}"));
+        QCOMPARE(ended.kind, Terminal::Message::Kind::Exit);
+        QVERIFY(ended.hasCode);
+        QCOMPARE(ended.code, 3);
+        const Terminal::Message endedNoCode = Terminal::parse(QStringLiteral("{\"type\":\"exit\"}"));
+        QVERIFY(!endedNoCode.hasCode);
+        QCOMPARE(Terminal::parse(QStringLiteral("{\"type\":\"ping\"}")).kind, Terminal::Message::Kind::Ping);
+        QCOMPARE(Terminal::parse(QStringLiteral("{\"type\":\"pong\"}")).kind, Terminal::Message::Kind::Pong);
+        QCOMPARE(Terminal::parse(QStringLiteral("nope")).kind, Terminal::Message::Kind::Other);
+        QCOMPARE(Terminal::resizeMessage(100, 30), QString("{\"type\":\"resize\",\"cols\":100,\"rows\":30}"));
+        QCOMPARE(Terminal::endMessage(), QString("{\"type\":\"end\"}"));
+        QCOMPARE(Terminal::pingMessage(), QString("{\"type\":\"ping\"}"));
+
+        QCOMPARE(Terminal::ending(1000, {}).kind, Terminal::Ending::Ended);
+        QCOMPARE(Terminal::ending(4409, {}).kind, Terminal::Ending::Replaced);
+        QCOMPARE(Terminal::ending(4403, {}).kind, Terminal::Ending::Off);
+        QCOMPARE(Terminal::ending(4501, {}).kind, Terminal::Ending::Unsupported);
+        QCOMPARE(Terminal::ending(4429, {}).kind, Terminal::Ending::Full);
+        const Terminal::EndingInfo refused = Terminal::ending(4500, "no pty");
+        QCOMPARE(refused.kind, Terminal::Ending::Refused);
+        QCOMPARE(refused.reason, QString("no pty"));
+        QCOMPARE(Terminal::ending(4400, {}).reason, QString("The computer refused the terminal."));
+        QCOMPARE(Terminal::ending(std::nullopt, {}, 404).kind, Terminal::Ending::Blocked);
+        QCOMPARE(Terminal::ending(std::nullopt, {}).kind, Terminal::Ending::Retry);
+        QCOMPARE(Terminal::ending(1006, {}).kind, Terminal::Ending::Retry);
+        QCOMPARE(Terminal::describe(4409, std::nullopt, Terminal::ending(4409, "secret")), QString("close 4409 → replaced"));
+        QCOMPARE(Terminal::describe(std::nullopt, 404, Terminal::ending(std::nullopt, {}, 404)), QString("HTTP 404 → blocked"));
+
+        QCOMPARE(Terminal::addOnFrom(200, QByteArray("{\"terminal\":true,\"terminalOff\":false}")), Terminal::AddOn::Ready);
+        QCOMPARE(Terminal::addOnFrom(200, QByteArray("{\"terminal\":true,\"terminalOff\":true}")), Terminal::AddOn::Off);
+        QCOMPARE(Terminal::addOnFrom(200, QByteArray("{\"terminal\":false}")), Terminal::AddOn::Unsupported);
+        QCOMPARE(Terminal::addOnFrom(200, QByteArray("{\"pluginVersion\":\"0.9.20\"}")), Terminal::AddOn::NeedsUpdate);
+        QCOMPARE(Terminal::addOnFrom(404, QByteArray()), Terminal::AddOn::NeedsUpdate);
+        QCOMPARE(Terminal::addOnFrom(500, QByteArray()), Terminal::AddOn::Unknown);
+        QCOMPARE(Terminal::backoffMs(1), 500);
+        QCOMPARE(Terminal::backoffMs(2), 1000);
+        QCOMPARE(Terminal::backoffMs(3), 2000);
+        QCOMPARE(Terminal::backoffMs(4), 4000);
+        QCOMPARE(Terminal::backoffMs(5), 8000);
+        QCOMPARE(Terminal::backoffMs(9), 8000);
+
+        QCOMPARE(Terminal::pasteLines(QString("a\nb\n")), 2);
+        QCOMPARE(Terminal::pasteLines(QString("ls\n")), 1);
+        QCOMPARE(Terminal::pasteLines(QString()), 0);
+        QVERIFY(Terminal::pasteAsks(QString("a\nb"), false));
+        QVERIFY(!Terminal::pasteAsks(QString("a\nb"), true));
+        QVERIFY(!Terminal::pasteAsks(QString("ls"), false));
+
+        QCOMPARE(Terminal::encode(Terminal::Key::Up), QByteArray("\x1b[A"));
+        QCOMPARE(Terminal::encode(Terminal::Key::Up, false, false, false, true), QByteArray("\x1bOA"));
+        QCOMPARE(Terminal::encode(Terminal::Key::Right, false, true), QByteArray("\x1b[1;5C"));
+        QCOMPARE(Terminal::encode(Terminal::Key::Backspace), QByteArray("\x7f"));
+        QCOMPARE(Terminal::encode(Terminal::Key::Delete), QByteArray("\x1b[3~"));
+        QCOMPARE(Terminal::encode(Terminal::Key::Tab, true), QByteArray("\x1b[Z"));
+        QCOMPARE(Terminal::control(QLatin1Char('c')), (std::optional<unsigned char>)3);
+        QCOMPARE(Terminal::control(QLatin1Char('[')), (std::optional<unsigned char>)0x1b);
+        QVERIFY(!Terminal::control(QChar(0x00e9)));
+        QCOMPARE(Terminal::encodePaste(QString("a\r\nb\n"), false), QByteArray("a\rb\r"));
+        QCOMPARE(Terminal::encodePaste(QString("a\nb"), true), QByteArray("\x1b[200~a\rb\x1b[201~"));
+
+        int fg = 0, bg = 0;
+        Terminal::resolve(Terminal::CellStyle(), &fg, &bg);
+        QCOMPARE(fg, Terminal::Foreground);
+        QCOMPARE(bg, Terminal::Background);
+        QCOMPARE(Terminal::rgb(12, true), 0x3B8EEA);
+        QCOMPARE(Terminal::rgb(208, true), 0xFF8700);
+        QCOMPARE(Terminal::rgb(232, true), 0x080808);
+        Terminal::CellStyle boldRed;
+        boldRed.fg = 1;
+        boldRed.flags = Terminal::CellStyle::Bold;
+        Terminal::resolve(boldRed, &fg, &bg);
+        QCOMPARE(fg, 0xF14C4C);
+        Terminal::CellStyle inverse;
+        inverse.flags = Terminal::CellStyle::Inverse;
+        Terminal::resolve(inverse, &fg, &bg);
+        QCOMPARE(fg, Terminal::Background);
+        QCOMPARE(bg, Terminal::Foreground);
+
+        // The screen: print, wrap, scrollback, clear.
+        Terminal::Screen t(10, 3);
+        t.feedText(QString("hello\r\nworld"));
+        QCOMPARE(t.screenText(), QString("hello\nworld"));
+        QCOMPARE(t.cursorX(), 5);
+        QCOMPARE(t.cursorY(), 1);
+        t.feedText(QString("\r\n0123456789AB"));
+        QCOMPARE(t.screenText(), QString("world\n0123456789\nAB"));
+        QCOMPARE(t.scrollback().size(), 1);
+        QCOMPARE(Terminal::Screen::textOf(t.scrollback().first()), QString("hello"));
+        QCOMPARE(t.allText(), QString("hello\nworld\n0123456789\nAB"));
+        t.feedText(QString("\x1b[2J\x1b[H"));
+        QCOMPARE(t.screenText(), QString());
+        QCOMPARE(t.allText(), QString("hello"));
+
+        // Colours and attributes.
+        Terminal::Screen colored(40, 2);
+        colored.feedText(QString("\x1b[1;31mred\x1b[0m \x1b[38;5;208mo\x1b[48;2;1;2;3mx\x1b[7mi\x1b[m."));
+        const QVector<Terminal::Cell> &line0 = colored.line(0);
+        QCOMPARE(line0.at(0).style.fg, 1);
+        QVERIFY(line0.at(0).style.has(Terminal::CellStyle::Bold));
+        QCOMPARE(line0.at(3).style.flags, quint16(Terminal::CellStyle::None));
+        QCOMPARE(line0.at(4).style.fg, 208);
+        QCOMPARE(line0.at(5).style.bg, Terminal::CellStyle::rgb(1, 2, 3));
+        QVERIFY(line0.at(6).style.has(Terminal::CellStyle::Inverse));
+        QCOMPARE(line0.at(7).style.flags, quint16(Terminal::CellStyle::None));
+        colored.feedText(QString("\r\n\x1b[94mblue\x1b[39m"));
+        QCOMPARE(colored.line(1).at(0).style.fg, 12);
+
+        // Cursor moves, erases, reports and tabs.
+        Terminal::Screen moves(10, 4);
+        moves.feedText(QString("abcdef\x1b[3D\x1b[K"));
+        QCOMPARE(moves.screenText(), QString("abc"));
+        moves.feedText(QString("\x1b[3;5HX\x1b[1;1H\x1b[2Pz"));
+        QCOMPARE(moves.screenText(), QString("z\n\n    X"));
+        moves.feedText(QString("\x1b[1;1H\x1b[2@"));
+        QCOMPARE(Terminal::Screen::textOf(moves.line(0)), QString("  z"));
+        moves.feedText(QString("\x1b[2;1H\x1b[L"));
+        QCOMPARE(moves.screenText(), QString("  z\n\n\n    X"));
+        moves.feedText(QString("\x1b[2;1H\x1b[M"));
+        QCOMPARE(moves.screenText(), QString("  z\n\n    X"));
+        QStringList said;
+        moves.respond = [&](const QByteArray &bytes) { said.append(QString::fromLatin1(bytes)); };
+        moves.feedText(QString("\x1b[3;7H\x1b[6n"));
+        QCOMPARE(said, QStringList{"\x1b[3;7R"});
+        moves.feedText(QString("\ta"));
+        QCOMPARE(moves.cursorX(), 9);
+
+        // Scroll regions and the alternate screen.
+        Terminal::Screen regions(10, 4);
+        regions.feedText(QString("1\r\n2\r\n3\r\n4"));
+        regions.feedText(QString("\x1b[2;3r\x1b[3;1H\n"));
+        QCOMPARE(regions.screenText(), QString("1\n3\n\n4"));
+        QVERIFY(regions.scrollback().isEmpty());
+        regions.feedText(QString("\x1b[r\x1b[?1049h\x1b[Hvim"));
+        QVERIFY(regions.altScreen());
+        QCOMPARE(regions.screenText(), QString("vim"));
+        regions.feedText(QString("\x1b[?1049l"));
+        QVERIFY(!regions.altScreen());
+        QCOMPARE(regions.screenText(), QString("1\n3\n\n4"));
+        regions.feedText(QString("\x1b[?2004h\x1b[?1h\x1b[?25l"));
+        QVERIFY(regions.bracketedPaste());
+        QVERIFY(regions.appCursorKeys());
+        QVERIFY(!regions.cursorVisible());
+
+        // Titles, OSC 52 copies, and UTF-8 split across frames.
+        Terminal::Screen titles(20, 2);
+        QString title, copied;
+        titles.titleChanged = [&](const QString &value) { title = value; };
+        titles.copied = [&](const QString &value) { copied = value; };
+        titles.feedText(QString("\x1b]0;vim notes.txt\a\x1b]52;c;") + QString::fromLatin1(QByteArray("from tmux").toBase64())
+                        + QString("\x1b\\"));
+        QCOMPARE(title, QString("vim notes.txt"));
+        QCOMPARE(copied, QString("from tmux"));
+        const QByteArray utf8 = QString("é👋中").toUtf8();
+        titles.feed(utf8.left(1));
+        titles.feed(utf8.mid(1, 4));
+        titles.feed(utf8.mid(5));
+        QCOMPARE(Terminal::Screen::textOf(titles.line(0)), QString("é👋中"));
+        QCOMPARE(titles.cursorX(), 5);
+        QVERIFY(titles.line(0).at(2).text.isEmpty());
+
+        // Resizing keeps the text.
+        Terminal::Screen resized(10, 4);
+        resized.feedText(QString("a\r\nb\r\nc\r\nd"));
+        resized.resize(6, 2);
+        QCOMPARE(resized.cols(), 6);
+        QCOMPARE(resized.rows(), 2);
+        QCOMPARE(resized.screenText(), QString("c\nd"));
+        QCOMPARE(resized.cursorY(), 1);
+        QCOMPARE(resized.allText(), QString("a\nb\nc\nd"));
+        resized.resize(6, 4);
+        QCOMPARE(resized.screenText(), QString("a\nb\nc\nd"));
+        QCOMPARE(resized.cursorY(), 3);
+        resized.clear();
+        QCOMPARE(resized.allText(), QString());
+    }
+
+    void terminalConnectsShowsOutputAndSendsKeys() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        QTemporaryDir dir;
+        Backend backend;
+        backend.setSettingsPath(dir.path() + "/settings.json");
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        TerminalPage *term = backend.terminal();
+        QVERIFY(term->computerName() == gateway.config().name);
+        QVERIFY(backend.openTerminal("default"));
+        QVERIFY(backend.settings()->shown());
+        QCOMPARE(backend.settings()->section(), QString("terminal"));
+        QCOMPARE(term->state(), QString("consent"));
+        QVERIFY(!term->allowed());
+        term->notNow();
+        QCOMPARE(term->state(), QString("off"));
+        term->turnOn();
+        QVERIFY(term->allowed());
+        QTRY_COMPARE_WITH_TIMEOUT(term->state(), QString("live"), 5000);
+        QCOMPARE(term->shell(), QString("zsh"));
+        QCOMPARE(term->tabCount(), 1);
+        QCOMPARE(term->tabs().at(0).toMap().value("title").toString(), QString("1 zsh"));
+        QVERIFY(term->live());
+        QJsonObject seen = gateway.post("/__fixture/terminal");
+        QCOMPARE(seen.value("dials").toInt(), 1);
+        QCOMPARE(seen.value("sockets").toInt(), 1);
+        QCOMPARE(seen.value("sessions").toArray().size(), 1);
+        const QString sessionId = term->tabs().at(0).toMap().value("id").toString();
+        QVERIFY(Terminal::isSession(sessionId));
+        QVERIFY(seen.value("sessions").toArray().at(0).toObject().value("id").toString() == sessionId);
+
+        gateway.post("/__fixture/terminal", {{"output", QString("hello\r\n")}});
+        QTRY_COMPARE_WITH_TIMEOUT(term->currentScreen()->screenText(), QString("hello"), 5000);
+        term->sendText("ls");
+        term->sendKey(Terminal::Key::Enter, false, false, false);
+        QTRY_VERIFY_WITH_TIMEOUT(gateway.post("/__fixture/terminal").value("calls").toArray().size() >= 3, 5000);
+        seen = gateway.post("/__fixture/terminal");
+        bool typedLs = false, typedEnter = false;
+        for (const QJsonValue &value : seen.value("calls").toArray()) {
+            const QJsonObject call = value.toObject();
+            if (call.value("type").toString() == "input" && call.value("text").toString() == "ls")
+                typedLs = true;
+            if (call.value("type").toString() == "input" && call.value("text").toString() == "\r")
+                typedEnter = true;
+        }
+        QVERIFY(typedLs && typedEnter);
+        QTRY_VERIFY_WITH_TIMEOUT(term->currentScreen()->screenText().contains("ls"), 5000);
+
+        // A new size goes over the wire as a text resize message.
+        term->setViewSize(100, 30);
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            for (const QJsonValue &value : gateway.post("/__fixture/terminal").value("calls").toArray()) {
+                const QJsonObject call = value.toObject();
+                if (call.value("type").toString() == "resize" && call.value("cols").toInt() == 100
+                    && call.value("rows").toInt() == 30)
+                    return true;
+            }
+            return false;
+        }(), 5000);
+        QCOMPARE(term->currentScreen()->cols(), 100);
+        QCOMPARE(term->currentScreen()->rows(), 30);
+
+        // Paste: several lines ask first unless the shell takes bracketed paste.
+        QGuiApplication::clipboard()->setText("a\nb");
+        term->requestPaste();
+        QCOMPARE(term->pasteAskLines(), 2);
+        term->confirmPaste();
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            for (const QJsonValue &value : gateway.post("/__fixture/terminal").value("calls").toArray())
+                if (value.toObject().value("type").toString() == "input"
+                    && value.toObject().value("text").toString() == "a\rb")
+                    return true;
+            return false;
+        }(), 5000);
+        QGuiApplication::clipboard()->setText("one");
+        term->requestPaste();
+        QCOMPARE(term->pasteAskLines(), 0);
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            for (const QJsonValue &value : gateway.post("/__fixture/terminal").value("calls").toArray())
+                if (value.toObject().value("type").toString() == "input"
+                    && value.toObject().value("text").toString() == "one")
+                    return true;
+            return false;
+        }(), 5000);
+
+        // OSC 52 from a program copies and says so.
+        gateway.post("/__fixture/terminal", {{"output", QString("\x1b]52;c;") + QString::fromLatin1(QByteArray("from tmux").toBase64())
+                                               + QString("\x07")}});
+        QTRY_COMPARE_WITH_TIMEOUT(QGuiApplication::clipboard()->text(), QString("from tmux"), 5000);
+        QCOMPARE(term->notice(), QString("Copied by the Shell"));
+
+        // Copy All copies the screen and keeps the tab in the terminal.
+        term->copyAll();
+        QTRY_COMPARE_WITH_TIMEOUT(QGuiApplication::clipboard()->text(), term->currentScreen()->allText(), 5000);
+        QVERIFY(QGuiApplication::clipboard()->text().contains("hello"));
+        QCOMPARE(term->notice(), QString("Copied"));
+
+        // Tabs: New Tab, rename, move and close.
+        term->newTab();
+        QCOMPARE(term->tabCount(), 2);
+        QCOMPARE(term->current(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(term->state(), QString("live"), 5000);
+        QCOMPARE(term->tabs().at(1).toMap().value("title").toString(), QString("2 zsh"));
+        term->renameTab(1, "Build");
+        QCOMPARE(term->tabs().at(1).toMap().value("title").toString(), QString("Build"));
+        term->moveTab(1, 0);
+        QCOMPARE(term->tabs().at(0).toMap().value("title").toString(), QString("Build"));
+        QCOMPARE(term->tabs().at(1).toMap().value("title").toString(), QString("2 zsh"));
+        QCOMPARE(term->current(), 0);
+        QVERIFY(term->tabs().at(0).toMap().value("current").toBool());
+        term->closeTab(0);
+        QTRY_COMPARE_WITH_TIMEOUT(term->tabCount(), 1, 5000);
+        QCOMPARE(term->current(), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(gateway.post("/__fixture/terminal").value("sockets").toInt() == 1, 5000);
+        QVERIFY([&] {
+            for (const QJsonValue &value : gateway.post("/__fixture/terminal").value("calls").toArray())
+                if (value.toObject().value("type").toString() == "end")
+                    return true;
+            return false;
+        }());
+
+        // Leaving the page hangs up but keeps the shell; coming back dials with `since` and replays what was missed.
+        const QString before = term->currentScreen()->allText();
+        term->closePage();
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.post("/__fixture/terminal").value("sockets").toInt(), 0, 5000);
+        gateway.post("/__fixture/terminal", {{"output", QString("later\r\n")}});
+        term->openPage();
+        QTRY_COMPARE_WITH_TIMEOUT(term->state(), QString("live"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(term->currentScreen()->screenText().contains("later"), 5000);
+        QVERIFY(term->currentScreen()->allText().contains("later"));
+        QVERIFY(before.length() >= 0);
+        bool replayedSince = false;
+        for (const QJsonValue &value : gateway.post("/__fixture/terminal").value("calls").toArray()) {
+            const QJsonObject call = value.toObject();
+            if (call.value("type").toString() == "connect" && call.value("since").toInt() > 0)
+                replayedSince = true;
+        }
+        QVERIFY(replayedSince);
+
+        // End Shell and New Shell.
+        term->endShell();
+        QTRY_VERIFY_WITH_TIMEOUT(term->state() == "ended", 5000);
+        QCOMPARE(term->ending(), QString("ended"));
+        QVERIFY(term->endedHere());
+        term->newShell();
+        QTRY_COMPARE_WITH_TIMEOUT(term->state(), QString("live"), 5000);
+        const QString newId = term->tabs().at(0).toMap().value("id").toString();
+        QVERIFY(newId != sessionId);
+        QVERIFY(!term->endedHere());
+
+        backend.settings()->back();
+        QVERIFY(!term->pageOpen());
+    }
+
+    void terminalHonorsAddOnAndCloseCodes() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        TerminalPage *term = backend.terminal();
+        gateway.post("/__fixture/terminal", {{"addon", "missing"}});
+        QVERIFY(backend.openTerminal("default"));
+        term->turnOn();
+        QTRY_COMPARE_WITH_TIMEOUT(term->state(), QString("needs-add-on"), 5000);
+        QCOMPARE(gateway.post("/__fixture/terminal").value("dials").toInt(), 0);
+        gateway.post("/__fixture/terminal", {{"addon", "outdated"}});
+        term->retryAddOn();
+        QTRY_COMPARE_WITH_TIMEOUT(term->state(), QString("needs-add-on"), 5000);
+        QCOMPARE(gateway.post("/__fixture/terminal").value("dials").toInt(), 0);
+
+        gateway.post("/__fixture/terminal", {{"addon", "ready"}, {"supported", false}});
+        term->retryAddOn();
+        QTRY_COMPARE_WITH_TIMEOUT(term->state(), QString("stopped"), 5000);
+        QCOMPARE(term->ending(), QString("unsupported"));
+        gateway.post("/__fixture/terminal", {{"supported", true}, {"off", true}});
+        term->retryAddOn();
+        QTRY_COMPARE_WITH_TIMEOUT(term->ending(), QString("off"), 5000);
+        gateway.post("/__fixture/terminal", {{"off", false}});
+        term->tryAgain();
+        QTRY_COMPARE_WITH_TIMEOUT(term->state(), QString("live"), 5000);
+
+        // Close codes become the page's cards.
+        gateway.post("/__fixture/terminal", {{"close", 4409}, {"reason", "other"}});
+        QTRY_COMPARE_WITH_TIMEOUT(term->ending(), QString("replaced"), 5000);
+        term->openHere();
+        QTRY_COMPARE_WITH_TIMEOUT(term->state(), QString("live"), 5000);
+        gateway.post("/__fixture/terminal", {{"close", 4403}});
+        QTRY_COMPARE_WITH_TIMEOUT(term->ending(), QString("off"), 5000);
+        term->tryAgain();
+        QTRY_COMPARE_WITH_TIMEOUT(term->state(), QString("live"), 5000);
+
+        // 404 on the upgrade is the blocked card; 4429 is too many shells.
+        gateway.post("/__fixture/terminal", {{"blocked", true}});
+        term->closePage();
+        term->openPage();
+        QTRY_COMPARE_WITH_TIMEOUT(term->ending(), QString("blocked"), 5000);
+        gateway.post("/__fixture/terminal", {{"blocked", false}, {"full", true}});
+        term->tryAgain();
+        QTRY_COMPARE_WITH_TIMEOUT(term->ending(), QString("full"), 5000);
+        gateway.post("/__fixture/terminal", {{"full", false}});
+        term->tryAgain();
+        QTRY_COMPARE_WITH_TIMEOUT(term->state(), QString("live"), 5000);
+
+        // An exit code is kept for the card.
+        gateway.post("/__fixture/terminal", {{"exit", 3}});
+        QTRY_COMPARE_WITH_TIMEOUT(term->state(), QString("ended"), 5000);
+        QVERIFY(term->hasExitCode());
+        QCOMPARE(term->exitCode(), 3);
+        QVERIFY(!term->endedHere());
+        backend.settings()->back();
+    }
+
+    void windowShowsTerminal() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto *botRow = item(window->contentItem(), "botRow-0");
+        QVERIFY(botRow);
+        auto *botMenu = window->findChild<QObject *>("botMenu");
+        QVERIFY(botMenu && QMetaObject::invokeMethod(botMenu, "show", Q_ARG(QVariant, QVariant::fromValue<QObject *>(botRow->parentItem())),
+                                                     Q_ARG(QVariant, 5), Q_ARG(QVariant, 5)));
+        QTRY_VERIFY(botMenu->property("opened").toBool());
+        auto *terminalItem = botMenu->findChild<QQuickItem *>("botTerminal");
+        QVERIFY(terminalItem);
+        QCOMPARE(terminalItem->property("text").toString(), QString("Terminal…"));
+        QVERIFY(QMetaObject::invokeMethod(terminalItem, "triggered"));
+        QMetaObject::invokeMethod(botMenu, "close");
+        auto *view = item(window->contentItem(), "terminalView");
+        QVERIFY(view);
+        QTRY_VERIFY_WITH_TIMEOUT(view->isVisible(), 5000);
+        QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Terminal"));
+        TerminalPage *term = backend.terminal();
+        QCOMPARE(term->state(), QString("consent"));
+        QTRY_COMPARE_WITH_TIMEOUT(item(window->contentItem(), "terminalCardTitle")->property("text").toString(),
+                                  QString("Open a Terminal on %1?").arg(gateway.config().name), 5000);
+        QMetaObject::invokeMethod(item(window->contentItem(), "terminalCardPrimary"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(term->state(), QString("live"), 5000);
+        QVERIFY(!item(window->contentItem(), "terminalCard")->isVisible());
+        auto *canvas = item(window->contentItem(), "terminalCanvas");
+        QVERIFY(canvas && canvas->isVisible());
+        gateway.post("/__fixture/terminal", {{"output", QString("hello\r\n")}});
+        QTRY_COMPARE_WITH_TIMEOUT(term->currentScreen()->screenText(), QString("hello"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(term->tabs().at(0).toMap().value("title").toString() == "1 zsh", 5000);
+
+        // New Tab shows the strip; copying and selecting text work.
+        QMetaObject::invokeMethod(item(window->contentItem(), "terminalNewTab"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(term->tabCount(), 2, 5000);
+        QTRY_VERIFY(item(window->contentItem(), "terminalTabs")->isVisible());
+        QTRY_VERIFY(item(window->contentItem(), "terminalTab-0") && item(window->contentItem(), "terminalTab-0")->isVisible());
+        QMetaObject::invokeMethod(item(window->contentItem(), "terminalTab-0"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(term->current(), 0, 5000);
+        QGuiApplication::clipboard()->setText("");
+        QMetaObject::invokeMethod(item(window->contentItem(), "terminalCopyAll"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(QGuiApplication::clipboard()->text(), QString("hello"), 5000);
+        QMetaObject::invokeMethod(item(window->contentItem(), "terminalSelectText"), "clicked");
+        QTRY_VERIFY(window->findChild<QObject *>("terminalSelectDialog") && window->findChild<QObject *>("terminalSelectDialog")->property("visible").toBool());
+        QTRY_VERIFY(window->findChild<QObject *>("terminalSelectText")
+                    && window->findChild<QObject *>("terminalSelectText")->property("text").toString() == "hello");
+        QMetaObject::invokeMethod(window->findChild<QObject *>("terminalSelectClose"), "clicked");
+        QGuiApplication::clipboard()->setText("typed");
+        QMetaObject::invokeMethod(item(window->contentItem(), "terminalPaste"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            for (const QJsonValue &value : gateway.post("/__fixture/terminal").value("calls").toArray())
+                if (value.toObject().value("type").toString() == "input"
+                    && value.toObject().value("text").toString() == "typed")
+                    return true;
+            return false;
+        }(), 5000);
+
+        // Closing the front tab asks first when its shell is running.
+        QMetaObject::invokeMethod(item(window->contentItem(), "terminalNewTab"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(term->tabCount(), 3, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(term->current(), 2, 5000);
+        QTRY_VERIFY(item(window->contentItem(), "terminalTabClose-2") && item(window->contentItem(), "terminalTabClose-2")->isVisible());
+        QMetaObject::invokeMethod(item(window->contentItem(), "terminalTabClose-2"), "clicked");
+        QTRY_VERIFY(window->findChild<QObject *>("terminalCloseAsk") && window->findChild<QObject *>("terminalCloseAsk")->property("visible").toBool());
+        QMetaObject::invokeMethod(window->findChild<QObject *>("terminalCloseConfirm"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(term->tabCount(), 2, 5000);
+        QMetaObject::invokeMethod(item(window->contentItem(), "terminalBack"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(!view->isVisible(), 5000);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }

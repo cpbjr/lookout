@@ -275,6 +275,10 @@ Item {
         anchors.fill: parent
         visible: backend.settings.section === "files" || backend.settings.section === "review"
     }
+    TerminalView {
+        anchors.fill: parent
+        visible: backend.settings.section === "terminal"
+    }
 
     ScrollView {
         anchors.fill: parent
@@ -411,6 +415,14 @@ Item {
                     text: qsTr("Review") + "  ›"
                     enabled: backend.status === "connected"
                     onClicked: backend.settings.open("review")
+                }
+                Button {
+                    objectName: "settingsTerminal"
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Terminal") + "  ›"
+                    enabled: backend.status === "connected"
+                    onClicked: backend.settings.open("terminal")
                 }
                 Button {
                     objectName: "settingsStarMap"

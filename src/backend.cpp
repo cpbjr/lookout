@@ -358,6 +358,11 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             writeSettings();
     });
     m_browserWatch.setClient(&m_client);
+    m_terminal.setClient(&m_client);
+    m_terminal.setSavedCallback([this] {
+        if (!m_readingSettings)
+            writeSettings();
+    });
     m_presence.setClient(&m_client);
     connect(&m_presence, &PresencePage::changed, this, &Backend::applyPresence);
     connect(&m_botModel, &QAbstractItemModel::modelReset, this, &Backend::applyPresence);
@@ -463,6 +468,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         openChat(profile, sessionId);
     });
     StarMap::registerTypes();
+    Terminal::registerTypes();
     connect(&m_messaging, &MessagingPage::notice, this, &Backend::notice);
     // The slash menu reads commands for the chat's session, or its bot before the chat has one.
     m_slash.setClient(&m_client);
@@ -492,8 +498,12 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             return known;
         });
     connect(&m_settings, &SettingsPage::shownChanged, this, [this] {
-        if (!m_settings.shown())
+        if (!m_settings.shown()) {
             m_spawn.stop();
+            m_terminal.closePage();
+        } else if (m_settings.section() == QLatin1String("terminal")) {
+            m_terminal.openPage();
+        }
     });
     connect(&m_settings, &SettingsPage::sectionChanged, this, [this] {
         if (m_settings.section() == QLatin1String("spawn"))
@@ -551,6 +561,10 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_starMap.closeNode();
             m_starMap.load(m_profile);
         }
+        if (m_settings.section() == QLatin1String("terminal"))
+            m_terminal.openPage();
+        else
+            m_terminal.closePage();
     });
     connect(this, &Backend::versionChanged, this, [this] {
         if (m_settings.diagnosticsShown())
@@ -654,6 +668,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         if (status != GatewayClient::Status::Connected) {
             m_presence.connectionClosed();
             m_browserWatch.connectionClosed();
+            m_terminal.connectionClosed();
             // Whatever turn was running or ending went with the socket, and so did a held message.
             forgetTurn();
             m_historyRead = false; // read again once back, since the chat may have moved on meanwhile
@@ -752,6 +767,8 @@ void Backend::start(const GatewayConfig &config) {
         m_config = config;
         m_capabilities.setRecoveryStore(m_secrets, config.name);
         m_connectApps.setScope(config.name);
+        m_terminal.setComputerName(config.name);
+        m_terminal.setGateway(config.name);
         m_missing = QStringLiteral("no-password");
         // Even without a password, the chat that was here last time is worth showing.
         paintCache();
@@ -776,6 +793,8 @@ void Backend::start(const GatewayConfig &config, const QString &secret) {
     m_config = config;
     m_capabilities.setRecoveryStore(m_secrets, config.name);
     m_connectApps.setScope(config.name);
+    m_terminal.setComputerName(config.name);
+    m_terminal.setGateway(config.name);
     m_missing.clear();
     // Before the socket: the last transcript is what the window has to show if this takes a while.
     paintCache();
@@ -972,6 +991,7 @@ void Backend::refreshBots(const QString &renamedFrom, const QString &renamedTo) 
 void Backend::onReady() {
     m_presence.connectionReady();
     m_browserWatch.connectionReady();
+    m_terminal.connectionReady();
     m_client.call(QStringLiteral("profiles.list"), {}, [this](const QJsonValue &result, const QJsonObject &error) {
         if (!error.isEmpty())
             return;
@@ -2933,6 +2953,7 @@ void Backend::leaveGateway() {
     m_client.stop();
     m_presence.reset();
     m_browserWatch.reset();
+    m_terminal.reset();
     m_botModel.setPresence({}, {});
     m_groups.reset();
     m_jobs.reset();
@@ -3472,6 +3493,7 @@ void Backend::readSettings() {
     m_capabilities.setSavedSettings(settings.value("capabilities").toObject());
     m_connectApps.setSaved(settings.value("connect_apps").toObject());
     m_browser.setSaved(settings.value("browser_previews").toObject());
+    m_terminal.setSaved(settings.value("terminal").toObject());
     const QString starMode = settings.value("starmap_mode").toString();
     if (starMode == QLatin1String("map") || starMode == QLatin1String("list"))
         m_starMap.setMode(starMode);
@@ -3550,6 +3572,11 @@ void Backend::writeSettings() {
         settings.remove("browser_previews");
     else
         settings.insert("browser_previews", browserPreviews);
+    const QJsonObject terminal = m_terminal.saved();
+    if (terminal.isEmpty())
+        settings.remove("terminal");
+    else
+        settings.insert("terminal", terminal);
     settings.insert("group_by_project", m_groupByProject);
     settings.insert("starmap_mode", m_starMap.mode());
     QDir().mkpath(QFileInfo(m_settingsPath).absolutePath());
@@ -5325,6 +5352,19 @@ bool Backend::watchBrowser(const QString &profile) {
 
 void Backend::closeBrowserWatch() {
     m_browserWatch.close();
+}
+
+bool Backend::openTerminal(const QString &) {
+    if (m_client.status() != GatewayClient::Status::Connected)
+        return false;
+    m_groups.close();
+    m_jobs.hide();
+    m_kanban.hide();
+    m_artifacts.hide();
+    m_capabilities.hide();
+    m_browserWatch.close();
+    m_settings.open(QStringLiteral("terminal"));
+    return true;
 }
 
 bool Backend::openBotChat() {
