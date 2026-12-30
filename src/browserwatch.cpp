@@ -178,7 +178,12 @@ BrowserWatchPage::BrowserWatchPage(QObject *parent) : QObject(parent) {
         emit changed();
         scheduleRetry(m_generation);
     });
+    // QWebSocket's error signal is errorOccurred from Qt 6.5; older Qt calls it error.
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
     connect(&m_socket, &QWebSocket::errorOccurred, this, [this](QAbstractSocket::SocketError) {
+#else
+    connect(&m_socket, qOverload<QAbstractSocket::SocketError>(&QWebSocket::error), this, [this](QAbstractSocket::SocketError) {
+#endif
         m_opening = false;
         if (!m_open || m_ended || m_pluginMissing)
             return;
