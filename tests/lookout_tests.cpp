@@ -16167,8 +16167,10 @@ private slots:
         QTRY_COMPARE(backend.memo()->phase(), QString("idle"));
         QTRY_VERIFY(mic->isVisible());
 
-        // A right-click on the mic is the voice options, never a take.
-        QTest::mouseClick(window, Qt::RightButton, Qt::NoModifier, at);
+        // A right-click on the mic is the voice options, never a take. (Where the mic is once the row has settled.)
+        QTest::qWait(100);
+        const QPoint micAt = mic->mapToScene(QPointF(mic->width() / 2, mic->height() / 2)).toPoint();
+        QTest::mouseClick(window, Qt::RightButton, Qt::NoModifier, micAt);
         auto *voiceMenu = window->findChild<QObject *>("voiceMenu");
         QVERIFY(voiceMenu);
         QTRY_VERIFY(voiceMenu->property("opened").toBool());
@@ -16180,6 +16182,7 @@ private slots:
         QTRY_VERIFY(backend.readRepliesAloud());
         QTRY_VERIFY(readReplies->property("checked").toBool());
         QMetaObject::invokeMethod(voiceMenu, "close");
+        QTRY_VERIFY(!voiceMenu->property("visible").toBool());
         backend.setReadRepliesAloud(false);
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
