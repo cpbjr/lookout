@@ -3839,6 +3839,71 @@ private slots:
         QVERIFY(!talk->active());
     }
 
+    void voiceSettingsSaveOnTheGateway() {
+        QVERIFY(VoicePage::hidden("voice.wake_word"));
+        QVERIFY(VoicePage::hidden("voice.gpt_live.voice"));
+        QVERIFY(VoicePage::hidden("stt.Stop_Word"));
+        QVERIFY(!VoicePage::hidden("voice.auto_tts"));
+        QJsonObject nested;
+        VoicePage::insertAt(nested, "a.b.c", 3);
+        QCOMPARE(VoicePage::valueAt(nested, "a.b.c").toInt(), 3);
+        QVERIFY(VoicePage::valueAt(nested, "a.x").isUndefined());
+
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        VoicePage *voice = backend.voiceSettings();
+        backend.settings()->open("voice");
+        QTRY_VERIFY_WITH_TIMEOUT(voice->loaded(), 5000);
+        const auto find = [](const QVariantList &rows, const QString &key) {
+            for (const QVariant &row : rows)
+                if (row.toMap().value("key").toString() == key)
+                    return row.toMap();
+            return QVariantMap();
+        };
+        QCOMPARE(find(voice->transcription(), "stt.enabled").value("value").toBool(), true);
+        QCOMPARE(find(voice->transcription(), "stt.provider").value("value").toString(), QString("local"));
+        QCOMPARE(find(voice->transcription(), "stt.local.model").value("value").toString(), QString("base"));
+        QVERIFY(find(voice->transcription(), "stt.openai.model").isEmpty());
+        QCOMPARE(find(voice->transcription(), "voice.max_recording_seconds").value("value").toInt(), 120);
+        QCOMPARE(find(voice->speech(), "tts.provider").value("value").toString(), QString("edge"));
+        QCOMPARE(find(voice->speech(), "tts.edge.voice").value("value").toString(), QString("en-US-AriaNeural"));
+        QCOMPARE(voice->messagingReplies().value("label").toString(), QString("Voice Replies on Messaging Apps"));
+
+        // A change is saved a moment later, as a patch the gateway merges; the provider's own rows follow it.
+        voice->set("stt.provider", "openai");
+        QCOMPARE(find(voice->transcription(), "stt.provider").value("value").toString(), QString("openai"));
+        QVERIFY(!find(voice->transcription(), "stt.openai.model").isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("config_puts").toArray().size(), 1, 5000);
+        QCOMPARE(gateway.state().value("config_puts").toArray().at(0).toObject(),
+                 (QJsonObject{{"stt", QJsonObject{{"provider", "openai"}}}}));
+        // Speech to Text off reaches the chat: dictation knows before a take.
+        voice->set("stt.enabled", false);
+        voice->set("voice.max_recording_seconds", 9000);
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("config_puts").toArray().size(), 2, 5000);
+        QCOMPARE(gateway.state().value("config_puts").toArray().at(1).toObject(),
+                 (QJsonObject{{"stt", QJsonObject{{"enabled", false}}}, {"voice", QJsonObject{{"max_recording_seconds", 600}}}}));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.speechToTextOn(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.dictation()->limit(), 600.0, 5000);
+        // Hidden keys are never written.
+        voice->set("voice.wake_word", "hey");
+        QTest::qWait(700);
+        QCOMPARE(gateway.state().value("config_puts").toArray().size(), 2);
+
+        // A save that fails says so, and Try Again sends it again.
+        gateway.post("/__fixture/voice_config", {{"put_fail", "Config is read-only"}});
+        voice->set("tts.edge.voice", "en-GB-SoniaNeural");
+        QTRY_COMPARE_WITH_TIMEOUT(voice->saveError(), QString("Config is read-only"), 5000);
+        gateway.post("/__fixture/voice_config", {{"put_fail", QJsonValue()}});
+        voice->retry();
+        QTRY_VERIFY_WITH_TIMEOUT(voice->saveError().isEmpty() && !voice->saving(), 5000);
+        QCOMPARE(gateway.state().value("config_puts").toArray().last().toObject(),
+                 (QJsonObject{{"tts", QJsonObject{{"edge", QJsonObject{{"voice", "en-GB-SoniaNeural"}}}}}}));
+        QCOMPARE(find(voice->speech(), "tts.edge.voice").value("value").toString(), QString("en-GB-SoniaNeural"));
+    }
+
     void modelNamesReadLikeHQs() {
         // HQ's vectors (spec 1x-menus, §2.2), computed by running the web app's own code.
         const QList<std::tuple<QString, QString, QString>> vectors{
@@ -16538,6 +16603,27 @@ private slots:
         QMetaObject::invokeMethod(item(card, "talkNoticeDone"), "clicked");
         QTRY_VERIFY(!card->isVisible());
         QTRY_VERIFY(item(window->contentItem(), "composerRow")->isVisible());
+
+        // Settings › Voice: Lookout's own switches beside the gateway's, which save there.
+        backend.settings()->open("voice");
+        auto *voiceView = item(window->contentItem(), "voiceView");
+        QTRY_VERIFY_WITH_TIMEOUT(voiceView && voiceView->isVisible(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(item(voiceView, "voice-stt.enabled") != nullptr, 5000);
+        auto *sttSwitch = item(voiceView, "voice-stt.enabled");
+        QTRY_VERIFY(sttSwitch->isVisible());
+        QVERIFY(sttSwitch->property("checked").toBool());
+        QVERIFY(item(voiceView, "voice-tts.edge.voice")->isVisible());
+        QCOMPARE(item(voiceView, "voice-tts.edge.voice")->property("text").toString(), QString("en-US-AriaNeural"));
+        QMetaObject::invokeMethod(sttSwitch, "toggle");
+        QMetaObject::invokeMethod(sttSwitch, "toggled");
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("config_puts").toArray().size(), 1, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.speechToTextOn(), 5000);
+        auto *readSwitch = item(voiceView, "voiceReadRepliesSwitch");
+        QVERIFY(readSwitch && !readSwitch->property("checked").toBool());
+        QMetaObject::invokeMethod(readSwitch, "toggle");
+        QMetaObject::invokeMethod(readSwitch, "toggled");
+        QTRY_VERIFY(backend.readRepliesAloud());
+        backend.settings()->hide();
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }

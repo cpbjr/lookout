@@ -714,6 +714,12 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     connect(&m_profilesPage, &ProfilesPage::deleted, this, [this](const QString &) { refreshBots(); });
     connect(&m_webhooks, &WebhooksPage::notice, this, &Backend::notice);
     m_messaging.setClient(&m_client);
+    m_voicePage.setClient(&m_client);
+    // A voice setting saved here is what the chat goes by next: Speech to Text, the dictation limit, voice.auto_tts.
+    connect(&m_voicePage, &VoicePage::saved, this, [this] {
+        if (m_voicePage.profile() == m_profile)
+            readDisplayConfig();
+    });
     m_palette.setSource([this] { return paletteEntries(); });
     m_starMap.setClient(&m_client);
     m_starMap.setModeSaved([this] {
@@ -800,6 +806,8 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_profilesPage.setNames(m_botNames);
             m_profilesPage.load();
         }
+        if (m_settings.section() == QLatin1String("voice"))
+            m_voicePage.load(m_profile);
         if (m_settings.section() == QLatin1String("messaging")) {
             m_messaging.back();
             m_messaging.load(m_profile);

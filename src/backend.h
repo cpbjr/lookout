@@ -38,6 +38,7 @@
 #include "presence.h"
 #include "terminal.h"
 #include "messaging.h"
+#include "voicepage.h"
 #include "palette.h"
 #include "starmap.h"
 #include "importsessions.h"
@@ -282,6 +283,8 @@ class Backend : public QObject {
     Q_PROPERTY(DelegationPage *delegation READ delegationPage CONSTANT)
     Q_PROPERTY(PasswordsPage *passwords READ passwordsPage CONSTANT)
     Q_PROPERTY(MessagingPage *messaging READ messaging CONSTANT)
+    // Settings › Voice (spec 3x-talk, §9).
+    Q_PROPERTY(VoicePage *voiceSettings READ voiceSettings CONSTANT)
     // Ctrl+K: chats, pages, bots, settings and actions in one search.
     Q_PROPERTY(PalettePage *palette READ palette CONSTANT)
     Q_PROPERTY(StarMapPage *starMap READ starMap CONSTANT)
@@ -543,6 +546,7 @@ public:
         m_updateSheet.openFor(m_config.name.isEmpty() ? tr("your gateway") : m_config.name);
     }
     MessagingPage *messaging() { return &m_messaging; }
+    VoicePage *voiceSettings() { return &m_voicePage; }
     PalettePage *palette() { return &m_palette; }
     StarMapPage *starMap() { return &m_starMap; }
     ImportPage *importer() { return &m_import; }
@@ -1017,6 +1021,7 @@ private:
     DelegationPage m_delegation;
     PasswordsPage m_passwords;
     MessagingPage m_messaging;
+    VoicePage m_voicePage;
     PalettePage m_palette;
     StarMapPage m_starMap;
     ImportPage m_import;

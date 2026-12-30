@@ -33,6 +33,7 @@
         <file alias="BrowserWatchView.qml">BrowserWatchView.qml</file>
         <file alias="ScreenView.qml">ScreenView.qml</file>
         <file alias="MemoBar.qml">MemoBar.qml</file>
+        <file alias="VoiceView.qml">VoiceView.qml</file>
         <file alias="MemoWave.qml">MemoWave.qml</file>
         <file alias="MemoCard.qml">MemoCard.qml</file>
         <file alias="TerminalView.qml">TerminalView.qml</file>

@@ -123,7 +123,7 @@ STORED = '20261217_120000_lookout01'
 LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
-         'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'leases': [], 'config_sets': [], 'mutates': [], 'model_options': [],
+         'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'leases': [], 'config_puts': [], 'config_sets': [], 'mutates': [], 'model_options': [],
          'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'env_writes': [], 'delegation_writes': [], 'vault_calls': [], 'vault_secrets': [], 'config_issue_reads': [], 'auth_checks': [], 'update_channels': [], 'update_cancels': [], 'profile_writes': [], 'model_writes': [], 'model_catalog_reads': [], 'skill_hub': [], 'skill_content_reads': [], 'mcp_tests': [], 'mcp_removes': [], 'mcp_adds': [], 'oauth_starts': [], 'oauth_callbacks': [],
          'oauth_polls': [], 'oauth_cancels': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'graph_reads': [], 'node_reads': [], 'foreign': [], 'workspace': [], 'workspace_writes': 0,
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
@@ -423,7 +423,18 @@ def caps_of(profile):
                                                  'official': []})
 # Speech to text (POST /api/audio/transcribe), set by POST /__fixture/stt: enabled (GET /api/config's stt.enabled),
 # transcript (what it hears), status (an HTTP error to answer with); calls lists what came in.
-VOICE = {'auto_tts': False}  # the voice: section /api/config answers with (set by /__fixture/voice)
+VOICE = {'auto_tts': False}
+# The rest of the voice settings: what GET /api/config answers with, and PUT /api/config merges into.
+VOICE_CONFIG = {'stt': {'provider': 'local', 'local': {'model': 'base'}}, 'tts': {'provider': 'edge', 'edge': {'voice': 'en-US-AriaNeural'}},
+                'put_fail': None}
+
+
+def deep_merge(into, patch):
+    for key, value in patch.items():
+        if isinstance(value, dict) and isinstance(into.get(key), dict):
+            deep_merge(into[key], value)
+        else:
+            into[key] = copy.deepcopy(value)  # the voice: section /api/config answers with (set by /__fixture/voice)
 STT = {'enabled': True, 'transcript': 'Pick up milk on the way home.', 'status': None, 'calls': []}
 UPLOAD = {'root': '/srv/hermes/workspace', 'status': None, 'copy': False, 'refuse_image': None}   # set by /__fixture/files
 PENDING_IMAGES = []   # photos image.attach queued for the next prompt
@@ -4153,6 +4164,24 @@ def handler(gateway):
 
         def do_PUT(self):
             path = self.path.split('?')[0]
+            if path == '/api/config':
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                body = self.body_json()
+                if set(body) != {'config'} or not isinstance(body.get('config'), dict):
+                    return self.reply(400, {'detail': 'body must be {"config": {...}}'})
+                patch = body['config']
+                with LOCK:
+                    STATE['config_puts'].append(copy.deepcopy(patch))
+                    if VOICE_CONFIG['put_fail']:
+                        return self.reply(500, {'detail': VOICE_CONFIG['put_fail']})
+                    stt = dict(patch.get('stt') or {})
+                    if 'enabled' in stt:
+                        STT['enabled'] = bool(stt.pop('enabled'))
+                    deep_merge(VOICE_CONFIG['stt'], stt)
+                    deep_merge(VOICE_CONFIG['tts'], patch.get('tts') or {})
+                    VOICE.update(patch.get('voice') or {})
+                return self.reply(200, {'ok': True})
             if path.startswith('/api/plugins/hermes-hq-push/tasks') or path.startswith('/api/plugins/hermes-hq-push/goals'):
                 return self.push_tasks('PUT', path)
             if is_profiles_path(path):
@@ -4246,6 +4275,10 @@ def handler(gateway):
 
         def do_POST(self):
             path = self.path.split('?')[0]
+            if path == '/__fixture/voice_config':
+                with LOCK:
+                    VOICE_CONFIG.update(self.body_json())
+                return self.reply(200, copy.deepcopy(VOICE_CONFIG))
             if path == '/__fixture/voice':
                 with LOCK:
                     VOICE.update(self.body_json())
@@ -5431,7 +5464,7 @@ def handler(gateway):
                 with LOCK:
                     if CONNECTOR_CONFIG.get('config_fail'):
                         return self.reply(500, {'detail': 'config failed'})
-                    return self.reply(200, {'model': 'fixture-model', 'display': dict(DISPLAY), 'stt': {'enabled': STT['enabled']}, 'voice': dict(VOICE),
+                    return self.reply(200, {'model': 'fixture-model', 'display': dict(DISPLAY), 'stt': dict(VOICE_CONFIG['stt'], enabled=STT['enabled']), 'tts': copy.deepcopy(VOICE_CONFIG['tts']), 'voice': dict(VOICE),
                                             'mcp_servers': copy.deepcopy(CONNECTOR_CONFIG.get('servers') or {})})
             if path.startswith('/api/sessions/') and path.endswith('/mutation-snapshot'):
                 if not self.session():

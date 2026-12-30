@@ -699,7 +699,7 @@ ApplicationWindow {
                 }
                 Label {
                     objectName: "botName"
-                    text: win.settingsOpen ? ({"diagnostics": qsTr("Diagnostics"), "status": qsTr("Status & Maintenance"), "usage": qsTr("Usage"), "spawn": qsTr("Spawn Tree"), "profiles": qsTr("Bot Profiles"), "providers": qsTr("Providers"), "subagents": qsTr("Subagents"), "passwords": qsTr("Passwords"), "webhooks": qsTr("Webhooks"), "messaging": qsTr("Messaging"), "starmap": qsTr("Star Map"), "import": qsTr("Import Sessions"), "files": qsTr("Files"), "review": backend.settings.fromChat ? qsTr("Changes") : qsTr("Review"), "terminal": qsTr("Terminal")}[backend.settings.section] || qsTr("Settings")) : win.watchOpen ? (backend.screen.open ? backend.screen.title : qsTr("Watch Browser")) : win.capabilitiesOpen ? (backend.capabilities.tab === "connect" ? backend.connectApps.pageTitle : qsTr("Capabilities")) : win.artifactsOpen ? qsTr("Artifacts") : win.kanbanOpen ? qsTr("Kanban") : win.tasksOpen ? qsTr("Tasks") : win.tilesOpen ? qsTr("Tiles") : win.jobsOpen ? (backend.jobs.inboxShown ? qsTr("Inbox") : qsTr("Jobs")) : win.roomOpen ? backend.groups.openName : backend.botName.length > 0 ? backend.botName : "Lookout"
+                    text: win.settingsOpen ? ({"diagnostics": qsTr("Diagnostics"), "status": qsTr("Status & Maintenance"), "usage": qsTr("Usage"), "spawn": qsTr("Spawn Tree"), "profiles": qsTr("Bot Profiles"), "providers": qsTr("Providers"), "subagents": qsTr("Subagents"), "passwords": qsTr("Passwords"), "webhooks": qsTr("Webhooks"), "messaging": qsTr("Messaging"), "voice": qsTr("Voice"), "starmap": qsTr("Star Map"), "import": qsTr("Import Sessions"), "files": qsTr("Files"), "review": backend.settings.fromChat ? qsTr("Changes") : qsTr("Review"), "terminal": qsTr("Terminal")}[backend.settings.section] || qsTr("Settings")) : win.watchOpen ? (backend.screen.open ? backend.screen.title : qsTr("Watch Browser")) : win.capabilitiesOpen ? (backend.capabilities.tab === "connect" ? backend.connectApps.pageTitle : qsTr("Capabilities")) : win.artifactsOpen ? qsTr("Artifacts") : win.kanbanOpen ? qsTr("Kanban") : win.tasksOpen ? qsTr("Tasks") : win.tilesOpen ? qsTr("Tiles") : win.jobsOpen ? (backend.jobs.inboxShown ? qsTr("Inbox") : qsTr("Jobs")) : win.roomOpen ? backend.groups.openName : backend.botName.length > 0 ? backend.botName : "Lookout"
                     font.pixelSize: 20
                     font.bold: true
                 }
@@ -2506,6 +2506,11 @@ ApplicationWindow {
                                 checkable: true
                                 checked: backend.readRepliesAloud
                                 onTriggered: backend.readRepliesAloud = !backend.readRepliesAloud
+                            }
+                            MenuItem {
+                                objectName: "voiceMenuSettings"
+                                text: qsTr("Voice Settings…")
+                                onTriggered: backend.settings.open("voice")
                             }
                             MenuItem {
                                 objectName: "voiceMenuSendOnRelease"

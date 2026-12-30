@@ -263,6 +263,10 @@ Item {
         anchors.fill: parent
         visible: backend.settings.section === "messaging"
     }
+    VoiceView {
+        anchors.fill: parent
+        visible: backend.settings.section === "voice"
+    }
     StarMapView {
         anchors.fill: parent
         visible: backend.settings.section === "starmap"
@@ -508,6 +512,14 @@ Item {
                     text: qsTr("Messaging") + "  ›"
                     enabled: backend.status === "connected"
                     onClicked: backend.settings.open("messaging")
+                }
+                Button {
+                    objectName: "settingsVoice"
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Voice") + "  ›"
+                    enabled: backend.status === "connected"
+                    onClicked: backend.settings.open("voice")
                 }
                 Button {
                     objectName: "settingsImport"
