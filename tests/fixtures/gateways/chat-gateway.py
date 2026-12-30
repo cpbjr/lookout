@@ -123,7 +123,7 @@ STORED = '20261217_120000_lookout01'
 LOCK = threading.Lock()
 STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'history_reads': 0, 'refused_dials': 0,
          'asked': [], 'settled': [], 'locks': [], 'probes': 0, 'pending_params': [], 'errors': [], 'redirects': [],
-         'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'config_sets': [], 'mutates': [], 'model_options': [],
+         'steers': [], 'truncates': [], 'reactions': [], 'spoken': [], 'leases': [], 'config_sets': [], 'mutates': [], 'model_options': [],
          'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'env_writes': [], 'delegation_writes': [], 'vault_calls': [], 'vault_secrets': [], 'config_issue_reads': [], 'auth_checks': [], 'update_channels': [], 'update_cancels': [], 'profile_writes': [], 'model_writes': [], 'model_catalog_reads': [], 'skill_hub': [], 'skill_content_reads': [], 'mcp_tests': [], 'mcp_removes': [], 'mcp_adds': [], 'oauth_starts': [], 'oauth_callbacks': [],
          'oauth_polls': [], 'oauth_cancels': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'graph_reads': [], 'node_reads': [], 'foreign': [], 'workspace': [], 'workspace_writes': 0,
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
@@ -423,6 +423,7 @@ def caps_of(profile):
                                                  'official': []})
 # Speech to text (POST /api/audio/transcribe), set by POST /__fixture/stt: enabled (GET /api/config's stt.enabled),
 # transcript (what it hears), status (an HTTP error to answer with); calls lists what came in.
+VOICE = {'auto_tts': False}  # the voice: section /api/config answers with (set by /__fixture/voice)
 STT = {'enabled': True, 'transcript': 'Pick up milk on the way home.', 'status': None, 'calls': []}
 UPLOAD = {'root': '/srv/hermes/workspace', 'status': None, 'copy': False, 'refuse_image': None}   # set by /__fixture/files
 PENDING_IMAGES = []   # photos image.attach queued for the next prompt
@@ -4245,6 +4246,19 @@ def handler(gateway):
 
         def do_POST(self):
             path = self.path.split('?')[0]
+            if path == '/__fixture/voice':
+                with LOCK:
+                    VOICE.update(self.body_json())
+                return self.reply(200, dict(VOICE))
+            if path in ('/api/audio/tts-lease', '/api/audio/stt-lease'):
+                if not self.session():
+                    return self.reply(401, {'detail': 'Unauthorized'})
+                body = self.body_json()
+                profile = parse_qs(urlsplit(self.path).query).get('profile', ['default'])[0]
+                with LOCK:
+                    STATE['leases'].append({'kind': path.rsplit('/', 1)[1][:3], 'profile': profile,
+                                            'active': body.get('active'), 'lease': body.get('lease')})
+                return self.reply(200, {'ok': True})
             if path == '/__fixture/stt':
                 with LOCK:
                     STT.update(self.body_json())
@@ -5417,7 +5431,7 @@ def handler(gateway):
                 with LOCK:
                     if CONNECTOR_CONFIG.get('config_fail'):
                         return self.reply(500, {'detail': 'config failed'})
-                    return self.reply(200, {'model': 'fixture-model', 'display': dict(DISPLAY), 'stt': {'enabled': STT['enabled']},
+                    return self.reply(200, {'model': 'fixture-model', 'display': dict(DISPLAY), 'stt': {'enabled': STT['enabled']}, 'voice': dict(VOICE),
                                             'mcp_servers': copy.deepcopy(CONNECTOR_CONFIG.get('servers') or {})})
             if path.startswith('/api/sessions/') and path.endswith('/mutation-snapshot'):
                 if not self.session():

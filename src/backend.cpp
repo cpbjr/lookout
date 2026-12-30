@@ -363,6 +363,23 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         return sendMemo(file, chat, typed);
     });
     connect(&m_memo, &MemoRecorder::recordingStarts, &m_memoPlayer, &MemoPlayer::stop);
+    // One sound at a time: a memo that records or plays stops a reading, and a reading stops a memo playing.
+    connect(&m_memo, &MemoRecorder::recordingStarts, &m_reader, &ReadAloud::stop);
+    connect(&m_memoPlayer, &MemoPlayer::changed, this, [this] {
+        if (m_memoPlayer.playing())
+            m_reader.stop();
+    });
+    connect(&m_reader, &ReadAloud::changed, this, [this] {
+        if (m_reader.readingKey() != 0)
+            m_memoPlayer.stop();
+    });
+    // A reply that finished while a memo recorded is read once the memo is done, if nothing newer came.
+    connect(&m_memo, &MemoRecorder::changed, this, [this] {
+        if (m_readAfterMemo == 0 || m_memo.phase() != QLatin1String("idle"))
+            return;
+        const int key = std::exchange(m_readAfterMemo, 0);
+        readReplyIfAsked(key);
+    });
     connect(&m_memo, &MemoRecorder::settingsChanged, this, [this] {
         if (!m_readingSettings)
             writeSettings();
@@ -372,6 +389,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             writeSettings();
     });
     connect(this, &Backend::chatChanged, this, [this] {
+        holdReadLease();
         m_memo.setChat(memoChat());
         m_memo.setBotName(m_botName);
         m_memoPlayer.setProfile(m_profile);
@@ -836,6 +854,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     connect(this, &Backend::readyChanged, this, [this] {
         if (ready())
             uploadNext();
+        holdReadLease();
     });
     connect(&m_reader, &ReadAloud::failed, this, [this](const QString &reason) {
         emit notice(Diagnostics::failed(tr("Couldn't read aloud. %1").arg(reason)));
@@ -2235,8 +2254,11 @@ void Backend::onEvent(const QString &type, const QString &sessionId, const QJson
         if (!text.isEmpty())
             ++m_liveRows; // and the reply as another
         m_stopPending = false;
+        const int finished = row >= 0 ? row : (!text.isEmpty() ? m_messages.count() - 1 : -1);
         setBusy(false);
         saveCache();
+        if (finished >= 0 && finished < m_messages.count())
+            readReplyIfAsked(m_messages.at(finished).key);
         if (m_notifier && !m_attentive && !text.isEmpty())
             m_notifier->reply(m_config.name, m_botName, text);
     } else if (type == QLatin1String("session.info")) {
@@ -2490,6 +2512,27 @@ void Backend::readDisplayConfig() {
         const QJsonValue show = QJsonDocument::fromJson(body).object().value("display").toObject().value("show_reasoning");
         const bool off = show == QJsonValue(false) || show == QJsonValue(0) || show.toString().compare(QLatin1String("false"), Qt::CaseInsensitive) == 0;
         m_messages.setShowReasoning(!off);
+        // The voice settings a chat needs: Read Replies Aloud follows voice.auto_tts until it's switched here, and
+        // Speech to Text off is known before a dictation is started.
+        const QJsonObject config = QJsonDocument::fromJson(body).object();
+        const QJsonValue autoTts = config.value("voice").toObject().value("auto_tts");
+        const bool speak = autoTts.toBool(false) || autoTts.toString().compare(QLatin1String("true"), Qt::CaseInsensitive) == 0;
+        const QJsonValue stt = config.value("stt").toObject().value("enabled");
+        const bool sttOn = !(stt == QJsonValue(false) || stt.toString().compare(QLatin1String("false"), Qt::CaseInsensitive) == 0);
+        if (sttOn != m_sttOn) {
+            m_sttOn = sttOn;
+            emit voiceConfigChanged();
+        }
+        if (speak != m_gatewayAutoTts) {
+            const bool was = readRepliesAloud();
+            m_gatewayAutoTts = speak;
+            if (!m_readingSettings)
+                writeSettings();
+            if (was != readRepliesAloud()) {
+                emit readRepliesAloudChanged();
+                holdReadLease();
+            }
+        }
     });
 }
 
@@ -3638,6 +3681,16 @@ void Backend::readSettings() {
     m_sync.setSaved(settings.value("sync").toObject());
     m_screen.setSaved(settings.value("screen").toObject());
     m_memo.setSaved(settings.value("memos").toObject());
+    {
+        const QJsonObject voice = settings.value("voice").toObject();
+        const bool was = readRepliesAloud();
+        m_readRepliesChosen = voice.contains("read_replies");
+        m_readReplies = voice.value("read_replies").toBool();
+        m_gatewayAutoTts = voice.value("gateway_auto_tts").toBool();
+        m_voiceInstall = voice.value("install").toString();
+        if (was != readRepliesAloud())
+            emit readRepliesAloudChanged();
+    }
     m_memoPlayer.setSpeed(settings.value("memos").toObject().value("speed").toDouble(1));
     m_capabilities.setSavedSettings(settings.value("capabilities").toObject());
     m_connectApps.setSaved(settings.value("connect_apps").toObject());
@@ -3714,6 +3767,17 @@ void Backend::writeSettings() {
         settings.remove("memos");
     else
         settings.insert("memos", memos);
+    QJsonObject voice;
+    if (m_readRepliesChosen)
+        voice.insert("read_replies", m_readReplies);
+    if (m_gatewayAutoTts)
+        voice.insert("gateway_auto_tts", true);
+    if (!m_voiceInstall.isEmpty())
+        voice.insert("install", m_voiceInstall);
+    if (voice.isEmpty())
+        settings.remove("voice");
+    else
+        settings.insert("voice", voice);
     if (m_screen.saved().isEmpty())
         settings.remove("screen");
     else
@@ -3997,6 +4061,64 @@ bool Backend::react(int key, const QString &emoji) {
 }
 
 // ---- Read Aloud (HQ's spec 3x-talk, §7)
+
+void Backend::setReadRepliesAloud(bool on) {
+    const bool was = readRepliesAloud();
+    m_readReplies = on;
+    m_readRepliesChosen = true;
+    writeSettings();
+    if (was != readRepliesAloud())
+        emit readRepliesAloudChanged();
+    if (!on)
+        m_reader.stop();
+    holdReadLease();
+}
+
+// A reply that has just finished in the chat on screen is read once, if Read Replies Aloud is on. Replies the
+// chat opened with, or that were there when the switch went on, never are: only a finish brings one here.
+void Backend::readReplyIfAsked(int key) {
+    if (!readRepliesAloud() || key == 0)
+        return;
+    const int row = m_messages.rowOfKey(key);
+    if (row < 0 || m_messages.at(row).kind != QLatin1String("assistant") || m_messages.at(row).streaming)
+        return;
+    // Only the newest reply is read: one that something newer followed is heard as read.
+    for (int r = row + 1; r < m_messages.count(); ++r)
+        if (m_messages.at(r).kind == QLatin1String("assistant"))
+            return;
+    if (m_memo.phase() != QLatin1String("idle")) {
+        m_readAfterMemo = key; // not over a memo being recorded; it's read when the memo is done
+        return;
+    }
+    if (ReadAloud::chunks(m_messages.at(row).text).isEmpty())
+        return; // a reply with nothing to say is passed over quietly
+    if (m_reader.readingKey() != key)
+        readAloud(key);
+}
+
+// While Read Replies Aloud is on and a chat is open, the bot's voice is kept warm on its gateway (spec 3x-talk,
+// §3.5). Best effort: a failure is never shown.
+void Backend::holdReadLease() {
+    const QString want = readRepliesAloud() && ready() ? m_config.name + QChar(0x1f) + m_profile : QString();
+    if (want == m_readLease)
+        return;
+    const auto send = [this](const QString &profile, bool active) {
+        if (m_voiceInstall.isEmpty()) {
+            m_voiceInstall = QUuid::createUuid().toString(QUuid::WithoutBraces);
+            writeSettings();
+        }
+        QUrlQuery query;
+        query.addQueryItem(QStringLiteral("profile"), profile);
+        m_client.post(QStringLiteral("/api/audio/tts-lease"), query,
+                      QJsonObject{{"active", active}, {"lease", QStringLiteral("lookout:read-aloud:") + m_voiceInstall}},
+                      [](int, const QByteArray &) {});
+    };
+    const QString held = std::exchange(m_readLease, want);
+    if (!held.isEmpty() && held.section(QChar(0x1f), 0, 0) == m_config.name && m_client.status() == GatewayClient::Status::Connected)
+        send(held.section(QChar(0x1f), 1), false);
+    if (!want.isEmpty())
+        send(m_profile, true);
+}
 
 bool Backend::readAloud(int key) {
     if (m_reader.readingKey() == key && key != 0) {

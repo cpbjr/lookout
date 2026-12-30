@@ -6,7 +6,15 @@
 
 ReadAloud::ReadAloud(QObject *parent)
     : QObject(parent), m_player({QStringLiteral("mpv"), QStringLiteral("--no-video"), QStringLiteral("--really-quiet"),
-                                 QStringLiteral("--no-terminal"), QStringLiteral("-")}) {}
+                                 QStringLiteral("--no-terminal"), QStringLiteral("-")}) {
+    // A voice that sends nothing for 15 s ends the reading with a reason (spec 3x-talk, §7.6).
+    m_wait.setSingleShot(true);
+    m_wait.setInterval(15000);
+    connect(&m_wait, &QTimer::timeout, this, [this] {
+        if (m_key && m_playing < 0)
+            fail(tr("The voice didn't answer in time. Try again."));
+    });
+}
 
 ReadAloud::~ReadAloud() {
     stop();
@@ -41,6 +49,7 @@ void ReadAloud::stop() {
     m_playing = -1;
     m_next = 0;
     m_heard = false;
+    m_wait.stop();
     if (m_process) {
         m_process->disconnect(this);
         m_process->kill();
@@ -55,6 +64,8 @@ void ReadAloud::fetch(int index) {
     if (index >= m_chunks.size() || m_fetching >= 0 || m_ready.contains(index))
         return;
     m_fetching = index;
+    if (m_playing < 0)
+        m_wait.start();
     const int serial = m_serial;
     m_speak(m_chunks.at(index), [this, serial, index](const QByteArray &audio, const QString &failure) {
         if (serial != m_serial)
@@ -71,8 +82,14 @@ void ReadAloud::fetch(int index) {
 }
 
 void ReadAloud::playNext() {
-    if (m_playing >= 0 || !m_ready.contains(m_next))
-        return; // something plays already, or the next clip is still on its way and plays when it comes
+    if (m_playing >= 0)
+        return; // something plays already
+    if (!m_ready.contains(m_next)) {
+        if (m_fetching >= 0 && !m_wait.isActive())
+            m_wait.start(); // the next clip is still on its way, and plays when it comes
+        return;
+    }
+    m_wait.stop();
     const int index = m_next;
     const QByteArray audio = m_ready.take(index);
     m_playing = index;

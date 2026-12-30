@@ -213,6 +213,11 @@ class Backend : public QObject {
     Q_PROPERTY(bool canSteer READ canSteer NOTIFY canSteerChanged)
     // Read Aloud: which reply is being read, and whether it's heard yet.
     Q_PROPERTY(QObject *reader READ reader CONSTANT)
+    // Read Replies Aloud (spec 3x-talk, §7.4): one switch for the app. Until it's switched once, it follows the
+    // gateway's voice.auto_tts as last read; after that, the choice made here.
+    Q_PROPERTY(bool readRepliesAloud READ readRepliesAloud WRITE setReadRepliesAloud NOTIFY readRepliesAloudChanged)
+    // The gateway's Speech to Text, as last read for this bot: false only when it says it's off.
+    Q_PROPERTY(bool speechToTextOn READ speechToTextOn NOTIFY voiceConfigChanged)
     // The model the next reply uses, its provider, reasoning and Fast, as the gateway last said, with a
     // switch made here shown at once (spec 1x-menus, §2).
     Q_PROPERTY(QString model READ model NOTIFY modelChanged)
@@ -399,6 +404,9 @@ public:
     // being read. Sending a message stops it too.
     Q_INVOKABLE bool readAloud(int key);
     Q_INVOKABLE void stopReading() { m_reader.stop(); }
+    bool readRepliesAloud() const { return m_readRepliesChosen ? m_readReplies : m_gatewayAutoTts; }
+    void setReadRepliesAloud(bool on);
+    bool speechToTextOn() const { return m_sttOn; }
     // Reads the gateway's models; kept for 30 seconds unless `refresh`.
     Q_INVOKABLE void loadModels(bool refresh = false);
     // ⋯ › Model Prices: the sections {id, title, rows, footer}, narrowed by every word typed.
@@ -680,6 +688,8 @@ signals:
     void canSteerChanged();
     // A word for under the composer, gone after a moment: a correction that couldn't join the reply.
     void notice(const QString &text);
+    void readRepliesAloudChanged();
+    void voiceConfigChanged();
     void modelChanged();
     void modelsChanged();
     void modelPricesChanged();
@@ -823,6 +833,15 @@ private:
 
     QueueModel m_queue;
     ReadAloud m_reader;
+    bool m_readReplies = false;       // the choice made here
+    bool m_readRepliesChosen = false; // switched at least once
+    bool m_gatewayAutoTts = false;    // the gateway's voice.auto_tts, as last read
+    bool m_sttOn = true;
+    QString m_voiceInstall;           // this computer's warm-up lease name
+    QString m_readLease;              // the gateway and bot whose voice is held warm, or empty
+    int m_readAfterMemo = 0;          // a reply that finished while a memo recorded
+    void readReplyIfAsked(int key);
+    void holdReadLease();
     QString m_settingsPath;
     bool m_readingSettings = false;
     QString m_sendMode = QStringLiteral("auto");

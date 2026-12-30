@@ -890,6 +890,15 @@ With a microphone, and speech to text on at your gateway (Settings › Voice in 
 5. Hold the mic and drag up: it locks. Let go, record for over ten seconds, press Delete: it asks first.
 6. Unplug the gateway's network (or stop Hermes) and send a memo: it doesn't go, and waits above the field as "Voice Memo 0:04". Bring the gateway back and press Send: it goes.
 
+## O51: Read Replies Aloud (Phase 6)
+
+With mpv installed and Text to Speech working on your gateway:
+
+1. Right-click the 🎙 beside Send: a menu titled "Voice with <bot>" opens. Tick Read Replies Aloud.
+2. Send a message: when the reply finishes, it's read out, with "Reading aloud" and Stop above the field. Older replies aren't read.
+3. Switch to another chat and back: nothing is read. Untick it in a chat's right-click menu in the sidebar: the next reply stays quiet.
+4. With it on, record a hands-free voice memo while a reply runs: the reply is read once you send or delete the memo.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

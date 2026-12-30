@@ -8,6 +8,7 @@
 #include <QPointer>
 #include <QProcess>
 #include <QStringList>
+#include <QTimer>
 
 #include <functional>
 
@@ -32,6 +33,8 @@ public:
     QString state() const;
     // The command that plays a clip given on its standard input. For tests.
     void setPlayer(const QStringList &command) { m_player = command; }
+    // How long a clip may take to come before the reading gives up. For tests.
+    void setAnswerWait(int ms) { m_wait.setInterval(ms); }
 
     // Reads `chunks` in order, as `speak` makes them into sound. Another reading stops first.
     void start(int key, const QStringList &chunks, Speak speak);
@@ -63,4 +66,5 @@ private:
     QHash<int, QByteArray> m_ready; // clips fetched and not played yet
     int m_fetching = -1;
     QPointer<QProcess> m_process;
+    QTimer m_wait; // no speech yet for the clip that plays next
 };

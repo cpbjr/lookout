@@ -1201,6 +1201,14 @@ Rectangle {
                 }
                 MenuSeparator {}
                 MenuItem {
+                    objectName: "sessionReadReplies"
+                    // One switch for every chat (spec 3x-talk, §7.3).
+                    text: qsTr("Read Replies Aloud")
+                    checkable: true
+                    checked: backend.readRepliesAloud
+                    onTriggered: backend.readRepliesAloud = !backend.readRepliesAloud
+                }
+                MenuItem {
                     objectName: "sessionArchive"
                     text: rowMenu.row && rowMenu.row.archived ? qsTr("Unarchive") : qsTr("Archive")
                     onTriggered: backend.setSessionArchived(rowMenu.row.profile, rowMenu.row.sessionId, !rowMenu.row.archived)

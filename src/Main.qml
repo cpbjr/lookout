@@ -1985,6 +1985,14 @@ ApplicationWindow {
                                 onTriggered: filePicker.open()
                             }
                             MenuItem {
+                                objectName: "attachMemo"
+                                text: qsTr("Voice Memo")
+                                // Left out when the mic couldn't record here (spec 3x-talk, §5.4).
+                                visible: backend.chatViewOnlyReason.length === 0 && backend.memo.phase === "idle" && !backend.memo.hasDraft
+                                height: visible ? implicitHeight : 0
+                                onTriggered: backend.memo.open()
+                            }
+                            MenuItem {
                                 id: pasteItem
                                 objectName: "attachPaste"
                                 text: qsTr("Paste image")
@@ -2117,20 +2125,61 @@ ApplicationWindow {
                         Accessible.description: qsTr("Hold to record, let go to send. Or click to record hands-free.")
                         Keys.onSpacePressed: backend.memo.open()
                         Keys.onReturnPressed: backend.memo.open()
+                        Accessible.onPressAction: backend.memo.open()
                         MouseArea {
                             anchors.fill: parent
                             preventStealing: true
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
                             property point start
+                            property bool recording: false
                             onPressed: (mouse) => {
+                                // A right-click is the voice options (spec 3x-talk, §5.2), never a take.
+                                recording = mouse.button === Qt.LeftButton
+                                if (!recording)
+                                    return
                                 start = mapToItem(null, mouse.x, mouse.y)
                                 backend.memo.down(micButton.parent.width)
                             }
                             onPositionChanged: (mouse) => {
+                                if (!recording)
+                                    return
                                 const now = mapToItem(null, mouse.x, mouse.y)
                                 backend.memo.move(now.x - start.x, now.y - start.y)
                             }
-                            onReleased: backend.memo.up()
-                            onCanceled: backend.memo.pointerCancel()
+                            onReleased: (mouse) => {
+                                if (recording)
+                                    backend.memo.up()
+                                else if (mouse.button === Qt.RightButton)
+                                    voiceMenu.popup(micButton, 0, -voiceMenu.implicitHeight)
+                                recording = false
+                            }
+                            onCanceled: { if (recording) backend.memo.pointerCancel(); recording = false }
+                        }
+                        // Voice with <bot>: the switches that decide what voice does here.
+                        Menu {
+                            id: voiceMenu
+                            objectName: "voiceMenu"
+                            title: qsTr("Voice with %1").arg(backend.botName)
+                            MenuItem {
+                                objectName: "voiceMenuMemo"
+                                text: qsTr("Record Voice Memo")
+                                onTriggered: backend.memo.open()
+                            }
+                            MenuSeparator {}
+                            MenuItem {
+                                objectName: "voiceMenuReadReplies"
+                                text: qsTr("Read Replies Aloud")
+                                checkable: true
+                                checked: backend.readRepliesAloud
+                                onTriggered: backend.readRepliesAloud = !backend.readRepliesAloud
+                            }
+                            MenuItem {
+                                objectName: "voiceMenuSendOnRelease"
+                                text: qsTr("Send Memo on Release")
+                                checkable: true
+                                checked: backend.memo.sendOnRelease
+                                onTriggered: backend.memo.sendOnRelease = !backend.memo.sendOnRelease
+                            }
                         }
                     }
                     Button {

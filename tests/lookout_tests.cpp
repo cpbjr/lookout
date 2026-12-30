@@ -3390,6 +3390,76 @@ private slots:
                  QString("Couldn't read aloud. Lookout plays your gateway's voice with /nonexistent/player, and it isn't installed."));
     }
 
+    void readRepliesAloudReadsWhatFinishes() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        QTemporaryDir dir;
+        const QString heard = dir.path() + "/heard";
+        // Until it's switched here, the switch follows the gateway's voice.auto_tts.
+        gateway.post("/__fixture/voice", {{"auto_tts", true}});
+        Backend backend;
+        backend.setSettingsPath(dir.path() + "/settings.json");
+        backend.reader()->setPlayer({"sh", "-c", "cat >> '" + heard + "'; sleep 0.2"});
+        QSignalSpy switched(&backend, &Backend::readRepliesAloudChanged);
+        QVERIFY(!backend.readRepliesAloud());
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.readRepliesAloud(), 5000);
+        QCOMPARE(switched.count(), 1);
+        // On, with the chat open: the bot's voice is held warm.
+        QTRY_VERIFY_WITH_TIMEOUT(!gateway.state().value("leases").toArray().isEmpty(), 5000);
+        const QJsonObject held = gateway.state().value("leases").toArray().last().toObject();
+        QCOMPARE(held.value("kind").toString(), QString("tts"));
+        QCOMPARE(held.value("active").toBool(), true);
+        QVERIFY(held.value("lease").toString().startsWith("lookout:read-aloud:"));
+
+        // A reply that finishes in the chat on screen is read once.
+        QVERIFY(backend.send("hello"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && backend.messages()->count() == 2, 5000);
+        const int reply = backend.messages()->at(1).key;
+        QTRY_COMPARE_WITH_TIMEOUT(backend.reader()->readingKey(), reply, 2000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.reader()->state(), QString("idle"), 5000);
+        const QStringList chunks = ReadAloud::chunks(backend.messages()->at(1).text);
+        QCOMPARE(gateway.state().value("spoken").toVariant().toStringList(), chunks);
+
+        // Switched off here, it stays off, whatever the gateway says, and the voice is let go.
+        backend.setReadRepliesAloud(false);
+        QVERIFY(!backend.readRepliesAloud());
+        QTRY_VERIFY_WITH_TIMEOUT(gateway.state().value("leases").toArray().last().toObject().value("active") == QJsonValue(false), 5000);
+        QVERIFY(backend.send("again"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && backend.messages()->count() == 4, 5000);
+        QTest::qWait(300);
+        QCOMPARE(backend.reader()->state(), QString("idle"));
+        QCOMPARE(gateway.state().value("spoken").toArray().size(), chunks.size());
+        Backend again;
+        again.setSettingsPath(dir.path() + "/settings.json");
+        QVERIFY(!again.readRepliesAloud());
+
+        // On again: a reply finishing while a memo records is read once the memo is done.
+        FakeMemoEngine engine;
+        backend.setMemoEngine(&engine);
+        backend.setMemoDirectory(dir.path() + "/memos");
+        backend.setReadRepliesAloud(true);
+        QVERIFY(backend.send("one more"));
+        backend.memo()->open();
+        QTRY_COMPARE(backend.memo()->phase(), QString("locked"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && backend.messages()->count() == 6, 5000);
+        QTest::qWait(200);
+        QCOMPARE(backend.reader()->state(), QString("idle"));
+        backend.memo()->remove();
+        QTRY_COMPARE(backend.memo()->phase(), QString("idle"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.reader()->readingKey(), backend.messages()->at(5).key, 2000);
+        backend.stopReading();
+
+        // A voice that never answers ends the reading with a reason.
+        QSignalSpy notices(&backend, &Backend::notice);
+        backend.reader()->setAnswerWait(300);
+        backend.reader()->start(99, {"Hello."}, [](const QString &, ReadAloud::Clip) {});
+        QTRY_COMPARE_WITH_TIMEOUT(notices.count(), 1, 3000);
+        QCOMPARE(notices.at(0).at(0).toString(), QString("Couldn't read aloud. The voice didn't answer in time. Try again."));
+        QCOMPARE(backend.reader()->state(), QString("idle"));
+    }
+
     void modelNamesReadLikeHQs() {
         // HQ's vectors (spec 1x-menus, §2.2), computed by running the web app's own code.
         const QList<std::tuple<QString, QString, QString>> vectors{
@@ -16096,6 +16166,21 @@ private slots:
         QMetaObject::invokeMethod(item(memoBar, "memoReviewDelete"), "clicked");
         QTRY_COMPARE(backend.memo()->phase(), QString("idle"));
         QTRY_VERIFY(mic->isVisible());
+
+        // A right-click on the mic is the voice options, never a take.
+        QTest::mouseClick(window, Qt::RightButton, Qt::NoModifier, at);
+        auto *voiceMenu = window->findChild<QObject *>("voiceMenu");
+        QVERIFY(voiceMenu);
+        QTRY_VERIFY(voiceMenu->property("opened").toBool());
+        QCOMPARE(backend.memo()->phase(), QString("idle"));
+        QVERIFY(!backend.readRepliesAloud());
+        auto *readReplies = window->findChild<QObject *>("voiceMenuReadReplies");
+        QVERIFY(readReplies && readReplies->property("checkable").toBool());
+        QMetaObject::invokeMethod(readReplies, "triggered");
+        QTRY_VERIFY(backend.readRepliesAloud());
+        QTRY_VERIFY(readReplies->property("checked").toBool());
+        QMetaObject::invokeMethod(voiceMenu, "close");
+        backend.setReadRepliesAloud(false);
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
