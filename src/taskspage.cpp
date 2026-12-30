@@ -467,9 +467,54 @@ bool TasksPage::addTask(const QString &title, const QString &goal, const QString
     return true;
 }
 
+bool TasksPage::begin(const QString &kind, const QString &id, const QJsonObject &fields) {
+    const QString key = kind + QLatin1Char(':') + id;
+    if (m_inFlight.contains(key)) {
+        m_queued[key] << fields;
+        return false;
+    }
+    m_inFlight << key;
+    return true;
+}
+
+void TasksPage::finish(const QString &kind, const QString &id, const QJsonObject &answer) {
+    const QString key = kind + QLatin1Char(':') + id;
+    QList<QJsonObject> waiting = m_queued.take(key);
+    m_inFlight.remove(key);
+    // What is still to go shows on top of the answer, then goes, as one change, on the answer's rev.
+    QJsonObject shown = answer.isEmpty() ? (kind == u"task" ? m_taskJson.value(id) : m_goalJson.value(id)) : answer;
+    QJsonObject fields;
+    for (const QJsonObject &f : waiting)
+        for (auto it = f.begin(); it != f.end(); ++it)
+            fields.insert(it.key(), it.value());
+    if (fields.isEmpty()) {
+        if (!answer.isEmpty())
+            kind == u"task" ? applyTask(answer) : applyGoal(answer);
+        return;
+    }
+    QJsonObject mine = shown;
+    for (auto it = fields.begin(); it != fields.end(); ++it)
+        if (it.key() != u"measure_now")
+            mine.insert(it.key(), it.value());
+    if (kind == u"task") {
+        applyTask(mine);
+        m_taskJson.insert(id, mine);
+        patchTask(id, fields, shown);
+    } else {
+        applyGoal(mine);
+        m_goalJson.insert(id, mine);
+        patchGoal(id, fields, shown);
+    }
+}
+
 void TasksPage::patchTask(const QString &id, const QJsonObject &fields, const QJsonObject &before, int attempt) {
+    if (attempt == 0) {
+        if (!begin(QStringLiteral("task"), id, fields))
+            return;
+        m_taskJson[id].insert("rev", before.value("rev"));
+    }
     QJsonObject body = fields;
-    body.insert("rev", m_taskJson.value(id).value("rev").toInt(before.value("rev").toInt()));
+    body.insert("rev", before.value("rev").toInt());
     ++m_writes;
     const int generation = m_generation;
     m_client->send("PATCH", base() + QStringLiteral("/tasks/") + segment(id), {}, body,
@@ -478,7 +523,7 @@ void TasksPage::patchTask(const QString &id, const QJsonObject &fields, const QJ
             return;
         --m_writes;
         if (status == 200) {
-            applyTask(QJsonDocument::fromJson(answer).object());
+            finish(QStringLiteral("task"), id, QJsonDocument::fromJson(answer).object());
             return;
         }
         if (status == 409) {
@@ -489,20 +534,19 @@ void TasksPage::patchTask(const QString &id, const QJsonObject &fields, const QJ
                     same = true;
             if (same || attempt > 0 || theirs.isEmpty()) {
                 // The other edit touched what this one did: it stands.
-                if (!theirs.isEmpty())
-                    applyTask(theirs);
                 emit notice(tr("“%1” was changed on another device").arg(theirs.value("title").toString(before.value("title").toString())));
+                finish(QStringLiteral("task"), id, theirs);
                 return;
             }
             QJsonObject mine = theirs;
             for (auto it = fields.begin(); it != fields.end(); ++it)
                 mine.insert(it.key(), it.value());
             applyTask(mine);
-            QJsonObject base = theirs;
-            patchTask(id, fields, base, attempt + 1);
+            m_taskJson[id].insert("rev", theirs.value("rev"));
+            patchTask(id, fields, theirs, attempt + 1);
             return;
         }
-        applyTask(before);
+        finish(QStringLiteral("task"), id, before);
         emit failed(tr("Couldn’t change %1").arg(before.value("title").toString()),
                     reason(answer, status == 0 ? tr("Your gateway didn’t answer.") : QString()));
     });
@@ -692,8 +736,13 @@ bool TasksPage::addGoal(const QVariantMap &fields) {
 }
 
 void TasksPage::patchGoal(const QString &id, const QJsonObject &fields, const QJsonObject &before, int attempt) {
+    if (attempt == 0) {
+        if (!begin(QStringLiteral("goal"), id, fields))
+            return;
+        m_goalJson[id].insert("rev", before.value("rev"));
+    }
     QJsonObject body = fields;
-    body.insert("rev", m_goalJson.value(id).value("rev").toInt(before.value("rev").toInt()));
+    body.insert("rev", before.value("rev").toInt());
     ++m_writes;
     const int generation = m_generation;
     m_client->send("PATCH", base() + QStringLiteral("/goals/") + segment(id), {}, body,
@@ -702,7 +751,7 @@ void TasksPage::patchGoal(const QString &id, const QJsonObject &fields, const QJ
             return;
         --m_writes;
         if (status == 200) {
-            applyGoal(QJsonDocument::fromJson(answer).object());
+            finish(QStringLiteral("goal"), id, QJsonDocument::fromJson(answer).object());
             return;
         }
         if (status == 409) {
@@ -714,16 +763,20 @@ void TasksPage::patchGoal(const QString &id, const QJsonObject &fields, const QJ
                     same = true;
             }
             if (same || attempt > 0 || theirs.isEmpty()) {
-                if (!theirs.isEmpty())
-                    applyGoal(theirs);
                 emit notice(tr("“%1” was changed on another device").arg(theirs.value("title").toString(before.value("title").toString())));
+                finish(QStringLiteral("goal"), id, theirs);
                 return;
             }
-            applyGoal(theirs);
+            QJsonObject mine = theirs;
+            for (auto it = fields.begin(); it != fields.end(); ++it)
+                if (it.key() != u"measure_now")
+                    mine.insert(it.key(), it.value());
+            applyGoal(mine);
+            m_goalJson[id].insert("rev", theirs.value("rev"));
             patchGoal(id, fields, theirs, attempt + 1);
             return;
         }
-        applyGoal(before);
+        finish(QStringLiteral("goal"), id, before);
         emit failed(tr("Couldn’t change %1").arg(before.value("title").toString()),
                     reason(answer, status == 0 ? tr("Your gateway didn’t answer.") : QString()));
     });

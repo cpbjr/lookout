@@ -135,6 +135,10 @@ private:
     void applyGoal(const QJsonObject &o);
     void patchTask(const QString &id, const QJsonObject &fields, const QJsonObject &before, int attempt = 0);
     void patchGoal(const QString &id, const QJsonObject &fields, const QJsonObject &before, int attempt = 0);
+    // One change at a time for each task or goal: a second waits for the first's answer, then goes on its rev.
+    // `kind` is "task" or "goal". Returns false when it was queued.
+    bool begin(const QString &kind, const QString &id, const QJsonObject &fields);
+    void finish(const QString &kind, const QString &id, const QJsonObject &answer);
     void load(bool whole);
     void emitAll();
 
@@ -154,6 +158,8 @@ private:
     QVariantMap m_undo;
     QJsonObject m_undoBody;
     QHash<QString, QString> m_notYet;
+    QSet<QString> m_inFlight;
+    QHash<QString, QList<QJsonObject>> m_queued;
     QTimer m_poll;
     int m_generation = 0;
     int m_writes = 0;
