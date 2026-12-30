@@ -110,6 +110,7 @@ import sys
 import threading
 import time
 import uuid
+import zlib
 from http.server import ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
@@ -2129,6 +2130,8 @@ def run_turn(text):
 
 
 def rpc(sock, method, params):
+    if method.startswith('display.'):
+        return display_rpc(sock, method, params)
     if method.startswith('groups.'):
         return groups_rpc(method, params)
     if method == 'client.capabilities':
@@ -3422,6 +3425,441 @@ def plugin_websocket(connection, key):
                 PLUGIN_SOCKETS.remove(sock)
 
 
+# Bot Screen (HQ's display.* contract and its RFB 3.8 socket, as HQ's own screen fixture has them). POST
+# /__fixture/screen steers it: {"reset": true}, {"mode": "linux" | "mac" | "off" | "missing" | "unsupported" |
+# "blocked" | "unavailable" | "no-answer"}, {"paint": {"colour": [r, g, b], "how": "fill" | "raw" | "tight" |
+# "palette" | "gradient" | "jpeg", "jpeg": base64, "size": [w, h]}} (sent as the next update), {"fail": {method:
+# message}}, {"close": code}, {"drop": true} (the socket cut with no close frame), {"other_takes": true} (another
+# viewer takes control), {"health": {...}}, {"plugin": "new" | "legacy" | "none"}; GET /__fixture/screen reads what
+# it saw.
+DISPLAY_NO_ANSWER = object()
+
+
+def display_fresh():
+    return {'mode': 'linux', 'size': [64, 48], 'colour': [32, 128, 64], 'how': 'fill', 'jpeg': '', 'revision': 1,
+            'fail': {}, 'blocker': 'Screen sharing is off on this Mac. Choose Set up with Hermes to enable it',
+            'plugin': 'new', 'health': {'control': True, 'locked': False, 'secure_input': False, 'events': True},
+            'calls': [], 'client': [], 'sockets': [], 'health_hits': {'new': 0, 'legacy': 0}, 'leases': {},
+            'viewers': {}, 'tickets': {}, 'streams': [], 'lease_log': []}
+
+
+DISPLAY = display_fresh()
+
+
+def display_hash(viewer):
+    return hashlib.sha256(viewer.encode()).hexdigest()[:12]
+
+
+def display_key(profile):
+    return '/fixture/home' if profile == 'default' else '/fixture/home/profiles/' + profile
+
+
+def display_lease(profile):
+    return DISPLAY['leases'].setdefault(profile, {'holder': 'agent', 'viewer_id': None, 'epoch': 1})
+
+
+def display_public(entry):
+    return {'holder': entry['holder'], 'viewer_id': None,
+            'viewer_hash': display_hash(entry['viewer_id']) if entry['viewer_id'] else None,
+            'since': 1797508800.0, 'epoch': entry['epoch'], 'reason': ''}
+
+
+def display_set_lease(profile, holder, viewer, why):
+    entry = display_lease(profile)
+    entry.update(holder=holder, viewer_id=viewer, epoch=entry['epoch'] + 1)
+    DISPLAY['lease_log'].append({'holder': holder, 'viewer_id': viewer, 'why': why, 'epoch': entry['epoch']})
+    view = display_public(entry)
+    threading.Thread(target=broadcast, args=({'jsonrpc': '2.0', 'method': 'event', 'params': {
+        'type': 'display.lease', 'payload': {'profile_key': display_key(profile), 'lease': view}}},), daemon=True).start()
+    return view
+
+
+def display_status(profile):
+    mode = DISPLAY['mode']
+    w, h = DISPLAY['size']
+    answer = {'profile': profile, 'profile_key': display_key(profile), 'supported': True, 'installed': True, 'missing': [],
+              'running': False, 'pid': None, 'display': None, 'socket': None, 'geometry': None, 'install_command': None,
+              'browser': None, 'blocker': None, 'placement': 'gateway', 'image_switch': None,
+              'lease': display_public(display_lease(profile))}
+    if mode in ('mac', 'linux'):
+        answer.update(running=True, pid=4242, display='This Mac' if mode == 'mac' else ':7', geometry=f'{w}x{h}')
+    elif mode == 'missing':
+        answer.update(installed=False, missing=['tigervnc-standalone-server'],
+                      install_command='sudo apt-get install -y tigervnc-standalone-server xfce4')
+    elif mode == 'unsupported':
+        answer.update(supported=False, installed=False)
+    elif mode == 'blocked':
+        answer.update(display='This Mac', blocker=DISPLAY['blocker'])
+    elif mode == 'off':
+        answer.update(placement='terminal:docker')
+    return answer
+
+
+DISPLAY_PARAMS = {'display.status': {'profile'}, 'display.start': {'profile'}, 'display.observe': {'profile', 'viewer_id'},
+                  'display.lease.acquire': {'profile', 'viewer_id'},
+                  'display.lease.release': {'profile', 'viewer_id', 'force'}}
+
+
+def display_rpc(sock, method, params):
+    with LOCK:
+        DISPLAY['calls'].append({'method': method, 'params': copy.deepcopy(params), 'conn': id(sock)})
+        if set(params) - DISPLAY_PARAMS.get(method, set()):
+            raise RpcError(4000, 'unknown params: ' + ', '.join(sorted(set(params) - DISPLAY_PARAMS.get(method, set()))))
+        mode = DISPLAY['mode']
+        if mode == 'unavailable' or method not in DISPLAY_PARAMS:
+            raise LookupError(method)
+        if DISPLAY['fail'].get(method):
+            raise RpcError(5300, DISPLAY['fail'][method])
+        profile = params.get('profile') or 'default'
+        if method == 'display.status':
+            return DISPLAY_NO_ANSWER if mode == 'no-answer' else display_status(profile)
+        if method == 'display.start':
+            if mode == 'off':
+                DISPLAY['mode'] = 'linux'
+            return display_status(profile)
+        if method == 'display.observe':
+            if mode not in ('mac', 'linux'):
+                raise RpcError(5300, "this profile's Bot Desktop is not running; call display.start first")
+            sent = params.get('viewer_id')
+            kept = bool(sent) and DISPLAY['viewers'].get(sent) == id(sock)
+            viewer = sent if kept else 'v_' + secrets.token_hex(8)
+            DISPLAY['viewers'][viewer] = id(sock)
+            ticket = secrets.token_urlsafe(12)
+            DISPLAY['tickets'][ticket] = {'viewer': viewer, 'profile': profile, 'used': False}
+            return dict(display_status(profile), ticket=ticket, path='/api/display/ws', viewer_id=viewer)
+        viewer = params.get('viewer_id')
+        entry = display_lease(profile)
+        if method == 'display.lease.acquire':
+            if not viewer:
+                raise RpcError(5300, 'viewer_id required')
+            if DISPLAY['viewers'].get(viewer) != id(sock):
+                raise RpcError(5300, 'viewer_id was not minted for this connection; call display.observe first',
+                               {'code': 'viewer_mismatch'})
+            previous = entry['viewer_id'] if entry['holder'] == 'human' else None
+            victims = [st for st in DISPLAY['streams'] if previous and st.viewer == previous and previous != viewer]
+            view = display_set_lease(profile, 'human', viewer, 'acquire')
+            for st in victims:
+                st.close(4000, 'control-taken')
+            return {'lease': view}
+        force = params.get('force') is True
+        if viewer:
+            if not force and DISPLAY['viewers'].get(viewer) != id(sock):
+                raise RpcError(5300, 'viewer_id was not minted for this connection; call display.observe first',
+                               {'code': 'viewer_mismatch'})
+            if entry['holder'] == 'human' and entry['viewer_id'] == viewer:
+                return {'lease': display_set_lease(profile, 'agent', None, 'release')}
+            return {'lease': display_public(entry)}
+        if entry['holder'] == 'human':
+            if not force:
+                raise RpcError(5300, 'a human viewer holds control; pass force to release it', {'code': 'viewer_mismatch'})
+            return {'lease': display_set_lease(profile, 'agent', None, 'force release')}
+        return {'lease': display_public(entry)}
+
+
+def tight_compact(n):
+    out = bytearray([n & 0x7F])
+    if n > 0x7F:
+        out[0] |= 0x80
+        out.append((n >> 7) & 0x7F)
+        if n > 0x3FFF:
+            out[1] |= 0x80
+            out.append((n >> 14) & 0xFF)
+    return bytes(out)
+
+
+class DisplayStream:
+    """One viewer's RFB stream: the handshake, the client's messages, and updates sent only when asked for."""
+
+    def __init__(self, connection, viewer, profile):
+        self.connection = connection
+        self.viewer = viewer
+        self.profile = profile
+        self.lock = threading.Lock()
+        self.buffer = b''
+        self.closed = False
+        self.pending = False
+        self.sent_revision = 0
+        self.zlib = [zlib.compressobj(2) for _ in range(4)]
+        self.record = {'viewer_hash': display_hash(viewer), 'close': None, 'updates': 0, 'open': True}
+
+    def frame(self, opcode, payload):
+        n = len(payload)
+        head = bytes([0x80 | opcode, n]) if n < 126 else (bytes([0x80 | opcode, 126]) + struct.pack('>H', n) if n < 65536
+                                                          else bytes([0x80 | opcode, 127]) + struct.pack('>Q', n))
+        with self.lock:
+            if not self.closed:
+                self.connection.sendall(head + payload)
+
+    def send(self, data):
+        # The bridge forwards in chunks that don't line up with RFB messages.
+        for at in range(0, len(data), 7000):
+            self.frame(2, data[at:at + 7000])
+
+    def close(self, code, reason=''):
+        try:
+            self.frame(8, struct.pack('>H', code) + reason.encode())
+        except OSError:
+            pass
+        with self.lock:
+            self.closed = True
+
+    def cut(self):
+        with self.lock:
+            self.closed = True
+        try:
+            self.connection.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    def take(self, n):
+        while len(self.buffer) < n:
+            first, second = self.read(2)
+            opcode, length = first & 0x0F, second & 0x7F
+            if length == 126:
+                length = struct.unpack('>H', self.read(2))[0]
+            elif length == 127:
+                length = struct.unpack('>Q', self.read(8))[0]
+            mask = self.read(4) if second & 0x80 else b'\0\0\0\0'
+            data = bytes(b ^ mask[i % 4] for i, b in enumerate(self.read(length)))
+            if opcode == 8:
+                code = struct.unpack('>H', data[:2])[0] if len(data) >= 2 else None
+                raise EOFError(code)
+            if opcode == 9:
+                self.frame(10, data)
+                continue
+            if opcode == 1:
+                raise EOFError('text')
+            self.buffer += data
+        out, self.buffer = self.buffer[:n], self.buffer[n:]
+        return out
+
+    def read(self, count):
+        data = b''
+        while len(data) < count:
+            chunk = self.connection.recv(count - len(data))
+            if not chunk:
+                raise EOFError(None)
+            data += chunk
+        return data
+
+    def picture(self):
+        with LOCK:
+            w, h = DISPLAY['size']
+            r, g, b = DISPLAY['colour']
+            how = DISPLAY['how']
+            jpeg = base64.b64decode(DISPLAY['jpeg']) if DISPLAY['jpeg'] else b''
+            revision = DISPLAY['revision']
+        rect = lambda x, y, rw, rh, enc: struct.pack('>HHHHi', x, y, rw, rh, enc)
+        if how == 'raw':
+            body = rect(0, 0, w, h, 0) + bytes([b, g, r, 0]) * (w * h)
+        elif how == 'tight':
+            pixels = bytes([r, g, b]) * (w * h)
+            packed = self.zlib[0].compress(pixels) + self.zlib[0].flush(zlib.Z_SYNC_FLUSH)
+            body = rect(0, 0, w, h, 7) + bytes([0x00]) + tight_compact(len(packed)) + packed
+        elif how == 'palette':
+            # Two colours: the left half the colour, the right half white.
+            row = bytearray()
+            for byte_at in range((w + 7) // 8):
+                bits = 0
+                for bit in range(8):
+                    col = byte_at * 8 + bit
+                    bits = (bits << 1) | (1 if col >= w // 2 else 0)
+                row.append(bits)
+            data = bytes(row) * h
+            packed = self.zlib[1].compress(data) + self.zlib[1].flush(zlib.Z_SYNC_FLUSH)
+            body = (rect(0, 0, w, h, 7) + bytes([0x40 | 0x10, 1, 1]) + bytes([r, g, b, 255, 255, 255])
+                    + tight_compact(len(packed)) + packed)
+        elif how == 'gradient':
+            out = bytearray()
+            for y in range(h):
+                for x in range(w):
+                    for c in range(3):
+                        out.append(0 if (x or y) else (r, g, b)[c])   # the same colour everywhere
+            packed = self.zlib[2].compress(bytes(out)) + self.zlib[2].flush(zlib.Z_SYNC_FLUSH)
+            body = rect(0, 0, w, h, 7) + bytes([0x40 | 0x20, 2]) + tight_compact(len(packed)) + packed
+        elif how == 'jpeg' and jpeg:
+            body = rect(0, 0, w, h, 7) + bytes([0x90]) + tight_compact(len(jpeg)) + jpeg
+        else:
+            body = rect(0, 0, w, h, 7) + bytes([0x80, r, g, b])
+        return revision, struct.pack('>BBH', 0, 0, 1) + body
+
+    def push(self, full=False):
+        with LOCK:
+            revision = DISPLAY['revision']
+        if not full and (not self.pending or revision == self.sent_revision):
+            return
+        self.pending = False
+        revision, data = self.picture()
+        if self.sent_revision and self.size != tuple(DISPLAY['size']):
+            w, h = DISPLAY['size']
+            data = struct.pack('>BBH', 0, 0, 1) + struct.pack('>HHHHi', 0, 0, w, h, -223) + data[4:]
+            data = data[:2] + struct.pack('>H', 2) + data[4:]
+        self.size = tuple(DISPLAY['size'])
+        self.sent_revision = revision
+        self.record['updates'] += 1
+        self.send(data)
+
+    def run(self):
+        self.send(b'RFB 003.008\n')
+        self.take(12)
+        self.send(bytes([1, 1]))
+        if self.take(1) != b'\x01':
+            return self.close(1003)
+        self.send(struct.pack('>I', 0))
+        self.take(1)
+        with LOCK:
+            w, h = DISPLAY['size']
+            name = b'This Mac' if DISPLAY['mode'] == 'mac' else b'fixture'
+        self.size = (w, h)
+        self.send(struct.pack('>HHBBBBHHHBBBxxxI', w, h, 32, 24, 0, 1, 255, 255, 255, 16, 8, 0, len(name)) + name)
+        while True:
+            kind = self.take(1)[0]
+            item = {'type': kind}
+            if kind == 0:
+                self.take(19)
+            elif kind == 2:
+                count = struct.unpack('>xH', self.take(3))[0]
+                item['encodings'] = list(struct.unpack('>%di' % count, self.take(4 * count)))
+            elif kind == 3:
+                incremental = self.take(9)[0]
+                item['incremental'] = incremental
+                self.pending = True
+                self.push(full=not incremental)
+            elif kind == 4:
+                down, keysym = struct.unpack('>BxxI', self.take(7))
+                item.update(down=down, keysym=keysym)
+            elif kind == 5:
+                mask, x, y = struct.unpack('>BHH', self.take(5))
+                item.update(mask=mask, x=x, y=y)
+            elif kind == 6:
+                length = struct.unpack('>xxxI', self.take(7))[0]
+                item['text'] = self.take(length).decode('latin-1')
+            else:
+                return self.close(1003)
+            with LOCK:
+                entry = display_lease(self.profile)
+                holds = entry['holder'] == 'human' and entry['viewer_id'] == self.viewer
+                if kind in (4, 5, 6) and not holds:
+                    item['dropped'] = True
+                if kind != 3:
+                    DISPLAY['client'].append(item)
+
+
+def display_websocket(connection, key, query):
+    accept = auth.base64.b64encode(auth.hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
+    connection.sendall(('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+                        f'Sec-WebSocket-Accept: {accept}\r\n\r\n').encode())
+    with LOCK:
+        ticket = DISPLAY['tickets'].get(query.get('display_ticket', ''))
+        ok = ticket is not None and not ticket['used'] and set(query) == {'display_ticket'}
+        if ok:
+            ticket['used'] = True
+        stream = DisplayStream(connection, ticket['viewer'] if ok else '', ticket['profile'] if ok else 'default')
+        if ok:
+            DISPLAY['streams'].append(stream)
+            DISPLAY['sockets'].append(stream.record)
+    if not ok:
+        stream.close(4401, 'ticket')
+        return
+    code = None
+    try:
+        stream.run()
+    except EOFError as end:
+        code = end.args[0] if end.args else None
+    except OSError:
+        pass
+    finally:
+        with LOCK:
+            stream.record['close'] = code
+            stream.record['open'] = False
+            if stream in DISPLAY['streams']:
+                DISPLAY['streams'].remove(stream)
+            entry = display_lease(stream.profile)
+            # Only a close with 1000 or 1001 gives control back; a dropped link keeps it.
+            if code in (1000, 1001) and entry['holder'] == 'human' and entry['viewer_id'] == stream.viewer:
+                display_set_lease(stream.profile, 'agent', None, 'closed')
+
+
+def display_answer():
+    with LOCK:
+        return {k: copy.deepcopy(v) for k, v in DISPLAY.items() if k not in ('streams', 'viewers', 'tickets')} | {
+            'lease': {p: display_public(e) for p, e in DISPLAY['leases'].items()},
+            'open_streams': len(DISPLAY['streams'])}
+
+
+def display_fixture(body):
+    actions = []
+    with LOCK:
+        if body.get('reset'):
+            for st in DISPLAY['streams']:
+                actions.append(('cut', st))
+            DISPLAY.clear()
+            DISPLAY.update(display_fresh())
+        for key_ in ('mode', 'fail', 'plugin', 'blocker'):
+            if key_ in body:
+                DISPLAY[key_] = body[key_]
+        if 'health' in body:
+            DISPLAY['health'].update(body['health'])
+        if 'paint' in body:
+            paint = body['paint']
+            if 'colour' in paint:
+                DISPLAY['colour'] = paint['colour']
+            if 'how' in paint:
+                DISPLAY['how'] = paint['how']
+            if 'jpeg' in paint:
+                DISPLAY['jpeg'] = paint['jpeg']
+            if 'size' in paint:
+                DISPLAY['size'] = paint['size']
+            DISPLAY['revision'] += 1
+            for st in DISPLAY['streams']:
+                actions.append(('push', st))
+        if 'close' in body:
+            for st in DISPLAY['streams']:
+                actions.append(('close', st, int(body['close'])))
+        if body.get('drop'):
+            for st in DISPLAY['streams']:
+                actions.append(('cut', st))
+        if body.get('other_takes'):
+            profile = body.get('profile') or 'default'
+            entry = display_lease(profile)
+            victims = [st for st in DISPLAY['streams'] if entry['holder'] == 'human' and st.viewer == entry['viewer_id']]
+            display_set_lease(profile, 'human', 'v_other' + secrets.token_hex(4), 'acquire')
+            for st in victims:
+                actions.append(('close', st, 4000))
+        if 'status_event' in body:
+            profile = body['status_event'] or 'default'
+            status = display_status(profile)
+            actions.append(('broadcast', {'jsonrpc': '2.0', 'method': 'event',
+                                          'params': {'type': 'display.status', 'payload': status}}))
+    for action in actions:
+        try:
+            if action[0] == 'push':
+                action[1].push()
+            elif action[0] == 'close':
+                action[1].close(action[2], 'control-taken' if action[2] == 4000 else '')
+            elif action[0] == 'cut':
+                action[1].cut()
+            elif action[0] == 'broadcast':
+                broadcast(action[1])
+        except OSError:
+            pass
+    return display_answer()
+
+
+def display_health(route):
+    with LOCK:
+        plugin = DISPLAY['plugin']
+        if plugin == 'none' or (plugin == 'legacy' and route == 'new') or (plugin == 'new' and route == 'legacy'):
+            return None
+        DISPLAY['health_hits'][route] += 1
+        h = DISPLAY['health']
+        return {'ok': True, 'installed': True, 'platform': 'darwin', 'drift': [], 'enabled': True, 'control': h['control'],
+                'profiles': None, 'blocker': None,
+                'helper': {'ok': True, 'running': True, 'tcc': {'screen': True, 'events': h['events']}, 'locked': h['locked'],
+                           'secure_input': h['secure_input'], 'paused': False, 'capture_error': None},
+                'legacy_plugin_loaded': False, 'legacy_app': False}
+
+
 def websocket(connection, key):
     accept = auth.base64.b64encode(auth.hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
     connection.sendall(('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
@@ -3488,7 +3926,10 @@ def websocket(connection, key):
                 continue
             answer = {'jsonrpc': '2.0', 'id': frame['id']}
             try:
-                answer['result'] = rpc(sock, frame['method'], frame.get('params') or {})
+                result = rpc(sock, frame['method'], frame.get('params') or {})
+                if result is DISPLAY_NO_ANSWER:
+                    continue
+                answer['result'] = result
             except LookupError:
                 answer['error'] = {'code': -32601, 'message': 'not in this fake gateway'}
             except RpcError as error:
@@ -3801,6 +4242,8 @@ def handler(gateway):
 
         def do_POST(self):
             path = self.path.split('?')[0]
+            if path == '/__fixture/screen':
+                return self.reply(200, display_fixture(self.body_json()))
             if path == '/__fixture/sync':
                 # The default bot's ui_meta, as another device's sync writes it: {"meta": {key: value or null}}.
                 with LOCK:
@@ -4525,6 +4968,19 @@ def handler(gateway):
 
         def do_GET(self):
             path = self.path.split('?')[0]
+            if path == '/api/display/ws' and (self.headers.get('Upgrade') or '').lower() == 'websocket':
+                # The ticket is the only credential this route takes.
+                display_websocket(self.connection, self.headers['Sec-WebSocket-Key'],
+                                  {k: v[-1] for k, v in parse_qs(urlsplit(self.path).query).items()})
+                self.close_connection = True
+                return
+            if path in ('/api/plugins/hermes-hq-screen/health', '/api/plugins/dispatch-screen/health'):
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                answer = display_health('new' if 'hermes-hq-screen' in path else 'legacy')
+                return self.reply(200, answer) if answer else self.reply(404, {'detail': 'Not Found'})
+            if path == '/__fixture/screen':
+                return self.reply(200, display_answer())
             if path == '/api/plugins/hermes-hq-push/terminal' and (self.headers.get('Upgrade') or '').lower() == 'websocket':
                 query = {k: v[-1] for k, v in parse_qs(urlsplit(self.path).query).items()}
                 if not self.session() and 'ticket' not in query:

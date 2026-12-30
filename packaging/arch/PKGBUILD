@@ -13,7 +13,7 @@ license=('GPL-3.0-or-later')
 # can't see: qt6-svg draws the window's icon, and qt6-wayland is what makes the window native Wayland
 # rather than XWayland (check O1).
 depends=('gcc-libs' 'glibc' 'qt6-base' 'qt6-declarative' 'qt6-websockets' 'qt6-svg' 'qt6-wayland'
-         'libsecret' 'syntax-highlighting')
+         'libsecret' 'syntax-highlighting' 'zlib')
 optdepends=('gnome-keyring: keeps gateway passwords'
             'xdg-utils: opens Sign in with Nous in your browser'
             'mpv: plays replies read aloud')

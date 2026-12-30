@@ -47,6 +47,7 @@
 #include "taskspage.h"
 #include "tiles.h"
 #include "gatewaysync.h"
+#include "screen.h"
 #include "projects.h"
 #include "sessions.h"
 #include "threads.h"
@@ -250,6 +251,7 @@ class Backend : public QObject {
     Q_PROPERTY(ConnectAppsPage *connectApps READ connectApps CONSTANT)
     Q_PROPERTY(BrowserPage *browser READ browser CONSTANT)
     Q_PROPERTY(BrowserWatchPage *browserWatch READ browserWatch CONSTANT)
+    Q_PROPERTY(ScreenPage *screen READ screen CONSTANT)
     Q_PROPERTY(TerminalPage *terminal READ terminal CONSTANT)
     Q_PROPERTY(SettingsPage *settings READ settings CONSTANT)
     // "0.22.3", from GET /api/status; empty until read.
@@ -456,6 +458,8 @@ public:
     // A bot's menu › Watch Browser…: its newest browser in the shared-browser pane.
     Q_INVOKABLE bool watchBrowser(const QString &profile);
     Q_INVOKABLE void closeBrowserWatch();
+    // Bot Screen: watch and control the whole computer a bot works on.
+    Q_INVOKABLE bool openScreen(const QString &profile);
     // A bot's menu › Terminal… (or Settings › Terminal): a shell on the gateway's computer.
     Q_INVOKABLE bool openTerminal(const QString &profile);
     Q_INVOKABLE bool openBotChat();
@@ -487,6 +491,7 @@ public:
     ConnectAppsPage *connectApps() { return &m_connectApps; }
     BrowserPage *browser() { return &m_browser; }
     BrowserWatchPage *browserWatch() { return &m_browserWatch; }
+    ScreenPage *screen() { return &m_screen; }
     TerminalPage *terminal() { return &m_terminal; }
     SettingsPage *settings() { return &m_settings; }
     QString hermesVersion() const { return m_hermesVersion; }
@@ -931,6 +936,7 @@ private:
     TasksPage m_tasks{&m_client, &m_botModel};
     TilesPage m_tiles{&m_client, &m_botModel};
     GatewaySync m_sync{&m_client};
+    ScreenPage m_screen{&m_client};
     ArtifactsPage m_artifacts{&m_client, &m_botModel};
     ProjectList m_projects{&m_client, &m_botModel};
     CapabilitiesPage m_capabilities{&m_client, &m_botModel};

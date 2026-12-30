@@ -308,6 +308,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     connect(&m_jobs, &JobsPage::shownChanged, this, [this] {
         if (m_jobs.shown()) {
             m_browserWatch.close();
+            m_screen.close();
             m_groups.close();
             m_kanban.hide();
             m_tasks.hide();
@@ -322,6 +323,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_tasks.hide();
             m_tiles.hide();
             m_browserWatch.close();
+            m_screen.close();
             m_groups.close();
             m_jobs.hide();
             m_artifacts.hide();
@@ -332,6 +334,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     connect(&m_tiles, &TilesPage::shownChanged, this, [this] {
         if (m_tiles.shown()) {
             m_browserWatch.close();
+            m_screen.close();
             m_groups.close();
             m_jobs.hide();
             m_kanban.hide();
@@ -343,6 +346,14 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     });
     connect(&m_tiles, &TilesPage::notice, this, &Backend::notice);
     connect(&m_tiles, &TilesPage::openChat, this, [this](const QString &profile, const QString &id) { openChat(profile, id); });
+    // The chat open on a bot is that bot's own: its screenshots show on its Screen as they're taken.
+    m_screen.setSessionOwner([this](const QString &sessionId, const QString &profile) {
+        return !sessionId.isEmpty() && sessionId == m_sessionId && profile == m_profile;
+    });
+    connect(&m_screen, &ScreenPage::settingsChanged, this, [this] {
+        if (!m_readingSettings)
+            writeSettings();
+    });
     connect(&m_tiles, &TilesPage::settingsChanged, this, [this] {
         if (!m_readingSettings) {
             writeSettings();
@@ -375,6 +386,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         if (m_tasks.shown()) {
             m_tiles.hide();
             m_browserWatch.close();
+            m_screen.close();
             m_groups.close();
             m_jobs.hide();
             m_kanban.hide();
@@ -390,6 +402,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     connect(&m_artifacts, &ArtifactsPage::shownChanged, this, [this] {
         if (m_artifacts.shown()) {
             m_browserWatch.close();
+            m_screen.close();
             m_groups.close();
             m_jobs.hide();
             m_kanban.hide();
@@ -402,6 +415,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     connect(&m_capabilities, &CapabilitiesPage::shownChanged, this, [this] {
         if (m_capabilities.shown()) {
             m_browserWatch.close();
+            m_screen.close();
             m_groups.close();
             m_jobs.hide();
             m_kanban.hide();
@@ -455,6 +469,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     connect(&m_settings, &SettingsPage::shownChanged, this, [this] {
         if (m_settings.shown()) {
             m_browserWatch.close();
+            m_screen.close();
             m_groups.close();
             m_jobs.hide();
             m_kanban.hide();
@@ -541,6 +556,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     });
     StarMap::registerTypes();
     Terminal::registerTypes();
+    Screen::registerTypes();
     connect(&m_messaging, &MessagingPage::notice, this, &Backend::notice);
     // The slash menu reads commands for the chat's session, or its bot before the chat has one.
     m_slash.setClient(&m_client);
@@ -679,6 +695,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         m_providersPage.setScope(m_config.name);
         m_tiles.setScope(m_config.name);
         m_sync.setScope(m_config.name);
+        m_screen.setScope(m_config.name);
     });
     connect(&m_projects, &ProjectList::moved, this, [this](const QString &profile, const QString &id, const QString &cwd) {
         for (QList<Sessions::Row> *list : {&m_sessionRows, &m_archivedRows})
@@ -742,6 +759,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         if (status != GatewayClient::Status::Connected) {
             m_presence.connectionClosed();
             m_browserWatch.connectionClosed();
+            m_screen.connectionClosed();
             m_terminal.connectionClosed();
             // Whatever turn was running or ending went with the socket, and so did a held message.
             forgetTurn();
@@ -858,6 +876,7 @@ void Backend::start(const GatewayConfig &config, const QString &secret) {
     m_client.stop();
     m_presence.reset();
     m_browserWatch.reset();
+    m_screen.reset();
     m_processTimer.stop();
     m_processPolling = false;
     m_processEmpty = 0;
@@ -1067,6 +1086,7 @@ void Backend::onReady() {
     m_presence.connectionReady();
     m_browserWatch.connectionReady();
     m_terminal.connectionReady();
+    m_screen.connectionReady();
     m_client.call(QStringLiteral("profiles.list"), {}, [this](const QJsonValue &result, const QJsonObject &error) {
         if (!error.isEmpty())
             return;
@@ -3032,6 +3052,7 @@ void Backend::leaveGateway() {
     m_client.stop();
     m_presence.reset();
     m_browserWatch.reset();
+    m_screen.reset();
     m_terminal.reset();
     m_botModel.setPresence({}, {});
     m_groups.reset();
@@ -3572,6 +3593,7 @@ void Backend::readSettings() {
     m_providersPage.setSaved(settings.value("providers").toObject());
     m_tiles.setSaved(settings.value("tiles").toObject());
     m_sync.setSaved(settings.value("sync").toObject());
+    m_screen.setSaved(settings.value("screen").toObject());
     m_capabilities.setSavedSettings(settings.value("capabilities").toObject());
     m_connectApps.setSaved(settings.value("connect_apps").toObject());
     m_browser.setSaved(settings.value("browser_previews").toObject());
@@ -3638,6 +3660,10 @@ void Backend::writeSettings() {
         settings.remove("providers");
     else
         settings.insert("providers", providers);
+    if (m_screen.saved().isEmpty())
+        settings.remove("screen");
+    else
+        settings.insert("screen", m_screen.saved());
     const QJsonObject sync = m_sync.saved();
     if (sync.isEmpty())
         settings.remove("sync");
@@ -5329,6 +5355,7 @@ bool Backend::openChat(const QString &profile, const QString &id) {
     if (m_client.status() != GatewayClient::Status::Connected || id.trimmed().isEmpty())
         return false;
     m_browserWatch.close();
+    m_screen.close();
     m_groups.close();
     m_jobs.hide();
     m_kanban.hide();
@@ -5384,6 +5411,7 @@ bool Backend::openChatFiles(const QString &profile, const QString &id, const QSt
     if (m_client.status() != GatewayClient::Status::Connected || id.trimmed().isEmpty())
         return false;
     m_browserWatch.close();
+    m_screen.close();
     const QString wantedProfile = profile.isEmpty() ? QStringLiteral("default") : profile;
     const Sessions::Row *hit = nullptr;
     const auto findIn = [&](const QList<Sessions::Row> &rows) {
@@ -5427,6 +5455,7 @@ void Backend::closeChatWorkspace() {
 bool Backend::watchBrowser(const QString &profile) {
     if (m_client.status() != GatewayClient::Status::Connected)
         return false;
+    m_screen.close();
     const QString wanted = profile.isEmpty() ? m_profile : profile;
     const BotModel::Bot *bot = m_botModel.find(wanted);
     const QString name = bot ? bot->name : wanted;
@@ -5446,8 +5475,26 @@ bool Backend::watchBrowser(const QString &profile) {
     return m_browserWatch.watchFor(wanted, name, newest ? newest->id : QString());
 }
 
+bool Backend::openScreen(const QString &profile) {
+    if (m_client.status() != GatewayClient::Status::Connected)
+        return false;
+    const QString wanted = profile.isEmpty() ? m_profile : profile;
+    const BotModel::Bot *bot = m_botModel.find(wanted);
+    m_groups.close();
+    m_jobs.hide();
+    m_kanban.hide();
+    m_tasks.hide();
+    m_tiles.hide();
+    m_artifacts.hide();
+    m_capabilities.hide();
+    m_settings.hide();
+    m_browserWatch.close();
+    return m_screen.openFor(wanted, bot ? bot->name : wanted);
+}
+
 void Backend::closeBrowserWatch() {
     m_browserWatch.close();
+    m_screen.close();
 }
 
 bool Backend::openTerminal(const QString &) {
@@ -5459,6 +5506,7 @@ bool Backend::openTerminal(const QString &) {
     m_artifacts.hide();
     m_capabilities.hide();
     m_browserWatch.close();
+    m_screen.close();
     m_settings.open(QStringLiteral("terminal"));
     return true;
 }
@@ -5512,6 +5560,7 @@ bool Backend::startChat(const QString &bot, const QString &cwd) {
     if (m_client.status() != GatewayClient::Status::Connected)
         return false;
     m_browserWatch.close();
+    m_screen.close();
     m_groups.close();
     m_jobs.hide();
     m_kanban.hide();
@@ -5989,6 +6038,7 @@ bool Backend::openBot(const QString &profile) {
     if (!bot || m_client.status() != GatewayClient::Status::Connected)
         return false;
     m_browserWatch.close();
+    m_screen.close();
     m_groups.close();
     m_jobs.hide();
     m_kanban.hide();

@@ -868,6 +868,17 @@ With HQ on a Mac or phone signed in to the same gateway (or a second Lookout on 
 4. In Lookout's Settings › Providers, turn a provider off and rename another. HQ's Providers shows the same. HQ's own model names and hidden models are still there.
 5. Remove a file in Lookout's Artifacts: it is gone from HQ's Artifacts too.
 
+## O49: Bot Screen (Phase 5)
+
+On a gateway whose bot has a desktop (Linux with Xvnc, or a Mac with Hermes HQ Screen set up). Without one, step 5 is what you'll see.
+
+1. Right-click a bot: the menu reads View Screen… the first time. Choose it: "Connecting to the screen…", then the bot's whole screen, fitted to the pane, with its size beside the title.
+2. Press Take Control: "You are in control". Move the pointer, click, scroll and type on the picture: each lands on the screen where you did it, Ctrl+C included. Copy text in Omarchy and press Paste: it is typed there (on a Mac, pasted).
+3. Press Give Back: the bot is in control again, and nothing you do reaches it. Right-click the bot again: it reads Watch Screen….
+4. Take Control, then quit Lookout with the screen open. Start it and open the Screen: "You were in control" in orange, with Resume Control and Give Back. Give Back hands it to the bot.
+5. On a gateway without a live screen: the heading says why, and the bot's latest screenshot shows with what it did and how long ago. Ask the bot to take a screenshot: the new one replaces it within a few seconds.
+6. Minimise Lookout for ten seconds and bring it back: the picture comes back by itself, and you're still in control if you were.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

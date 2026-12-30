@@ -31,6 +31,7 @@
         <file alias="ImportView.qml">ImportView.qml</file>
         <file alias="WorkspaceView.qml">WorkspaceView.qml</file>
         <file alias="BrowserWatchView.qml">BrowserWatchView.qml</file>
+        <file alias="ScreenView.qml">ScreenView.qml</file>
         <file alias="TerminalView.qml">TerminalView.qml</file>
         <file alias="KanbanView.qml">KanbanView.qml</file>
         <file alias="TasksView.qml">TasksView.qml</file>

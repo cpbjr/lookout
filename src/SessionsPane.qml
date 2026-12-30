@@ -598,6 +598,13 @@ Rectangle {
                 onTriggered: backend.watchBrowser(botMenu.profile)
             }
             MenuItem {
+                objectName: "botScreen"
+                // Named by what the screen can do, as last seen: Watch Screen, Latest Screenshots or View Screen.
+                text: botMenu.opened ? backend.screen.menuTitleFor(botMenu.profile) + "…" : ""
+                enabled: backend.status === "connected"
+                onTriggered: backend.openScreen(botMenu.profile)
+            }
+            MenuItem {
                 objectName: "botTerminal"
                 text: qsTr("Terminal…")
                 enabled: backend.status === "connected"
