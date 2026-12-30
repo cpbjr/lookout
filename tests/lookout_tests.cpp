@@ -539,6 +539,19 @@ public:
     void utterance() { emit bargeUtterance(file()); }
 };
 
+// The words' microphone for tests: sends a piece of sound when told.
+class FakeLiveMic : public LiveWordsMic {
+public:
+    using LiveWordsMic::LiveWordsMic;
+    bool on = false;
+    void start() override { on = true; }
+    void stop() override { on = false; }
+    void speak(int pieces = 1) {
+        for (int i = 0; i < pieces; ++i)
+            emit pcm(QByteArray(3200, '\x02'));
+    }
+};
+
 class LookoutTests : public QObject {
     Q_OBJECT
 
@@ -3902,6 +3915,104 @@ private slots:
         QCOMPARE(gateway.state().value("config_puts").toArray().last().toObject(),
                  (QJsonObject{{"tts", QJsonObject{{"edge", QJsonObject{{"voice", "en-GB-SoniaNeural"}}}}}}));
         QCOMPARE(find(voice->speech(), "tts.edge.voice").value("value").toString(), QString("en-GB-SoniaNeural"));
+    }
+
+    void liveWordsComeFromTheGateway() {
+        QVERIFY(!LiveWords::offered(QJsonObject{{"stt", QJsonObject{{"provider", "openai"}}}}));
+        QVERIFY(!LiveWords::offered(QJsonObject{{"stt", QJsonObject{{"provider", "local"}, {"streaming", true}}}}));
+        QVERIFY(LiveWords::offered(QJsonObject{{"stt", QJsonObject{{"provider", "openai"}, {"streaming", true}}}}));
+        const LiveWords::Split split = LiveWords::split("Call Dana", "Call Dana about");
+        QCOMPARE(split.settled, QString("Call Dana"));
+        QCOMPARE(split.pending, QString("about"));
+        QCOMPARE(LiveWords::split("", "Call").settled, QString()); // the newest word is never settled
+        QCOMPARE(LiveWords::socketUrl(QUrl("https://gw.test/hermes/"), "ivy", "t k").toString(QUrl::FullyEncoded),
+                 QString("wss://gw.test/hermes/api/audio/transcribe-stream?profile=ivy&ticket=t%20k"));
+
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/voice_config", {{"stt", QJsonObject{{"provider", "openai"}, {"streaming", true}}}});
+        QTemporaryDir dir;
+        Backend backend;
+        FakeMemoEngine engine;
+        backend.setMemoEngine(&engine);
+        backend.setDictationEngine(&engine);
+        backend.setMemoDirectory(dir.path() + "/memos");
+        QPointer<FakeLiveMic> mic;
+        backend.liveWords()->setMicFactory([&](QObject *parent) {
+            mic = new FakeLiveMic(parent);
+            return mic.data();
+        });
+        backend.liveWords()->setWaits(2000, 2000);
+        QSignalSpy dictated(&backend, &Backend::dictated);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.liveWordsOffered(), 5000);
+        QVERIFY(backend.liveWordsOn());
+
+        // Dictate: the words show as they're said, and the gateway's final text is typed; the file isn't sent.
+        const int calls = gateway.post("/__fixture/stt").value("calls").toArray().size();
+        backend.dictate();
+        QTRY_COMPARE(backend.dictation()->phase(), QString("recording"));
+        QVERIFY(backend.liveWords()->listening());
+        QTRY_VERIFY(mic && mic->on);
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.post("/__fixture/live_stt").value("opens").toInt(), 1, 5000);
+        mic->speak(3);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.liveWords()->pending(), QString("about"), 5000);
+        QCOMPARE(backend.liveWords()->settled(), QString("Call Dana"));
+        QCOMPARE(gateway.post("/__fixture/live_stt").value("hello").toObject().value("sample_rate").toInt(), 16000);
+        backend.dictation()->done();
+        QTRY_COMPARE_WITH_TIMEOUT(dictated.count(), 1, 5000);
+        QCOMPARE(dictated.at(0).at(0).toString(), QString("Call Dana about the roof"));
+        QCOMPARE(gateway.post("/__fixture/stt").value("calls").toArray().size(), calls);
+        QVERIFY(!backend.liveWords()->listening());
+
+        // A memo: its words are its transcript, and it isn't transcribed again.
+        backend.memo()->open();
+        QTRY_COMPARE(backend.memo()->phase(), QString("locked"));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.post("/__fixture/live_stt").value("opens").toInt(), 2, 5000);
+        mic->speak(5);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.liveWords()->settled(), QString("Call Dana about the"), 5000);
+        backend.memo()->send();
+        QTRY_VERIFY_WITH_TIMEOUT(gateway.state().value("prompts").toArray().size() > 0, 8000);
+        const QString prompt = gateway.state().value("prompts").toArray().last().toObject().value("text").toString();
+        QVERIFY2(prompt.contains("Call Dana about the roof"), qPrintable(prompt));
+        QCOMPARE(gateway.post("/__fixture/stt").value("calls").toArray().size(), calls);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 8000);
+
+        // A stream that drops clears the words, and the recording is transcribed after Stop.
+        gateway.post("/__fixture/live_stt", {{"mode", "drop"}});
+        backend.dictate();
+        QTRY_COMPARE(backend.dictation()->phase(), QString("recording"));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.post("/__fixture/live_stt").value("opens").toInt(), 3, 5000);
+        mic->speak(1);
+        QTest::qWait(300);
+        backend.dictation()->done();
+        QTRY_COMPARE_WITH_TIMEOUT(dictated.count(), 2, 5000);
+        QCOMPARE(dictated.at(1).at(0).toString(), QString("Pick up milk on the way home."));
+        QCOMPARE(gateway.post("/__fixture/stt").value("calls").toArray().size(), calls + 1);
+
+        // "No live speech to text": not dialled again for a while, and the take is transcribed.
+        gateway.post("/__fixture/live_stt", {{"mode", "unsupported"}});
+        backend.dictate();
+        QTRY_COMPARE(backend.dictation()->phase(), QString("recording"));
+        QTRY_VERIFY_WITH_TIMEOUT(backend.liveWords()->refusedRecently(), 5000);
+        backend.dictation()->done();
+        QTRY_COMPARE_WITH_TIMEOUT(dictated.count(), 3, 5000);
+        backend.dictate();
+        QTRY_COMPARE(backend.dictation()->phase(), QString("recording"));
+        QVERIFY(!backend.liveWords()->listening());
+        backend.dictation()->cancel();
+
+        // Off here: never dialled.
+        backend.liveWords()->forgetRefusal();
+        backend.setLiveWordsOn(false);
+        const int opens = gateway.post("/__fixture/live_stt").value("opens").toInt();
+        backend.dictate();
+        QTRY_COMPARE(backend.dictation()->phase(), QString("recording"));
+        QVERIFY(!backend.liveWords()->listening());
+        backend.dictation()->cancel();
+        QTest::qWait(200);
+        QCOMPARE(gateway.post("/__fixture/live_stt").value("opens").toInt(), opens);
     }
 
     void modelNamesReadLikeHQs() {

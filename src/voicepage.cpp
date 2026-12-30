@@ -122,6 +122,8 @@ QVariantList VoicePage::transcription() const {
         out << field("stt.elevenlabs.tag_audio_events", tr("Tag Audio Events"), "switch");
         out << field("stt.elevenlabs.diarize", tr("Speaker Diarization"), "switch");
     }
+    out << field("stt.streaming", tr("Live Transcription"), "switch",
+                 tr("Writes your words as you record a memo or dictate, when the provider can. A provider that runs on the gateway's own computer can't."));
     out << field("stt.echo_transcripts", tr("Echo Transcripts"), "switch", tr("Post the transcript of each voice message back to the chat."));
     QVariantMap max = field("voice.max_recording_seconds", tr("Max Dictation Length"), "number",
                             tr("Dictation stops and transcribes after this many seconds (up to 600)."));

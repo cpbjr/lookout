@@ -51,6 +51,7 @@ public:
     QString phase() const { return m_phase; }
     bool active() const { return m_phase != QLatin1String("idle"); }
     QString chat() const { return m_chat; }
+    QString path() const { return m_path; }
     double seconds() const;
     QString time() const { return Memo::length(seconds()); }
     bool nearLimit() const;

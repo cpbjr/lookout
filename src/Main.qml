@@ -1981,6 +1981,23 @@ ApplicationWindow {
                     }
                 }
 
+                // Live Words: what you're saying, as the gateway writes it, above the recorder (spec 3x-live-words, §4).
+                // The newest words are lighter: they can still change.
+                Label {
+                    objectName: "liveWords"
+                    Layout.fillWidth: true
+                    visible: backend.liveWords.listening && (backend.liveWords.settled.length + backend.liveWords.pending.length) > 0
+                             && (backend.dictation.active || ["holding", "locked", "ending", "review"].indexOf(backend.memo.phase) >= 0)
+                    textFormat: Text.StyledText
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 3
+                    elide: Text.ElideLeft
+                    readonly property string plain: (backend.liveWords.settled + " " + backend.liveWords.pending).trim()
+                    function markup(t) { return t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") }
+                    text: markup(backend.liveWords.settled) + (backend.liveWords.settled.length > 0 ? " " : "")
+                          + "<font color=\"" + theme.colors.muted + "\">" + markup(backend.liveWords.pending) + "</font>"
+                    Accessible.name: plain
+                }
                 // "Voice chat ended · m:ss", for a moment after a conversation you ended.
                 Label {
                     objectName: "talkEnded"

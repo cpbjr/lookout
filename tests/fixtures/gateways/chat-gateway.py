@@ -424,6 +424,9 @@ def caps_of(profile):
 # Speech to text (POST /api/audio/transcribe), set by POST /__fixture/stt: enabled (GET /api/config's stt.enabled),
 # transcript (what it hears), status (an HTTP error to answer with); calls lists what came in.
 VOICE = {'auto_tts': False}
+# Live speech to text (WS /api/audio/transcribe-stream): mode "ok" (a partial per piece, the final at eos), "unsupported"
+# (an error at once), "silent" (no final), "drop" (closes after the first piece); set by /__fixture/live_stt.
+LIVE_STT = {'mode': 'ok', 'transcript': 'Call Dana about the roof', 'opens': 0, 'bytes': 0, 'hello': None, 'eos': 0}
 # The rest of the voice settings: what GET /api/config answers with, and PUT /api/config merges into.
 VOICE_CONFIG = {'stt': {'provider': 'local', 'local': {'model': 'base'}}, 'tts': {'provider': 'edge', 'edge': {'voice': 'en-US-AriaNeural'}},
                 'put_fail': None}
@@ -3861,6 +3864,65 @@ def display_fixture(body):
     return display_answer()
 
 
+
+def live_stt_websocket(connection, key, query):
+    accept = auth.base64.b64encode(auth.hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
+    connection.sendall(('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+                        f'Sec-WebSocket-Accept: {accept}\r\n\r\n').encode())
+    sock = Socket(connection)
+    with LOCK:
+        LIVE_STT['opens'] += 1
+        LIVE_STT['bytes'] = 0
+        mode, words = LIVE_STT['mode'], LIVE_STT['transcript'].split()
+
+    def read(count):
+        data = b''
+        while len(data) < count:
+            chunk = connection.recv(count - len(data))
+            if not chunk:
+                raise ConnectionError
+            data += chunk
+        return data
+
+    pieces = 0
+    try:
+        if mode == 'unsupported':
+            sock.send({'type': 'error', 'message': 'This Speech to Text provider has no live streaming.'})
+        while True:
+            first, second = read(2)
+            opcode, length = first & 0x0F, second & 0x7F
+            if length == 126:
+                length = struct.unpack('>H', read(2))[0]
+            elif length == 127:
+                length = struct.unpack('>Q', read(8))[0]
+            mask = read(4) if second & 0x80 else b'\0\0\0\0'
+            data = bytes(b ^ mask[i % 4] for i, b in enumerate(read(length)))
+            if opcode == 8:
+                connection.sendall(b'\x88\x00')
+                return
+            if opcode == 2:
+                pieces += 1
+                with LOCK:
+                    LIVE_STT['bytes'] += len(data)
+                if mode == 'drop':
+                    connection.close()
+                    return
+                if mode in ('ok', 'silent'):
+                    sock.send({'type': 'partial', 'text': ' '.join(words[:min(len(words), pieces)])})
+                continue
+            if opcode == 1:
+                frame = json.loads(data)
+                if 'sample_rate' in frame:
+                    with LOCK:
+                        LIVE_STT['hello'] = frame
+                if frame.get('eos'):
+                    with LOCK:
+                        LIVE_STT['eos'] += 1
+                    if mode == 'ok':
+                        sock.send({'type': 'final', 'transcript': ' '.join(words), 'provider': 'fake'})
+    except (ConnectionError, OSError, ValueError):
+        return
+
 def display_health(route):
     with LOCK:
         plugin = SCREEN['plugin']
@@ -4279,6 +4341,10 @@ def handler(gateway):
                 with LOCK:
                     VOICE_CONFIG.update(self.body_json())
                 return self.reply(200, copy.deepcopy(VOICE_CONFIG))
+            if path == '/__fixture/live_stt':
+                with LOCK:
+                    LIVE_STT.update(self.body_json())
+                    return self.reply(200, copy.deepcopy(LIVE_STT))
             if path == '/__fixture/voice':
                 with LOCK:
                     VOICE.update(self.body_json())
@@ -5048,6 +5114,13 @@ def handler(gateway):
                 return self.reply(200, answer) if answer else self.reply(404, {'detail': 'Not Found'})
             if path == '/__fixture/screen':
                 return self.reply(200, display_answer())
+            if path == '/api/audio/transcribe-stream' and (self.headers.get('Upgrade') or '').lower() == 'websocket':
+                query = {k: v[-1] for k, v in parse_qs(urlsplit(self.path).query).items()}
+                if 'ticket' not in query:
+                    return self.reply(401, {'detail': 'unauthorized'})
+                live_stt_websocket(self.connection, self.headers['Sec-WebSocket-Key'], query)
+                self.close_connection = True
+                return
             if path == '/api/plugins/hermes-hq-push/terminal' and (self.headers.get('Upgrade') or '').lower() == 'websocket':
                 query = {k: v[-1] for k, v in parse_qs(urlsplit(self.path).query).items()}
                 if not self.session() and 'ticket' not in query:

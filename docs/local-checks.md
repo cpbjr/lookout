@@ -925,6 +925,15 @@ With a microphone (headphones work best), and speech to text and text to speech 
 2. Change the Text to Speech provider: its own voice and model rows replace the old ones. Run `hermes config show` (or look in your config file) on the gateway: the change is there.
 3. Turn Speech to Text off, go back to a chat and right-click the 🎙: Dictate with Hermes is greyed out. Turn it back on.
 
+## O55: Live Words from Hermes (Phase 6)
+
+With a cloud Speech to Text provider (OpenAI, Groq, ElevenLabs…) at your gateway:
+
+1. In Settings › Voice › Speech to Text, turn on Live Transcription. Words as You Speak, under Voice Conversation, is on.
+2. Press Ctrl+Shift+S and talk: your words appear above the dictation row as you say them. Press ✓: they're typed in the field.
+3. Record a hands-free voice memo: the words show above the recorder. Send it: the memo's transcript is what was shown, and the bot answers it.
+4. Turn Live Transcription off and dictate again: no words show while you talk, and they're typed after you stop, as before.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

@@ -238,6 +238,9 @@ signals:
     void settingsChanged();
     // A take is about to record: anything playing stops.
     void recordingStarts();
+    // The take's file, as it starts and as it ends (cancelled: thrown away).
+    void takeBegins(const QString &path);
+    void takeEnds(const QString &path, bool cancelled);
 
 private:
     void dispatch(const Memo::Input &input);

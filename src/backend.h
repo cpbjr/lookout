@@ -50,6 +50,7 @@
 #include "gatewaysync.h"
 #include "screen.h"
 #include "dictation.h"
+#include "livewords.h"
 #include "talk.h"
 #include "memo.h"
 #include "projects.h"
@@ -225,6 +226,11 @@ class Backend : public QObject {
     Q_PROPERTY(QObject *dictation READ dictation CONSTANT)
     // Talk with <bot> (spec 3x-talk, §4–6): the conversation bar and its cards.
     Q_PROPERTY(QObject *talk READ talk CONSTANT)
+    // Live Words (spec 3x-live-words, §2.3): the words as they're said, from the gateway's live speech to text.
+    Q_PROPERTY(QObject *liveWords READ liveWords CONSTANT)
+    // Words as You Speak: on unless turned off here; it works where the gateway offers live transcription.
+    Q_PROPERTY(bool liveWordsOn READ liveWordsOn WRITE setLiveWordsOn NOTIFY voiceConfigChanged)
+    Q_PROPERTY(bool liveWordsOffered READ liveWordsOffered NOTIFY voiceConfigChanged)
     // The model the next reply uses, its provider, reasoning and Fast, as the gateway last said, with a
     // switch made here shown at once (spec 1x-menus, §2).
     Q_PROPERTY(QString model READ model NOTIFY modelChanged)
@@ -418,6 +424,10 @@ public:
     bool speechToTextOn() const { return m_sttOn; }
     Dictation *dictation() { return &m_dictation; }
     TalkDock *talk() { return &m_talk; }
+    GatewayWords *liveWords() { return &m_words; }
+    bool liveWordsOn() const { return m_liveWordsOn; }
+    void setLiveWordsOn(bool on);
+    bool liveWordsOffered() const { return m_wordsOffered; }
     // Starts a spoken conversation in this chat, with the gateway's voice settings read fresh.
     Q_INVOKABLE void startTalk();
     void setDictationEngine(Memo::Engine *engine) { m_dictation.setEngine(engine); }
@@ -863,6 +873,21 @@ private:
     int m_readAfterMemo = 0;          // a reply that finished while a memo recorded
     Dictation m_dictation;
     TalkDock m_talk;
+    GatewayWords m_words;
+    bool m_liveWordsOn = true;
+    bool m_wordsOffered = false;
+    // What Live Words heard for a take, by its file: done, and the words (empty: transcribe the file).
+    struct Heard {
+        bool done = false;
+        QString words;
+        QList<std::function<void(const QString &)>> waiting;
+    };
+    QHash<QString, Heard> m_heard;
+    std::function<void(const QString &, std::function<void(const QString &, const QString &)>)> m_transcribeDictation;
+    bool canListen() const { return m_liveWordsOn && m_wordsOffered && !m_words.refusedRecently(); }
+    void listenFor(const QString &path);
+    // Calls `then` with the take's heard words (empty when there are none), at once or when the stream ends.
+    void whenHeard(const QString &path, std::function<void(const QString &)> then);
     bool m_talkInterrupted = false; // the next prompt follows a barge-in
     void feedTalkReply(int row, bool pending);
     Memo::Engine *m_dictationEngine = nullptr;

@@ -379,6 +379,20 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             emit dictated(text);
     });
     m_dictation.setTranscriber([this](const QString &path, std::function<void(const QString &, const QString &)> done) {
+        if (m_heard.contains(path)) {
+            whenHeard(path, [this, path, done](const QString &words) {
+                m_heard.remove(path);
+                if (!words.isEmpty()) {
+                    done(words, {}); // the gateway already wrote them: the recording isn't sent twice
+                    return;
+                }
+                m_transcribeDictation(path, done);
+            });
+            return;
+        }
+        m_transcribeDictation(path, done);
+    });
+    m_transcribeDictation = [this](const QString &path, std::function<void(const QString &, const QString &)> done) {
         QFile f(path);
         if (!f.open(QIODevice::ReadOnly)) {
             done({}, tr("Lookout can't read the recording."));
@@ -403,6 +417,40 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             }
             done(answer.value("transcript").toString(), {});
         });
+    };
+    // Live Words: the gateway writes a memo's or a dictation's words as they're said.
+    m_words.setClient(&m_client);
+    connect(&m_memo, &MemoRecorder::takeBegins, this, [this](const QString &path) { listenFor(path); });
+    connect(&m_memo, &MemoRecorder::takeEnds, this, [this](const QString &path, bool cancelled) {
+        if (m_words.key() != path)
+            return;
+        if (cancelled) {
+            m_words.cancel();
+            m_heard.remove(path);
+        } else {
+            m_words.stop();
+        }
+    });
+    connect(&m_dictation, &Dictation::changed, this, [this] {
+        const QString key = m_words.key();
+        if (key.isEmpty() || !key.contains(QLatin1String("dictation-")))
+            return;
+        if (m_dictation.phase() == QLatin1String("transcribing"))
+            m_words.stop();
+        else if (m_dictation.phase() == QLatin1String("idle") && m_heard.contains(key) && m_heard.value(key).waiting.isEmpty()) {
+            m_words.cancel(); // thrown away
+            m_heard.remove(key);
+        }
+    });
+    connect(&m_words, &GatewayWords::done, this, [this](const QString &key, const QString &words) {
+        if (!m_heard.contains(key))
+            return;
+        Heard &heard = m_heard[key];
+        heard.done = true;
+        heard.words = words;
+        const auto waiting = std::exchange(heard.waiting, {});
+        for (const auto &then : waiting)
+            then(words);
     });
     // Talk: a conversation in the chat on screen, through the gateway's speech to text and its voice.
     m_talk.setCaptureFactory([](QObject *parent) -> Talk::Capture * {
@@ -717,6 +765,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     m_voicePage.setClient(&m_client);
     // A voice setting saved here is what the chat goes by next: Speech to Text, the dictation limit, voice.auto_tts.
     connect(&m_voicePage, &VoicePage::saved, this, [this] {
+        m_words.forgetRefusal(); // the gateway's settings changed: ask its live speech to text again
         if (m_voicePage.profile() == m_profile)
             readDisplayConfig();
     });
@@ -2662,6 +2711,11 @@ void Backend::readDisplayConfig() {
         const QJsonValue autoTts = config.value("voice").toObject().value("auto_tts");
         const bool speak = autoTts.toBool(false) || autoTts.toString().compare(QLatin1String("true"), Qt::CaseInsensitive) == 0;
         m_dictation.setLimit(config.value("voice").toObject().value("max_recording_seconds"));
+        const bool offered = LiveWords::offered(config);
+        if (offered != m_wordsOffered) {
+            m_wordsOffered = offered;
+            emit voiceConfigChanged();
+        }
         const QJsonValue stt = config.value("stt").toObject().value("enabled");
         const bool sttOn = !(stt == QJsonValue(false) || stt.toString().compare(QLatin1String("false"), Qt::CaseInsensitive) == 0);
         if (sttOn != m_sttOn) {
@@ -3833,6 +3887,7 @@ void Backend::readSettings() {
         m_readReplies = voice.value("read_replies").toBool();
         m_gatewayAutoTts = voice.value("gateway_auto_tts").toBool();
         m_voiceInstall = voice.value("install").toString();
+        m_liveWordsOn = voice.value("live_words").toBool(true);
         if (was != readRepliesAloud())
             emit readRepliesAloudChanged();
     }
@@ -3919,6 +3974,8 @@ void Backend::writeSettings() {
         voice.insert("gateway_auto_tts", true);
     if (!m_voiceInstall.isEmpty())
         voice.insert("install", m_voiceInstall);
+    if (!m_liveWordsOn)
+        voice.insert("live_words", false);
     if (voice.isEmpty())
         settings.remove("voice");
     else
@@ -4235,6 +4292,39 @@ void Backend::dictate() {
                                                  : m_memoDir + QStringLiteral("/takes"));
     m_memo.closeNotice();
     m_dictation.start(memoChat());
+    if (m_dictation.active())
+        listenFor(m_dictation.path());
+}
+
+void Backend::setLiveWordsOn(bool on) {
+    if (on == m_liveWordsOn)
+        return;
+    m_liveWordsOn = on;
+    if (!on)
+        m_words.cancel();
+    writeSettings();
+    emit voiceConfigChanged();
+}
+
+void Backend::listenFor(const QString &path) {
+    if (!canListen() || path.isEmpty() || m_client.status() != GatewayClient::Status::Connected)
+        return;
+    m_heard.insert(path, Heard{});
+    m_words.start(m_profile, path);
+}
+
+void Backend::whenHeard(const QString &path, std::function<void(const QString &)> then) {
+    auto it = m_heard.find(path);
+    if (it == m_heard.end()) {
+        then({});
+        return;
+    }
+    if (it->done) {
+        const QString words = it->words; // a copy: `then` may forget the take
+        then(words);
+        return;
+    }
+    it->waiting.append(std::move(then));
 }
 
 void Backend::startTalk() {
@@ -7156,28 +7246,36 @@ void Backend::stageMemo(const MemoRecorder::File &file, const QString &typed) {
             finish(QString(), QStringLiteral("text"));
             return;
         }
-        QFile f(run->file.path);
-        if (!f.open(QIODevice::ReadOnly)) {
-            finish(QString(), QStringLiteral("failed"));
-            return;
-        }
-        const QByteArray bytes = f.readAll();
-        QUrlQuery tq;
-        tq.addQueryItem(QStringLiteral("profile"), run->profile);
-        m_client.post(QStringLiteral("/api/audio/transcribe"), tq,
-                      QJsonObject{{"data_url", QStringLiteral("data:audio/x-m4a;base64,") + QString::fromLatin1(bytes.toBase64())},
-                                  {"mime_type", QStringLiteral("audio/x-m4a")}},
-                      [this, finish](int status, const QByteArray &body) {
-            const QJsonObject answer = QJsonDocument::fromJson(body).object();
-            if (status != 200 || !answer.value("ok").toBool()) {
-                const QString why = answer.value("detail").toString();
-                m_memo.showNotice(QStringLiteral("warning"), tr("No Transcript for This Voice Memo"),
-                                  tr("Transcription failed. The memo is still attached and plays in the chat; %1 gets it without the text.").arg(m_botName),
-                                  why.isEmpty() ? (status ? tr("HTTP %1").arg(status) : QString()) : why);
+        // Live Words already wrote the memo's words: they're its transcript, and the file isn't transcribed again.
+        whenHeard(run->file.path, [this, run, finish](const QString &heard) {
+            m_heard.remove(run->file.path);
+            if (!heard.isEmpty()) {
+                finish(heard, QStringLiteral("text"));
+                return;
+            }
+            QFile f(run->file.path);
+            if (!f.open(QIODevice::ReadOnly)) {
                 finish(QString(), QStringLiteral("failed"));
                 return;
             }
-            finish(answer.value("transcript").toString(), QStringLiteral("text"));
+            const QByteArray bytes = f.readAll();
+            QUrlQuery tq;
+            tq.addQueryItem(QStringLiteral("profile"), run->profile);
+            m_client.post(QStringLiteral("/api/audio/transcribe"), tq,
+                          QJsonObject{{"data_url", QStringLiteral("data:audio/x-m4a;base64,") + QString::fromLatin1(bytes.toBase64())},
+                                      {"mime_type", QStringLiteral("audio/x-m4a")}},
+                          [this, finish](int status, const QByteArray &body) {
+                const QJsonObject answer = QJsonDocument::fromJson(body).object();
+                if (status != 200 || !answer.value("ok").toBool()) {
+                    const QString why = answer.value("detail").toString();
+                    m_memo.showNotice(QStringLiteral("warning"), tr("No Transcript for This Voice Memo"),
+                                      tr("Transcription failed. The memo is still attached and plays in the chat; %1 gets it without the text.").arg(m_botName),
+                                      why.isEmpty() ? (status ? tr("HTTP %1").arg(status) : QString()) : why);
+                    finish(QString(), QStringLiteral("failed"));
+                    return;
+                }
+                finish(answer.value("transcript").toString(), QStringLiteral("text"));
+            });
         });
     };
     const auto attach = [this, run, fail, transcribe]() {

@@ -629,6 +629,7 @@ void MemoRecorder::run(const QString &effect) {
         emit recordingStarts();
         m_take = m_chat;
         m_takePath = newPath();
+        emit takeBegins(m_takePath);
         m_limit = Memo::limitSeconds();
         m_notice.clear();
         m_tip.clear();
@@ -679,6 +680,7 @@ void MemoRecorder::run(const QString &effect) {
 void MemoRecorder::finish(const QString &action) {
     m_ticker.stop();
     const QString path = m_takePath;
+    emit takeEnds(path, action == u"cancel");
     const QString chat = m_take;
     const double seconds = m_state.seconds;
     const QList<double> samples = m_samples;

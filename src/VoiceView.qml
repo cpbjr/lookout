@@ -134,6 +134,15 @@ Item {
                 wrapMode: Text.Wrap
             }
             LocalSwitch {
+                objectName: "voiceLiveWords"
+                label: qsTr("Words as You Speak")
+                note: !backend.liveWordsOn ? qsTr("Off: your gateway turns your speech into text after you stop.")
+                      : backend.liveWordsOffered ? qsTr("Your gateway writes your words as you record a memo or dictate. If it can’t, or in Talk, your speech is transcribed when you stop.")
+                      : qsTr("Live Transcription is off on your gateway, or its provider runs on its computer, so your speech is transcribed when you stop. Turn it on in Speech to Text.")
+                on: backend.liveWordsOn
+                onToggled: (on) => backend.liveWordsOn = on
+            }
+            LocalSwitch {
                 objectName: "voiceSendOnRelease"
                 label: qsTr("Send Memo on Release")
                 note: backend.memo.sendOnRelease
