@@ -133,6 +133,38 @@ Item {
                 text: qsTr("To talk with a bot, click Talk, the button next to the message field.")
                 wrapMode: Text.Wrap
             }
+            // Voice Model (HQ's spec 3x-grok-live, §2): this computer's choice of engine for Talk.
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 6
+                spacing: 16
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Voice Model")
+                }
+                ComboBox {
+                    id: engineBox
+                    objectName: "voiceEngine"
+                    readonly property var engines: ["standard", "grok-live"]
+                    model: [qsTr("Standard"), qsTr("Grok Live")]
+                    currentIndex: Math.max(0, engines.indexOf(backend.voiceEngine))
+                    onActivated: (index) => backend.voiceEngine = engines[index]
+                    Component.onCompleted: if (backend.voiceEngine === "grok-live") backend.checkGrokLive(false)
+                }
+            }
+            Label {
+                objectName: "voiceEngineNote"
+                Layout.fillWidth: true
+                color: theme.colors.muted
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+                text: backend.voiceEngine !== "grok-live"
+                      ? qsTr("Your gateway turns your speech into text, the bot answers, and its voice reads the reply.")
+                      : !backend.grokLive.checked ? qsTr("Checking whether this bot can use Grok Live…")
+                      : backend.grokLive.available
+                        ? qsTr("xAI’s Grok voice holds the conversation, and every request becomes a message to the bot. Your voice goes to xAI, straight from this computer.")
+                        : qsTr("Grok Live isn’t available for this bot, so Talk uses the standard voice. %1").arg(backend.grokLive.reason || "")
+            }
             LocalSwitch {
                 objectName: "voiceLiveWords"
                 label: qsTr("Words as You Speak")

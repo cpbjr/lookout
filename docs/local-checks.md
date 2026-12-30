@@ -934,6 +934,17 @@ With a cloud Speech to Text provider (OpenAI, Groq, ElevenLabs…) at your gatew
 3. Record a hands-free voice memo: the words show above the recorder. Send it: the memo's transcript is what was shown, and the bot answers it.
 4. Turn Live Transcription off and dictate again: no words show while you talk, and they're typed after you stop, as before.
 
+## O56: Grok Live (Phase 6)
+
+With HQ's push add-on 0.9.26 or later on your bot's Hermes, and an xAI login (SuperGrok or X Premium+) or an xAI API key on that computer. Use headphones: Lookout has no echo cancellation of its own yet.
+
+1. In Settings › Voice, set Voice Model to Grok Live. The note under it says Grok's voice holds the conversation and your voice goes to xAI. If it says Grok Live isn't available, send back the reason it gives.
+2. Click Talk. The bar says Starting…, then Listening. Ask something the bot has to look up, such as "what's on my calendar today?". Your words show in the chat as your message, the bar says Thinking…, and when the bot's reply lands, Grok says it in its own voice.
+3. Talk over Grok while it speaks: it stops at once and listens.
+4. Click Mute and talk: nothing happens. Click Mute again and ask something else: it answers.
+5. Say "stop" on its own: the conversation ends, and the bar says Voice chat ended with its length.
+6. On the computer running Hermes, sign out of xAI (or remove the key), then click Talk again: a line says Grok Live isn't available and why, and Talk runs with the standard voice.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

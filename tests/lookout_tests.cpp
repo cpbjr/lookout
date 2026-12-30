@@ -24,6 +24,7 @@
 #include <QRegularExpression>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <QScopeGuard>
 #include <QTimeZone>
 
 #include <QEventLoop>
@@ -3915,6 +3916,198 @@ private slots:
         QCOMPARE(gateway.state().value("config_puts").toArray().last().toObject(),
                  (QJsonObject{{"tts", QJsonObject{{"edge", QJsonObject{{"voice", "en-GB-SoniaNeural"}}}}}}));
         QCOMPARE(find(voice->speech(), "tts.edge.voice").value("value").toString(), QString("en-GB-SoniaNeural"));
+    }
+
+    void grokLiveFollowsHQsWire() {
+        // The add-on's answers.
+        QVERIFY(!Grok::Status::from(QJsonObject{{"ok", false}}));
+        QVERIFY(Grok::Status::from(QJsonObject{{"ok", true}, {"available", true}, {"auth", "subscription"}})->available);
+        QVERIFY(Grok::Session::allowedUrl(QUrl("wss://api.x.ai/v1/realtime?model=grok")));
+        QVERIFY(!Grok::Session::allowedUrl(QUrl("ws://api.x.ai/v1/realtime")));
+        QVERIFY(!Grok::Session::allowedUrl(QUrl("wss://api.x.ai.evil.test/v1/realtime")));
+        QVERIFY(!Grok::Session::allowedUrl(QUrl("wss://user@api.x.ai/v1/realtime")));
+        QVERIFY(!Grok::Session::from(QJsonObject{{"ok", true}, {"client_secret", "s"}, {"url", "wss://elsewhere.test/rt"}}));
+        const auto session = Grok::Session::from(QJsonObject{{"ok", true}, {"client_secret", QJsonObject{{"value", "s1"}}},
+                                                             {"url", "wss://api.x.ai/v1/realtime"}, {"voice", "Eve"}});
+        QVERIFY(session);
+        QCOMPARE(session->clientSecret, QString("s1"));
+
+        // What goes out: the setup names the one tool and adds the one-voice note, and the chat note when seeded.
+        const QJsonObject setup = QJsonDocument::fromJson(Grok::sessionUpdate("Eve", "Be brief.", true).toUtf8()).object();
+        QCOMPARE(setup.value("type").toString(), QString("session.update"));
+        const QJsonObject body = setup.value("session").toObject();
+        QCOMPARE(body.value("voice").toString(), QString("Eve"));
+        QVERIFY(body.value("instructions").toString().startsWith("Be brief.\n\nYou are one assistant"));
+        QVERIFY(body.value("instructions").toString().endsWith(QString::fromUtf8(Grok::ChatNote)));
+        QCOMPARE(body.value("tools").toArray().at(0).toObject().value("name").toString(), QString("ask_agent"));
+        QCOMPARE(body.value("audio").toObject().value("input").toObject().value("format").toObject().value("rate").toInt(), 24000);
+        QVERIFY(!QJsonDocument::fromJson(Grok::sessionUpdate({}, {}, false).toUtf8()).object().value("session").toObject().contains("voice"));
+        const QJsonObject output = QJsonDocument::fromJson(Grok::functionOutput("c1", QString(5000, 'a')).toUtf8()).object();
+        const QJsonObject said = QJsonDocument::fromJson(output.value("item").toObject().value("output").toString().toUtf8()).object();
+        QCOMPARE(said.value("answer").toString().size(), 4000);
+        QCOMPARE(said.value("note").toString(), QString::fromUtf8(Grok::SayResultNote));
+        // The seed keeps the newest turns within its budget.
+        QList<std::pair<bool, QString>> turns;
+        for (int i = 0; i < 50; ++i)
+            turns.append({i % 2 == 1, QString("turn %1").arg(i)});
+        const QJsonArray seed = Grok::history(turns);
+        QCOMPARE(seed.size(), 40);
+        QCOMPARE(seed.last().toObject().value("content").toArray().at(0).toObject().value("type").toString(), QString("output_text"));
+        QVERIFY(Grok::voiceContext("User: hi").startsWith(QString::fromUtf8(Grok::SpokenOnlyNote)));
+        QCOMPARE(Grok::voiceContext(QString(9000, 'x')).size(), 6000);
+
+        // What comes in, and the session's bookkeeping.
+        QCOMPARE(Grok::Event::parse("{\"type\":\"error\",\"error\":{\"message\":\"Cancellation failed: no active response found\"}}").kind,
+                 Grok::Event::Kind::Other);
+        Grok::Calls calls;
+        using A = Grok::Calls::Action::Kind;
+        QCOMPARE(calls.receive(Grok::Event::parse("{\"type\":\"session.updated\"}")).at(0).kind, A::Ready);
+        QVERIFY(calls.receive(Grok::Event::parse("{\"type\":\"session.updated\"}")).isEmpty());
+        // A call before the person said a word reaches nobody.
+        auto out = calls.receive(Grok::Event::parse("{\"type\":\"response.function_call_arguments.done\",\"call_id\":\"c0\",\"name\":\"ask_agent\",\"arguments\":\"{\\\"request\\\":\\\"old\\\"}\"}"));
+        QCOMPARE(out.size(), 2);
+        QVERIFY(out.at(0).text.contains("nobody asked"));
+        QVERIFY(out.at(1).text.contains("tool_choice"));
+        // Their words: a completed piece adds only what the deltas didn't.
+        out = calls.receive(Grok::Event::parse("{\"type\":\"conversation.item.input_audio_transcription.delta\",\"item_id\":\"i1\",\"delta\":\"Hello \"}"));
+        QCOMPARE(out.at(0).text, QString("Hello "));
+        out = calls.receive(Grok::Event::parse("{\"type\":\"conversation.item.input_audio_transcription.completed\",\"item_id\":\"i1\",\"transcript\":\"Hello there\"}"));
+        QCOMPARE(out.at(0).text, QString("there"));
+        QVERIFY(out.at(0).final);
+        out = calls.receive(Grok::Event::parse("{\"type\":\"response.function_call_arguments.done\",\"call_id\":\"c1\",\"name\":\"ask_agent\",\"arguments\":\"{\\\"request\\\":\\\"Check  the  mail\\\"}\"}"));
+        QCOMPARE(out.size(), 1);
+        QCOMPARE(out.at(0).kind, A::AskAgent);
+        QCOMPARE(out.at(0).text, QString("Check the mail"));
+        // A newer call replaces the open one.
+        out = calls.receive(Grok::Event::parse("{\"type\":\"response.function_call_arguments.done\",\"call_id\":\"c2\",\"name\":\"ask_agent\",\"arguments\":\"{\\\"request\\\":\\\"No, the calendar\\\"}\"}"));
+        QCOMPARE(out.size(), 2);
+        QVERIFY(out.at(0).text.contains("c1") && out.at(0).text.contains("Replaced"));
+        QCOMPARE(calls.open, QStringList{"c2"});
+        out = calls.answer("c2", "Lunch at noon.");
+        QCOMPARE(out.size(), 2);
+        QVERIFY(out.at(0).text.contains("Lunch at noon."));
+        QCOMPARE(out.at(1).text, QString("{\"type\":\"response.create\"}"));
+        // With no call waiting, a reply is the voice's own news.
+        QVERIFY(calls.answer({}, "The build finished.").at(0).text.contains("news from your own work"));
+        // Barge-in stops the voice here and, with a response in flight, at xAI.
+        calls.receive(Grok::Event::parse("{\"type\":\"response.created\"}"));
+        out = calls.receive(Grok::Event::parse("{\"type\":\"input_audio_buffer.speech_started\"}"));
+        QCOMPARE(out.size(), 2);
+        QCOMPARE(out.at(0).kind, A::Flush);
+        QCOMPARE(out.at(1).text, Grok::responseCancel());
+        // An unknown tool is answered, not run.
+        out = calls.receive(Grok::Event::parse("{\"type\":\"response.function_call_arguments.done\",\"call_id\":\"c3\",\"name\":\"web\",\"arguments\":\"{}\"}"));
+        QVERIFY(out.at(0).text.contains("No such tool."));
+    }
+
+    void grokLiveTalksThroughTheChat() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Grok::allowForTests("ws", "127.0.0.1", gateway.url.port());
+        const auto cleanup = qScopeGuard([] { Grok::allowForTests({}, {}, -1); });
+        QTemporaryDir dir;
+        Backend backend;
+        QPointer<FakeTalkCapture> mic;
+        backend.talk()->setCaptureFactory([&](QObject *parent) {
+            mic = new FakeTalkCapture(dir.path() + "/takes", parent);
+            return mic.data();
+        });
+        QPointer<GrokVoice> voice;
+        backend.grokTalk()->setVoiceFactory([&](QObject *parent) {
+            voice = new GrokVoice(parent);
+            voice->setSilent(true);
+            return voice.data();
+        });
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        TalkDock *talk = backend.talk();
+
+        // Chosen, but the add-on says no: the standard voice runs, and says why.
+        backend.setVoiceEngine("grok-live");
+        QTRY_VERIFY_WITH_TIMEOUT(backend.grokLive().value("checked").toBool(), 5000);
+        QVERIFY(!backend.grokLive().value("available").toBool());
+        QCOMPARE(backend.grokLive().value("reason").toString(), QString("No xAI login or key on this computer."));
+        backend.startTalk();
+        QTRY_VERIFY_WITH_TIMEOUT(talk->active(), 5000);
+        QCOMPARE(talk->engine(), QString("standard"));
+        QVERIFY(talk->endedCaption().startsWith("Grok Live isn’t available: No xAI login"));
+        talk->end();
+        QTRY_VERIFY(!talk->active());
+
+        // No credentials on the computer running Hermes.
+        gateway.post("/__fixture/grok", {{"available", true}, {"session", "none"}});
+        backend.startTalk();
+        QTRY_VERIFY_WITH_TIMEOUT(talk->active(), 5000);
+        QCOMPARE(talk->engine(), QString("standard"));
+        QVERIFY(talk->endedCaption().contains("no xAI login or key"));
+        talk->end();
+        QTRY_VERIFY(!talk->active());
+
+        // Grok Live: the secret rides the subprotocol, the voice is set up and seeded with the chat.
+        QVERIFY(backend.send("Remember the dentist on Friday."));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && gateway.state().value("prompts").toArray().size() == 1, 8000);
+        gateway.post("/__fixture/grok", {{"session", "ok"}});
+        backend.startTalk();
+        QTRY_VERIFY_WITH_TIMEOUT(talk->active() && talk->engine() == QString("grok-live"), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(talk->title(), QString("Listening"), 5000);
+        QJsonObject grok = gateway.post("/__fixture/grok", {});
+        QCOMPARE(grok.value("protocol").toString(), QString("xai-client-secret.xai-secret-1"));
+        QCOMPARE(grok.value("setup").toObject().value("voice").toString(), QString("Eve"));
+        QVERIFY(grok.value("setup").toObject().value("instructions").toString().contains(QString::fromUtf8(Grok::ChatNote)));
+        QVERIFY(grok.value("seed").toArray().size() >= 2);
+        QVERIFY(voice);
+
+        // Nothing goes out while muted.
+        talk->mute();
+        QCOMPARE(talk->title(), QString("Muted"));
+        voice->feedMicrophone(QByteArray(9600, '\0'));
+        QTest::qWait(200);
+        QCOMPARE(gateway.post("/__fixture/grok", {}).value("appends").toInt(), 0);
+        talk->mute();
+
+        // The person asks; the request is a turn in the chat, and its reply goes back for Grok to say.
+        voice->feedMicrophone(QByteArray(9600, '\0'));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("prompts").toArray().size(), 2, 5000);
+        const QJsonObject prompt = gateway.state().value("prompts").toArray().at(1).toObject();
+        QCOMPARE(prompt.value("text").toString(), QString("What's on my calendar today?"));
+        QCOMPARE(prompt.value("surface").toString(), QString("voice-live"));
+        QVERIFY(prompt.value("voice_context").toString().startsWith(QString::fromUtf8(Grok::SpokenOnlyNote)));
+        QVERIFY(prompt.value("voice_context").toString().contains("User: What's on my calendar today?"));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.post("/__fixture/grok", {}).value("outputs").toArray().size(), 1, 8000);
+        grok = gateway.post("/__fixture/grok", {});
+        const QJsonObject answer = grok.value("outputs").toArray().at(0).toObject();
+        QCOMPARE(answer.value("call_id").toString(), QString("call_1"));
+        QVERIFY(answer.value("answer").toString().startsWith("Hello from the fake gateway."));
+        QCOMPARE(answer.value("note").toString(), QString::fromUtf8(Grok::SayResultNote));
+        QTRY_VERIFY_WITH_TIMEOUT(grok.value("responses").toInt() >= 1 || gateway.post("/__fixture/grok", {}).value("responses").toInt() >= 1, 5000);
+        // Its voice plays, then it listens again.
+        QTRY_COMPARE_WITH_TIMEOUT(talk->phase(), QString("speaking"), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(talk->title(), QString("Listening"), 5000);
+        QVERIFY(!mic); // the standard engine's microphone was never opened
+
+        // End: the socket closes, and the bar says how long it ran.
+        talk->end();
+        QTRY_VERIFY(!talk->active());
+        QVERIFY(talk->endedCaption().startsWith("Voice chat ended"));
+
+        // A socket that drops once it's set up: the same conversation goes on with the standard voice.
+        gateway.post("/__fixture/grok", {{"mode", "drop"}});
+        backend.startTalk();
+        QTRY_VERIFY_WITH_TIMEOUT(talk->active() && talk->engine() == QString("standard") && talk->endedCaption().startsWith("Grok Live stopped"),
+                                 8000);
+        talk->end();
+        QTRY_VERIFY(!talk->active());
+
+        // An error before the setup is confirmed falls back too.
+        gateway.post("/__fixture/grok", {{"mode", "refuse"}});
+        backend.startTalk();
+        QTRY_VERIFY_WITH_TIMEOUT(talk->active() && talk->engine() == QString("standard"), 8000);
+        QVERIFY(talk->endedCaption().contains("Invalid voice"));
+        talk->end();
+
+        // The choice is kept for this computer.
+        backend.setVoiceEngine("standard");
+        QCOMPARE(backend.voiceEngine(), QString("standard"));
     }
 
     void liveWordsComeFromTheGateway() {
@@ -16734,6 +16927,16 @@ private slots:
         QMetaObject::invokeMethod(readSwitch, "toggle");
         QMetaObject::invokeMethod(readSwitch, "toggled");
         QTRY_VERIFY(backend.readRepliesAloud());
+        // Voice Model: Grok Live is chosen here, and the note says when this bot can't use it.
+        auto *engineBox = item(voiceView, "voiceEngine");
+        QVERIFY(engineBox && engineBox->isVisible());
+        QCOMPARE(engineBox->property("currentIndex").toInt(), 0);
+        QVERIFY(item(voiceView, "voiceEngineNote")->property("text").toString().startsWith("Your gateway turns your speech"));
+        backend.setVoiceEngine("grok-live");
+        QCOMPARE(engineBox->property("currentIndex").toInt(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(item(voiceView, "voiceEngineNote")->property("text").toString().startsWith("Grok Live isn’t available for this bot"), 5000);
+        QVERIFY(item(voiceView, "voiceEngineNote")->property("text").toString().endsWith("No xAI login or key on this computer."));
+        backend.setVoiceEngine("standard");
         backend.settings()->hide();
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));

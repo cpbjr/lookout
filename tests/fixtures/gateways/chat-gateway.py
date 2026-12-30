@@ -427,6 +427,11 @@ VOICE = {'auto_tts': False}
 # Live speech to text (WS /api/audio/transcribe-stream): mode "ok" (a partial per piece, the final at eos), "unsupported"
 # (an error at once), "silent" (no final), "drop" (closes after the first piece); set by /__fixture/live_stt.
 LIVE_STT = {'mode': 'ok', 'transcript': 'Call Dana about the roof', 'opens': 0, 'bytes': 0, 'hello': None, 'eos': 0}
+# Grok Live (HQ's spec 3x-grok-live): the push add-on's status and session routes, and a fake xAI realtime socket at
+# /__fake_xai/realtime. session "ok" or "none" (503 no_credentials); socket mode "ok" (the person asks one thing and the
+# voice says the answer), "refuse" (an error before the setup is confirmed) or "drop" (closed once confirmed).
+GROK = {'available': False, 'session': 'ok', 'mode': 'ok', 'request': "What's on my calendar today?", 'opens': 0,
+        'protocol': None, 'setup': None, 'seed': [], 'appends': 0, 'outputs': [], 'news': [], 'responses': 0, 'cancels': 0}
 # The rest of the voice settings: what GET /api/config answers with, and PUT /api/config merges into.
 VOICE_CONFIG = {'stt': {'provider': 'local', 'local': {'model': 'base'}}, 'tts': {'provider': 'edge', 'edge': {'voice': 'en-US-AriaNeural'}},
                 'put_fail': None}
@@ -2659,7 +2664,8 @@ def rpc(sock, method, params):
             STATE['prompts'].append({'session_id': params['session_id'], 'text': params['text'], 'profile': params.get('profile'),
                                      'submission_id': params.get('submission_id'),
                                      'queued': bool(params.get('queued')), 'mid_turn': RUNNING.is_set(),
-                                     'api_text': params.get('api_text')})
+                                     'api_text': params.get('api_text'), 'surface': params.get('surface'),
+                                     'voice_context': params.get('voice_context')})
         with LOCK:
             images = PENDING_IMAGES[:]
             PENDING_IMAGES.clear()
@@ -3923,6 +3929,97 @@ def live_stt_websocket(connection, key, query):
     except (ConnectionError, OSError, ValueError):
         return
 
+def grok_websocket(connection, key, protocol):
+    accept = auth.base64.b64encode(auth.hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
+    head = ('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+            f'Sec-WebSocket-Accept: {accept}\r\n')
+    if protocol:
+        head += f'Sec-WebSocket-Protocol: {protocol}\r\n'
+    connection.sendall((head + '\r\n').encode())
+    sock = Socket(connection)
+    with LOCK:
+        GROK['opens'] += 1
+        GROK['protocol'] = protocol
+        GROK['seed'] = []
+        mode, request = GROK['mode'], GROK['request']
+
+    def read(count):
+        data = b''
+        while len(data) < count:
+            chunk = connection.recv(count - len(data))
+            if not chunk:
+                raise ConnectionError
+            data += chunk
+        return data
+
+    asked = False
+    try:
+        sock.send({'type': 'session.created', 'session': {'id': 'sess_1'}})
+        while True:
+            first, second = read(2)
+            opcode, length = first & 0x0F, second & 0x7F
+            if length == 126:
+                length = struct.unpack('>H', read(2))[0]
+            elif length == 127:
+                length = struct.unpack('>Q', read(8))[0]
+            mask = read(4) if second & 0x80 else b'\0\0\0\0'
+            data = bytes(b ^ mask[i % 4] for i, b in enumerate(read(length)))
+            if opcode == 8:
+                connection.sendall(b'\x88\x00')
+                return
+            if opcode != 1:
+                continue
+            event = json.loads(data)
+            kind = event.get('type')
+            if kind == 'session.update':
+                with LOCK:
+                    GROK['setup'] = event['session']
+                if mode == 'refuse':
+                    sock.send({'type': 'error', 'error': {'message': 'Invalid voice', 'type': 'invalid_request_error'}})
+                    continue
+                sock.send({'type': 'session.updated', 'session': event['session']})
+                if mode == 'drop':
+                    connection.close()
+                    return
+            elif kind == 'conversation.item.create':
+                item = event['item']
+                with LOCK:
+                    if item.get('type') == 'function_call_output':
+                        GROK['outputs'].append({'call_id': item['call_id'], **json.loads(item['output'])})
+                    elif GROK['setup'] is not None and not asked:
+                        GROK['seed'].append(item)
+                    else:
+                        GROK['news'].append(item['content'][0]['text'])
+            elif kind == 'input_audio_buffer.append':
+                with LOCK:
+                    GROK['appends'] += 1
+                if not asked:
+                    asked = True
+                    sock.send({'type': 'input_audio_buffer.speech_started'})
+                    half = len(request) // 2
+                    sock.send({'type': 'conversation.item.input_audio_transcription.delta', 'item_id': 'in_1', 'delta': request[:half]})
+                    sock.send({'type': 'conversation.item.input_audio_transcription.completed', 'item_id': 'in_1', 'transcript': request})
+                    sock.send({'type': 'response.created'})
+                    sock.send({'type': 'response.output_audio_transcript.delta', 'delta': 'Let me look.'})
+                    sock.send({'type': 'response.function_call_arguments.done', 'call_id': 'call_1', 'name': 'ask_agent',
+                               'arguments': json.dumps({'request': request})})
+                    sock.send({'type': 'response.done'})
+            elif kind == 'response.create':
+                with LOCK:
+                    GROK['responses'] += 1
+                    said = GROK['outputs'][-1].get('answer', '') if GROK['outputs'] else ''
+                sock.send({'type': 'response.created'})
+                sock.send({'type': 'response.output_audio_transcript.delta', 'delta': said or 'Here is the news.'})
+                sock.send({'type': 'response.output_audio.delta', 'delta': auth.base64.b64encode(b'\0' * 4800).decode()})
+                sock.send({'type': 'response.done'})
+            elif kind == 'response.cancel':
+                with LOCK:
+                    GROK['cancels'] += 1
+                sock.send({'type': 'error', 'error': {'message': 'Cancellation failed: no active response found',
+                                                      'code': 'response_cancel_not_active'}})
+    except (ConnectionError, OSError, ValueError):
+        return
+
 def display_health(route):
     with LOCK:
         plugin = SCREEN['plugin']
@@ -4345,6 +4442,21 @@ def handler(gateway):
                 with LOCK:
                     LIVE_STT.update(self.body_json())
                     return self.reply(200, copy.deepcopy(LIVE_STT))
+            if path == '/__fixture/grok':
+                with LOCK:
+                    GROK.update(self.body_json())
+                    return self.reply(200, copy.deepcopy(GROK))
+            if path == '/api/plugins/hermes-hq-push/voice/grok-live/session':
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                with LOCK:
+                    minted = GROK['session']
+                if minted != 'ok':
+                    return self.reply(503, {'detail': 'no_credentials'})
+                host = self.headers.get('Host') or '127.0.0.1'
+                return self.reply(200, {'ok': True, 'client_secret': 'xai-secret-1', 'expires_at': 0, 'auth': 'api_key',
+                                        'url': f'ws://{host}/__fake_xai/realtime', 'model': 'grok-voice', 'voice': 'Eve',
+                                        'instructions': 'Be brief.'})
             if path == '/__fixture/voice':
                 with LOCK:
                     VOICE.update(self.body_json())
@@ -5114,6 +5226,18 @@ def handler(gateway):
                 return self.reply(200, answer) if answer else self.reply(404, {'detail': 'Not Found'})
             if path == '/__fixture/screen':
                 return self.reply(200, display_answer())
+            if path == '/__fake_xai/realtime' and (self.headers.get('Upgrade') or '').lower() == 'websocket':
+                grok_websocket(self.connection, self.headers['Sec-WebSocket-Key'], self.headers.get('Sec-WebSocket-Protocol'))
+                self.close_connection = True
+                return
+            if path == '/api/plugins/hermes-hq-push/voice/grok-live/status':
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                with LOCK:
+                    available = GROK['available']
+                return self.reply(200, {'ok': True, 'available': available, 'auth': 'api_key' if available else None,
+                                        'model': 'grok-voice', 'voice': 'Eve',
+                                        **({} if available else {'reason': 'No xAI login or key on this computer.'})})
             if path == '/api/audio/transcribe-stream' and (self.headers.get('Upgrade') or '').lower() == 'websocket':
                 query = {k: v[-1] for k, v in parse_qs(urlsplit(self.path).query).items()}
                 if 'ticket' not in query:

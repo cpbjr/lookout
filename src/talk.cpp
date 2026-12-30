@@ -1,6 +1,7 @@
 // Lookout: HQ for Hermes agents, as a native Omarchy app.
 // Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
 #include "talk.h"
+#include "grok.h"
 
 #include <QAudioDevice>
 #include <QClipboard>
@@ -1249,13 +1250,61 @@ void TalkDock::begin(const Talk::Config &config, bool speaksReplies) {
     refresh();
 }
 
+void TalkDock::setLive(GrokTalk *live) {
+    m_live = live;
+    connect(live, &GrokTalk::changed, this, [this] {
+        if (liveRunning())
+            m_level = m_live->level();
+        refresh();
+    });
+    connect(live, &GrokTalk::finished, this, &TalkDock::finished);
+}
+
+void TalkDock::beginLive() {
+    if (m_session && !m_session->ended())
+        m_session->input({Talk::Input::Kind::EndIt});
+    delete m_session;
+    delete m_capture;
+    m_notices.remove(m_chat);
+    m_caption.clear();
+    m_sessionChat = m_chat;
+    m_sessionName = m_name;
+    refresh();
+}
+
+bool TalkDock::liveRunning() const {
+    return m_live && m_live->running();
+}
+
+QString TalkDock::engine() const {
+    return liveRunning() ? QStringLiteral("grok-live") : QStringLiteral("standard");
+}
+
+void TalkDock::showNote(const QString &note) {
+    m_caption = note;
+    m_captionTimer.start(8000);
+    refresh();
+}
+
+bool TalkDock::muted() const {
+    if (liveRunning())
+        return m_live->muted();
+    return m_session && m_session->state().muted;
+}
+
+QString TalkDock::elapsed() const {
+    if (liveRunning())
+        return Talk::elapsed(m_live->elapsedSeconds());
+    return m_session ? Talk::elapsed(m_session->elapsedSeconds()) : QString();
+}
+
 void TalkDock::refuse(const QVariantMap &notice) {
     m_notices.insert(m_chat, notice);
     refresh();
 }
 
 void TalkDock::feed(const Talk::Input &in) {
-    if (active())
+    if (m_session && !m_session->ended())
         m_session->input(in);
 }
 
@@ -1265,9 +1314,12 @@ void TalkDock::finished(const Talk::End &e) {
         m_notices.insert(m_sessionChat, Talk::pausedNotice(e.cause, m_sessionName, e.detail));
     else if (e.kind == K::Stopped)
         m_notices.insert(m_sessionChat, Talk::stoppedNotice(e.title, e.message, e.detail));
-    else if (m_session) {
+    else if (m_live && sender() == m_live) {
+        m_caption = tr("Voice chat ended · %1").arg(Talk::elapsed(m_live->elapsedSeconds()));
+        m_captionTimer.start(4000);
+    } else if (m_session) {
         m_caption = tr("Voice chat ended · %1").arg(Talk::elapsed(m_session->elapsedSeconds()));
-        m_captionTimer.start();
+        m_captionTimer.start(4000);
     }
     refresh();
 }
@@ -1298,7 +1350,9 @@ QVariantList TalkDock::bars() const {
 }
 
 void TalkDock::refresh() {
-    if (m_session && !m_session->ended())
+    if (liveRunning())
+        m_view = m_live->view(m_sessionName);
+    else if (m_session && !m_session->ended())
         m_view = m_session->state().dock(m_sessionName);
     else
         m_view = Talk::view(Talk::Status::Idle, false, false, false, Talk::Silence::Ok, false, m_name);
@@ -1307,24 +1361,32 @@ void TalkDock::refresh() {
 }
 
 void TalkDock::mute() {
-    if (active())
+    if (liveRunning())
+        m_live->mute();
+    else if (active())
         m_session->input({Talk::Input::Kind::MuteToggled});
 }
 
 void TalkDock::pressCenter() {
     if (!active() || !m_view.centerEnabled)
         return;
+    if (liveRunning()) {
+        m_live->pressCenter();
+        return;
+    }
     m_session->input({m_view.center == QLatin1String("sendNow") ? Talk::Input::Kind::SendNow : Talk::Input::Kind::StopOrInterrupt});
 }
 
 void TalkDock::end() {
-    if (active())
+    if (liveRunning())
+        m_live->end();
+    else if (active())
         m_session->input({Talk::Input::Kind::EndIt});
 }
 
 void TalkDock::setSpeaksReplies(bool on) {
     m_speaks = on;
-    if (active()) {
+    if (m_session && !m_session->ended()) {
         Talk::Input in{Talk::Input::Kind::SpeaksReplies};
         in.flag = on;
         m_session->input(in);
@@ -1348,6 +1410,8 @@ void TalkDock::copyNotice() {
 }
 
 void TalkDock::copyProblem() {
+    if (liveRunning())
+        return;
     if (m_session && QGuiApplication::clipboard())
         QGuiApplication::clipboard()->setText(m_session->state().problemDetail);
 }

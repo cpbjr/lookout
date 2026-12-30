@@ -310,6 +310,8 @@ Q_DECLARE_METATYPE(Talk::End)
 
 // The bar a conversation shows in the composer's place, and the card left when one ends by itself. One conversation at a
 // time, in the chat on screen; a paused or stopped card is kept for its chat while Lookout runs.
+class GrokTalk;
+
 class TalkDock : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool active READ active NOTIFY changed)
@@ -330,6 +332,8 @@ class TalkDock : public QObject {
     Q_PROPERTY(QVariantMap notice READ notice NOTIFY changed)
     // "Voice chat ended · m:ss", for a moment after the person ended it.
     Q_PROPERTY(QString endedCaption READ endedCaption NOTIFY changed)
+    // "standard" or "grok-live": the engine of the conversation that runs.
+    Q_PROPERTY(QString engine READ engine NOTIFY changed)
 
 public:
     using CaptureFactory = std::function<Talk::Capture *(QObject *parent)>;
@@ -344,12 +348,19 @@ public:
     void begin(const Talk::Config &config, bool speaksReplies);
     // A notice before anything starts (Speech to Text off, no microphone).
     void refuse(const QVariantMap &notice);
+    // Grok Live holds this conversation (spec 3x-grok-live): the bar shows its state, and its buttons reach it.
+    void setLive(GrokTalk *live);
+    void beginLive();
+    // A line under the bar for a moment, such as why the standard voice took over.
+    void showNote(const QString &note);
+    QString engine() const;
 
     // What the chat tells the conversation.
     void feed(const Talk::Input &in);
     Talk::Session *session() const { return m_session; }
 
-    bool active() const { return m_session && !m_session->ended(); }
+    bool active() const { return (m_session && !m_session->ended()) || liveRunning(); }
+    bool liveRunning() const;
     QString phase() const { return m_view.phase; }
     QString title() const { return m_view.title; }
     QString hint() const;
@@ -357,10 +368,10 @@ public:
     QString center() const { return m_view.center; }
     bool centerEnabled() const { return m_view.centerEnabled; }
     QString centerLabel() const;
-    bool muted() const { return m_session && m_session->state().muted; }
+    bool muted() const;
     bool speaksReplies() const { return m_speaks; }
     QString problem() const { return m_session ? m_session->state().problem : QString(); }
-    QString elapsed() const { return m_session ? Talk::elapsed(m_session->elapsedSeconds()) : QString(); }
+    QString elapsed() const;
     QVariantList bars() const;
     QString name() const { return m_name; }
     QVariantMap notice() const { return m_notices.value(m_chat); }
@@ -391,6 +402,7 @@ private:
     Talk::Clock m_clockScale;
     std::function<double()> m_now;
     QPointer<Talk::Session> m_session;
+    QPointer<GrokTalk> m_live;
     QPointer<Talk::Capture> m_capture;
     QString m_chat;
     QString m_sessionChat;

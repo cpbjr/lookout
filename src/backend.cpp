@@ -289,6 +289,19 @@ int ApprovalModel::rowOfServerRequest(const QString &gateway, const QJsonValue &
 
 // Backend
 
+namespace {
+// A reason as a whole sentence, to sit inside another.
+QString sentence(QString why) {
+    why = why.trimmed();
+    if (!why.isEmpty())
+        why[0] = why.at(0).toUpper();
+    if (!why.isEmpty() && !why.endsWith(QLatin1Char('.')) && !why.endsWith(QLatin1Char('!')) && !why.endsWith(QLatin1Char('?')))
+        why += QLatin1Char('.');
+    return why;
+}
+} // namespace
+
+
 Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     : QObject(parent), m_secrets(secrets), m_notifier(notifier), m_messages(this), m_approvals(this),
       m_missing(QStringLiteral("no-gateway")) {
@@ -508,6 +521,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         Talk::Input in{Talk::Input::Kind::TurnRunning};
         in.flag = m_busy;
         m_talk.feed(in);
+        m_grok.turnRunning(m_busy);
     });
     connect(this, &Backend::statusChanged, this, [this] {
         Talk::Input in{Talk::Input::Kind::Connection};
@@ -524,6 +538,30 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         connect(model, &QAbstractItemModel::rowsRemoved, this, waiting);
     }
     connect(&m_talk, &TalkDock::startAsked, this, &Backend::startTalk);
+    m_talk.setLive(&m_grok);
+    m_grok.setHooks({
+        [this](const QString &text, const QString &context) {
+            // A spoken request (spec 3x-grok-live, §3.3): its words are the bubble, the exchange rides as voice_context.
+            m_talkExtra = QJsonObject{{"surface", "voice-live"}, {"voice_context", context}};
+            const bool ok = send(text);
+            if (!ok)
+                m_talkExtra = {};
+            return ok;
+        },
+        [this] { stop(); },
+    });
+    connect(&m_grok, &GrokTalk::fellBack, this, [this](const QString &reason) {
+        // The same conversation carries on with the standard voice (spec 3x-grok-live, §4).
+        QUrlQuery query;
+        query.addQueryItem(QStringLiteral("profile"), m_profile);
+        const QString chat = memoChat();
+        m_client.get(QStringLiteral("/api/config"), query, [this, chat, reason](int status, const QByteArray &body) {
+            if (chat != memoChat())
+                return;
+            startStandardTalk(status == 200 ? QJsonDocument::fromJson(body).object() : QJsonObject(),
+                              tr("Grok Live stopped: %1 Using the standard voice.").arg(sentence(reason)));
+        });
+    });
     connect(&m_talk, &TalkDock::changed, this, [this] {
         if (m_talk.active() && m_dictation.active())
             m_dictation.cancel(); // one microphone
@@ -2209,6 +2247,9 @@ void Backend::submit(const QString &text, bool queued, bool autoNote, int key, c
         params.insert("queued", true); // Held for the next turn, never a correction of this one.
     if (std::exchange(m_talkInterrupted, false))
         params.insert("interrupted", true); // spoken words that cut the reply off (spec 3x-talk, §3.6)
+    const QJsonObject spoken = std::exchange(m_talkExtra, {});
+    for (auto it = spoken.begin(); it != spoken.end(); ++it)
+        params.insert(it.key(), it.value());
     const QString chat = m_storedId.isEmpty() ? m_sessionId : m_storedId;
     const bool noted = m_autoNoted.contains(chat);
     if (autoNote) {
@@ -3888,6 +3929,7 @@ void Backend::readSettings() {
         m_gatewayAutoTts = voice.value("gateway_auto_tts").toBool();
         m_voiceInstall = voice.value("install").toString();
         m_liveWordsOn = voice.value("live_words").toBool(true);
+        m_voiceEngine = voice.value("engine").toString() == QLatin1String("grok-live") ? QStringLiteral("grok-live") : QStringLiteral("standard");
         if (was != readRepliesAloud())
             emit readRepliesAloudChanged();
     }
@@ -3976,6 +4018,8 @@ void Backend::writeSettings() {
         voice.insert("install", m_voiceInstall);
     if (!m_liveWordsOn)
         voice.insert("live_words", false);
+    if (m_voiceEngine != QLatin1String("standard"))
+        voice.insert("engine", m_voiceEngine);
     if (voice.isEmpty())
         settings.remove("voice");
     else
@@ -4351,16 +4395,113 @@ void Backend::startTalk() {
                            {"detail", QString()}, {"action", "tryAgain"}});
             return;
         }
-        m_reader.stop();
-        m_memoPlayer.stop();
-        m_talk.begin(Talk::Config::from(config), m_talk.speaksReplies());
-        Talk::Input running{Talk::Input::Kind::TurnRunning};
-        running.flag = m_busy;
-        m_talk.feed(running);
+        if (m_voiceEngine == QLatin1String("grok-live"))
+            startGrokTalk(config);
+        else
+            startStandardTalk(config);
+    });
+}
+
+void Backend::startStandardTalk(const QJsonObject &config, const QString &note) {
+    m_reader.stop();
+    m_memoPlayer.stop();
+    m_talk.begin(Talk::Config::from(config), m_talk.speaksReplies());
+    Talk::Input running{Talk::Input::Kind::TurnRunning};
+    running.flag = m_busy;
+    m_talk.feed(running);
+    if (!note.isEmpty())
+        m_talk.showNote(note);
+}
+
+// Grok Live (spec 3x-grok-live): the add-on's status, then a session secret, then xAI's socket. Anything short of that
+// carries on with the standard voice, with a line saying why.
+void Backend::startGrokTalk(const QJsonObject &config) {
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), m_profile);
+    const QString chat = memoChat();
+    const auto standard = [this, config, chat](const QString &why) {
+        if (chat == memoChat())
+            startStandardTalk(config, tr("Grok Live isn’t available: %1 Using the standard voice.").arg(sentence(why)));
+    };
+    m_client.get(Grok::Route + QStringLiteral("/status"), query, [this, config, chat, query, standard](int status, const QByteArray &body) {
+        if (chat != memoChat())
+            return;
+        const auto answer = status == 200 ? Grok::Status::from(QJsonDocument::fromJson(body).object()) : std::nullopt;
+        m_grokLive = {{"checked", true}, {"available", answer && answer->available},
+                      {"reason", answer ? answer->reason : status == 404 ? tr("The bot’s HQ add-on is older than 0.9.26.") : QString()},
+                      {"auth", answer ? answer->auth : QString()}};
+        m_grokChecked.start();
+        m_grokCheckedFor = m_profile;
+        emit voiceConfigChanged();
+        if (!answer || !answer->available) {
+            const QString why = m_grokLive.value("reason").toString();
+            standard(why.isEmpty() ? tr("The bot’s HQ add-on didn’t answer.") : why);
+            return;
+        }
+        m_client.post(Grok::Route + QStringLiteral("/session"), query, QJsonObject(),
+                      [this, config, chat, standard](int status, const QByteArray &body) {
+            if (chat != memoChat())
+                return;
+            const QJsonObject json = QJsonDocument::fromJson(body).object();
+            const auto session = status == 200 ? Grok::Session::from(json) : std::nullopt;
+            if (!session) {
+                QString why = json.value("detail").toString();
+                if (why == QLatin1String("no_credentials"))
+                    why = tr("There’s no xAI login or key on the computer running Hermes.");
+                standard(why.isEmpty() ? tr("HTTP %1").arg(status) : why);
+                return;
+            }
+            // The chat's latest text turns seed the voice.
+            QList<std::pair<bool, QString>> turns;
+            for (int i = 0; i < m_messages.count(); ++i) {
+                const auto &m = m_messages.at(i);
+                if (m.kind == QLatin1String("user") || m.kind == QLatin1String("assistant"))
+                    turns.append({m.kind == QLatin1String("assistant"), ReadAloud::speechText(m.text)});
+            }
+            m_reader.stop();
+            m_memoPlayer.stop();
+            m_talk.beginLive();
+            m_grok.begin(*session, Grok::history(turns), Talk::Config::from(config), m_busy);
+        });
+    });
+}
+
+void Backend::setVoiceEngine(const QString &engine) {
+    const QString chosen = engine == QLatin1String("grok-live") ? engine : QStringLiteral("standard");
+    if (chosen == m_voiceEngine)
+        return;
+    m_voiceEngine = chosen;
+    writeSettings();
+    emit voiceConfigChanged();
+    if (chosen == QLatin1String("grok-live"))
+        checkGrokLive(true);
+}
+
+void Backend::checkGrokLive(bool fresh) {
+    if (!ready() || (!fresh && m_grokCheckedFor == m_profile && m_grokChecked.isValid() && m_grokChecked.elapsed() < 60000))
+        return;
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), m_profile);
+    const QString profile = m_profile;
+    m_client.get(Grok::Route + QStringLiteral("/status"), query, [this, profile](int status, const QByteArray &body) {
+        if (profile != m_profile)
+            return;
+        const auto answer = status == 200 ? Grok::Status::from(QJsonDocument::fromJson(body).object()) : std::nullopt;
+        m_grokLive = {{"checked", true}, {"available", answer && answer->available},
+                      {"reason", answer ? answer->reason
+                                        : status == 404 ? tr("The bot’s HQ add-on is older than 0.9.26.") : tr("The bot’s HQ add-on didn’t answer.")},
+                      {"auth", answer ? answer->auth : QString()}};
+        m_grokChecked.start();
+        m_grokCheckedFor = profile;
+        emit voiceConfigChanged();
     });
 }
 
 void Backend::feedTalkReply(int row, bool pending) {
+    if (m_grok.running() && !pending && row >= 0 && row < m_messages.count() && m_messages.at(row).kind == QLatin1String("assistant")) {
+        m_grok.reply(ReadAloud::speechText(m_messages.at(row).text));
+        return;
+    }
     if (!m_talk.active() || row < 0 || row >= m_messages.count() || m_messages.at(row).kind != QLatin1String("assistant"))
         return;
     Talk::Input in{Talk::Input::Kind::Reply};
