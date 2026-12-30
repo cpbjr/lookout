@@ -6,6 +6,7 @@
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QHash>
+#include <QJsonArray>
 #include <QObject>
 #include <QSet>
 #include <QTimeZone>
@@ -129,6 +130,10 @@ public:
     Q_INVOKABLE QString valueOf(const QString &key) const;
     // What Tiles pins: {kind, value, label, profile, sessionId, sessionTitle}; {} for none.
     Q_INVOKABLE QVariantMap recordInfo(const QString &key) const;
+    // The "hidden" document HQ syncs: what was removed, as "<profile>\x1f<value>" keys.
+    QJsonArray hiddenDocument() const;
+    // Another device's removals join this one's.
+    void adoptHidden(const QJsonArray &keys);
     Q_INVOKABLE QString copyWord(const QString &key) const;
     // Remove: gone from Artifacts in every chat that names it, kept per gateway; nothing on the gateway changes.
     Q_INVOKABLE QString removeTitle(const QString &key) const;
@@ -155,6 +160,8 @@ signals:
     void textChanged();
     void notice(const QString &text);
     void openChat(const QString &profile, const QString &id);
+    // What was removed changed here (the "hidden" document follows).
+    void hiddenChanged();
 
 private:
     struct Chat {

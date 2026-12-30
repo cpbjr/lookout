@@ -131,6 +131,9 @@ public:
     QJsonObject document() const;
     // Another device's copy: `replace` takes it; otherwise both are kept, this one's own on top.
     void adopt(const QJsonObject &document, bool replace);
+    // The sync's three ways: 0 replace, 1 first contact (both kept), 2 rebase (this device's changes on top of the
+    // other's, against what both last agreed on).
+    void adoptSynced(const QJsonObject &document, int merge, const QJsonObject &base);
     void connectionReady();
 
     // Tests: where pictures and files go, how a page is drawn and how a file opens.

@@ -230,6 +230,7 @@ void ArtifactsPage::remove(const QString &key) {
     saveHidden();
     rebuild();
     emit notice(tr("Removed"));
+    emit hiddenChanged();
 }
 
 // ---- What was found, kept per gateway between launches (§5.3)
@@ -811,4 +812,24 @@ QVariantMap ArtifactsPage::recordInfo(const QString &key) const {
     return {{"kind", Artifacts::kindName(r->kind)}, {"value", r->value}, {"label", r->label},
             {"profile", r->profile.isEmpty() ? QStringLiteral("default") : r->profile}, {"sessionId", r->sessionId},
             {"sessionTitle", r->sessionTitle}};
+}
+
+QJsonArray ArtifactsPage::hiddenDocument() const {
+    QStringList keys(m_hidden.cbegin(), m_hidden.cend());
+    keys.sort();
+    // The newest 400, as HQ keeps on the gateway.
+    return QJsonArray::fromStringList(keys.mid(qMax(0, int(keys.size()) - 400)));
+}
+
+void ArtifactsPage::adoptHidden(const QJsonArray &keys) {
+    bool added = false;
+    for (const QJsonValue &v : keys)
+        if (v.isString() && !v.toString().isEmpty() && !m_hidden.contains(v.toString())) {
+            m_hidden.insert(v.toString());
+            added = true;
+        }
+    if (!added)
+        return;
+    saveHidden();
+    rebuild();
 }

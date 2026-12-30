@@ -403,6 +403,7 @@ void ProvidersPage::setScope(const QString &gateway) {
     m_scope = gateway;
     m_off.clear();
     m_names.clear();
+    m_syncOther = {};
     const QJsonObject mine = m_saved.value(gateway).toObject();
     for (const QJsonValue &id : mine.value("off").toArray())
         if (!id.toString().isEmpty())
@@ -977,4 +978,116 @@ void ProvidersPage::makeDefault(const QString &id) {
         emit catalogChanged();
         load();
     });
+}
+
+namespace {
+// One flat entry per choice, so two devices' changes merge choice by choice (HQ's ProviderPrefs.flat).
+QHash<QString, QString> flatPrefs(const QJsonObject &doc) {
+    QHash<QString, QString> out;
+    const QChar z(0);
+    const QJsonObject names = doc.value("providers").toObject();
+    for (auto it = names.begin(); it != names.end(); ++it)
+        if (!it.value().toString().isEmpty())
+            out.insert(QStringLiteral("p") + z + it.key(), it.value().toString());
+    const QJsonObject models = doc.value("models").toObject();
+    for (auto it = models.begin(); it != models.end(); ++it)
+        if (!it.value().toString().isEmpty())
+            out.insert(QStringLiteral("m") + z + it.key(), it.value().toString());
+    for (const QJsonValue &h : doc.value("hidden").toArray())
+        if (!h.toString().isEmpty())
+            out.insert(QStringLiteral("h") + z + h.toString(), QStringLiteral("1"));
+    const QJsonObject extra = doc.value("extra").toObject();
+    for (auto it = extra.begin(); it != extra.end(); ++it) {
+        const QJsonArray list = it.value().toArray();
+        for (int i = 0; i < list.size(); ++i)
+            out.insert(QStringLiteral("x") + z + it.key() + z + list.at(i).toString(), QString::number(i));
+    }
+    return out;
+}
+
+QJsonObject unflatPrefs(const QHash<QString, QString> &flat) {
+    QJsonObject names, models;
+    QStringList hidden;
+    QHash<QString, QList<QPair<int, QString>>> extra;
+    for (auto it = flat.cbegin(); it != flat.cend(); ++it) {
+        const QStringList parts = it.key().split(QChar(0));
+        if (parts.size() < 2)
+            continue;
+        if (parts.at(0) == u"p")
+            names.insert(parts.at(1), it.value());
+        else if (parts.at(0) == u"m")
+            models.insert(parts.at(1), it.value());
+        else if (parts.at(0) == u"h")
+            hidden << parts.at(1);
+        else if (parts.at(0) == u"x" && parts.size() >= 3)
+            extra[parts.at(1)] << QPair<int, QString>{it.value().toInt(), parts.at(2)};
+    }
+    hidden.sort();
+    QJsonObject extras;
+    for (auto it = extra.begin(); it != extra.end(); ++it) {
+        std::sort(it.value().begin(), it.value().end());
+        QJsonArray list;
+        for (const auto &e : it.value())
+            list << e.second;
+        extras.insert(it.key(), list);
+    }
+    return {{"providers", names}, {"models", models}, {"hidden", QJsonArray::fromStringList(hidden)}, {"extra", extras}};
+}
+} // namespace
+
+QJsonObject ProvidersPage::syncDocument() const {
+    QJsonObject names;
+    for (auto it = m_names.cbegin(); it != m_names.cend(); ++it)
+        names.insert(it.key(), it.value());
+    QStringList hidden;
+    for (const QString &id : m_off)
+        hidden << id + QStringLiteral("::*");
+    for (const QJsonValue &h : m_syncOther.value("hidden").toArray())
+        if (!h.toString().endsWith(QLatin1String("::*")))
+            hidden << h.toString();
+    hidden.sort();
+    return {{"providers", names}, {"models", m_syncOther.value("models").toObject()},
+            {"hidden", QJsonArray::fromStringList(hidden)}, {"extra", m_syncOther.value("extra").toObject()}};
+}
+
+void ProvidersPage::adoptSynced(const QJsonObject &document, int merge, const QJsonObject &base) {
+    const QHash<QString, QString> theirs = flatPrefs(document), mine = flatPrefs(syncDocument());
+    QHash<QString, QString> next;
+    if (merge == 0) {
+        next = theirs;
+    } else if (merge == 1) {
+        next = theirs;
+        for (auto it = mine.cbegin(); it != mine.cend(); ++it)
+            next.insert(it.key(), it.value());
+    } else {
+        const QHash<QString, QString> before = flatPrefs(base);
+        QSet<QString> keys;
+        for (const auto *m : {&mine, &theirs, &before})
+            for (auto it = m->cbegin(); it != m->cend(); ++it)
+                keys << it.key();
+        for (const QString &k : keys) {
+            const bool changedHere = mine.value(k) != before.value(k) || mine.contains(k) != before.contains(k);
+            const auto &from = changedHere ? mine : theirs;
+            if (from.contains(k))
+                next.insert(k, from.value(k));
+        }
+    }
+    const QJsonObject doc = unflatPrefs(next);
+    m_names.clear();
+    const QJsonObject names = doc.value("providers").toObject();
+    for (auto it = names.begin(); it != names.end(); ++it)
+        m_names.insert(key(it.key()), it.value().toString());
+    m_off.clear();
+    QJsonArray others;
+    for (const QJsonValue &h : doc.value("hidden").toArray()) {
+        const QString entry = h.toString();
+        if (entry.endsWith(QLatin1String("::*")))
+            m_off.insert(key(entry.chopped(3)));
+        else
+            others << entry;
+    }
+    m_syncOther = {{"models", doc.value("models")}, {"hidden", others}, {"extra", doc.value("extra")}};
+    storeScope();
+    emit changed();
+    emit catalogChanged();
 }

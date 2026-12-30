@@ -145,6 +145,10 @@ public:
     // What settings.json keeps under "providers": each gateway name → {off: [ids], names: {id: name}}.
     void setSaved(const QJsonObject &byGateway);
     QJsonObject saved() const { return m_saved; }
+    // The "providers" document HQ syncs: {providers: {id: name}, models, hidden: ["id::*" for one turned off, ...],
+    // extra}. adoptSynced's merge: 0 replace, 1 first contact (both kept), 2 rebase (this device's changes on top).
+    QJsonObject syncDocument() const;
+    void adoptSynced(const QJsonObject &document, int merge, const QJsonObject &base);
     void setScope(const QString &gateway);
     // Off: in no model menu.
     bool isOff(const QString &slug) const { return m_off.contains(Providers::key(slug)); }
@@ -225,6 +229,9 @@ private:
     QString m_scope;
     QSet<QString> m_off;
     QHash<QString, QString> m_names;
+    // What HQ keeps in the "providers" document that Lookout doesn't show: model names, models left out one by one
+    // and models added by hand. Kept so a write from here doesn't lose them.
+    QJsonObject m_syncOther;
     bool m_loaded = false;
     QString m_error;
     bool m_busy = false;

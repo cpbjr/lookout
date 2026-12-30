@@ -14375,6 +14375,100 @@ private slots:
         QCOMPARE(t->pins().first().label, QString("From the phone"));
     }
 
+    void pinsProvidersAndRemovalsFollowYouBetweenDevices() {
+        // The three-way merge HQ's pins use.
+        const auto ids = [](const QJsonArray &a) {
+            QStringList out;
+            for (const QJsonValue &v : a)
+                out << v.toObject().value("id").toString() + v.toObject().value("n").toString();
+            return out;
+        };
+        const QJsonArray base{QJsonObject{{"id", "a"}}, QJsonObject{{"id", "b"}}, QJsonObject{{"id", "c"}}};
+        const QJsonArray local{QJsonObject{{"id", "new"}}, QJsonObject{{"id", "a"}, {"n", "1"}}, QJsonObject{{"id", "c"}}};
+        const QJsonArray remote{QJsonObject{{"id", "c"}}, QJsonObject{{"id", "b"}}, QJsonObject{{"id", "a"}}, QJsonObject{{"id", "far"}}};
+        QCOMPARE(ids(GatewaySync::merged(remote, local, base)), (QStringList{"new", "c", "a1", "far"}));
+
+        QTemporaryDir dir;
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const auto envelope = [](double at, const QString &by, const QJsonValue &data) {
+            return QJsonObject{{"v", 1}, {"at", at}, {"by", by}, {"data", data}};
+        };
+        const QJsonObject phonePin{{"id", "default\x1fhttps://example.com/phone"}, {"kind", "link"}, {"value", "https://example.com/phone"},
+                                   {"label", "From the phone"}, {"profile", "default"}, {"sessionId", ""}, {"sessionTitle", ""},
+                                   {"pinnedAt", 1767000000.0}, {"version", 2}};
+        gateway.post("/__fixture/sync", {{"meta", QJsonObject{
+            {"hermes-hq-sync.pins", envelope(1000, "iPhone", QJsonObject{{"pins", QJsonArray{phonePin}},
+                                                                         {"pages", QJsonArray{QJsonObject{{"id", "main"}, {"name", "Main"}}}}})},
+            {"hermes-hq-sync.providers", envelope(1000, "iPhone", QJsonObject{{"providers", QJsonObject{{"anthropic", "Claude"}}},
+                                                                              {"models", QJsonObject{{"anthropic::claude-x", "X"}}},
+                                                                              {"hidden", QJsonArray{"anthropic::old-model"}}, {"extra", QJsonObject{}}})},
+            {"hermes-hq-sync.hidden", envelope(1000, "iPhone", QJsonArray{"default\x1f/home/u/old.txt"})}}}});
+        Backend backend;
+        backend.setSettingsPath(dir.path() + "/settings.json");
+        backend.gatewaySync()->setDelay(50);
+        backend.tiles()->setDrawer([](const QString &, const QString &, int, int) { return false; });
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+
+        // The phone's copies come in.
+        QTRY_COMPARE_WITH_TIMEOUT(backend.tiles()->count(), 1, 5000);
+        QCOMPARE(backend.tiles()->pins().first().label, QString("From the phone"));
+        QCOMPARE(backend.providersPage()->nameOf("anthropic"), QString("Claude"));
+        QVERIFY(backend.artifacts()->hiddenDocument().contains("default\x1f/home/u/old.txt"));
+        const auto meta = [&] { return gateway.post("/__fixture/sync").value("meta").toObject(); };
+        const auto data = [&](const QString &name) { return meta().value("hermes-hq-sync." + name).toObject().value("data"); };
+        // Nothing of this device's to add: nothing is written.
+        QTest::qWait(300);
+        QCOMPARE(meta().value("hermes-hq-sync.pins").toObject().value("by").toString(), QString("iPhone"));
+
+        // A pin made here goes up beside the phone's, in HQ's envelope, keeping the fields Lookout doesn't use.
+        backend.tiles()->pin({{"kind", "link"}, {"value", "https://example.com/here"}, {"label", "From Lookout"}, {"profile", "default"}});
+        QTRY_COMPARE_WITH_TIMEOUT(data("pins").toObject().value("pins").toArray().size(), 2, 5000);
+        const QJsonObject written = meta().value("hermes-hq-sync.pins").toObject();
+        QCOMPARE(written.value("v").toInt(), 1);
+        QCOMPARE(written.value("by").toString(), QString("Linux"));
+        QVERIFY(written.value("at").toDouble() > 1000);
+        QCOMPARE(written.value("data").toObject().value("pins").toArray().at(1).toObject().value("version").toInt(), 2);
+
+        // Turning a provider off is HQ's "id::*", and the phone's model names and hidden models stay.
+        backend.settings()->open("providers");
+        QTRY_VERIFY_WITH_TIMEOUT(backend.providersPage()->loaded(), 5000);
+        backend.providersPage()->setOn("openai-codex", false);
+        QTRY_VERIFY_WITH_TIMEOUT(data("providers").toObject().value("hidden").toArray().contains("openai-codex::*"), 5000);
+        QVERIFY(data("providers").toObject().value("hidden").toArray().contains("anthropic::old-model"));
+        QCOMPARE(data("providers").toObject().value("models").toObject().value("anthropic::claude-x").toString(), QString("X"));
+        QCOMPARE(data("providers").toObject().value("providers").toObject().value("anthropic").toString(), QString("Claude"));
+
+        // The phone unpins its own tile and renames a provider: the next roster brings both here.
+        const double later = meta().value("hermes-hq-sync.pins").toObject().value("at").toDouble() + 10;
+        QJsonObject pins = data("pins").toObject();
+        QJsonArray kept;
+        for (const QJsonValue &v : pins.value("pins").toArray())
+            if (v.toObject().value("label").toString() != "From the phone")
+                kept << v;
+        pins.insert("pins", kept);
+        QJsonObject prefs = data("providers").toObject();
+        QJsonObject names = prefs.value("providers").toObject();
+        names.insert("anthropic", "Claude (phone)");
+        prefs.insert("providers", names);
+        gateway.post("/__fixture/sync", {{"meta", QJsonObject{{"hermes-hq-sync.pins", envelope(later, "iPhone", pins)},
+                                                              {"hermes-hq-sync.providers", envelope(later + 5000000000.0, "iPhone", prefs)}}}});
+        backend.gatewaySync()->pullNow();
+        QTRY_COMPARE_WITH_TIMEOUT(backend.tiles()->count(), 1, 5000);
+        QCOMPARE(backend.tiles()->pins().first().label, QString("From Lookout"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.providersPage()->nameOf("anthropic"), QString("Claude (phone)"), 5000);
+        QVERIFY(backend.providersPage()->isOff("openai-codex"));
+
+        // What was agreed is kept, so a restart doesn't write it again.
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            QFile f(dir.path() + "/settings.json");
+            return f.open(QIODevice::ReadOnly) && QJsonDocument::fromJson(f.readAll()).object().value("sync").toObject()
+                                                         .value("Test gateway").toObject().value("pins").toObject().value("base").toDouble() == later;
+        }(), 5000);
+        QVERIFY(!backend.gatewaySync()->pending("pins"));
+    }
+
     void kanbanSaysItsWordsAsHQDoes() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language"); // English, with its plural forms

@@ -858,6 +858,16 @@ curl -s -X POST http://127.0.0.1:9400/__fixture/chats -d '{"tiles-s1": {"profile
 5. Press + New Page, name it Work, then on Main choose ⋯ › Move to Page › Work on the chart: Work 1. Right-click Work and Delete Page…: the chart comes back to Main.
 6. Quit and start Lookout: the tiles and their names are as you left them. Switch to another gateway: its own Tiles show. On your own gateway, pin a page a bot keeps up to date: it draws again while Tiles shows, as often as its page asks.
 
+## O48: Synced pins and settings (Phase 4)
+
+With HQ on a Mac or phone signed in to the same gateway (or a second Lookout on another computer):
+
+1. In HQ, pin an artifact to Tiles. Within a minute it shows in Lookout's Tiles, in the same size and page.
+2. In Lookout, pin another and rename it. HQ shows both, with your name, after its next look.
+3. Unpin a tile in HQ: it goes from Lookout too. Unpin one in Lookout while HQ is closed, then open HQ: it stays gone.
+4. In Lookout's Settings › Providers, turn a provider off and rename another. HQ's Providers shows the same. HQ's own model names and hidden models are still there.
+5. Remove a file in Lookout's Artifacts: it is gone from HQ's Artifacts too.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

@@ -46,6 +46,7 @@
 #include "kanbanpage.h"
 #include "taskspage.h"
 #include "tiles.h"
+#include "gatewaysync.h"
 #include "projects.h"
 #include "sessions.h"
 #include "threads.h"
@@ -479,6 +480,7 @@ public:
     KanbanPage *kanban() { return &m_kanban; }
     TasksPage *tasks() { return &m_tasks; }
     TilesPage *tiles() { return &m_tiles; }
+    GatewaySync *gatewaySync() { return &m_sync; }
     ArtifactsPage *artifacts() { return &m_artifacts; }
     ProjectList *projects() { return &m_projects; }
     CapabilitiesPage *capabilities() { return &m_capabilities; }
@@ -928,6 +930,7 @@ private:
     KanbanPage m_kanban{&m_client, &m_botModel};
     TasksPage m_tasks{&m_client, &m_botModel};
     TilesPage m_tiles{&m_client, &m_botModel};
+    GatewaySync m_sync{&m_client};
     ArtifactsPage m_artifacts{&m_client, &m_botModel};
     ProjectList m_projects{&m_client, &m_botModel};
     CapabilitiesPage m_capabilities{&m_client, &m_botModel};

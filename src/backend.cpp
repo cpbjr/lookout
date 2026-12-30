@@ -344,6 +344,24 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     connect(&m_tiles, &TilesPage::notice, this, &Backend::notice);
     connect(&m_tiles, &TilesPage::openChat, this, [this](const QString &profile, const QString &id) { openChat(profile, id); });
     connect(&m_tiles, &TilesPage::settingsChanged, this, [this] {
+        if (!m_readingSettings) {
+            writeSettings();
+            m_sync.changed(QStringLiteral("pins"));
+        }
+    });
+    // Pins, provider names and what was removed from Artifacts follow you between devices, in HQ's own documents.
+    m_sync.add({QStringLiteral("pins"), [this] { return QJsonValue(m_tiles.document()); },
+                [this](const QJsonValue &data, GatewaySync::Merge merge, const QJsonValue &base) {
+                    m_tiles.adoptSynced(data.toObject(), int(merge), base.toObject());
+                }});
+    m_sync.add({QStringLiteral("providers"), [this] { return QJsonValue(m_providersPage.syncDocument()); },
+                [this](const QJsonValue &data, GatewaySync::Merge merge, const QJsonValue &base) {
+                    m_providersPage.adoptSynced(data.toObject(), int(merge), base.toObject());
+                }});
+    m_sync.add({QStringLiteral("hidden"), [this] { return QJsonValue(m_artifacts.hiddenDocument()); },
+                [this](const QJsonValue &data, GatewaySync::Merge, const QJsonValue &) { m_artifacts.adoptHidden(data.toArray()); }});
+    connect(&m_artifacts, &ArtifactsPage::hiddenChanged, this, [this] { m_sync.changed(QStringLiteral("hidden")); });
+    connect(&m_sync, &GatewaySync::settingsChanged, this, [this] {
         if (!m_readingSettings)
             writeSettings();
     });
@@ -452,8 +470,10 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         emit notice(Diagnostics::failed(reason.isEmpty() ? title : tr("%1: %2").arg(title, reason)));
     });
     connect(&m_providersPage, &ProvidersPage::settingsChanged, this, [this] {
-        if (!m_readingSettings)
+        if (!m_readingSettings) {
             writeSettings();
+            m_sync.changed(QStringLiteral("providers"));
+        }
     });
     connect(&m_capabilities, &CapabilitiesPage::settingsChanged, this, [this] {
         if (!m_readingSettings)
@@ -652,6 +672,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         m_projects.setScope(m_config.name);
         m_providersPage.setScope(m_config.name);
         m_tiles.setScope(m_config.name);
+        m_sync.setScope(m_config.name);
     });
     connect(&m_projects, &ProjectList::moved, this, [this](const QString &profile, const QString &id, const QString &cwd) {
         for (QList<Sessions::Row> *list : {&m_sessionRows, &m_archivedRows})
@@ -1010,6 +1031,7 @@ void Backend::refreshBots(const QString &renamedFrom, const QString &renamedTo) 
             return;
         QJsonObject chosen;
         const QList<BotModel::Bot> bots = rosterFrom(result.toObject(), &chosen);
+        m_sync.pulled(result.toObject());
         m_botModel.set(bots);
         m_profilesPage.setNames(m_botNames);
         if (!renamedFrom.isEmpty() && m_profile == renamedFrom && m_botModel.find(renamedTo))
@@ -1063,6 +1085,8 @@ void Backend::onReady() {
         m_workspace.setStore(m_cachePath.isEmpty() || m_config.name.isEmpty() ? QString()
                              : QDir(m_cachePath + QStringLiteral("/../pages/")).absoluteFilePath(QString::fromLatin1(
                                    QCryptographicHash::hash(m_config.name.toUtf8(), QCryptographicHash::Sha1).toHex().left(16))));
+        // Another device's pins, provider names and removals come in; what waits here goes.
+        m_sync.pulled(result.toObject());
         if (chosen.isEmpty())
             return;
         const QString bot = chosen.value("name").toString(QStringLiteral("default"));
@@ -3541,6 +3565,7 @@ void Backend::readSettings() {
     m_projects.setSaved(settings.value("projects").toObject());
     m_providersPage.setSaved(settings.value("providers").toObject());
     m_tiles.setSaved(settings.value("tiles").toObject());
+    m_sync.setSaved(settings.value("sync").toObject());
     m_capabilities.setSavedSettings(settings.value("capabilities").toObject());
     m_connectApps.setSaved(settings.value("connect_apps").toObject());
     m_browser.setSaved(settings.value("browser_previews").toObject());
@@ -3607,6 +3632,11 @@ void Backend::writeSettings() {
         settings.remove("providers");
     else
         settings.insert("providers", providers);
+    const QJsonObject sync = m_sync.saved();
+    if (sync.isEmpty())
+        settings.remove("sync");
+    else
+        settings.insert("sync", sync);
     const QJsonObject tiles = m_tiles.saved();
     if (tiles.isEmpty())
         settings.remove("tiles");

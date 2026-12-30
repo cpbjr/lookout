@@ -3801,6 +3801,15 @@ def handler(gateway):
 
         def do_POST(self):
             path = self.path.split('?')[0]
+            if path == '/__fixture/sync':
+                # The default bot's ui_meta, as another device's sync writes it: {"meta": {key: value or null}}.
+                with LOCK:
+                    for key, value in (self.body_json().get('meta') or {}).items():
+                        if value is None:
+                            DEFAULT_META.pop(key, None)
+                        else:
+                            DEFAULT_META[key] = value
+                    return self.reply(200, {'meta': copy.deepcopy(DEFAULT_META), 'configures': len(STATE['configures'])})
             if path == '/__fixture/tasks':
                 with LOCK:
                     return self.reply(200, push_fixture(self.body_json()))

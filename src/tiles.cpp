@@ -20,6 +20,7 @@
 #include "attachments.h"
 #include "diagnostics.h"
 #include "gatewayclient.h"
+#include "gatewaysync.h"
 #include "sessions.h"
 
 namespace Tiles {
@@ -732,4 +733,21 @@ void TilesPage::connectionReady() {
     ++m_generation;
     m_reading.clear();
     drawAll();
+}
+
+void TilesPage::adoptSynced(const QJsonObject &document, int merge, const QJsonObject &base) {
+    if (merge == 0) {
+        adopt(document, true);
+        store();
+        return;
+    }
+    if (merge == 1) {
+        adopt(document, false);
+        return;
+    }
+    const QJsonObject mine = this->document();
+    QJsonObject next{{"pins", GatewaySync::merged(document.value("pins").toArray(), mine.value("pins").toArray(), base.value("pins").toArray())},
+                     {"pages", GatewaySync::merged(document.value("pages").toArray(), mine.value("pages").toArray(), base.value("pages").toArray())}};
+    adopt(next, true);
+    store();
 }
