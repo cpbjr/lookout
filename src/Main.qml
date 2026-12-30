@@ -301,9 +301,11 @@ ApplicationWindow {
         objectName: "stopShortcut"
         sequence: "Esc"
         // While a queued message is being edited, Esc ends the edit; Stop waits for that.
-        enabled: win.editing || win.finding || (backend.busy && backend.ready)
+        enabled: win.editing || win.finding || (backend.busy && backend.ready) || backend.dictation.active
         onActivated: {
-            if (win.finding)
+            if (backend.dictation.active)
+                backend.dictation.cancel() // Esc throws a dictation away; nothing is typed
+            else if (win.finding)
                 win.closeFind()
             else if (win.queueEditing)
                 win.cancelQueueEdit()
@@ -323,6 +325,13 @@ ApplicationWindow {
         sequence: "Ctrl+Shift+D"
         enabled: backend.approvals.count > 0
         onActivated: backend.denyOldest()
+    }
+    // Dictate with Hermes: start, and again to stop and type the words.
+    Shortcut {
+        objectName: "dictateShortcut"
+        sequence: "Ctrl+Shift+S"
+        enabled: backend.dictation.active || (backend.ready && !win.editing && backend.memo.phase === "idle")
+        onActivated: backend.dictate()
     }
     Shortcut { sequence: "Ctrl+End"; onActivated: { chat.following = true; chat.positionViewAtEnd() } }
     Shortcut { sequence: "Ctrl+Home"; onActivated: { chat.following = false; chat.positionViewAtBeginning() } }
@@ -505,6 +514,15 @@ ApplicationWindow {
         function onPrefill(text) {
             composer.text = text
             composer.cursorPosition = text.length
+            composer.forceActiveFocus()
+        }
+        // Dictated words go where the cursor is, with a space before them when the text there needs one.
+        function onDictated(text) {
+            const at = composer.cursorPosition
+            const before = composer.text.slice(0, at)
+            const words = before.length > 0 && !/\s$/.test(before) ? " " + text : text
+            composer.insert(at, words)
+            composer.cursorPosition = at + words.length
             composer.forceActiveFocus()
         }
         function onPrefillConnectApps(text) {
@@ -1882,6 +1900,15 @@ ApplicationWindow {
                             }
                         }
                         Button {
+                            objectName: "memoNoticeAction"
+                            visible: backend.memo.notice.action === "dictate"
+                            flat: true
+                            focusPolicy: Qt.NoFocus
+                            font.capitalization: Font.MixedCase
+                            text: qsTr("Try Again")
+                            onClicked: backend.noticeAction(backend.memo.notice.action)
+                        }
+                        Button {
                             visible: (backend.memo.notice.detail || "").length > 0 || backend.memo.notice.tone === "error"
                             flat: true
                             focusPolicy: Qt.NoFocus
@@ -2025,6 +2052,72 @@ ApplicationWindow {
                         }
                     }
 
+                    // While a dictation records, its row takes the field's place (spec 3x-talk, §8).
+                    RowLayout {
+                        objectName: "dictationBar"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 44
+                        visible: backend.dictation.active
+                        spacing: 10
+                        Button {
+                            objectName: "dictationCancel"
+                            flat: true
+                            focusPolicy: Qt.NoFocus
+                            text: "✕"
+                            enabled: backend.dictation.phase !== "transcribing"
+                            Accessible.name: qsTr("Cancel dictation")
+                            onClicked: backend.dictation.cancel()
+                        }
+                        BusyIndicator {
+                            visible: backend.dictation.phase !== "recording"
+                            running: visible
+                            Layout.preferredWidth: 20
+                            Layout.preferredHeight: 20
+                        }
+                        Label {
+                            visible: backend.dictation.phase === "recording"
+                            text: "🎙"
+                            color: theme.accent
+                        }
+                        Label {
+                            objectName: "dictationTitle"
+                            text: backend.dictation.phase === "transcribing" ? qsTr("Transcribing")
+                                  : backend.dictation.phase === "starting" ? qsTr("Starting…") : qsTr("Dictating")
+                            font.bold: true
+                            Accessible.name: text + ", " + backend.dictation.time
+                        }
+                        Label {
+                            objectName: "dictationTime"
+                            text: backend.dictation.time
+                            color: backend.dictation.nearLimit ? theme.colors.orange : theme.colors.muted
+                            font.family: "monospace"
+                        }
+                        Row {
+                            spacing: 3
+                            Layout.alignment: Qt.AlignVCenter
+                            Repeater {
+                                model: backend.dictation.bars
+                                delegate: Rectangle {
+                                    required property var modelData
+                                    width: 3
+                                    radius: 1.5
+                                    height: 4 + 16 * modelData
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: theme.accent
+                                }
+                            }
+                        }
+                        Item { Layout.fillWidth: true }
+                        Button {
+                            objectName: "dictationDone"
+                            flat: true
+                            focusPolicy: Qt.NoFocus
+                            font.capitalization: Font.MixedCase
+                            visible: backend.dictation.phase === "recording"
+                            text: qsTr("Done")
+                            onClicked: backend.dictation.done()
+                        }
+                    }
                     // While a voice memo records or waits in review, the recorder takes the field's place.
                     MemoBar {
                         Layout.fillWidth: true
@@ -2033,7 +2126,7 @@ ApplicationWindow {
                     // The box wraps and grows with what's typed, up to about eight lines, then it scrolls,
                     // as the room's composer does (spec 3x-composer).
                     ScrollView {
-                        visible: ["holding", "locked", "ending", "review"].indexOf(backend.memo.phase) < 0
+                        visible: ["holding", "locked", "ending", "review"].indexOf(backend.memo.phase) < 0 && !backend.dictation.active
                         Layout.fillWidth: true
                         Layout.maximumHeight: 160
                         ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
@@ -2119,6 +2212,7 @@ ApplicationWindow {
                         Layout.alignment: Qt.AlignBottom
                         visible: (backend.memo.phase === "idle" || backend.memo.phase === "pressing" || backend.memo.phase === "holding")
                                  && composer.text.length === 0 && backend.tray.count === 0 && !win.editing && !backend.memo.hasDraft
+                                 && !backend.dictation.active
                         enabled: backend.ready && backend.chatViewOnlyReason.length === 0
                         highlighted: backend.memo.phase === "holding"
                         Accessible.name: qsTr("Record Voice Memo")
@@ -2165,6 +2259,14 @@ ApplicationWindow {
                                 text: qsTr("Record Voice Memo")
                                 onTriggered: backend.memo.open()
                             }
+                            MenuItem {
+                                objectName: "voiceMenuDictate"
+                                // Known off from the gateway's settings: say so, rather than fail after a take.
+                                text: backend.speechToTextOn ? qsTr("Dictate with Hermes")
+                                                             : qsTr("Dictate with Hermes") + "  ·  " + qsTr("Speech to Text is off")
+                                enabled: backend.speechToTextOn
+                                onTriggered: backend.dictate()
+                            }
                             MenuSeparator {}
                             MenuItem {
                                 objectName: "voiceMenuReadReplies"
@@ -2188,19 +2290,22 @@ ApplicationWindow {
                         // One button: Save while a queued message is edited, Stop while a reply runs and nothing is
                         // typed, Send otherwise. Right-click it to choose how this one message goes.
                         readonly property bool memoSends: backend.memo.phase === "locked" || backend.memo.phase === "review"
+                        // While a dictation runs it's Stop Dictation: a tick, which stops and types the words.
+                        readonly property bool dictating: backend.dictation.active
                         readonly property bool typed: composer.text.trim().length > 0 || (backend.tray.count > 0 && !win.editing)
                                                       || (backend.memo.hasDraft && !win.editing)
                         readonly property bool stops: backend.busy && !typed && !win.editing
-                        text: memoSends ? qsTr("Send") : win.queueEditing ? qsTr("Save") : win.editingKey !== 0 ? qsTr("Send edit") : stops ? qsTr("Stop") : qsTr("Send")
+                        text: dictating ? "✓" : memoSends ? qsTr("Send") : win.queueEditing ? qsTr("Save") : win.editingKey !== 0 ? qsTr("Send edit") : stops ? qsTr("Stop") : qsTr("Send")
+                        Accessible.name: dictating ? qsTr("Stop Dictation") : text
                         highlighted: true
                         // An edit of a sent message waits for the reply to end, like the rest of its menu.
                         // Photos and files go once every one of them is up.
                         visible: backend.memo.phase !== "holding"
-                        enabled: memoSends || (backend.ready && backend.chatViewOnlyReason.length === 0
+                        enabled: (dictating && backend.dictation.phase !== "transcribing") || (!dictating && memoSends) || (!dictating && backend.ready && backend.chatViewOnlyReason.length === 0
                                  && (stops || (typed && backend.tray.ready)) && !(win.editingKey !== 0 && backend.busy))
                         focusPolicy: Qt.NoFocus
                         Layout.alignment: Qt.AlignBottom
-                        onClicked: memoSends ? backend.memo.send() : stops ? backend.stop() : win.sendComposer()
+                        onClicked: dictating ? backend.dictation.done() : memoSends ? backend.memo.send() : stops ? backend.stop() : win.sendComposer()
                         TapHandler {
                             acceptedButtons: Qt.RightButton
                             enabled: composer.text.trim().length > 0 && backend.tray.count === 0 && !win.editing && backend.ready
@@ -2860,6 +2965,7 @@ ApplicationWindow {
                     { keys: "Ctrl+N", action: qsTr("Start a new chat") },
                     { keys: "Ctrl+Shift+A", action: qsTr("Approve the oldest command once") },
                     { keys: "Ctrl+Shift+D", action: qsTr("Deny the oldest command") },
+                    { keys: "Ctrl+Shift+S", action: qsTr("Dictate with Hermes, and stop to type the words") },
                     { keys: "Ctrl+End", action: qsTr("Go to the newest message") },
                     { keys: "Ctrl+Home", action: qsTr("Go to the oldest message shown") },
                     { keys: "Ctrl+G", action: qsTr("Switch to another gateway") },

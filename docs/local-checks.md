@@ -899,6 +899,15 @@ With mpv installed and Text to Speech working on your gateway:
 3. Switch to another chat and back: nothing is read. Untick it in a chat's right-click menu in the sidebar: the next reply stays quiet.
 4. With it on, record a hands-free voice memo while a reply runs: the reply is read once you send or delete the memo.
 
+## O52: Dictate with Hermes (Phase 6)
+
+With a microphone, and speech to text on at your gateway:
+
+1. Type "Note:" in the message field, then press Ctrl+Shift+S. The field turns into "Dictating 0:00" with moving bars, and Send shows a ✓.
+2. Say a sentence, then press ✓ (or Done, or Ctrl+Shift+S again): "Transcribing" shows briefly, then your words appear after "Note:" with a space. Nothing is sent to the bot.
+3. Start again and press Esc: nothing is typed.
+4. Right-click the 🎙 (empty field): Dictate with Hermes is in the menu. With speech to text off at your gateway, it's greyed out and says so.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

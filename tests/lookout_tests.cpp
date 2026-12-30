@@ -3460,6 +3460,113 @@ private slots:
         QCOMPARE(backend.reader()->state(), QString("idle"));
     }
 
+    void dictationTypesWhatWasSaid() {
+        // The limit is the gateway's, in whole seconds, 1…600, and 120 when it's missing.
+        QCOMPARE(Dictation::clampLimit(QJsonValue()), 120.0);
+        QCOMPARE(Dictation::clampLimit(45.9), 45.0);
+        QCOMPARE(Dictation::clampLimit(0.2), 1.0);
+        QCOMPARE(Dictation::clampLimit(9000), 600.0);
+        QCOMPARE(Dictation::clampLimit("30"), 30.0);
+        QCOMPARE(Dictation::warnAt(120), 110.0);
+        QCOMPARE(Dictation::warnAt(10), 5.0);
+
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        QTemporaryDir dir;
+        Backend backend;
+        FakeMemoEngine engine;
+        backend.setDictationEngine(&engine);
+        backend.setMemoDirectory(dir.path() + "/memos");
+        double ms = 0;
+        backend.dictation()->setClock([&] { return ms; });
+        QSignalSpy dictated(&backend, &Backend::dictated);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        const int prompts = gateway.state().value("prompts").toArray().size();
+
+        // Start, talk, stop: the words come back for the field, and nothing goes to the bot.
+        backend.dictate();
+        QCOMPARE(backend.dictation()->phase(), QString("starting"));
+        QTRY_COMPARE(backend.dictation()->phase(), QString("recording"));
+        QTRY_VERIFY(!gateway.state().value("leases").toArray().isEmpty());
+        QCOMPARE(gateway.state().value("leases").toArray().last().toObject().value("kind").toString(), QString("stt"));
+        QVERIFY(gateway.state().value("leases").toArray().last().toObject().value("lease").toString().startsWith("lookout:voice-input:"));
+        ms = 7200;
+        QTRY_COMPARE(backend.dictation()->time(), QString("0:07"));
+        backend.dictate(); // again: stop and transcribe
+        QCOMPARE(backend.dictation()->phase(), QString("transcribing"));
+        QTRY_COMPARE_WITH_TIMEOUT(dictated.count(), 1, 5000);
+        QCOMPARE(dictated.at(0).at(0).toString(), QString("Pick up milk on the way home."));
+        QCOMPARE(backend.dictation()->phase(), QString("idle"));
+        const QJsonObject call = gateway.post("/__fixture/stt").value("calls").toArray().last().toObject();
+        QCOMPARE(call.value("mime_type").toString(), QString("audio/x-m4a"));
+        QVERIFY(!QFile::exists(engine.path)); // the take is thrown away once its words are in
+        QTRY_VERIFY(gateway.state().value("leases").toArray().last().toObject().value("active") == QJsonValue(false));
+        QCOMPARE(gateway.state().value("prompts").toArray().size(), prompts);
+
+        // Cancel throws it away: nothing is typed, nothing is sent to be transcribed.
+        const int calls = gateway.post("/__fixture/stt").value("calls").toArray().size();
+        backend.dictate();
+        QTRY_COMPARE(backend.dictation()->phase(), QString("recording"));
+        backend.dictation()->cancel();
+        QCOMPARE(backend.dictation()->phase(), QString("idle"));
+        QTest::qWait(100);
+        QVERIFY(!QFile::exists(engine.path));
+        QCOMPARE(gateway.post("/__fixture/stt").value("calls").toArray().size(), calls);
+        QCOMPARE(dictated.count(), 1);
+
+        // Nothing heard: a warning, and Try Again starts a new one.
+        gateway.post("/__fixture/stt", {{"transcript", "  "}});
+        backend.dictate();
+        QTRY_COMPARE(backend.dictation()->phase(), QString("recording"));
+        backend.dictation()->done();
+        QTRY_COMPARE_WITH_TIMEOUT(backend.memo()->notice().value("title").toString(), QString("No Speech Detected"), 5000);
+        QCOMPARE(backend.memo()->notice().value("message").toString(), QString("Try recording again."));
+        QCOMPARE(backend.memo()->notice().value("action").toString(), QString("dictate"));
+        backend.noticeAction("dictate");
+        QVERIFY(backend.memo()->notice().isEmpty());
+        QTRY_COMPARE(backend.dictation()->phase(), QString("recording"));
+        backend.dictation()->cancel();
+
+        // The gateway's reason, word for word.
+        gateway.post("/__fixture/stt", {{"transcript", "Fine."}, {"status", 400}});
+        backend.dictate();
+        QTRY_COMPARE(backend.dictation()->phase(), QString("recording"));
+        backend.dictation()->done();
+        QTRY_COMPARE_WITH_TIMEOUT(backend.memo()->notice().value("title").toString(), QString("Voice Transcription Failed"), 5000);
+        QCOMPARE(backend.memo()->notice().value("message").toString(), QString("Transcription failed"));
+        gateway.post("/__fixture/stt", {{"status", QJsonValue()}});
+
+        // At the limit it stops and transcribes by itself, with a warning first.
+        backend.dictation()->setLimit(20);
+        ms = 0;
+        backend.dictate();
+        QTRY_COMPARE(backend.dictation()->phase(), QString("recording"));
+        ms = 10500;
+        QTRY_VERIFY(backend.dictation()->nearLimit());
+        ms = 20100;
+        QTRY_COMPARE_WITH_TIMEOUT(dictated.count(), 2, 5000);
+        QCOMPARE(dictated.at(1).at(0).toString(), QString("Fine."));
+
+        // A microphone that won't start says so.
+        engine.failWith = "no-microphone";
+        backend.dictate();
+        QTRY_COMPARE(backend.memo()->notice().value("title").toString(), QString("Voice Recording Failed"));
+        QCOMPARE(backend.memo()->notice().value("message").toString(), QString("No microphone is connected."));
+        QCOMPARE(backend.dictation()->phase(), QString("idle"));
+        engine.failWith.clear();
+
+        // Speech to Text off on the gateway: known before a take, and said plainly.
+        gateway.post("/__fixture/stt", {{"enabled", false}});
+        backend.reconnect();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.speechToTextOn(), 8000);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready(), 8000);
+        backend.dictate();
+        QCOMPARE(backend.dictation()->phase(), QString("idle"));
+        QCOMPARE(backend.memo()->notice().value("title").toString(), QString("Voice Unavailable"));
+        gateway.post("/__fixture/stt", {{"enabled", true}});
+    }
+
     void modelNamesReadLikeHQs() {
         // HQ's vectors (spec 1x-menus, §2.2), computed by running the web app's own code.
         const QList<std::tuple<QString, QString, QString>> vectors{
@@ -16184,6 +16291,35 @@ private slots:
         QMetaObject::invokeMethod(voiceMenu, "close");
         QTRY_VERIFY(!voiceMenu->property("visible").toBool());
         backend.setReadRepliesAloud(false);
+
+        // Dictate with Hermes: the row takes the field's place, Send becomes the tick, and the words are typed
+        // after what's there.
+        FakeMemoEngine dictationEngine;
+        backend.setDictationEngine(&dictationEngine);
+        composerField->setProperty("text", "Note:");
+        composerField->setProperty("cursorPosition", 5);
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        composerField->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_COMPARE(backend.dictation()->phase(), QString("recording"));
+        auto *dictationBar = item(window->contentItem(), "dictationBar");
+        QTRY_VERIFY(dictationBar && dictationBar->isVisible());
+        QCOMPARE(item(dictationBar, "dictationTitle")->property("text").toString(), QString("Dictating"));
+        auto *send = item(window->contentItem(), "sendButton");
+        QCOMPARE(send->property("text").toString(), QString("✓"));
+        QVERIFY(send->property("enabled").toBool());
+        QMetaObject::invokeMethod(send, "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(composerField->property("text").toString(), QString("Note: Pick up milk on the way home."), 5000);
+        QTRY_VERIFY(!dictationBar->isVisible());
+        QCOMPARE(send->property("text").toString(), QString("Send"));
+        // Esc throws one away.
+        QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_COMPARE(backend.dictation()->phase(), QString("recording"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_COMPARE(backend.dictation()->phase(), QString("idle"));
+        QCOMPARE(composerField->property("text").toString(), QString("Note: Pick up milk on the way home."));
+        composerField->setProperty("text", "");
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }

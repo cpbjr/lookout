@@ -48,6 +48,7 @@
 #include "tiles.h"
 #include "gatewaysync.h"
 #include "screen.h"
+#include "dictation.h"
 #include "memo.h"
 #include "projects.h"
 #include "sessions.h"
@@ -218,6 +219,8 @@ class Backend : public QObject {
     Q_PROPERTY(bool readRepliesAloud READ readRepliesAloud WRITE setReadRepliesAloud NOTIFY readRepliesAloudChanged)
     // The gateway's Speech to Text, as last read for this bot: false only when it says it's off.
     Q_PROPERTY(bool speechToTextOn READ speechToTextOn NOTIFY voiceConfigChanged)
+    // Dictate with Hermes (spec 3x-talk, §8).
+    Q_PROPERTY(QObject *dictation READ dictation CONSTANT)
     // The model the next reply uses, its provider, reasoning and Fast, as the gateway last said, with a
     // switch made here shown at once (spec 1x-menus, §2).
     Q_PROPERTY(QString model READ model NOTIFY modelChanged)
@@ -407,6 +410,12 @@ public:
     bool readRepliesAloud() const { return m_readRepliesChosen ? m_readReplies : m_gatewayAutoTts; }
     void setReadRepliesAloud(bool on);
     bool speechToTextOn() const { return m_sttOn; }
+    Dictation *dictation() { return &m_dictation; }
+    void setDictationEngine(Memo::Engine *engine) { m_dictation.setEngine(engine); }
+    // Starts a dictation into this chat's message field, or stops the one running (its words are typed).
+    Q_INVOKABLE void dictate();
+    // A notice's button: "dictate" tries again.
+    Q_INVOKABLE void noticeAction(const QString &action);
     // Reads the gateway's models; kept for 30 seconds unless `refresh`.
     Q_INVOKABLE void loadModels(bool refresh = false);
     // ⋯ › Model Prices: the sections {id, title, rows, footer}, narrowed by every word typed.
@@ -689,6 +698,8 @@ signals:
     // A word for under the composer, gone after a moment: a correction that couldn't join the reply.
     void notice(const QString &text);
     void readRepliesAloudChanged();
+    // Dictated words, for the message field where the cursor is.
+    void dictated(const QString &text);
     void voiceConfigChanged();
     void modelChanged();
     void modelsChanged();
@@ -840,6 +851,9 @@ private:
     QString m_voiceInstall;           // this computer's warm-up lease name
     QString m_readLease;              // the gateway and bot whose voice is held warm, or empty
     int m_readAfterMemo = 0;          // a reply that finished while a memo recorded
+    Dictation m_dictation;
+    Memo::Engine *m_dictationEngine = nullptr;
+    void voiceLease(const QString &kind, const QString &name, bool active);
     void readReplyIfAsked(int key);
     void holdReadLease();
     QString m_settingsPath;

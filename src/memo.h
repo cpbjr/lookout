@@ -206,7 +206,8 @@ public:
     Q_INVOKABLE void copyNotice();
     // A memo handed back to its chat (a failed send, one Stop withdrew).
     void addDraft(const QString &chat, const File &file, const QString &text = {});
-    void showNotice(const QString &tone, const QString &title, const QString &message, const QString &detail = {});
+    void showNotice(const QString &tone, const QString &title, const QString &message, const QString &detail = {},
+                    const QString &action = {});
 
     QString phase() const { return m_state.phase; }
     double seconds() const { return m_state.seconds; }

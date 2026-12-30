@@ -363,6 +363,47 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         return sendMemo(file, chat, typed);
     });
     connect(&m_memo, &MemoRecorder::recordingStarts, &m_memoPlayer, &MemoPlayer::stop);
+    // Dictation: its own microphone take, never sent to the bot; the words land in the field of the chat it began in.
+    m_dictationEngine = new Memo::QtEngine(this);
+    m_dictation.setEngine(m_dictationEngine);
+    connect(&m_dictation, &Dictation::recordingStarts, &m_reader, &ReadAloud::stop);
+    connect(&m_dictation, &Dictation::recordingStarts, &m_memoPlayer, &MemoPlayer::stop);
+    connect(&m_dictation, &Dictation::lease, this, [this](bool active) {
+        voiceLease(QStringLiteral("stt"), QStringLiteral("voice-input"), active);
+    });
+    connect(&m_dictation, &Dictation::problem, this, [this](const QString &tone, const QString &title, const QString &message, const QString &detail) {
+        m_memo.showNotice(tone, title, message, detail, QStringLiteral("dictate"));
+    });
+    connect(&m_dictation, &Dictation::heard, this, [this](const QString &chat, const QString &text) {
+        if (chat == memoChat())
+            emit dictated(text);
+    });
+    m_dictation.setTranscriber([this](const QString &path, std::function<void(const QString &, const QString &)> done) {
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly)) {
+            done({}, tr("Lookout can't read the recording."));
+            return;
+        }
+        const QByteArray bytes = f.readAll();
+        QUrlQuery query;
+        query.addQueryItem(QStringLiteral("profile"), m_profile);
+        m_client.post(QStringLiteral("/api/audio/transcribe"), query,
+                      QJsonObject{{"data_url", QStringLiteral("data:audio/x-m4a;base64,") + QString::fromLatin1(bytes.toBase64())},
+                                  {"mime_type", QStringLiteral("audio/x-m4a")}},
+                      [done](int status, const QByteArray &body) {
+            const QJsonObject answer = QJsonDocument::fromJson(body).object();
+            if (status == 0) {
+                done({}, tr("The computer running Hermes isn't reachable right now. Try again when it reconnects."));
+                return;
+            }
+            if (status != 200 || answer.value("ok") == QJsonValue(false)) {
+                const QString why = answer.value("detail").toString();
+                done({}, why.isEmpty() ? tr("HTTP %1").arg(status) : why);
+                return;
+            }
+            done(answer.value("transcript").toString(), {});
+        });
+    });
     // One sound at a time: a memo that records or plays stops a reading, and a reading stops a memo playing.
     connect(&m_memo, &MemoRecorder::recordingStarts, &m_reader, &ReadAloud::stop);
     connect(&m_memoPlayer, &MemoPlayer::changed, this, [this] {
@@ -390,6 +431,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     });
     connect(this, &Backend::chatChanged, this, [this] {
         holdReadLease();
+        m_dictation.leave(memoChat()); // leaving the chat throws a take away
         m_memo.setChat(memoChat());
         m_memo.setBotName(m_botName);
         m_memoPlayer.setProfile(m_profile);
@@ -2517,6 +2559,7 @@ void Backend::readDisplayConfig() {
         const QJsonObject config = QJsonDocument::fromJson(body).object();
         const QJsonValue autoTts = config.value("voice").toObject().value("auto_tts");
         const bool speak = autoTts.toBool(false) || autoTts.toString().compare(QLatin1String("true"), Qt::CaseInsensitive) == 0;
+        m_dictation.setLimit(config.value("voice").toObject().value("max_recording_seconds"));
         const QJsonValue stt = config.value("stt").toObject().value("enabled");
         const bool sttOn = !(stt == QJsonValue(false) || stt.toString().compare(QLatin1String("false"), Qt::CaseInsensitive) == 0);
         if (sttOn != m_sttOn) {
@@ -4072,6 +4115,45 @@ void Backend::setReadRepliesAloud(bool on) {
     if (!on)
         m_reader.stop();
     holdReadLease();
+}
+
+void Backend::dictate() {
+    if (m_dictation.active()) {
+        m_dictation.done();
+        return;
+    }
+    if (!ready() || !chatViewOnlyReason().isEmpty() || m_memo.phase() != QLatin1String("idle"))
+        return;
+    if (!m_sttOn) {
+        m_memo.showNotice(QStringLiteral("warning"), tr("Voice Unavailable"),
+                          tr("Speech to Text is off on your gateway. Turn it on in its voice settings, then try again."));
+        return;
+    }
+    m_dictation.setDirectory(m_memoDir.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::TempLocation)
+                                                 : m_memoDir + QStringLiteral("/takes"));
+    m_memo.closeNotice();
+    m_dictation.start(memoChat());
+}
+
+void Backend::noticeAction(const QString &action) {
+    m_memo.closeNotice();
+    if (action == QLatin1String("dictate"))
+        dictate();
+}
+
+// A warm-up lease on the bot's gateway (spec 3x-talk, §3.5): fired and forgotten.
+void Backend::voiceLease(const QString &kind, const QString &name, bool active) {
+    if (m_client.status() != GatewayClient::Status::Connected)
+        return;
+    if (m_voiceInstall.isEmpty()) {
+        m_voiceInstall = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        writeSettings();
+    }
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), m_profile);
+    m_client.post(QStringLiteral("/api/audio/") + kind + QStringLiteral("-lease"), query,
+                  QJsonObject{{"active", active}, {"lease", QStringLiteral("lookout:") + name + QLatin1Char(':') + m_voiceInstall}},
+                  [](int, const QByteArray &) {});
 }
 
 // A reply that has just finished in the chat on screen is read once, if Read Replies Aloud is on. Replies the

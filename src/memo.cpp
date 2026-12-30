@@ -780,8 +780,9 @@ QVariantList MemoRecorder::reviewPeaks() const {
     return out;
 }
 
-void MemoRecorder::showNotice(const QString &tone, const QString &title, const QString &message, const QString &detail) {
-    m_notice = {{"tone", tone}, {"title", title}, {"message", message}, {"detail", detail}};
+void MemoRecorder::showNotice(const QString &tone, const QString &title, const QString &message, const QString &detail,
+                              const QString &action) {
+    m_notice = {{"tone", tone}, {"title", title}, {"message", message}, {"detail", detail}, {"action", action}};
     emit changed();
 }
 
