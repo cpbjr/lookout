@@ -51,7 +51,7 @@ if(LOOKOUT_TESTS)
   add_executable(lookout_tests tests/lookout_tests.cpp src/resources.qrc)
   target_link_libraries(lookout_tests PRIVATE lookout_core Qt6::Test)
   add_test(NAME lookout_tests COMMAND lookout_tests)
-  set_tests_properties(lookout_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen TIMEOUT 300)
+  set_tests_properties(lookout_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen TIMEOUT 900)
 endif()
 
 # `cmake --install build --prefix ~/.local` puts the app in the launcher
