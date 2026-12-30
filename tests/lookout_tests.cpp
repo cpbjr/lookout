@@ -4155,7 +4155,9 @@ private slots:
         QCOMPARE(prompt.value("surface").toString(), QString("voice-live"));
         QVERIFY(prompt.value("voice_context").toString().contains("User: Book a table\nVoice assistant: Mm-hmm.\nUser: for two at seven."));
         QTRY_VERIFY_WITH_TIMEOUT(!openai.find("session.commentary.append", "d1").isEmpty(), 8000);
-        QVERIFY(openai.find("session.commentary.append", "d1").value("content").toString().startsWith("Hello from the fake gateway."));
+        // The reply goes a sentence at a time while it streams: the first before the turn ends, then the rest.
+        QCOMPARE(openai.find("session.commentary.append", "d1").value("content").toString(), QString("Hello from the fake gateway."));
+        QTRY_VERIFY_WITH_TIMEOUT(openai.heard("\"content\":\"Lookout is streaming this reply.\""), 8000);
         // Its voice plays, then it listens again.
         openai.speak(15);
         QTRY_COMPARE_WITH_TIMEOUT(talk->phase(), QString("speaking"), 5000);

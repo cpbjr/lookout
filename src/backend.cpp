@@ -2493,6 +2493,8 @@ void Backend::onEvent(const QString &type, const QString &sessionId, const QJson
             row = m_messages.count() - 1;
         }
         m_messages.update(row, m_messages.at(row).text + payload.value("text").toString(), true);
+        if (m_live.running())
+            m_live.partial(m_messages.at(row).key, ReadAloud::speechText(m_messages.at(row).text));
     } else if (type == QLatin1String("message.complete")) {
         // A stopped turn ends with the part it had already sent, and that part belongs in the bubble
         // the stop sealed. A completed reply is never dropped, even when a stop did not reach it.
@@ -4592,7 +4594,7 @@ void Backend::checkLiveVoice(bool fresh) {
 
 void Backend::feedTalkReply(int row, bool pending) {
     if (m_live.running() && !pending && row >= 0 && row < m_messages.count() && m_messages.at(row).kind == QLatin1String("assistant")) {
-        m_live.reply(ReadAloud::speechText(m_messages.at(row).text));
+        m_live.reply(m_messages.at(row).key, ReadAloud::speechText(m_messages.at(row).text));
         return;
     }
     if (!m_talk.active() || row < 0 || row >= m_messages.count() || m_messages.at(row).kind != QLatin1String("assistant"))

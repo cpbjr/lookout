@@ -21,6 +21,8 @@ public:
     virtual void interrupt() = 0;
     virtual void close() = 0;
     virtual bool speaking() const = 0;
+    // Whether a reply can go out a sentence at a time while it streams (GPT-Live), or only whole (Grok Live).
+    virtual bool streams() const { return false; }
     // Tests: the microphone and speaker are left out, and sound is fed by hand.
     virtual void setSilent(bool silent) = 0;
     virtual void feedMicrophone(const QByteArray &pcm) = 0;

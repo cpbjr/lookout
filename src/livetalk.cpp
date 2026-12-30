@@ -197,18 +197,47 @@ void LiveTalk::turnRunning(bool running) {
     touch();
 }
 
-void LiveTalk::reply(const QString &speech) {
+void LiveTalk::partial(int key, const QString &speech) {
+    // Whole sentences go to a voice that takes them while the reply streams (spec 3x-gpt-live, §4).
+    if (!m_voice || !m_ready || m_call.isEmpty() || !m_voice->streams() || VoiceRecord::isSilence(speech))
+        return;
+    if (key != m_streamKey) {
+        m_streamKey = key;
+        m_streamSent.clear();
+    }
+    static const QRegularExpression end(QStringLiteral("[.!?](?=\\s)"));
+    qsizetype upto = -1;
+    for (auto it = end.globalMatch(speech); it.hasNext();)
+        upto = it.next().capturedEnd();
+    if (upto <= m_streamSent.size() || !speech.startsWith(m_streamSent))
+        return;
+    const QString piece = speech.mid(m_streamSent.size(), upto - m_streamSent.size()).trimmed();
+    m_streamSent = speech.left(upto);
+    if (piece.isEmpty())
+        return;
+    m_replied = true;
+    m_voice->answer(m_call, piece);
+}
+
+void LiveTalk::reply(int key, const QString &speech) {
     if (!m_voice || !m_ready)
         return;
+    const bool streamed = key != 0 && key == m_streamKey && !m_streamSent.isEmpty();
+    const QString sent = streamed ? m_streamSent : QString();
+    m_streamKey = 0;
+    m_streamSent.clear();
     if (VoiceRecord::isSilence(speech)) {
         // [SILENT] and NO_REPLY say nothing: a delegation's turn ended without words.
-        if (!m_call.isEmpty())
+        if (!m_call.isEmpty() && !streamed)
             m_replied = false;
         return;
     }
     if (!m_call.isEmpty()) {
+        // What streamed already went; the rest goes now.
+        const QString rest = streamed ? (speech.startsWith(sent) ? speech.mid(sent.size()) : speech.mid(sent.size())).trimmed() : speech;
         m_replied = true;
-        m_voice->answer(m_call, speech);
+        if (!rest.isEmpty() || !streamed)
+            m_voice->answer(m_call, rest);
         m_call.clear();
     } else {
         m_voice->answer({}, speech); // news the person didn't ask for this moment

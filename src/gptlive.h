@@ -83,6 +83,7 @@ public:
     void interrupt() override;
     void close() override;
     bool speaking() const override { return m_speaking; }
+    bool streams() const override { return true; }
     void setSilent(bool silent) override { m_silent = silent; }
     void feedMicrophone(const QByteArray &pcm) override;
     // Tests: the ICE wait, kept short.

@@ -41,7 +41,8 @@ public:
 
     // What the chat tells the conversation.
     void turnRunning(bool running);
-    void reply(const QString &speech); // a reply finished, cleaned for speech
+    void reply(int key, const QString &speech);   // a reply finished, cleaned for speech
+    void partial(int key, const QString &speech); // a reply so far, while it streams
     void mute();
     void pressCenter();
     void end();
@@ -72,6 +73,8 @@ private:
     bool m_turnSeen = false;
     bool m_replied = false;
     QString m_call;
+    int m_streamKey = 0;   // the reply whose sentences have gone out while it streamed
+    QString m_streamSent;  // what of it went
     QString m_utterance;
     double m_level = 0;
     QList<std::pair<bool, QString>> m_heard; // since the last request: (the voice?, words)
