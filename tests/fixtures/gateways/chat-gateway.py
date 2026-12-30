@@ -3443,7 +3443,7 @@ def display_fresh():
             'viewers': {}, 'tickets': {}, 'streams': [], 'lease_log': []}
 
 
-DISPLAY = display_fresh()
+SCREEN = display_fresh()
 
 
 def display_hash(viewer):
@@ -3455,7 +3455,7 @@ def display_key(profile):
 
 
 def display_lease(profile):
-    return DISPLAY['leases'].setdefault(profile, {'holder': 'agent', 'viewer_id': None, 'epoch': 1})
+    return SCREEN['leases'].setdefault(profile, {'holder': 'agent', 'viewer_id': None, 'epoch': 1})
 
 
 def display_public(entry):
@@ -3467,7 +3467,7 @@ def display_public(entry):
 def display_set_lease(profile, holder, viewer, why):
     entry = display_lease(profile)
     entry.update(holder=holder, viewer_id=viewer, epoch=entry['epoch'] + 1)
-    DISPLAY['lease_log'].append({'holder': holder, 'viewer_id': viewer, 'why': why, 'epoch': entry['epoch']})
+    SCREEN['lease_log'].append({'holder': holder, 'viewer_id': viewer, 'why': why, 'epoch': entry['epoch']})
     view = display_public(entry)
     threading.Thread(target=broadcast, args=({'jsonrpc': '2.0', 'method': 'event', 'params': {
         'type': 'display.lease', 'payload': {'profile_key': display_key(profile), 'lease': view}}},), daemon=True).start()
@@ -3475,8 +3475,8 @@ def display_set_lease(profile, holder, viewer, why):
 
 
 def display_status(profile):
-    mode = DISPLAY['mode']
-    w, h = DISPLAY['size']
+    mode = SCREEN['mode']
+    w, h = SCREEN['size']
     answer = {'profile': profile, 'profile_key': display_key(profile), 'supported': True, 'installed': True, 'missing': [],
               'running': False, 'pid': None, 'display': None, 'socket': None, 'geometry': None, 'install_command': None,
               'browser': None, 'blocker': None, 'placement': 'gateway', 'image_switch': None,
@@ -3489,7 +3489,7 @@ def display_status(profile):
     elif mode == 'unsupported':
         answer.update(supported=False, installed=False)
     elif mode == 'blocked':
-        answer.update(display='This Mac', blocker=DISPLAY['blocker'])
+        answer.update(display='This Mac', blocker=SCREEN['blocker'])
     elif mode == 'off':
         answer.update(placement='terminal:docker')
     return answer
@@ -3502,48 +3502,48 @@ DISPLAY_PARAMS = {'display.status': {'profile'}, 'display.start': {'profile'}, '
 
 def display_rpc(sock, method, params):
     with LOCK:
-        DISPLAY['calls'].append({'method': method, 'params': copy.deepcopy(params), 'conn': id(sock)})
+        SCREEN['calls'].append({'method': method, 'params': copy.deepcopy(params), 'conn': id(sock)})
         if set(params) - DISPLAY_PARAMS.get(method, set()):
             raise RpcError(4000, 'unknown params: ' + ', '.join(sorted(set(params) - DISPLAY_PARAMS.get(method, set()))))
-        mode = DISPLAY['mode']
+        mode = SCREEN['mode']
         if mode == 'unavailable' or method not in DISPLAY_PARAMS:
             raise LookupError(method)
-        if DISPLAY['fail'].get(method):
-            raise RpcError(5300, DISPLAY['fail'][method])
+        if SCREEN['fail'].get(method):
+            raise RpcError(5300, SCREEN['fail'][method])
         profile = params.get('profile') or 'default'
         if method == 'display.status':
             return DISPLAY_NO_ANSWER if mode == 'no-answer' else display_status(profile)
         if method == 'display.start':
             if mode == 'off':
-                DISPLAY['mode'] = 'linux'
+                SCREEN['mode'] = 'linux'
             return display_status(profile)
         if method == 'display.observe':
             if mode not in ('mac', 'linux'):
                 raise RpcError(5300, "this profile's Bot Desktop is not running; call display.start first")
             sent = params.get('viewer_id')
-            kept = bool(sent) and DISPLAY['viewers'].get(sent) == id(sock)
+            kept = bool(sent) and SCREEN['viewers'].get(sent) == id(sock)
             viewer = sent if kept else 'v_' + secrets.token_hex(8)
-            DISPLAY['viewers'][viewer] = id(sock)
+            SCREEN['viewers'][viewer] = id(sock)
             ticket = secrets.token_urlsafe(12)
-            DISPLAY['tickets'][ticket] = {'viewer': viewer, 'profile': profile, 'used': False}
+            SCREEN['tickets'][ticket] = {'viewer': viewer, 'profile': profile, 'used': False}
             return dict(display_status(profile), ticket=ticket, path='/api/display/ws', viewer_id=viewer)
         viewer = params.get('viewer_id')
         entry = display_lease(profile)
         if method == 'display.lease.acquire':
             if not viewer:
                 raise RpcError(5300, 'viewer_id required')
-            if DISPLAY['viewers'].get(viewer) != id(sock):
+            if SCREEN['viewers'].get(viewer) != id(sock):
                 raise RpcError(5300, 'viewer_id was not minted for this connection; call display.observe first',
                                {'code': 'viewer_mismatch'})
             previous = entry['viewer_id'] if entry['holder'] == 'human' else None
-            victims = [st for st in DISPLAY['streams'] if previous and st.viewer == previous and previous != viewer]
+            victims = [st for st in SCREEN['streams'] if previous and st.viewer == previous and previous != viewer]
             view = display_set_lease(profile, 'human', viewer, 'acquire')
             for st in victims:
                 st.close(4000, 'control-taken')
             return {'lease': view}
         force = params.get('force') is True
         if viewer:
-            if not force and DISPLAY['viewers'].get(viewer) != id(sock):
+            if not force and SCREEN['viewers'].get(viewer) != id(sock):
                 raise RpcError(5300, 'viewer_id was not minted for this connection; call display.observe first',
                                {'code': 'viewer_mismatch'})
             if entry['holder'] == 'human' and entry['viewer_id'] == viewer:
@@ -3644,11 +3644,11 @@ class DisplayStream:
 
     def picture(self):
         with LOCK:
-            w, h = DISPLAY['size']
-            r, g, b = DISPLAY['colour']
-            how = DISPLAY['how']
-            jpeg = base64.b64decode(DISPLAY['jpeg']) if DISPLAY['jpeg'] else b''
-            revision = DISPLAY['revision']
+            w, h = SCREEN['size']
+            r, g, b = SCREEN['colour']
+            how = SCREEN['how']
+            jpeg = base64.b64decode(SCREEN['jpeg']) if SCREEN['jpeg'] else b''
+            revision = SCREEN['revision']
         rect = lambda x, y, rw, rh, enc: struct.pack('>HHHHi', x, y, rw, rh, enc)
         if how == 'raw':
             body = rect(0, 0, w, h, 0) + bytes([b, g, r, 0]) * (w * h)
@@ -3685,16 +3685,16 @@ class DisplayStream:
 
     def push(self, full=False):
         with LOCK:
-            revision = DISPLAY['revision']
+            revision = SCREEN['revision']
         if not full and (not self.pending or revision == self.sent_revision):
             return
         self.pending = False
         revision, data = self.picture()
-        if self.sent_revision and self.size != tuple(DISPLAY['size']):
-            w, h = DISPLAY['size']
+        if self.sent_revision and self.size != tuple(SCREEN['size']):
+            w, h = SCREEN['size']
             data = struct.pack('>BBH', 0, 0, 1) + struct.pack('>HHHHi', 0, 0, w, h, -223) + data[4:]
             data = data[:2] + struct.pack('>H', 2) + data[4:]
-        self.size = tuple(DISPLAY['size'])
+        self.size = tuple(SCREEN['size'])
         self.sent_revision = revision
         self.record['updates'] += 1
         self.send(data)
@@ -3708,8 +3708,8 @@ class DisplayStream:
         self.send(struct.pack('>I', 0))
         self.take(1)
         with LOCK:
-            w, h = DISPLAY['size']
-            name = b'This Mac' if DISPLAY['mode'] == 'mac' else b'fixture'
+            w, h = SCREEN['size']
+            name = b'This Mac' if SCREEN['mode'] == 'mac' else b'fixture'
         self.size = (w, h)
         self.send(struct.pack('>HHBBBBHHHBBBxxxI', w, h, 32, 24, 0, 1, 255, 255, 255, 16, 8, 0, len(name)) + name)
         while True:
@@ -3742,7 +3742,7 @@ class DisplayStream:
                 if kind in (4, 5, 6) and not holds:
                     item['dropped'] = True
                 if kind != 3:
-                    DISPLAY['client'].append(item)
+                    SCREEN['client'].append(item)
 
 
 def display_websocket(connection, key, query):
@@ -3750,14 +3750,14 @@ def display_websocket(connection, key, query):
     connection.sendall(('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
                         f'Sec-WebSocket-Accept: {accept}\r\n\r\n').encode())
     with LOCK:
-        ticket = DISPLAY['tickets'].get(query.get('display_ticket', ''))
+        ticket = SCREEN['tickets'].get(query.get('display_ticket', ''))
         ok = ticket is not None and not ticket['used'] and set(query) == {'display_ticket'}
         if ok:
             ticket['used'] = True
         stream = DisplayStream(connection, ticket['viewer'] if ok else '', ticket['profile'] if ok else 'default')
         if ok:
-            DISPLAY['streams'].append(stream)
-            DISPLAY['sockets'].append(stream.record)
+            SCREEN['streams'].append(stream)
+            SCREEN['sockets'].append(stream.record)
     if not ok:
         stream.close(4401, 'ticket')
         return
@@ -3772,8 +3772,8 @@ def display_websocket(connection, key, query):
         with LOCK:
             stream.record['close'] = code
             stream.record['open'] = False
-            if stream in DISPLAY['streams']:
-                DISPLAY['streams'].remove(stream)
+            if stream in SCREEN['streams']:
+                SCREEN['streams'].remove(stream)
             entry = display_lease(stream.profile)
             # Only a close with 1000 or 1001 gives control back; a dropped link keeps it.
             if code in (1000, 1001) and entry['holder'] == 'human' and entry['viewer_id'] == stream.viewer:
@@ -3782,47 +3782,47 @@ def display_websocket(connection, key, query):
 
 def display_answer():
     with LOCK:
-        return {k: copy.deepcopy(v) for k, v in DISPLAY.items() if k not in ('streams', 'viewers', 'tickets')} | {
-            'lease': {p: display_public(e) for p, e in DISPLAY['leases'].items()},
-            'open_streams': len(DISPLAY['streams'])}
+        return {k: copy.deepcopy(v) for k, v in SCREEN.items() if k not in ('streams', 'viewers', 'tickets')} | {
+            'lease': {p: display_public(e) for p, e in SCREEN['leases'].items()},
+            'open_streams': len(SCREEN['streams'])}
 
 
 def display_fixture(body):
     actions = []
     with LOCK:
         if body.get('reset'):
-            for st in DISPLAY['streams']:
+            for st in SCREEN['streams']:
                 actions.append(('cut', st))
-            DISPLAY.clear()
-            DISPLAY.update(display_fresh())
+            SCREEN.clear()
+            SCREEN.update(display_fresh())
         for key_ in ('mode', 'fail', 'plugin', 'blocker'):
             if key_ in body:
-                DISPLAY[key_] = body[key_]
+                SCREEN[key_] = body[key_]
         if 'health' in body:
-            DISPLAY['health'].update(body['health'])
+            SCREEN['health'].update(body['health'])
         if 'paint' in body:
             paint = body['paint']
             if 'colour' in paint:
-                DISPLAY['colour'] = paint['colour']
+                SCREEN['colour'] = paint['colour']
             if 'how' in paint:
-                DISPLAY['how'] = paint['how']
+                SCREEN['how'] = paint['how']
             if 'jpeg' in paint:
-                DISPLAY['jpeg'] = paint['jpeg']
+                SCREEN['jpeg'] = paint['jpeg']
             if 'size' in paint:
-                DISPLAY['size'] = paint['size']
-            DISPLAY['revision'] += 1
-            for st in DISPLAY['streams']:
+                SCREEN['size'] = paint['size']
+            SCREEN['revision'] += 1
+            for st in SCREEN['streams']:
                 actions.append(('push', st))
         if 'close' in body:
-            for st in DISPLAY['streams']:
+            for st in SCREEN['streams']:
                 actions.append(('close', st, int(body['close'])))
         if body.get('drop'):
-            for st in DISPLAY['streams']:
+            for st in SCREEN['streams']:
                 actions.append(('cut', st))
         if body.get('other_takes'):
             profile = body.get('profile') or 'default'
             entry = display_lease(profile)
-            victims = [st for st in DISPLAY['streams'] if entry['holder'] == 'human' and st.viewer == entry['viewer_id']]
+            victims = [st for st in SCREEN['streams'] if entry['holder'] == 'human' and st.viewer == entry['viewer_id']]
             display_set_lease(profile, 'human', 'v_other' + secrets.token_hex(4), 'acquire')
             for st in victims:
                 actions.append(('close', st, 4000))
@@ -3848,11 +3848,11 @@ def display_fixture(body):
 
 def display_health(route):
     with LOCK:
-        plugin = DISPLAY['plugin']
+        plugin = SCREEN['plugin']
         if plugin == 'none' or (plugin == 'legacy' and route == 'new') or (plugin == 'new' and route == 'legacy'):
             return None
-        DISPLAY['health_hits'][route] += 1
-        h = DISPLAY['health']
+        SCREEN['health_hits'][route] += 1
+        h = SCREEN['health']
         return {'ok': True, 'installed': True, 'platform': 'darwin', 'drift': [], 'enabled': True, 'control': h['control'],
                 'profiles': None, 'blocker': None,
                 'helper': {'ok': True, 'running': True, 'tcc': {'screen': True, 'events': h['events']}, 'locked': h['locked'],
