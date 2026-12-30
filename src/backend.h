@@ -45,6 +45,7 @@
 #include "settingspage.h"
 #include "kanbanpage.h"
 #include "taskspage.h"
+#include "tiles.h"
 #include "projects.h"
 #include "sessions.h"
 #include "threads.h"
@@ -241,6 +242,7 @@ class Backend : public QObject {
     Q_PROPERTY(JobsPage *jobs READ jobs CONSTANT)
     Q_PROPERTY(KanbanPage *kanban READ kanban CONSTANT)
     Q_PROPERTY(TasksPage *tasks READ tasks CONSTANT)
+    Q_PROPERTY(TilesPage *tiles READ tiles CONSTANT)
     Q_PROPERTY(ArtifactsPage *artifacts READ artifacts CONSTANT)
     Q_PROPERTY(ProjectList *projects READ projects CONSTANT)
     Q_PROPERTY(CapabilitiesPage *capabilities READ capabilities CONSTANT)
@@ -476,6 +478,7 @@ public:
     JobsPage *jobs() { return &m_jobs; }
     KanbanPage *kanban() { return &m_kanban; }
     TasksPage *tasks() { return &m_tasks; }
+    TilesPage *tiles() { return &m_tiles; }
     ArtifactsPage *artifacts() { return &m_artifacts; }
     ProjectList *projects() { return &m_projects; }
     CapabilitiesPage *capabilities() { return &m_capabilities; }
@@ -924,6 +927,7 @@ private:
     JobsPage m_jobs{&m_client};
     KanbanPage m_kanban{&m_client, &m_botModel};
     TasksPage m_tasks{&m_client, &m_botModel};
+    TilesPage m_tiles{&m_client, &m_botModel};
     ArtifactsPage m_artifacts{&m_client, &m_botModel};
     ProjectList m_projects{&m_client, &m_botModel};
     CapabilitiesPage m_capabilities{&m_client, &m_botModel};

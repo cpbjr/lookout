@@ -803,3 +803,12 @@ void ArtifactsPage::closeText() {
     m_text.clear();
     emit textChanged();
 }
+
+QVariantMap ArtifactsPage::recordInfo(const QString &key) const {
+    const Artifacts::Record *r = record(key);
+    if (!r)
+        return {};
+    return {{"kind", Artifacts::kindName(r->kind)}, {"value", r->value}, {"label", r->label},
+            {"profile", r->profile.isEmpty() ? QStringLiteral("default") : r->profile}, {"sessionId", r->sessionId},
+            {"sessionTitle", r->sessionTitle}};
+}

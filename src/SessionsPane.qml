@@ -182,6 +182,20 @@ Rectangle {
                 list.opened()
             }
         }
+        // Tiles: the files, pictures and links you pinned, on pages of their own.
+        ItemDelegate {
+            objectName: "tilesPlace"
+            Layout.fillWidth: true
+            highlighted: backend.tiles.shown
+            topPadding: 6
+            bottomPadding: 6
+            text: "▣  " + qsTr("Tiles") + (backend.tiles.count > 0 ? "  " + backend.tiles.count : "")
+            onClicked: {
+                const list = pane
+                backend.tiles.show()
+                list.opened()
+            }
+        }
         // What the bots made or shared, found in their recent chats.
         ItemDelegate {
             objectName: "artifactsPlace"

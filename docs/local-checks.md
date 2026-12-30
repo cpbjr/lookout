@@ -838,6 +838,26 @@ curl -s -X POST http://127.0.0.1:9400/__fixture/tasks -d '{"tasks": [{"id": "t1"
 7. Press + New Goal, name it `Beta testers`, give it From 0, To 1000 and Unit testers, and press Add Goal: its page opens with "0 of 1,000 testers". Type 250 in New number and press Enter: the bar moves to 25%. Choose ⋯ › Pause: it moves to Someday. Choose ⋯ › Delete Goal… and Delete Goal: it goes.
 8. Stop the fake's add-on with `curl -s -X POST http://127.0.0.1:9400/__fixture/tasks -d '{"installed": false}'` and restart Lookout: the Tasks place is gone. On your own gateway with HQ's push add-on, your tasks and goals show as HQ shows them.
 
+
+## O47: Tiles (Phase 4)
+
+Restart the fake gateway first, then give it a page and a picture, and a chat that names both:
+
+```bash
+PAGE=$(printf '<html><head><title>Revenue Week</title><meta name="hq-tile-refresh" content="30"></head><body style="background:#2a6;color:#fff;font:40px sans-serif">$%%s</body></html>' $RANDOM | base64 -w0)
+PNG=iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==
+curl -s -X POST http://127.0.0.1:9400/__fixture/files -d '{"seed": {"/home/u/revenue.html": "'$PAGE'", "/home/u/chart.png": "'$PNG'"}}'
+NOW=$(date +%s)
+curl -s -X POST http://127.0.0.1:9400/__fixture/chats -d '{"tiles-s1": {"profile": "default", "title": "Numbers", "started": '$((NOW-600))', "last_active": '$((NOW-60))', "messages": [{"role": "user", "content": "Make the dashboard"}, {"role": "assistant", "content": "Done: /home/u/revenue.html and /home/u/chart.png"}]}}'
+```
+
+1. Tiles shows in the chats list. Press it: "No Tiles Yet" and how a tile is made.
+2. Press Artifacts, right-click revenue.html and choose Pin as Tile: "Pinned Revenue to Tiles" shows. Pin chart.png the same way. Right-click revenue.html again: it reads Unpin Tile.
+3. Press Tiles: Main 2, with Revenue Week as a picture of the green page (with Chrome or Chromium installed), its ↻ mark, and the chart.
+4. Press Revenue Week: it opens in your browser. Choose ⋯ › Size › Medium: it takes two columns and draws again.
+5. Press + New Page, name it Work, then on Main choose ⋯ › Move to Page › Work on the chart: Work 1. Right-click Work and Delete Page…: the chart comes back to Main.
+6. Quit and start Lookout: the tiles and their names are as you left them. Switch to another gateway: its own Tiles show. On your own gateway, pin a page a bot keeps up to date: it draws again while Tiles shows, as often as its page asks.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

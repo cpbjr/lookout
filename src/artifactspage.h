@@ -127,6 +127,8 @@ public:
     // The picture `step` places before or after this one under the current filter; empty at either end.
     Q_INVOKABLE QString imageNeighbor(const QString &key, int step) const;
     Q_INVOKABLE QString valueOf(const QString &key) const;
+    // What Tiles pins: {kind, value, label, profile, sessionId, sessionTitle}; {} for none.
+    Q_INVOKABLE QVariantMap recordInfo(const QString &key) const;
     Q_INVOKABLE QString copyWord(const QString &key) const;
     // Remove: gone from Artifacts in every chat that names it, kept per gateway; nothing on the gateway changes.
     Q_INVOKABLE QString removeTitle(const QString &key) const;

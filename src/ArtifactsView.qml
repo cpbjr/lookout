@@ -39,6 +39,15 @@ Item {
             text: itemMenu.key.length > 0 ? artifacts.copyWord(itemMenu.key) : qsTr("Copy Path")
             onTriggered: backend.copyText(artifacts.valueOf(itemMenu.key))
         }
+        MenuItem {
+            objectName: "artifactsPin"
+            readonly property var info: itemMenu.key.length > 0 ? artifacts.recordInfo(itemMenu.key) : ({})
+            readonly property bool pinned: info.value !== undefined && backend.tiles.isPinned(info.profile, info.value)
+            visible: info.value !== undefined && !info.value.startsWith("data:")
+            height: visible ? implicitHeight : 0
+            text: pinned ? qsTr("Unpin Tile") : qsTr("Pin as Tile")
+            onTriggered: pinned ? backend.tiles.unpinValue(info.profile, info.value) : backend.tiles.pin(info)
+        }
         MenuSeparator {}
         MenuItem {
             objectName: "artifactsRemove"

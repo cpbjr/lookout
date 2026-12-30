@@ -50,6 +50,7 @@ Popup {
             if (r.id === "jobs") backend.jobs.show()
             else if (r.id === "kanban") backend.kanban.show()
             else if (r.id === "tasks") backend.tasks.show()
+            else if (r.id === "tiles") backend.tiles.show()
             else if (r.id === "artifacts") backend.artifacts.show()
             else if (r.id === "capabilities") backend.capabilities.show(backend.botProfile)
             else if (r.id === "settings") { backend.settings.show(); backend.settings.back() }

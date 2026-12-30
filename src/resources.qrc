@@ -34,6 +34,7 @@
         <file alias="TerminalView.qml">TerminalView.qml</file>
         <file alias="KanbanView.qml">KanbanView.qml</file>
         <file alias="TasksView.qml">TasksView.qml</file>
+        <file alias="TilesView.qml">TilesView.qml</file>
         <file alias="TaskSheet.qml">TaskSheet.qml</file>
         <file alias="NewGoalSheet.qml">NewGoalSheet.qml</file>
         <file alias="KanbanNewTask.qml">KanbanNewTask.qml</file>

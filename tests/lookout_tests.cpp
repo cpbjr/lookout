@@ -14228,6 +14228,153 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!p->available(), 5000);
     }
 
+    void tilesFollowHQsRules() {
+        QCOMPARE(Tiles::pretty("reports/revenue-week.html"), QString("Revenue Week"));
+        QCOMPARE(Tiles::pretty("mealPlan_for_the_week.md"), QString("Meal Plan for the Week"));
+        QCOMPARE(Tiles::pretty("Q4-KPIs.png"), QString("Q4 KPIs"));
+        QCOMPARE(Tiles::cleanTitle("  Daily\n  Brief "), QString("Daily Brief"));
+        QCOMPARE(Tiles::cleanTitle("meal-plan.html"), QString("Meal Plan"));
+        QVERIFY(Tiles::cleanTitle(" — ").isEmpty());
+        Tiles::Head h = Tiles::head("<html><head><title>Revenue &amp; Costs</title><meta name=\"hq-tile-job\" content=\"job-42\">"
+                                    "<meta name=\"hq-tile-refresh\" content=\"10\"></head><body></body></html>");
+        QCOMPARE(h.title, QString("Revenue & Costs"));
+        QCOMPARE(h.jobId, QString("job-42"));
+        QCOMPARE(h.refreshSeconds, 30);
+        QVERIFY(h.live);
+        QVERIFY(!Tiles::head("<title>Plain</title>").live);
+        QVERIFY(Tiles::head("<button data-hermes-send=\"Refresh it\">Go</button>").live);
+        QCOMPARE(Tiles::span("small"), (QPair<int, int>{1, 1}));
+        QCOMPARE(Tiles::span("large"), (QPair<int, int>{2, 2}));
+        QCOMPARE(Tiles::span("banner", 3), (QPair<int, int>{3, 1}));
+        QCOMPARE(Tiles::span("extraLarge"), (QPair<int, int>{4, 3}));
+        // HQ's own fields stay as they were, so the document reads the same on HQ.
+        const QJsonObject kept{{"id", "default\x1f/home/u/dash.html"}, {"kind", "file"}, {"value", "/home/u/dash.html"}, {"label", "dash.html"},
+                               {"profile", "default"}, {"sessionId", "s1"}, {"sessionTitle", "Dashboards"}, {"pinnedAt", 1767000000.0},
+                               {"size", "large"}, {"page", "work"}, {"version", 3}, {"chatAt", 1767000100.0}};
+        const Tiles::Pin p = Tiles::pin(kept);
+        QCOMPARE(Tiles::name(p), QString("Dash"));
+        QCOMPARE(Tiles::json(p), kept);
+        QVERIFY(Tiles::isPage(p));
+        Tiles::Pin link = Tiles::pin({{"kind", "link"}, {"value", "https://example.com/report"}, {"label", "Q4 report"}});
+        QCOMPARE(link.id, QString("default\x1fhttps://example.com/report"));
+        QCOMPARE(Tiles::name(link), QString("Q4 report"));
+    }
+
+    void tilesArePinnedOnPagesAndKeptPerGateway() {
+        QTemporaryDir dir;
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const QByteArray page = "<html><head><title>Revenue Week</title><meta name=\"hq-tile-refresh\" content=\"30\"></head><body>1</body></html>";
+        const QByteArray png = QByteArray::fromBase64("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==");
+        gateway.post("/__fixture/files", {{"seed", QJsonObject{{"/home/u/revenue.html", QString::fromLatin1(page.toBase64())},
+                                                               {"/home/u/chart.png", QString::fromLatin1(png.toBase64())}}}});
+        Backend backend;
+        backend.setSettingsPath(dir.path() + "/settings.json");
+        TilesPage *t = backend.tiles();
+        t->setCacheDir(dir.path() + "/tiles");
+        QStringList drawn;
+        t->setDrawer([&](const QString &html, const QString &out, int width, int height) {
+            drawn << QString("%1x%2").arg(width).arg(height);
+            QFile f(out);
+            return QFile::exists(html) && f.open(QIODevice::WriteOnly) && f.write(png) > 0;
+        });
+        QList<QUrl> opened;
+        t->setOpener([&](const QUrl &url) { opened << url; });
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        t->show();
+
+        QVERIFY(t->tiles().isEmpty());
+        QVERIFY(t->pin({{"kind", "file"}, {"value", "/home/u/revenue.html"}, {"label", "revenue.html"}, {"profile", "default"},
+                        {"sessionId", "s1"}, {"sessionTitle", "Numbers"}}));
+        QVERIFY(t->pin({{"kind", "image"}, {"value", "/home/u/chart.png"}, {"label", "chart.png"}, {"profile", "default"}, {"sessionId", "s1"}}));
+        QVERIFY(t->pin({{"kind", "link"}, {"value", "https://example.com/q4"}, {"label", "Q4 report"}, {"profile", "default"}}));
+        QVERIFY(!t->pin({{"kind", "image"}, {"value", "data:image/png;base64,AAAA"}}));
+        // Pinned again, it stays one tile.
+        QVERIFY(t->pin({{"kind", "file"}, {"value", "/home/u/revenue.html"}, {"label", "revenue.html"}, {"profile", "default"}, {"sessionId", "s2"}}));
+        QCOMPARE(t->count(), 3);
+        QVERIFY(t->isPinned("default", "/home/u/revenue.html"));
+        const auto tile = [&](const QString &value) {
+            for (const QVariant &v : t->tiles())
+                if (v.toMap().value("value").toString() == value)
+                    return v.toMap();
+            return QVariantMap();
+        };
+        // The page is read, named by its title, drawn as a picture, and marked live by its refresh.
+        QTRY_COMPARE_WITH_TIMEOUT(tile("/home/u/revenue.html").value("name").toString(), QString("Revenue Week"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(tile("/home/u/revenue.html").value("picture").toString().startsWith("file:"), 5000);
+        QVERIFY(tile("/home/u/revenue.html").value("live").toBool());
+        QCOMPARE(drawn.first(), QString("360x360"));
+        QTRY_VERIFY_WITH_TIMEOUT(tile("/home/u/chart.png").value("picture").toString().startsWith("data:image/png"), 5000);
+        QCOMPARE(tile("https://example.com/q4").value("name").toString(), QString("Q4 report"));
+
+        // Rename, resize, a second page, move and order.
+        const QString id = tile("/home/u/revenue.html").value("id").toString();
+        t->rename(id, "  Sales  ");
+        QCOMPARE(tile("/home/u/revenue.html").value("name").toString(), QString("Sales"));
+        t->setSize(id, "medium");
+        QCOMPARE(tile("/home/u/revenue.html").value("columns").toInt(), 2);
+        QTRY_COMPARE_WITH_TIMEOUT(drawn.last(), QString("720x360"), 5000);
+        const QString work = t->addPage("Work");
+        QCOMPARE(t->currentPage(), work);
+        QVERIFY(t->tiles().isEmpty());
+        t->setPage("main");
+        t->moveToPage(id, work);
+        QCOMPARE(t->tiles().size(), 2);
+        t->move(tile("https://example.com/q4").value("id").toString(), -1);
+        QCOMPARE(t->tiles().first().toMap().value("value").toString(), QString("https://example.com/q4"));
+        QCOMPARE(t->pages().size(), 2);
+        QCOMPARE(t->pages().last().toMap().value("count").toInt(), 1);
+
+        // Opening: a link in the browser, a file through the gateway; Show in Chat opens its newest chat.
+        t->open(tile("https://example.com/q4").value("id").toString());
+        QCOMPARE(opened.last(), QUrl("https://example.com/q4"));
+        t->setPage(work);
+        t->open(id);
+        QTRY_COMPARE_WITH_TIMEOUT(opened.size(), 2, 5000);
+        QVERIFY(opened.last().isLocalFile());
+        QFile got(opened.last().toLocalFile());
+        QVERIFY(got.open(QIODevice::ReadOnly));
+        QCOMPARE(got.readAll(), page);
+        QSignalSpy chats(t, &TilesPage::openChat);
+        t->showInChat(id);
+        QCOMPARE(chats.last().at(1).toString(), QString("s2"));
+
+        // In HQ's shape, kept for this gateway only; deleting the page brings its tiles to Main.
+        const QJsonObject doc = t->document();
+        QCOMPARE(doc.value("pins").toArray().size(), 3);
+        QCOMPARE(doc.value("pages").toArray().at(1).toObject().value("name").toString(), QString("Work"));
+        QJsonObject first;
+        for (const QJsonValue &v : doc.value("pins").toArray())
+            if (v.toObject().value("value").toString() == "/home/u/revenue.html")
+                first = v.toObject();
+        QCOMPARE(first.value("title").toString(), QString("Sales"));
+        QCOMPARE(first.value("pageTitle").toString(), QString("Revenue Week"));
+        QCOMPARE(first.value("size").toString(), QString("medium"));
+        QCOMPARE(first.value("page").toString(), work);
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            QFile f(dir.path() + "/settings.json");
+            return f.open(QIODevice::ReadOnly) && QJsonDocument::fromJson(f.readAll()).object().value("tiles").toObject()
+                                                         .value("Test gateway").toObject().value("pins").toArray().size() == 3;
+        }(), 5000);
+        t->deletePage(work);
+        QCOMPARE(t->currentPage(), QString("main"));
+        QCOMPARE(t->tiles().size(), 3);
+        t->unpin(id);
+        QCOMPARE(t->count(), 2);
+        t->setScope("Another gateway");
+        QCOMPARE(t->count(), 0);
+        t->setScope("Test gateway");
+        QCOMPARE(t->count(), 2);
+
+        // Another device's copy: both kept, its own first.
+        t->adopt({{"pins", QJsonArray{QJsonObject{{"kind", "link"}, {"value", "https://example.com/phone"}, {"label", "From the phone"},
+                                                  {"profile", "default"}}}},
+                  {"pages", QJsonArray{QJsonObject{{"id", "main"}, {"name", "Main"}}}}}, false);
+        QCOMPARE(t->count(), 3);
+        QCOMPARE(t->pins().first().label, QString("From the phone"));
+    }
+
     void kanbanSaysItsWordsAsHQDoes() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language"); // English, with its plural forms
@@ -14952,6 +15099,68 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(item(view, "goalTitle")->property("text").toString(), QString("Run a 10k"), 5000);
         QVERIFY(item(view, "goalPage")->isVisible());
         QCOMPARE(item(view, "goalBarLine")->property("text").toString(), QString("No plan yet"));
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void windowShowsTiles() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.tiles()->setCacheDir(dir.path() + "/tiles");
+        backend.tiles()->setDrawer([](const QString &, const QString &, int, int) { return false; });
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+
+        // Tiles is a place in the chats list; with nothing pinned it says how a tile is made.
+        auto *place = item(window->contentItem(), "tilesPlace");
+        QVERIFY(place && place->isVisible());
+        QMetaObject::invokeMethod(place, "clicked");
+        auto *view = item(window->contentItem(), "tilesView");
+        QTRY_VERIFY(view->isVisible());
+        QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Tiles"));
+        QVERIFY(item(view, "tilesEmpty")->isVisible());
+
+        backend.tiles()->pin({{"kind", "link"}, {"value", "https://example.com/q4"}, {"label", "Q4 report"}, {"profile", "default"}});
+        QTRY_VERIFY(item(view, "tile-0"));
+        QCOMPARE(item(view, "tileName-0")->property("text").toString(), QString("Q4 report"));
+        QCOMPARE(place->property("text").toString(), QString("▣  Tiles  1"));
+        QVERIFY(!item(view, "tilesEmpty")->isVisible());
+        QCOMPARE(item(view, "tilesPage-main")->property("text").toString(), QString("Main  1"));
+
+        // A new page, from its button; the tile moved there.
+        QMetaObject::invokeMethod(item(view, "tilesNewPage"), "clicked");
+        auto *ask = window->findChild<QObject *>("tilesRenameDialog");
+        QTRY_VERIFY(ask->property("opened").toBool());
+        QCOMPARE(ask->property("title").toString(), QString("Rename Page"));
+        window->findChild<QObject *>("tilesNameField")->setProperty("text", "Work");
+        QMetaObject::invokeMethod(ask, "accept");
+        QTRY_VERIFY(item(view, "tilesEmpty")->isVisible());
+        const QString work = backend.tiles()->currentPage();
+        QVERIFY(work != "main");
+        backend.tiles()->setPage("main");
+        backend.tiles()->moveToPage(backend.tiles()->pins().first().id, work);
+        QTRY_COMPARE(item(view, "tilesPage-" + work)->property("text").toString(), QString("Work  1"));
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
