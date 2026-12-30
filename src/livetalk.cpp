@@ -35,6 +35,7 @@ LiveTalk::LiveTalk(QObject *parent) : QObject(parent) {
             emit finished(e);
             return;
         }
+        maybeNote();
         emit changed();
     });
 }
@@ -94,6 +95,9 @@ void LiveTalk::begin(const QString &engine, const std::function<void(LiveVoice *
         }
         m_call = callId;
         m_replied = false;
+        m_pendingTool.clear();
+        m_submitted.start();
+        m_noteAt.invalidate();
         m_turnSeen = m_turn;
         touch();
     });
@@ -195,6 +199,24 @@ void LiveTalk::turnRunning(bool running) {
             m_voice->noWords(call);
     }
     touch();
+}
+
+// Progress is rare: the newest tool's title 20 s into a turn at the earliest, then at most every 45 s, phrased so the
+// voice need not say it (spec 3x-gpt-live, §4).
+void LiveTalk::tool(const QString &title) {
+    if (!m_voice || m_call.isEmpty() || title.isEmpty())
+        return;
+    m_pendingTool = title;
+    maybeNote();
+}
+
+void LiveTalk::maybeNote() {
+    if (!m_voice || m_call.isEmpty() || m_pendingTool.isEmpty() || !m_submitted.isValid() || m_submitted.elapsed() < m_noteFirstMs
+        || (m_noteAt.isValid() && m_noteAt.elapsed() < m_noteEveryMs))
+        return;
+    m_voice->progress(m_call, QStringLiteral("Still working on it (%1). Not done yet. Say nothing about this unless the user asks.")
+                                  .arg(std::exchange(m_pendingTool, {})));
+    m_noteAt.start();
 }
 
 void LiveTalk::partial(int key, const QString &speech) {

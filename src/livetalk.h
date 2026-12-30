@@ -43,6 +43,12 @@ public:
     void turnRunning(bool running);
     void reply(int key, const QString &speech);   // a reply finished, cleaned for speech
     void partial(int key, const QString &speech); // a reply so far, while it streams
+    void tool(const QString &title);              // the running turn's newest tool
+    // Tests: when a long turn's first progress note goes, and how often the next ones may.
+    void setNoteWaits(int firstMs, int everyMs) {
+        m_noteFirstMs = firstMs;
+        m_noteEveryMs = everyMs;
+    }
     void mute();
     void pressCenter();
     void end();
@@ -59,6 +65,7 @@ private:
     void flushRecord();
     void heard(const QString &text, bool final);
     void touch();
+    void maybeNote();
 
     VoiceFactory m_factory;
     Hooks m_hooks;
@@ -73,6 +80,11 @@ private:
     bool m_turnSeen = false;
     bool m_replied = false;
     QString m_call;
+    QString m_pendingTool;     // the newest tool not yet passed on
+    QElapsedTimer m_submitted; // when the delegation's turn went
+    QElapsedTimer m_noteAt;    // when a progress note last went
+    int m_noteFirstMs = 20000;
+    int m_noteEveryMs = 45000;
     int m_streamKey = 0;   // the reply whose sentences have gone out while it streamed
     QString m_streamSent;  // what of it went
     QString m_utterance;

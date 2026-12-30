@@ -519,6 +519,8 @@ void GptVoice::answer(const QString &id, const QString &text) {
     sendAll(Gpt::commentary(id, text));
 }
 
+void GptVoice::progress(const QString &id, const QString &note) { send(Gpt::thinking(id, note)); }
+
 void GptVoice::noWords(const QString &id) { send(Gpt::thinking(id, QString::fromUtf8(Gpt::NoSpokenResult))); }
 void GptVoice::notSent(const QString &id) { sendAll(Gpt::commentary(id, QString::fromUtf8(Gpt::CouldNotReach))); }
 

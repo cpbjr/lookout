@@ -2482,6 +2482,8 @@ void Backend::onEvent(const QString &type, const QString &sessionId, const QJson
         m_awaitingStart = false;
         setBusy(true);
         onStep(type, payload);
+        if (type == QLatin1String("tool.start") && m_live.running())
+            m_live.tool(Steps::summarize({Steps::started(payload, 0)}, true));
     } else if (type == QLatin1String("message.delta")) {
         if (m_interrupted)
             return;

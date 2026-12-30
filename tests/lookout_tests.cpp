@@ -4171,12 +4171,23 @@ private slots:
         talk->pressCenter();
         QTRY_VERIFY(openai.heard("Respond now to what they said."));
 
+        // A long turn's tools are passed on as a note the voice need not say.
+        backend.liveTalk()->setNoteWaits(0, 45000);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 8000);
+        openai.say({{"type", "session.input_transcript.delta"}, {"delta", "Use tools to fix the build."}});
+        openai.say({{"type", "session.delegation.created"}, {"delegation", QJsonObject{{"id", "d2"}}}});
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("prompts").toArray().size(), 3, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!openai.find("session.thinking.append", "Still working on it (").isEmpty(), 8000);
+        QCOMPARE(openai.find("session.thinking.append", "Still working on it (").value("delegation_id").toString(), QString("d2"));
+        QTRY_VERIFY_WITH_TIMEOUT(!openai.find("session.commentary.append", "Fixed it.").isEmpty(), 8000);
+
         // End: OpenAI is told, and what was said is kept with the chat.
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 8000);
         talk->end();
         QTRY_VERIFY(!talk->active());
         QTRY_VERIFY(openai.heard("session.close"));
-        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("prompts").toArray().size(), 3, 8000);
-        const QString record = gateway.state().value("prompts").toArray().at(2).toObject().value("text").toString();
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("prompts").toArray().size(), 4, 8000);
+        const QString record = gateway.state().value("prompts").toArray().at(3).toObject().value("text").toString();
         QVERIFY2(record.contains("\nUser: Book a table\nVoice assistant: Mm-hmm.\nUser: for two at seven."), qPrintable(record));
 
         // A session OpenAI closes: the same conversation goes on with the standard voice.
