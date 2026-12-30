@@ -298,6 +298,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         if (!m_groups.openKey().isEmpty()) {
             m_jobs.hide();
             m_kanban.hide();
+            m_tasks.hide();
             m_artifacts.hide();
             m_capabilities.hide();
             m_settings.hide();
@@ -308,6 +309,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_browserWatch.close();
             m_groups.close();
             m_kanban.hide();
+            m_tasks.hide();
             m_artifacts.hide();
             m_capabilities.hide();
             m_settings.hide();
@@ -315,6 +317,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     });
     connect(&m_kanban, &KanbanPage::shownChanged, this, [this] {
         if (m_kanban.shown()) {
+            m_tasks.hide();
             m_browserWatch.close();
             m_groups.close();
             m_jobs.hide();
@@ -323,12 +326,28 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_settings.hide();
         }
     });
+    connect(&m_tasks, &TasksPage::shownChanged, this, [this] {
+        if (m_tasks.shown()) {
+            m_browserWatch.close();
+            m_groups.close();
+            m_jobs.hide();
+            m_kanban.hide();
+            m_artifacts.hide();
+            m_capabilities.hide();
+            m_settings.hide();
+        }
+    });
+    connect(&m_tasks, &TasksPage::notice, this, &Backend::notice);
+    connect(&m_tasks, &TasksPage::failed, this, [this](const QString &title, const QString &reason) {
+        emit notice(Diagnostics::failed(reason.isEmpty() ? title : title + QStringLiteral(": ") + reason));
+    });
     connect(&m_artifacts, &ArtifactsPage::shownChanged, this, [this] {
         if (m_artifacts.shown()) {
             m_browserWatch.close();
             m_groups.close();
             m_jobs.hide();
             m_kanban.hide();
+            m_tasks.hide();
             m_capabilities.hide();
             m_settings.hide();
         }
@@ -339,6 +358,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_groups.close();
             m_jobs.hide();
             m_kanban.hide();
+            m_tasks.hide();
             m_artifacts.hide();
             m_settings.hide();
         } else {
@@ -390,6 +410,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_groups.close();
             m_jobs.hide();
             m_kanban.hide();
+            m_tasks.hide();
             m_artifacts.hide();
             m_capabilities.hide();
             loadVersion();
@@ -1001,6 +1022,7 @@ void Backend::onReady() {
         m_groups.connectionReady();
         m_jobs.connectionReady();
         m_kanban.connectionReady();
+        m_tasks.connectionReady();
         // What Artifacts found, kept per gateway beside the transcripts (none when nothing is cached, as in tests).
         m_artifacts.setStore(m_cachePath.isEmpty() || m_config.name.isEmpty() ? QString()
                              : QDir(m_cachePath + QStringLiteral("/../pages/")).absoluteFilePath(QString::fromLatin1(
@@ -2958,6 +2980,7 @@ void Backend::leaveGateway() {
     m_groups.reset();
     m_jobs.reset();
     m_kanban.reset();
+    m_tasks.reset();
     m_artifacts.reset();
     m_projects.reset();
     m_capabilities.reset();
@@ -5240,6 +5263,7 @@ bool Backend::openChat(const QString &profile, const QString &id) {
     m_groups.close();
     m_jobs.hide();
     m_kanban.hide();
+    m_tasks.hide();
     m_artifacts.hide();
     m_capabilities.hide();
     m_settings.hide();
@@ -5339,6 +5363,7 @@ bool Backend::watchBrowser(const QString &profile) {
     m_groups.close();
     m_jobs.hide();
     m_kanban.hide();
+    m_tasks.hide();
     m_artifacts.hide();
     m_capabilities.hide();
     m_settings.hide();
@@ -5419,6 +5444,7 @@ bool Backend::startChat(const QString &bot, const QString &cwd) {
     m_groups.close();
     m_jobs.hide();
     m_kanban.hide();
+    m_tasks.hide();
     m_artifacts.hide();
     m_capabilities.hide();
     m_settings.hide();
@@ -5894,6 +5920,7 @@ bool Backend::openBot(const QString &profile) {
     m_groups.close();
     m_jobs.hide();
     m_kanban.hide();
+    m_tasks.hide();
     m_artifacts.hide();
     m_capabilities.hide();
     m_settings.hide();
@@ -6444,6 +6471,8 @@ QList<Palette::Entry> Backend::paletteEntries() const {
     const bool connected = status() == QLatin1String("connected");
     // Go To: the places in the sidebar and the pages under Settings, with the web's words for them.
     out.append({"goto", "page", "jobs", {}, tr("Jobs"), {}, QStringLiteral("🕑"), {"cron", "schedule", "scheduled", "tasks"}});
+    if (m_tasks.available())
+        out.append({"goto", "page", "tasks", {}, tr("Tasks"), {}, QStringLiteral("✓"), {"todo", "to-do", "goals", "today", "reminders"}});
     if (m_kanban.available())
         out.append({"goto", "page", "kanban", {}, tr("Kanban"), {}, QStringLiteral("▦"), {"board", "tasks", "todo"}});
     out.append({"goto", "page", "artifacts", {}, tr("Artifacts"), {}, QStringLiteral("🗂"), {"files", "images", "links", "made"}});

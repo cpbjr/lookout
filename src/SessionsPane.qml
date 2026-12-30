@@ -152,6 +152,21 @@ Rectangle {
                 list.opened()
             }
         }
+        // Tasks and Goals, when the gateway has HQ's push add-on.
+        ItemDelegate {
+            objectName: "tasksPlace"
+            Layout.fillWidth: true
+            visible: backend.tasks.available
+            highlighted: backend.tasks.shown
+            topPadding: 6
+            bottomPadding: 6
+            text: "✓  " + qsTr("Tasks")
+            onClicked: {
+                const list = pane
+                backend.tasks.show()
+                list.opened()
+            }
+        }
         // Kanban, when the gateway has its plugin.
         ItemDelegate {
             objectName: "kanbanPlace"

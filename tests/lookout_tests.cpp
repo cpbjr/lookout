@@ -349,6 +349,19 @@ public:
         return json;
     }
 
+    // A fixture route that takes a GET, such as /__fixture/tasks.
+    QJsonObject get(const QString &path) {
+        QNetworkAccessManager network;
+        QUrl at = url;
+        at.setPath(path);
+        QNetworkReply *reply = network.get(QNetworkRequest(at));
+        QSignalSpy done(reply, &QNetworkReply::finished);
+        done.wait(5000);
+        const QJsonObject json = QJsonDocument::fromJson(reply->readAll()).object();
+        reply->deleteLater();
+        return json;
+    }
+
     QTemporaryDir dir;
     QProcess process;
     quint16 port = 0;
@@ -13967,6 +13980,254 @@ private slots:
         QVERIFY(!backend.artifacts()->shown());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
+    void tasksAndGoalsFollowHQsRules() {
+        const QTimeZone zone(QByteArray("UTC"));
+        const QDateTime now(QDate(2026, 12, 30), QTime(10, 0), zone);
+        const auto t = [](const QJsonObject &o) { return Todo::task(o); };
+        QList<Todo::Task> all{
+            t({{"id", "late"}, {"title", "Pay the plumber"}, {"due", "2026-12-28"}, {"created_at", "2026-12-01T00:00:00+00:00"}}),
+            t({{"id", "noon"}, {"title", "Call Sam"}, {"due", "2026-12-30T12:00:00+00:00"}, {"priority", 1}}),
+            t({{"id", "today"}, {"title", "Water plants"}, {"due", "2026-12-30"}}),
+            t({{"id", "fri"}, {"title", "Book flights"}, {"due", "2027-01-01"}}),
+            t({{"id", "next"}, {"title", "Plan the offsite"}, {"due", "2026-12-31"}}),
+            t({{"id", "w1"}, {"title", "Draft budget"}, {"section", "work"}, {"position", 1}}),
+            t({{"id", "w2"}, {"title", "Review deck"}, {"section", "work"}, {"position", 2}}),
+            t({{"id", "loose"}, {"title", "Buy stamps"}, {"created_at", "2026-12-29T00:00:00+00:00"}}),
+            t({{"id", "ask"}, {"title", "Find a venue"}, {"who", "together"}, {"bot", "default"}, {"status", "needs_you"},
+               {"status_note", "Which date works?"}, {"due", "2027-01-05"}, {"updated_at", "2026-12-30T09:00:00+00:00"}}),
+            t({{"id", "own"}, {"title", "Sort receipts"}, {"who", "bot"}, {"bot", "default"}, {"status", "working"}}),
+            t({{"id", "fin"}, {"title", "Send invoice"}, {"status", "done"}, {"done_at", "2026-12-30T08:00:00+00:00"}}),
+        };
+        const QList<Todo::List> lists{Todo::list({{"id", "work"}, {"name", "Work"}})};
+        const auto kinds = [&](const QString &view) {
+            QStringList out;
+            for (const Todo::Group &g : Todo::groups(all, view, lists, {}, now, zone)) {
+                QStringList ids;
+                for (const Todo::Task &task : g.tasks)
+                    ids << task.id;
+                out << g.kind + (g.key.isEmpty() ? QString() : "(" + g.key + ")") + ":" + ids.join(",");
+            }
+            return out;
+        };
+        // Today: Overdue, Today (High first), Waiting on You, the next of each list, Done today; a bot's own work stays out.
+        QCOMPARE(kinds("today"), (QStringList{"overdue:late", "today:noon,today", "waiting:ask", "next(work):w1,w2", "done:fin"}));
+        QCOMPARE(kinds("upcoming"), (QStringList{"day(2026-12-31):next", "day(2027-01-01):fri", "day(2027-01-05):ask"}));
+        QCOMPARE(kinds("inbox").first(), QString("open:loose,late,today,noon,next,fri,ask"));
+        QCOMPARE(kinds("list:work"), (QStringList{"open:w1,w2"}));
+        QCOMPARE(kinds("bots"), (QStringList{"bot(default):own"}));
+        QVERIFY(Todo::showsBots(all));
+        QCOMPARE(Todo::openCount(Todo::groups(all, "today", lists, {}, now, zone)), 4);
+
+        const auto groupOf = [&](const QString &view, const QString &kind) {
+            for (const Todo::Group &g : Todo::groups(all, view, lists, {}, now, zone))
+                if (g.kind == kind)
+                    return g;
+            return Todo::Group{};
+        };
+        const auto find = [&](const QString &id) { return *std::find_if(all.cbegin(), all.cend(), [&](const Todo::Task &x) { return x.id == id; }); };
+        Todo::RowWords w = Todo::row(find("late"), groupOf("today", "overdue"), now, zone, "Hermes");
+        QCOMPARE(w.when, QString("Dec 28"));
+        QVERIFY(w.late);
+        w = Todo::row(find("noon"), groupOf("today", "today"), now, zone, "Hermes");
+        QCOMPARE(w.when, QString("12:00 PM"));
+        QCOMPARE(w.mark, QString("!!"));
+        w = Todo::row(find("ask"), groupOf("today", "waiting"), now, zone, "Hermes");
+        QCOMPARE(w.note, QString("Hermes asks: Which date works?"));
+        QCOMPARE(w.tone, QString("needsYou"));
+        QCOMPARE(w.when, QString("Tue"));
+        w = Todo::row(find("fri"), groupOf("inbox", "open"), now, zone, "Hermes");
+        QCOMPARE(w.when, QString("Fri"));
+        QCOMPARE(Todo::heading(groupOf("upcoming", "day"), lists, now.date(), {}), (QPair<QString, QString>{"Tomorrow", "Thu, Dec 31"}));
+        QCOMPARE(Todo::heading(groupOf("today", "next"), lists, now.date(), {}).first, QString("Next in Work"));
+
+        // Goals: the ring never lies, pace in words only with a date, nothing finishes by itself.
+        Todo::Goal launch = Todo::goal({{"id", "g1"}, {"title", "Launch the beta"}, {"due", "2027-01-30"}, {"created_at", "2026-12-01T00:00:00+00:00"},
+                                        {"measure", QJsonObject{{"unit", "testers"}, {"start", 0}, {"target", 1000}, {"now", 340}}}});
+        QCOMPARE(*Todo::fraction(launch, all), 0.34);
+        QCOMPARE(Todo::goalLine(launch, all, now.date()), QString("340 of 1,000 · by Jan 30, 2027"));
+        QCOMPARE(Todo::measureWords(*launch.measure, true), QString("340 of 1,000 testers"));
+        QCOMPARE(Todo::pace(launch, all, now.date())->words, QString("a week behind"));
+        QCOMPARE(Todo::barLine(launch, all, now.date()), QString("34% · an even pace would be 48% today"));
+        QCOMPARE(Todo::left(launch, now.date()), QString("31 days left"));
+        QCOMPARE(Todo::dateRow(launch, now.date()), QString("By Sat, Jan 30, 2027"));
+        Todo::Goal empty = Todo::goal({{"id", "g2"}, {"title", "Learn Danish"}});
+        QVERIFY(!Todo::fraction(empty, all));
+        QCOMPARE(Todo::goalLine(empty, all, now.date()), QString("No plan yet"));
+        QVERIFY(!Todo::pace(empty, all, now.date()));
+        Todo::Goal lateGoal = Todo::goal({{"id", "g3"}, {"title", "Taxes"}, {"due", "2026-12-27"}});
+        QCOMPARE(Todo::pace(lateGoal, all, now.date())->words, QString("3 days late"));
+        QCOMPARE(Todo::pace(lateGoal, all, now.date())->tone, QString("late"));
+        Todo::Goal weight = Todo::goal({{"id", "g4"}, {"title", "Get fit"},
+                                        {"measure", QJsonObject{{"unit", "lbs"}, {"start", 185}, {"target", 170}, {"now", 180}}}});
+        QCOMPARE(Todo::measureWords(*weight.measure), QString("180, down to 170"));
+        QCOMPARE(Todo::percent(*Todo::fraction(weight, all)), QString("33%"));
+
+        Todo::Goal site = Todo::goal({{"id", "g5"}, {"title", "New site"}, {"status", "active"},
+                                      {"milestones", QJsonArray{QJsonObject{{"id", "m1"}, {"title", "Design"}},
+                                                                QJsonObject{{"id", "m2"}, {"title", "Build"}}}}});
+        QList<Todo::Task> under{t({{"id", "d1"}, {"title", "Mockups"}, {"goal", "g5"}, {"milestone", "m1"}, {"status", "done"}}),
+                                t({{"id", "d2"}, {"title", "Pick fonts"}, {"goal", "g5"}, {"milestone", "m1"}}),
+                                t({{"id", "b1"}, {"title", "Pages"}, {"goal", "g5"}, {"milestone", "m2"}})};
+        QCOMPARE(Todo::goalLine(site, under, now.date()), QString("0 of 2 milestones"));
+        QCOMPARE(Todo::nextTask(site, under)->id, QString("d2"));
+        QVERIFY(!Todo::offer(site, under, {}));
+        under[1].status = "done";
+        auto o = Todo::offer(site, under, {});
+        QCOMPARE(o->text, QString("That was the last task in Design. Mark it done?"));
+        QCOMPARE(o->yes, QString("Mark Done"));
+        // Not Yet holds until something under it changes.
+        QVERIFY(!Todo::offer(site, under, {{o->key, o->signature}}));
+        site.milestones[0].done = true;
+        site.milestones[1].done = true;
+        QCOMPARE(Todo::offer(site, under, {})->yes, QString("Mark Achieved"));
+        QCOMPARE(Todo::nextColor({launch, site}), QString("green"));
+    }
+
+    void tasksAndGoalsAreKeptOnTheGateway() {
+        QTemporaryDir dir;
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const QString today = QDate::currentDate().toString(Qt::ISODate);
+        gateway.post("/__fixture/tasks", {{"tasks", QJsonArray{QJsonObject{{"id", "t1"}, {"title", "Draft budget"}, {"section", "work"}}}}});
+        Backend backend;
+        backend.setSettingsPath(dir.path() + "/settings.json");
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        TasksPage *p = backend.tasks();
+        QTRY_VERIFY_WITH_TIMEOUT(p->available(), 5000);
+        p->show();
+        QTRY_VERIFY_WITH_TIMEOUT(p->loaded(), 5000);
+        QVERIFY(p->goalsAvailable());
+        QStringList keys;
+        for (const QVariant &pill : p->pills())
+            keys << pill.toMap().value("key").toString();
+        QCOMPARE(keys, (QStringList{"goals", "today", "upcoming", "inbox", "list:work", "list:home"}));
+        const auto rows = [&] {
+            QStringList out;
+            for (const QVariant &g : p->groups())
+                for (const QVariant &r : g.toMap().value("rows").toList())
+                    out << r.toMap().value("title").toString();
+            return out;
+        };
+        const auto task = [&](const QString &title) {
+            for (const Todo::Task &x : p->book().tasks)
+                if (x.title == title)
+                    return x;
+            return Todo::Task{};
+        };
+        const auto writes = [&] { return gateway.get("/__fixture/tasks").value("writes").toArray(); };
+
+        // A task added on Today is due today; one in a list joins it.
+        QVERIFY(p->addTask("Water plants"));
+        QTRY_COMPARE_WITH_TIMEOUT(task("Water plants").due, today, 5000);
+        QCOMPARE(rows(), (QStringList{"Water plants", "Draft budget"}));
+        p->setView("list:home");
+        QVERIFY(p->addTask("Fix the gate"));
+        QTRY_COMPARE_WITH_TIMEOUT(task("Fix the gate").section, QString("home"), 5000);
+        QVERIFY(task("Fix the gate").due.isEmpty());
+
+        // Ticking shows at once and is kept; the sheet's fields go as one change, with the task's rev.
+        p->setView("today");
+        const QString id = task("Water plants").id;
+        p->setDone(id, true);
+        QVERIFY(task("Water plants").done());
+        QTRY_COMPARE_WITH_TIMEOUT(writes().last().toObject().value("body").toObject().value("status").toString(), QString("done"), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(task("Water plants").rev, 2, 5000);
+        p->openTaskSheet(id);
+        QCOMPARE(p->taskDetail().value("title").toString(), QString("Water plants"));
+        p->updateTask(id, {{"title", "Water the plants"}, {"day", "2027-02-03"}, {"time", "17:30"}, {"list", "home"}, {"priority", 2}});
+        QTRY_COMPARE_WITH_TIMEOUT(task("Water the plants").rev, 3, 5000);
+        const QJsonObject sent = writes().last().toObject().value("body").toObject();
+        QCOMPARE(sent.value("rev").toInt(), 2);
+        QCOMPARE(sent.value("section").toString(), QString("home"));
+        QCOMPARE(sent.value("priority").toInt(), 2);
+        QVERIFY(sent.value("due").toString().startsWith("2027-02-03T17:30:00"));
+        QCOMPARE(p->taskDetail().value("time").toString(), QString("17:30"));
+
+        // Another device changed its notes: this title change is sent again on the new rev.
+        gateway.post("/__fixture/tasks", {{"edit", QJsonObject{{"id", id}, {"notes", "From the phone"}}}});
+        p->updateTask(id, {{"title", "Water the ferns"}});
+        QTRY_COMPARE_WITH_TIMEOUT(task("Water the ferns").rev, 5, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(task("Water the ferns").notes, QString("From the phone"), 5000);
+        // It changed the title too: that change stands.
+        QSignalSpy notices(p, &TasksPage::notice);
+        gateway.post("/__fixture/tasks", {{"edit", QJsonObject{{"id", id}, {"title", "Water the cactus"}}}});
+        p->updateTask(id, {{"title", "Water everything"}});
+        QTRY_VERIFY_WITH_TIMEOUT(!task("Water the cactus").id.isEmpty(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(notices.size(), 1, 5000);
+        QCOMPARE(notices.last().at(0).toString(), QString("“Water the cactus” was changed on another device"));
+
+        // Delete with Undo.
+        p->deleteTask(task("Fix the gate").id);
+        QVERIFY(task("Fix the gate").id.isEmpty());
+        QCOMPARE(p->undo().value("title").toString(), QString("Fix the gate"));
+        QTRY_VERIFY_WITH_TIMEOUT(writes().last().toObject().value("verb").toString() == "DELETE", 5000);
+        p->undoDelete();
+        QTRY_COMPARE_WITH_TIMEOUT(task("Fix the gate").section, QString("home"), 5000);
+
+        // A goal with two milestones; its tasks; the last task of a milestone offers to finish it, then the goal.
+        QVERIFY(p->addGoal({{"title", "New site"}, {"why", "Clients find us"}, {"due", "2027-03-01"},
+                            {"milestones", QVariantList{"Design", "Build", ""}}}));
+        QTRY_VERIFY_WITH_TIMEOUT(!p->openGoal().isEmpty(), 5000);
+        const QString goal = p->openGoal();
+        QVariantMap page = p->goalDetail();
+        QCOMPARE(page.value("title").toString(), QString("New site"));
+        QCOMPARE(page.value("color").toString(), QString("blue"));
+        QCOMPARE(page.value("milestones").toList().size(), 2);
+        QCOMPARE(page.value("barLine").toString().section(" · ", 0, 0), QString("0 of 2 milestones"));
+        const QString design = page.value("milestones").toList().first().toMap().value("id").toString();
+        const QString build = page.value("milestones").toList().last().toMap().value("id").toString();
+        QVERIFY(p->addTask("Mockups", goal, design));
+        QTRY_COMPARE_WITH_TIMEOUT(task("Mockups").milestone, design, 5000);
+        QVERIFY(p->addTask("Pages", goal, build));
+        QTRY_COMPARE_WITH_TIMEOUT(task("Pages").goal, goal, 5000);
+        p->setDone(task("Mockups").id, true);
+        QTRY_COMPARE_WITH_TIMEOUT(p->goalDetail().value("offer").toMap().value("yes").toString(), QString("Mark Done"), 5000);
+        p->answerOffer(goal, false);
+        QVERIFY(p->goalDetail().value("offer").toMap().isEmpty());
+        p->setDone(task("Pages").id, true);
+        QTRY_COMPARE_WITH_TIMEOUT(p->goalDetail().value("offer").toMap().value("text").toString(),
+                                  QString("That was the last task in Build. Mark it done?"), 5000);
+        p->answerOffer(goal, true);
+        QTRY_VERIFY_WITH_TIMEOUT(p->book().goals.first().milestones.last().done, 5000);
+        p->setMilestoneDone(goal, design, true);
+        QTRY_COMPARE_WITH_TIMEOUT(p->goalDetail().value("offer").toMap().value("yes").toString(), QString("Mark Achieved"), 5000);
+        p->answerOffer(goal, true);
+        QTRY_COMPARE_WITH_TIMEOUT(p->book().goals.first().status, QString("achieved"), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.get("/__fixture/tasks").value("goals").toArray().first().toObject().value("status").toString(),
+                                  QString("achieved"), 5000);
+
+        // A goal with a number: moving it, pausing it, and deleting it keeps its tasks.
+        p->closeGoal();
+        QVERIFY(p->addGoal({{"title", "Beta testers"}, {"start", "0"}, {"target", "1000"}, {"unit", "testers"}}));
+        QTRY_COMPARE_WITH_TIMEOUT(p->goalDetail().value("title").toString(), QString("Beta testers"), 5000);
+        const QString beta = p->openGoal();
+        // The first colour no active goal uses: the achieved one's is free again.
+        QCOMPARE(p->goalDetail().value("color").toString(), QString("blue"));
+        p->setMeasure(beta, 250);
+        QCOMPARE(p->goalDetail().value("percent").toString(), QString("25%"));
+        QTRY_COMPARE_WITH_TIMEOUT(writes().last().toObject().value("body").toObject().value("measure_now").toInt(), 250, 5000);
+        p->setGoalStatus(beta, "paused");
+        p->setView("goals");
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            for (const QVariant &g : p->goalGroups())
+                if (g.toMap().value("title").toString() == "Someday")
+                    return true;
+            return false;
+        }(), 5000);
+        QVERIFY(p->addTask("Post the link", beta));
+        QTRY_COMPARE_WITH_TIMEOUT(task("Post the link").goal, beta, 5000);
+        p->deleteGoal(beta);
+        QTRY_VERIFY_WITH_TIMEOUT(task("Post the link").goal.isEmpty() && !task("Post the link").id.isEmpty(), 5000);
+        QCOMPARE(p->book().goals.size(), 1);
+
+        // Without the add-on there is no Tasks place.
+        gateway.post("/__fixture/tasks", {{"installed", false}});
+        backend.tasks()->reset();
+        backend.tasks()->connectionReady();
+        QTRY_VERIFY_WITH_TIMEOUT(!p->available(), 5000);
+    }
+
     void kanbanSaysItsWordsAsHQDoes() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language"); // English, with its plural forms
@@ -14551,6 +14812,148 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!call("DELETE", "boards/client-work").isEmpty(), 5000);
         QTRY_VERIFY_WITH_TIMEOUT(kanban->loaded() && kanban->tasks()->count() == 0, 5000);
         QCOMPARE(kanban->board(), QString());
+    }
+
+    void windowShowsTasksAndGoals() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const QString today = QDate::currentDate().toString(Qt::ISODate);
+        const QString yesterday = QDate::currentDate().addDays(-1).toString(Qt::ISODate);
+        gateway.post("/__fixture/tasks", {
+            {"tasks", QJsonArray{QJsonObject{{"id", "t1"}, {"title", "Pay the plumber"}, {"due", yesterday}},
+                                 QJsonObject{{"id", "t2"}, {"title", "Draft budget"}, {"section", "work"}},
+                                 QJsonObject{{"id", "t3"}, {"title", "Mockups"}, {"goal", "g1"}, {"milestone", "m1"}}}},
+            {"goals", QJsonArray{QJsonObject{{"id", "g1"}, {"title", "New site"}, {"color", "green"},
+                                             {"milestones", QJsonArray{QJsonObject{{"id", "m1"}, {"title", "Design"}}}}}}}});
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+
+        // Tasks shows in the chats list once the gateway has HQ's push add-on, and takes the chat's place.
+        auto *place = item(window->contentItem(), "tasksPlace");
+        QTRY_VERIFY_WITH_TIMEOUT(place && place->isVisible(), 5000);
+        auto *view = item(window->contentItem(), "tasksView");
+        QVERIFY(view && !view->isVisible());
+        QMetaObject::invokeMethod(place, "clicked");
+        QTRY_VERIFY(view->isVisible());
+        QVERIFY(!item(window->contentItem(), "chat")->isVisible());
+        QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Tasks"));
+        QTRY_VERIFY_WITH_TIMEOUT(item(view, "taskRow-t1"), 5000);
+        QCOMPARE(item(view, "tasksHeading-0")->property("text").toString(), QString("Overdue"));
+        QCOMPARE(item(view, "taskWhen-t1")->property("text").toString(), QString("Yesterday"));
+        QCOMPARE(item(view, "tasksHeading-1")->property("text").toString(), QString("Next in Work"));
+        QCOMPARE(item(view, "tasksPill-today")->property("text").toString(), QString("Today  1"));
+
+        // A new task on Today is due today; ticking it moves it to Done today.
+        auto *field = item(view, "tasksNew");
+        field->setProperty("text", "Water plants");
+        QMetaObject::invokeMethod(field, "accepted");
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            for (const QJsonValue &t : gateway.get("/__fixture/tasks").value("tasks").toArray())
+                if (t.toObject().value("title").toString() == "Water plants")
+                    return t.toObject().value("due").toString() == today;
+            return false;
+        }(), 5000);
+        QCOMPARE(field->property("text").toString(), QString());
+        QString added;
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            for (const Todo::Task &t : backend.tasks()->book().tasks)
+                if (t.title == "Water plants")
+                    added = t.id;
+            return !added.isEmpty();
+        }(), 5000);
+        QTRY_VERIFY(item(view, "taskDone-" + added));
+        QMetaObject::invokeMethod(item(view, "taskDone-" + added), "toggle");
+        QMetaObject::invokeMethod(item(view, "taskDone-" + added), "toggled");
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            for (const QVariant &g : backend.tasks()->groups())
+                if (g.toMap().value("title").toString() == "Done today · 1")
+                    return true;
+            return false;
+        }(), 5000);
+
+        // Pressing a name opens its sheet; a priority picked there is kept, and Delete offers Undo.
+        QMetaObject::invokeMethod(view, "forceActiveFocus");
+        backend.tasks()->openTaskSheet("t1");
+        auto *sheet = window->findChild<QObject *>("taskSheet");
+        QTRY_VERIFY(sheet->property("opened").toBool());
+        auto *sheetBody = qvariant_cast<QQuickItem *>(sheet->property("contentItem"));
+        QCOMPARE(sheetBody->findChild<QObject *>("taskSheetTitle")->property("text").toString(), QString("Pay the plumber"));
+        QCOMPARE(sheetBody->findChild<QObject *>("taskSheetDay")->property("text").toString(), yesterday);
+        QMetaObject::invokeMethod(sheetBody->findChild<QObject *>("taskSheetTomorrow"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            for (const Todo::Task &t : backend.tasks()->book().tasks)
+                if (t.id == "t1")
+                    return t.due == QDate::currentDate().addDays(1).toString(Qt::ISODate) && t.rev == 2;
+            return false;
+        }(), 5000);
+        QMetaObject::invokeMethod(sheetBody->findChild<QObject *>("taskSheetDelete"), "clicked");
+        QTRY_VERIFY(!sheet->property("visible").toBool());
+        QTRY_VERIFY(item(view, "tasksUndo")->isVisible());
+        QMetaObject::invokeMethod(item(view, "tasksUndoButton"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            for (const Todo::Task &t : backend.tasks()->book().tasks)
+                if (t.title == "Pay the plumber")
+                    return true;
+            return false;
+        }(), 5000);
+
+        // Goals: a card with its progress and line; it opens in place with its milestone and the offer to finish it.
+        QMetaObject::invokeMethod(item(view, "tasksPill-goals"), "clicked");
+        QTRY_VERIFY(item(view, "goalCard-g1") && item(view, "goalCard-g1")->isVisible());
+        QCOMPARE(item(view, "goalLine-g1")->property("text").toString(), QString("0 of 1 milestone"));
+        QMetaObject::invokeMethod(item(view, "goalCard-g1"), "clicked");
+        QTRY_VERIFY(item(view, "goalPage")->isVisible());
+        QCOMPARE(item(view, "goalTitle")->property("text").toString(), QString("New site"));
+        QCOMPARE(item(view, "milestoneTitle-0")->property("text").toString(), QString("Design"));
+        QTRY_VERIFY(item(view, "goalTaskDone-t3"));
+        QMetaObject::invokeMethod(item(view, "goalTaskDone-t3"), "toggle");
+        QMetaObject::invokeMethod(item(view, "goalTaskDone-t3"), "toggled");
+        QTRY_VERIFY_WITH_TIMEOUT(item(view, "goalOffer")->isVisible(), 5000);
+        QCOMPARE(item(view, "goalOfferText")->property("text").toString(), QString("That was the last task in Design. Mark it done?"));
+        QMetaObject::invokeMethod(item(view, "goalOfferYes"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(item(view, "goalOfferYes")->property("text").toString(), QString("Mark Achieved"), 5000);
+        QMetaObject::invokeMethod(item(view, "goalOfferYes"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(item(view, "goalStatusLine")->isVisible(), 5000);
+        QVERIFY(item(view, "goalStatusLine")->property("text").toString().startsWith("Achieved "));
+        QMetaObject::invokeMethod(item(view, "goalBack"), "clicked");
+        QTRY_VERIFY(item(view, "goalsList")->isVisible());
+
+        // New Goal: its name is all it needs, and it opens once made.
+        QMetaObject::invokeMethod(item(view, "goalsNew"), "clicked");
+        auto *newGoal = window->findChild<QObject *>("newGoalSheet");
+        QTRY_VERIFY(newGoal->property("opened").toBool());
+        auto *goalBody = qvariant_cast<QQuickItem *>(newGoal->property("contentItem"));
+        QVERIFY(!goalBody->findChild<QObject *>("newGoalAdd")->property("enabled").toBool());
+        goalBody->findChild<QObject *>("newGoalName")->setProperty("text", "Run a 10k");
+        QTRY_VERIFY(goalBody->findChild<QObject *>("newGoalAdd")->property("enabled").toBool());
+        QMetaObject::invokeMethod(goalBody->findChild<QObject *>("newGoalAdd"), "clicked");
+        QTRY_VERIFY(!newGoal->property("visible").toBool());
+        QTRY_COMPARE_WITH_TIMEOUT(item(view, "goalTitle")->property("text").toString(), QString("Run a 10k"), 5000);
+        QVERIFY(item(view, "goalPage")->isVisible());
+        QCOMPARE(item(view, "goalBarLine")->property("text").toString(), QString("No plan yet"));
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
     void windowShowsTheKanbanBoard() {

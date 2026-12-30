@@ -820,6 +820,24 @@ Restart the fake gateway first. It serves the add-on status and the terminal soc
 
 5. Add-on and close cards: set `{"addon": "missing"}` and open Terminal: "Update the Add-on"; set `{"addon": "outdated"}` and press Try Again: the same; set `{"addon": "ready", "supported": false}` and reopen Terminal: "No Terminal Here"; set `{"supported": true, "off": true}` and reopen: "Turned Off on Fixture"; set `{"off": false, "blocked": true}` and reopen: "Terminal Blocked on the Way"; set `{"blocked": false, "full": true}` and press Try Again: "Too Many Shells Open". With a shell open, `{"close": 4409}` says "Open in Another Window" with Open Here, and `{"close": 4403}` says "Turned Off on Fixture". On your own gateway with Hermes HQ add-on 0.9.25 or later, a real shell types, resizes and survives leaving the page for 15 minutes.
 
+## O46: Tasks and Goals (Phase 4)
+
+Restart the fake gateway first, then give it a few tasks and a goal:
+
+```bash
+YESTERDAY=$(date -d yesterday +%F)
+curl -s -X POST http://127.0.0.1:9400/__fixture/tasks -d '{"tasks": [{"id": "t1", "title": "Pay the plumber", "due": "'$YESTERDAY'"}, {"id": "t2", "title": "Draft budget", "section": "work"}, {"id": "t3", "title": "Mockups", "goal": "g1", "milestone": "m1"}], "goals": [{"id": "g1", "title": "New site", "color": "green", "due": "2027-06-30", "milestones": [{"id": "m1", "title": "Design"}, {"id": "m2", "title": "Build"}]}]}'
+```
+
+1. Tasks shows in the chats list under Jobs. Press it: the header reads Tasks, the pills read Goals 1, Today 1, Upcoming, Inbox 2, Work 1 and Home. Today shows Overdue with Pay the plumber and "Yesterday" in red, then Next in Work with Draft budget.
+2. Type `Water plants` in New task for today and press Enter: it shows under Today. Tick it: it moves to "Done today · 1".
+3. Press Pay the plumber's name: its sheet shows its due day. Press Tomorrow, pick High in Priority and press Done: it moves to Upcoming, with "!!" before its name.
+4. Press its ⋯ and Delete Task: "Deleted “Pay the plumber”" shows with Undo for a few seconds. Press Undo: it comes back.
+5. Press Goals: New site has a green bar, "0 of 2 milestones · by Jun 30" and its pace. Press it: its page shows "By Wed, Jun 30" and the days left, Design with Mockups under it, and Build.
+6. Tick Mockups: "That was the last task in Design. Mark it done?" shows. Press Not Yet: it goes. Untick and tick Mockups again: it stays gone. Tick Design yourself, then type `Pages` under Build, tick it, and press Mark Done: "Every milestone is done. Mark this goal achieved?" shows. Press Mark Achieved: the page says "Achieved" and today's date, and ‹ Goals shows it under Achieved.
+7. Press + New Goal, name it `Beta testers`, give it From 0, To 1000 and Unit testers, and press Add Goal: its page opens with "0 of 1,000 testers". Type 250 in New number and press Enter: the bar moves to 25%. Choose ⋯ › Pause: it moves to Someday. Choose ⋯ › Delete Goal… and Delete Goal: it goes.
+8. Stop the fake's add-on with `curl -s -X POST http://127.0.0.1:9400/__fixture/tasks -d '{"installed": false}'` and restart Lookout: the Tasks place is gone. On your own gateway with HQ's push add-on, your tasks and goals show as HQ shows them.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

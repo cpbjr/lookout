@@ -538,6 +538,173 @@ ENDPOINTS = [{'id': 'home-server', 'name': 'Home Server', 'base_url': 'http://19
               'models': ['llama-3', 'qwen-2.5'], 'has_api_key': False, 'is_current': False, 'source': 'providers'}]
 
 
+# HQ's hermes-hq-push add-on: the shared task list and its goals (tasks.py, goals.py; /api/plugins/hermes-hq-push).
+# POST /__fixture/tasks {"installed": false} takes the add-on away; {"tasks": [...], "goals": [...], "sections": [...]}
+# replaces them; {"edit": {"id": ..., fields}} changes one as another device would (its rev moves);
+# GET /__fixture/tasks says what was written.
+def _push_now():
+    return time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime())
+
+
+PUSH = {'installed': True, 'rev': 1, 'tasks': [], 'goals': [], 'sections': [
+    {'id': 'work', 'name': 'Work', 'color': 'blue', 'icon': 'briefcase', 'today': True},
+    {'id': 'home', 'name': 'Home', 'color': 'green', 'icon': 'house', 'today': True}],
+    'writes': [], 'reads': 0}
+
+
+def _push_task(fields):
+    now = _push_now()
+    task = {'id': uuid.uuid4().hex, 'rev': 1, 'title': '', 'notes': '', 'who': 'me', 'bot': None, 'status': 'open',
+            'status_note': '', 'due': None, 'repeat': None, 'prep': False, 'steps': [], 'made': [], 'section': None,
+            'position': time.time(), 'priority': 0, 'tags': [], 'alert': None, 'starts': None, 'goal': None,
+            'milestone': None, 'created_at': now, 'updated_at': now, 'done_at': None, 'created_by': 'you', 'log': []}
+    task.update(fields)
+    return task
+
+
+def _push_goal(fields):
+    now = _push_now()
+    goal = {'id': uuid.uuid4().hex, 'rev': 1, 'title': '', 'why': '', 'status': 'active', 'status_at': now,
+            'color': 'blue', 'due': None, 'position': time.time(), 'measure': None, 'milestones': [],
+            'created_at': now, 'updated_at': now, 'log': []}
+    goal.update(fields)
+    for m in goal['milestones']:
+        m.setdefault('id', uuid.uuid4().hex[:12])
+        m.setdefault('due', None)
+        m.setdefault('done', False)
+        m.setdefault('done_at', None)
+    return goal
+
+
+def push_rest(verb, path, query, body):
+    if not PUSH['installed']:
+        return 404, {'detail': 'Not Found'}
+    rest = path[len('/api/plugins/hermes-hq-push'):]
+    if rest == '/status' and verb == 'GET':
+        return 200, {'tasks': True, 'task_goals': True}
+    if rest == '/tasks' and verb == 'GET':
+        PUSH['reads'] += 1
+        since = query.get('since')
+        if since is not None and int(since) >= PUSH['rev']:
+            return 200, {'rev': PUSH['rev'], 'unchanged': True}
+        return 200, {'rev': PUSH['rev'], 'tasks': copy.deepcopy(PUSH['tasks']), 'sections': copy.deepcopy(PUSH['sections']),
+                     'goals': copy.deepcopy(PUSH['goals']), 'settings': {'enabled': True, 'sort': 'smart'},
+                     'fields': True, 'lists': True, 'offers': []}
+    if rest == '/tasks' and verb == 'POST':
+        title = (body.get('title') or '').strip()
+        if not title:
+            return 422, {'detail': 'A task needs a title.'}
+        task = _push_task({k: v for k, v in body.items() if k != 'source'})
+        task['title'] = title
+        PUSH['tasks'].append(task)
+        PUSH['rev'] += 1
+        PUSH['writes'].append({'verb': 'POST', 'path': rest, 'body': body})
+        return 200, task
+    m = re.fullmatch(r'/tasks/([0-9a-z_-]+)', rest)
+    if m and verb in ('PATCH', 'DELETE'):
+        task = next((t for t in PUSH['tasks'] if t['id'] == m.group(1)), None)
+        PUSH['writes'].append({'verb': verb, 'path': rest, 'body': body})
+        if task is None:
+            return 404, {'detail': 'No such task.'}
+        if verb == 'DELETE':
+            PUSH['tasks'].remove(task)
+            PUSH['rev'] += 1
+            return 200, {'ok': True}
+        if body.get('rev') != task['rev']:
+            return 409, {'detail': {'task': copy.deepcopy(task)}}
+        for key, value in body.items():
+            if key != 'rev':
+                task[key] = value
+        if body.get('status') == 'done':
+            task['done_at'] = _push_now()
+        elif 'status' in body:
+            task['done_at'] = None
+        if body.get('goal', 'unset') is None:
+            task['milestone'] = None
+        task['rev'] += 1
+        task['updated_at'] = _push_now()
+        PUSH['rev'] += 1
+        return 200, copy.deepcopy(task)
+    if rest == '/goals' and verb == 'POST':
+        title = (body.get('title') or '').strip()
+        if not title:
+            return 422, {'detail': 'A goal needs a name.'}
+        goal = _push_goal(dict(body, title=title))
+        if goal.get('measure'):
+            goal['measure'] = dict({'unit': '', 'start': 0, 'target': 0, 'now': goal['measure'].get('start', 0),
+                                    'at': _push_now(), 'source': 'you', 'history': []}, **goal['measure'])
+        PUSH['goals'].append(goal)
+        PUSH['rev'] += 1
+        PUSH['writes'].append({'verb': 'POST', 'path': rest, 'body': body})
+        return 200, goal
+    m = re.fullmatch(r'/goals/([0-9a-z_-]+)', rest)
+    if m and verb in ('PATCH', 'DELETE'):
+        goal = next((g for g in PUSH['goals'] if g['id'] == m.group(1)), None)
+        PUSH['writes'].append({'verb': verb, 'path': rest, 'body': body})
+        if goal is None:
+            return 404, {'detail': 'No such goal.'}
+        if verb == 'DELETE':
+            PUSH['goals'].remove(goal)
+            for t in PUSH['tasks']:
+                if t.get('goal') == goal['id']:
+                    t['goal'] = None
+                    t['milestone'] = None
+            PUSH['rev'] += 1
+            return 200, {'ok': True}
+        if body.get('rev') != goal['rev']:
+            return 409, {'detail': {'goal': copy.deepcopy(goal)}}
+        for key, value in body.items():
+            if key in ('rev', 'measure_now', 'measure', 'milestones'):
+                continue
+            goal[key] = value
+        if 'status' in body:
+            goal['status_at'] = _push_now()
+        if 'measure' in body:
+            if body['measure'] is None:
+                goal['measure'] = None
+            else:
+                goal['measure'] = dict(goal.get('measure') or {'unit': '', 'start': 0, 'target': 0, 'now': 0,
+                                                                'history': [], 'source': 'you'}, **body['measure'])
+        if 'measure_now' in body and goal.get('measure'):
+            goal['measure']['now'] = body['measure_now']
+            goal['measure']['history'] = (goal['measure'].get('history') or []) + [{'at': _push_now(), 'value': body['measure_now']}]
+        if 'milestones' in body:
+            known = {x['id']: x for x in goal['milestones']}
+            out = []
+            for x in body['milestones']:
+                row = dict(known.get(x.get('id') or '', {}), **x)
+                row['id'] = row.get('id') or uuid.uuid4().hex[:12]
+                row.setdefault('due', None)
+                row['done_at'] = (row.get('done_at') or _push_now()) if row.get('done') else None
+                out.append(row)
+            goal['milestones'] = out
+        goal['rev'] += 1
+        goal['updated_at'] = _push_now()
+        PUSH['rev'] += 1
+        return 200, copy.deepcopy(goal)
+    return 404, {'detail': 'Not Found'}
+
+
+def push_fixture(body):
+    if 'installed' in body:
+        PUSH['installed'] = bool(body['installed'])
+    if 'sections' in body:
+        PUSH['sections'] = body['sections']
+    if 'tasks' in body:
+        PUSH['tasks'] = [_push_task(t) for t in body['tasks']]
+    if 'goals' in body:
+        PUSH['goals'] = [_push_goal(g) for g in body['goals']]
+    if 'edit' in body:
+        edit = dict(body['edit'])
+        ident = edit.pop('id')
+        target = next((t for t in PUSH['tasks'] + PUSH['goals'] if t['id'] == ident), None)
+        if target is not None:
+            target.update(edit)
+            target['rev'] += 1
+    PUSH['rev'] += 1
+    return {'ok': True, 'rev': PUSH['rev']}
+
+
 def providers_rest(verb, path, body, profile='default'):
     """/api/env, /api/env/reveal, /api/providers/oauth and /api/providers/custom-endpoints, as Settings › Providers uses them."""
     if path == '/api/env':
@@ -3402,8 +3569,19 @@ def handler(gateway):
             FENCE['accepted'] += 1
             return None
 
+        def push_tasks(self, verb, path):
+            body = self.body_json() if verb in ('POST', 'PATCH', 'PUT') or int(self.headers.get('Content-Length') or 0) else {}
+            if not self.session():
+                return self.reply(401, {'detail': 'unauthorized'})
+            query = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
+            with LOCK:
+                status, answer = push_rest(verb, path, query, body or {})
+            return self.reply(status, answer)
+
         def do_PATCH(self):
             path = self.path.split('?')[0]
+            if path.startswith('/api/plugins/hermes-hq-push/tasks') or path.startswith('/api/plugins/hermes-hq-push/goals'):
+                return self.push_tasks('PATCH', path)
             if is_profiles_path(path):
                 return self.profiles('PATCH', path, self.body_json())
             if is_providers_path(path):
@@ -3439,6 +3617,8 @@ def handler(gateway):
 
         def do_DELETE(self):
             path = self.path.split('?')[0]
+            if path.startswith('/api/plugins/hermes-hq-push/tasks') or path.startswith('/api/plugins/hermes-hq-push/goals'):
+                return self.push_tasks('DELETE', path)
             if is_profiles_path(path):
                 self.rfile.read(int(self.headers.get('Content-Length') or 0))
                 return self.profiles('DELETE', path)
@@ -3528,6 +3708,8 @@ def handler(gateway):
 
         def do_PUT(self):
             path = self.path.split('?')[0]
+            if path.startswith('/api/plugins/hermes-hq-push/tasks') or path.startswith('/api/plugins/hermes-hq-push/goals'):
+                return self.push_tasks('PUT', path)
             if is_profiles_path(path):
                 return self.profiles('PUT', path, self.body_json())
             if is_providers_path(path):
@@ -3619,6 +3801,11 @@ def handler(gateway):
 
         def do_POST(self):
             path = self.path.split('?')[0]
+            if path == '/__fixture/tasks':
+                with LOCK:
+                    return self.reply(200, push_fixture(self.body_json()))
+            if path.startswith('/api/plugins/hermes-hq-push/tasks') or path.startswith('/api/plugins/hermes-hq-push/goals'):
+                return self.push_tasks('POST', path)
             if path.startswith('/api/tools/toolsets/') and path.endswith('/post-setup'):
                 if not self.session():
                     self.body_json()
@@ -4351,9 +4538,19 @@ def handler(gateway):
                     return self.reply(404, {'detail': 'Not Found'})
                 if addon == 'outdated':
                     return self.reply(200, {'pluginVersion': '0.9.20'})
-                return self.reply(200, {'pluginVersion': '0.9.25', 'terminal': supported, 'terminalOff': off})
+                answer = {'pluginVersion': '0.9.25', 'terminal': supported, 'terminalOff': off}
+                with LOCK:
+                    if PUSH['installed']:
+                        answer.update({'tasks': True, 'task_goals': True})
+                return self.reply(200, answer)
             if path == '/__fixture/terminal':
                 return self.reply(200, terminal_answer())
+            if path.startswith('/api/plugins/hermes-hq-push/tasks') or path.startswith('/api/plugins/hermes-hq-push/goals'):
+                return self.push_tasks('GET', path)
+            if path == '/__fixture/tasks':
+                with LOCK:
+                    return self.reply(200, {'writes': copy.deepcopy(PUSH['writes']), 'reads': PUSH['reads'], 'rev': PUSH['rev'],
+                                            'tasks': copy.deepcopy(PUSH['tasks']), 'goals': copy.deepcopy(PUSH['goals'])})
             if path in ('/api/plugins/hermes-hq-browser/activity', '/api/plugins/dispatch-browser/activity') \
                     and (self.headers.get('Upgrade') or '').lower() == 'websocket':
                 if not self.session() and 'ticket=' not in self.path:
