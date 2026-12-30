@@ -30,6 +30,9 @@ public:
         std::function<QJsonValue()> value;
         // `base` is the copy both last agreed on (null before the first sync).
         std::function<void(const QJsonValue &data, Merge merge, const QJsonValue &base)> adopt;
+        // True for a value with nothing of this device's in it, which a device that never synced doesn't write
+        // (empty lists and objects all the way down, when not given).
+        std::function<bool(const QJsonValue &)> blank = {};
     };
 
     explicit GatewaySync(GatewayClient *client, QObject *parent = nullptr);

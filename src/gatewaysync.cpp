@@ -71,6 +71,24 @@ void GatewaySync::setScope(const QString &gateway) {
     m_timer.stop();
 }
 
+namespace {
+// Nothing of this device's to share: no pins, no names, no removals (empty lists and objects all the way down).
+bool emptyDocument(const QJsonValue &value) {
+    if (value.isUndefined() || value.isNull())
+        return true;
+    if (value.isArray())
+        return value.toArray().isEmpty();
+    if (value.isObject()) {
+        const QJsonObject o = value.toObject();
+        for (auto it = o.begin(); it != o.end(); ++it)
+            if (!emptyDocument(it.value()))
+                return false;
+        return true;
+    }
+    return false;
+}
+} // namespace
+
 void GatewaySync::changed(const QString &name) {
     if (m_scope.isEmpty() || m_adopting.contains(name))
         return;
@@ -78,7 +96,9 @@ void GatewaySync::changed(const QString &name) {
         if (d.name != name)
             continue;
         State s = state(name);
-        if (d.value() == s.known)
+        const QJsonValue mine = d.value();
+        const auto blank = [&d](const QJsonValue &v) { return d.blank ? d.blank(v) || emptyDocument(v) : emptyDocument(v); };
+        if (mine == s.known || (s.base == 0 && blank(s.known) && blank(mine)))
             return;
         if (!s.pending) {
             s.pending = true;
@@ -130,9 +150,7 @@ void GatewaySync::pulled(const QJsonObject &profilesList) {
         State s = state(d.name);
         if (!isEnvelope(raw)) {
             // None on the gateway yet: this device's copy goes up, when it has one.
-            const QJsonValue mine = d.value();
-            const bool empty = (mine.isArray() && mine.toArray().isEmpty()) || (mine.isObject() && mine.toObject().isEmpty());
-            if (!s.pending && !empty) {
+            if (!s.pending && !(d.blank ? d.blank(d.value()) : emptyDocument(d.value()))) {
                 s.pending = true;
                 save(d.name, s);
             }

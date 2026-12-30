@@ -353,6 +353,12 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     m_sync.add({QStringLiteral("pins"), [this] { return QJsonValue(m_tiles.document()); },
                 [this](const QJsonValue &data, GatewaySync::Merge merge, const QJsonValue &base) {
                     m_tiles.adoptSynced(data.toObject(), int(merge), base.toObject());
+                },
+                // No pins and only the Main page: nothing to share yet.
+                [](const QJsonValue &v) {
+                    const QJsonArray pages = v.toObject().value("pages").toArray();
+                    return v.toObject().value("pins").toArray().isEmpty()
+                        && (pages.isEmpty() || (pages.size() == 1 && pages.first().toObject().value("id").toString() == u"main"));
                 }});
     m_sync.add({QStringLiteral("providers"), [this] { return QJsonValue(m_providersPage.syncDocument()); },
                 [this](const QJsonValue &data, GatewaySync::Merge merge, const QJsonValue &base) {
