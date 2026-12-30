@@ -133,7 +133,8 @@ Item {
                 text: qsTr("To talk with a bot, click Talk, the button next to the message field.")
                 wrapMode: Text.Wrap
             }
-            // Voice Model (HQ's spec 3x-grok-live, §2): this computer's choice of engine for Talk.
+            // Voice Model (HQ's specs 3x-gpt-live §2, 3x-grok-live §2): this computer's choice of engine for Talk; until it's
+            // chosen, the gateway's voice mode shows.
             RowLayout {
                 Layout.fillWidth: true
                 Layout.topMargin: 6
@@ -145,11 +146,11 @@ Item {
                 ComboBox {
                     id: engineBox
                     objectName: "voiceEngine"
-                    readonly property var engines: ["standard", "grok-live"]
-                    model: [qsTr("Standard"), qsTr("Grok Live")]
-                    currentIndex: Math.max(0, engines.indexOf(backend.voiceEngine))
+                    readonly property var engines: ["standard", "gpt-live", "grok-live"]
+                    model: [qsTr("Standard"), qsTr("GPT-Live"), qsTr("Grok Live")]
+                    currentIndex: Math.max(0, engines.indexOf(backend.shownVoiceEngine))
                     onActivated: (index) => backend.voiceEngine = engines[index]
-                    Component.onCompleted: if (backend.voiceEngine === "grok-live") backend.checkGrokLive(false)
+                    Component.onCompleted: backend.checkLiveVoice(false)
                 }
             }
             Label {
@@ -158,12 +159,19 @@ Item {
                 color: theme.colors.muted
                 font.pixelSize: 12
                 wrapMode: Text.Wrap
-                text: backend.voiceEngine !== "grok-live"
+                readonly property string engine: backend.shownVoiceEngine
+                readonly property bool known: backend.liveVoice.checked === true && backend.liveVoice.engine === engine
+                text: engine === "standard"
                       ? qsTr("Your gateway turns your speech into text, the bot answers, and its voice reads the reply.")
-                      : !backend.grokLive.checked ? qsTr("Checking whether this bot can use Grok Live…")
-                      : backend.grokLive.available
-                        ? qsTr("xAI’s Grok voice holds the conversation, and every request becomes a message to the bot. Your voice goes to xAI, straight from this computer.")
-                        : qsTr("Grok Live isn’t available for this bot, so Talk uses the standard voice. %1").arg(backend.grokLive.reason || "")
+                      : !known ? (engine === "gpt-live" ? qsTr("Checking whether this gateway can use GPT-Live…")
+                                                        : qsTr("Checking whether this bot can use Grok Live…"))
+                      : !backend.liveVoice.available
+                        ? (engine === "gpt-live"
+                           ? qsTr("GPT-Live isn’t available on this gateway, so Talk uses the standard voice. %1").arg(backend.liveVoice.reason || "")
+                           : qsTr("Grok Live isn’t available for this bot, so Talk uses the standard voice. %1").arg(backend.liveVoice.reason || ""))
+                      : engine === "gpt-live"
+                        ? qsTr("OpenAI’s GPT-Live voice holds the conversation, and every request becomes a message to the bot. Your voice goes to OpenAI, straight from this computer, and your gateway’s OpenAI key pays for the time, about $0.05 a minute.")
+                        : qsTr("xAI’s Grok voice holds the conversation, and every request becomes a message to the bot. Your voice goes to xAI, straight from this computer.")
             }
             LocalSwitch {
                 objectName: "voiceLiveWords"

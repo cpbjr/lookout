@@ -7,7 +7,7 @@ Phase 2 should pass all of O1 to O8. Each step says what you should see.
 ## 1. Build and install
 
 ```bash
-sudo pacman -S --needed base-devel cmake qt6-base qt6-declarative qt6-websockets qt6-svg qt6-wayland libsecret gnome-keyring python
+sudo pacman -S --needed base-devel cmake ninja qt6-base qt6-declarative qt6-websockets qt6-svg qt6-wayland qt6-multimedia qt6-multimedia-ffmpeg libsecret gnome-keyring python syntax-highlighting libdatachannel opus
 git clone https://github.com/cpbjr/lookout.git
 cd lookout
 bin/build
@@ -944,6 +944,16 @@ With HQ's push add-on 0.9.26 or later on your bot's Hermes, and an xAI login (Su
 4. Click Mute and talk: nothing happens. Click Mute again and ask something else: it answers.
 5. Say "stop" on its own: the conversation ends, and the bar says Voice chat ended with its length. A moment later the chat shows one Voice Chat line with the same length. Click it: it opens on what you and Grok said. The bot's answer to it shows nothing.
 6. On the computer running Hermes, sign out of xAI (or remove the key), then click Talk again: a line says Grok Live isn't available and why, and Talk runs with the standard voice.
+
+## O57: GPT-Live (Phase 6)
+
+With a Hermes gateway that has GPT-Live (an OpenAI key on it; HQ's spec names Hermes v0.22.5 or later). Use headphones. GPT-Live costs about $0.05 a minute on that key while a conversation is open.
+
+1. In Settings › Voice, set Voice Model to GPT-Live. The note says your voice goes to OpenAI. If it says GPT-Live isn't available, send back the reason it gives.
+2. Click Talk. The bar says Starting…, then Listening. Ask something the bot has to look up. Your words show in the chat as your message, the bar says Thinking…, and when the reply lands the voice says it.
+3. Talk over the voice while it speaks: it stops and listens. Click Mute, talk: nothing happens. Click Mute again.
+4. Click End. A moment later the chat shows a Voice Chat line with the conversation's length, which opens on what was said.
+5. Set Voice Model back to Standard and click Talk: the standard voice runs, with no line about GPT-Live.
 
 ## What to send back
 

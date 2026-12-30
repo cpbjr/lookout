@@ -310,7 +310,7 @@ Q_DECLARE_METATYPE(Talk::End)
 
 // The bar a conversation shows in the composer's place, and the card left when one ends by itself. One conversation at a
 // time, in the chat on screen; a paused or stopped card is kept for its chat while Lookout runs.
-class GrokTalk;
+class LiveTalk;
 
 class TalkDock : public QObject {
     Q_OBJECT
@@ -332,7 +332,7 @@ class TalkDock : public QObject {
     Q_PROPERTY(QVariantMap notice READ notice NOTIFY changed)
     // "Voice chat ended · m:ss", for a moment after the person ended it.
     Q_PROPERTY(QString endedCaption READ endedCaption NOTIFY changed)
-    // "standard" or "grok-live": the engine of the conversation that runs.
+    // "standard", "grok-live" or "gpt-live": the engine of the conversation that runs.
     Q_PROPERTY(QString engine READ engine NOTIFY changed)
 
 public:
@@ -348,8 +348,8 @@ public:
     void begin(const Talk::Config &config, bool speaksReplies);
     // A notice before anything starts (Speech to Text off, no microphone).
     void refuse(const QVariantMap &notice);
-    // Grok Live holds this conversation (spec 3x-grok-live): the bar shows its state, and its buttons reach it.
-    void setLive(GrokTalk *live);
+    // A live voice (Grok Live, GPT-Live) holds this conversation: the bar shows its state, and its buttons reach it.
+    void setLive(LiveTalk *live);
     void beginLive();
     // A line under the bar for a moment, such as why the standard voice took over.
     void showNote(const QString &note);
@@ -402,7 +402,7 @@ private:
     Talk::Clock m_clockScale;
     std::function<double()> m_now;
     QPointer<Talk::Session> m_session;
-    QPointer<GrokTalk> m_live;
+    QPointer<LiveTalk> m_live;
     QPointer<Talk::Capture> m_capture;
     QString m_chat;
     QString m_sessionChat;

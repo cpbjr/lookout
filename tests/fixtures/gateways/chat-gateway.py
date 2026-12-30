@@ -427,6 +427,11 @@ VOICE = {'auto_tts': False}
 # Live speech to text (WS /api/audio/transcribe-stream): mode "ok" (a partial per piece, the final at eos), "unsupported"
 # (an error at once), "silent" (no final), "drop" (closes after the first piece); set by /__fixture/live_stt.
 LIVE_STT = {'mode': 'ok', 'transcript': 'Call Dana about the roof', 'opens': 0, 'bytes': 0, 'hello': None, 'eos': 0}
+# GPT-Live (HQ's spec 3x-gpt-live): the gateway's status and session routes. The session route keeps the offer and waits
+# up to 20 s for a test's stand-in for OpenAI to post its answer (POST /__fixture/voice_live_answer). session "ok" or
+# "none" (503, no key).
+VOICE_LIVE = {'available': False, 'mode': 'chained', 'session': 'ok', 'offer': None, 'history': None, 'sessions': 0}
+VOICE_LIVE_ANSWER = {'sdp': None, 'ready': threading.Event()}
 # Grok Live (HQ's spec 3x-grok-live): the push add-on's status and session routes, and a fake xAI realtime socket at
 # /__fake_xai/realtime. session "ok" or "none" (503 no_credentials); socket mode "ok" (the person asks one thing and the
 # voice says the answer), "refuse" (an error before the setup is confirmed) or "drop" (closed once confirmed).
@@ -4445,6 +4450,34 @@ def handler(gateway):
                 with LOCK:
                     LIVE_STT.update(self.body_json())
                     return self.reply(200, copy.deepcopy(LIVE_STT))
+            if path == '/__fixture/voice_live':
+                with LOCK:
+                    VOICE_LIVE.update(self.body_json())
+                    return self.reply(200, copy.deepcopy(VOICE_LIVE))
+            if path == '/__fixture/voice_live_answer':
+                VOICE_LIVE_ANSWER['sdp'] = self.body_json().get('sdp')
+                VOICE_LIVE_ANSWER['ready'].set()
+                return self.reply(200, {'ok': True})
+            if path == '/api/audio/voice-live/session':
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                body = self.body_json()
+                with LOCK:
+                    minted = VOICE_LIVE['session']
+                    VOICE_LIVE['sessions'] += 1
+                if minted != 'ok':
+                    return self.reply(503, {'detail': 'OPENAI_API_KEY is not set on the gateway.'})
+                if not body.get('sdp'):
+                    return self.reply(400, {'detail': 'empty SDP'})
+                VOICE_LIVE_ANSWER['ready'].clear()
+                VOICE_LIVE_ANSWER['sdp'] = None
+                with LOCK:
+                    VOICE_LIVE['offer'] = body['sdp']
+                    VOICE_LIVE['history'] = body.get('history')
+                if not VOICE_LIVE_ANSWER['ready'].wait(20) or not VOICE_LIVE_ANSWER['sdp']:
+                    return self.reply(502, {'detail': 'OpenAI did not answer.'})
+                return self.reply(200, {'ok': True, 'session': {'id': 'live_1'},
+                                        'transport': {'type': 'webrtc', 'sdp': VOICE_LIVE_ANSWER['sdp']}})
             if path == '/__fixture/grok':
                 with LOCK:
                     GROK.update(self.body_json())
@@ -5233,6 +5266,13 @@ def handler(gateway):
                 grok_websocket(self.connection, self.headers['Sec-WebSocket-Key'], self.headers.get('Sec-WebSocket-Protocol'))
                 self.close_connection = True
                 return
+            if path == '/api/audio/voice-live/status':
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                with LOCK:
+                    available, mode = VOICE_LIVE['available'], VOICE_LIVE['mode']
+                return self.reply(200, {'ok': True, 'mode': mode, 'available': available, 'model': 'gpt-live-1', 'voice': 'marin',
+                                        **({} if available else {'reason': 'OPENAI_API_KEY is not set on the gateway.'})})
             if path == '/api/plugins/hermes-hq-push/voice/grok-live/status':
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})

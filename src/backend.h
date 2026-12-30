@@ -53,6 +53,7 @@
 #include "livewords.h"
 #include "talk.h"
 #include "grok.h"
+#include "livetalk.h"
 #include "memo.h"
 #include "projects.h"
 #include "sessions.h"
@@ -232,10 +233,12 @@ class Backend : public QObject {
     // Words as You Speak: on unless turned off here; it works where the gateway offers live transcription.
     Q_PROPERTY(bool liveWordsOn READ liveWordsOn WRITE setLiveWordsOn NOTIFY voiceConfigChanged)
     Q_PROPERTY(bool liveWordsOffered READ liveWordsOffered NOTIFY voiceConfigChanged)
-    // Voice Model (spec 3x-grok-live, §2): "standard" or "grok-live", this computer's choice. Grok Live runs only when the
-    // bot's push add-on says it's available; grokLive is that answer as last read: {checked, available, reason, auth}.
+    // Voice Model (specs 3x-gpt-live §2, 3x-grok-live §2): "standard", "gpt-live" or "grok-live", this computer's
+    // choice, or empty to go by the gateway's voice.voice_chat_mode (shownVoiceEngine). A live voice runs only when its
+    // status says it's available; liveVoice is that answer as last read: {engine, checked, available, reason}.
     Q_PROPERTY(QString voiceEngine READ voiceEngine WRITE setVoiceEngine NOTIFY voiceConfigChanged)
-    Q_PROPERTY(QVariantMap grokLive READ grokLive NOTIFY voiceConfigChanged)
+    Q_PROPERTY(QString shownVoiceEngine READ effectiveVoiceEngine NOTIFY voiceConfigChanged)
+    Q_PROPERTY(QVariantMap liveVoice READ liveVoice NOTIFY voiceConfigChanged)
     // The model the next reply uses, its provider, reasoning and Fast, as the gateway last said, with a
     // switch made here shown at once (spec 1x-menus, §2).
     Q_PROPERTY(QString model READ model NOTIFY modelChanged)
@@ -435,10 +438,11 @@ public:
     bool liveWordsOffered() const { return m_wordsOffered; }
     QString voiceEngine() const { return m_voiceEngine; }
     void setVoiceEngine(const QString &engine);
-    QVariantMap grokLive() const { return m_grokLive; }
-    // Asks the bot's push add-on whether Grok Live can run (kept a minute).
-    Q_INVOKABLE void checkGrokLive(bool fresh = false);
-    GrokTalk *grokTalk() { return &m_grok; }
+    QString effectiveVoiceEngine() const;
+    QVariantMap liveVoice() const { return m_liveVoice; }
+    // Asks whether the chosen live voice can run here (kept a minute).
+    Q_INVOKABLE void checkLiveVoice(bool fresh = false);
+    LiveTalk *liveTalk() { return &m_live; }
     // Starts a spoken conversation in this chat, with the gateway's voice settings read fresh.
     Q_INVOKABLE void startTalk();
     void setDictationEngine(Memo::Engine *engine) { m_dictation.setEngine(engine); }
@@ -901,14 +905,18 @@ private:
     void whenHeard(const QString &path, std::function<void(const QString &)> then);
     bool m_talkInterrupted = false; // the next prompt follows a barge-in
     QJsonObject m_talkExtra;        // rides the next prompt: a spoken request's surface and voice_context
-    GrokTalk m_grok;
-    QString m_voiceEngine = QStringLiteral("standard");
-    QVariantMap m_grokLive;
-    QElapsedTimer m_grokChecked;
-    QString m_grokCheckedFor;
+    LiveTalk m_live;
+    QString m_voiceEngine;
+    QString m_gatewayVoiceMode = QStringLiteral("standard");
+    QVariantMap m_liveVoice;
+    QElapsedTimer m_liveChecked;
+    QString m_liveCheckedFor;
     QString m_grokChat; // the chat a Grok Live conversation runs in
     void startStandardTalk(const QJsonObject &config, const QString &note = {});
-    void startGrokTalk(const QJsonObject &config);
+    void startLiveTalk(const QString &engine, const QJsonObject &config);
+    QVariantMap liveStatus(const QString &engine, int status, const QByteArray &body) const;
+    QString liveStatusPath(const QString &engine) const;
+    QJsonArray spokenSeed() const;
     void feedTalkReply(int row, bool pending);
     Memo::Engine *m_dictationEngine = nullptr;
     void voiceLease(const QString &kind, const QString &name, bool active);

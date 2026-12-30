@@ -1,7 +1,7 @@
 // Lookout: HQ for Hermes agents, as a native Omarchy app.
 // Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
 #include "talk.h"
-#include "grok.h"
+#include "livetalk.h"
 
 #include <QAudioDevice>
 #include <QClipboard>
@@ -1250,14 +1250,14 @@ void TalkDock::begin(const Talk::Config &config, bool speaksReplies) {
     refresh();
 }
 
-void TalkDock::setLive(GrokTalk *live) {
+void TalkDock::setLive(LiveTalk *live) {
     m_live = live;
-    connect(live, &GrokTalk::changed, this, [this] {
+    connect(live, &LiveTalk::changed, this, [this] {
         if (liveRunning())
             m_level = m_live->level();
         refresh();
     });
-    connect(live, &GrokTalk::finished, this, &TalkDock::finished);
+    connect(live, &LiveTalk::finished, this, &TalkDock::finished);
 }
 
 void TalkDock::beginLive() {
@@ -1277,7 +1277,7 @@ bool TalkDock::liveRunning() const {
 }
 
 QString TalkDock::engine() const {
-    return liveRunning() ? QStringLiteral("grok-live") : QStringLiteral("standard");
+    return liveRunning() ? m_live->engine() : QStringLiteral("standard");
 }
 
 void TalkDock::showNote(const QString &note) {

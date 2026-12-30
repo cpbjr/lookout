@@ -13,8 +13,7 @@
 #include <QTimer>
 #include <QUrl>
 
-#include "talk.h"
-#include "voicerecord.h"
+#include "livevoice.h"
 
 #include <functional>
 #include <optional>
@@ -112,7 +111,7 @@ struct Calls {
 } // namespace Grok
 
 // One Grok Live session: the socket, the microphone at 24 kHz and the voice's audio on the speaker.
-class GrokVoice : public QObject {
+class GrokVoice : public LiveVoice {
     Q_OBJECT
 public:
     explicit GrokVoice(QObject *parent = nullptr);
@@ -120,28 +119,17 @@ public:
 
     // Opens the session, seeded with the chat's latest part. ready() or failed() follows.
     void open(const Grok::Session &session, const QJsonArray &seed);
-    void answer(const QString &callId, const QString &text);
-    void noWords(const QString &callId);
-    void notSent(const QString &callId);
-    void setMuted(bool muted);
-    void sendNow();
-    void interrupt();
-    void close();
-    bool speaking() const;
+    void answer(const QString &callId, const QString &text) override;
+    void noWords(const QString &callId) override;
+    void notSent(const QString &callId) override;
+    void setMuted(bool muted) override;
+    void sendNow() override;
+    void interrupt() override;
+    void close() override;
+    bool speaking() const override;
     // Tests: the microphone and speaker are left out, and sound is fed by hand.
-    void setSilent(bool silent) { m_silent = silent; }
-    void feedMicrophone(const QByteArray &pcm);
-
-signals:
-    void ready();
-    void failed(const QString &reason);  // before it was ready: Talk carries on with the standard engine
-    void closed(const QString &reason);  // dropped once ready, without being asked
-    void heard(const QString &text, bool final); // the person's words
-    void said(const QString &text);      // the voice's words
-    void askAgent(const QString &callId, const QString &request);
-    void speakingChanged(bool speaking);
-    void level(double level);
-    void problem(const QString &message);
+    void setSilent(bool silent) override { m_silent = silent; }
+    void feedMicrophone(const QByteArray &pcm) override;
 
 private:
     void run(const QList<Grok::Calls::Action> &actions);
@@ -169,67 +157,3 @@ private:
     Audio *d = nullptr;
 };
 
-// Talk with Grok Live: the conversation's state for the dock, the chat's turns for each request, and the fall back to
-// the standard engine when the session can't open or drops (spec 3x-grok-live, §4).
-class GrokTalk : public QObject {
-    Q_OBJECT
-public:
-    using VoiceFactory = std::function<GrokVoice *(QObject *parent)>;
-    struct Hooks {
-        std::function<bool(const QString &text, const QString &context)> submit; // a turn in the chat
-        std::function<void()> stopTurn;
-    };
-    explicit GrokTalk(QObject *parent = nullptr);
-    void setVoiceFactory(VoiceFactory factory) { m_factory = std::move(factory); }
-    void setHooks(Hooks hooks) { m_hooks = std::move(hooks); }
-    void setClockScale(double scale) { m_scale = scale; }
-
-    void begin(const Grok::Session &session, const QJsonArray &seed, const Talk::Config &config, bool turnRunning);
-    bool running() const { return m_voice != nullptr; }
-    GrokVoice *voice() const { return m_voice; }
-    Talk::DockView view(const QString &name) const;
-    bool muted() const { return m_muted; }
-    double level() const { return m_level; }
-    double elapsedSeconds() const;
-    QString exchange() const;
-
-    // What the chat tells the conversation.
-    void turnRunning(bool running);
-    void reply(const QString &speech); // a reply finished, cleaned for speech
-    void mute();
-    void pressCenter();
-    void end();
-
-signals:
-    void changed();
-    void fellBack(const QString &reason); // the session couldn't open or dropped: the standard engine goes on
-    void finished(const Talk::End &end);
-    // What was said, for the chat to keep: sent as the conversation ends or falls back (VoiceRecord).
-    void recorded(const QString &message);
-
-private:
-    void stopVoice();
-    void flushRecord();
-    void heard(const QString &text, bool final);
-    void touch();
-
-    VoiceFactory m_factory;
-    Hooks m_hooks;
-    QPointer<GrokVoice> m_voice;
-    Talk::Config m_config;
-    double m_scale = 1;
-    bool m_ready = false;
-    bool m_muted = false;
-    bool m_speaking = false;
-    bool m_turn = false;
-    bool m_turnSeen = false;
-    bool m_replied = false;
-    QString m_call;
-    QString m_utterance;
-    double m_level = 0;
-    QList<std::pair<bool, QString>> m_heard; // since the last request: (the voice?, words)
-    QList<VoiceRecord::Turn> m_record;       // everything said in this session
-    QElapsedTimer m_clock;
-    QElapsedTimer m_quiet;
-    QTimer m_ticker;
-};

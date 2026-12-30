@@ -24,6 +24,11 @@
 #include <QRegularExpression>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <cmath>
+#include <atomic>
+#include <mutex>
+#include <opus/opus.h>
+#include <rtc/rtc.hpp>
 #include <QScopeGuard>
 #include <QTimeZone>
 
@@ -42,6 +47,7 @@
 
 #include "attachments.h"
 #include "backend.h"
+#include "gptlive.h"
 #include "steps.h"
 #include "controlserver.h"
 #include "find.h"
@@ -550,6 +556,114 @@ public:
     void speak(int pieces = 1) {
         for (int i = 0; i < pieces; ++i)
             emit pcm(QByteArray(3200, '\x02'));
+    }
+};
+
+
+// A stand-in for OpenAI's side of GPT-Live: it answers the offer, opens the data channel and the audio track, and
+// says what a test tells it to.
+struct FakeOpenAI {
+    std::shared_ptr<rtc::PeerConnection> pc;
+    std::shared_ptr<rtc::DataChannel> dc;
+    std::shared_ptr<rtc::Track> track;
+    std::mutex lock;
+    QStringList got;
+    std::atomic<int> audio{0};
+    std::atomic<bool> gathered{false}, open{false}, trackOpen{false};
+    OpusEncoder *encoder = nullptr;
+    quint16 sequence = 1;
+    quint32 timestamp = 0;
+    FakeOpenAI() {
+        int error = 0;
+        encoder = opus_encoder_create(48000, 1, OPUS_APPLICATION_VOIP, &error);
+    }
+    ~FakeOpenAI() {
+        if (pc)
+            pc->close();
+        opus_encoder_destroy(encoder);
+    }
+    QString answer(const QString &offer) {
+        pc = std::make_shared<rtc::PeerConnection>(rtc::Configuration());
+        pc->onGatheringStateChange([this](rtc::PeerConnection::GatheringState state) {
+            if (state == rtc::PeerConnection::GatheringState::Complete)
+                gathered = true;
+        });
+        pc->onDataChannel([this](std::shared_ptr<rtc::DataChannel> channel) {
+            {
+                std::lock_guard<std::mutex> locked(lock);
+                dc = channel;
+            }
+            channel->onOpen([this] { open = true; });
+            if (channel->isOpen())
+                open = true;
+            channel->onMessage([this](rtc::message_variant message) {
+                if (const auto *text = std::get_if<rtc::string>(&message)) {
+                    std::lock_guard<std::mutex> locked(lock);
+                    got << QString::fromStdString(*text);
+                }
+            });
+        });
+        pc->onTrack([this](std::shared_ptr<rtc::Track> t) {
+            {
+                std::lock_guard<std::mutex> locked(lock);
+                track = t;
+            }
+            t->onOpen([this] { trackOpen = true; });
+            t->onMessage([this](rtc::binary) { ++audio; }, [](rtc::string) {});
+        });
+        pc->setRemoteDescription(rtc::Description(offer.toStdString(), "offer"));
+        for (int i = 0; i < 100 && !gathered; ++i)
+            QTest::qWait(50);
+        const auto local = pc->localDescription();
+        return local ? QString::fromStdString(std::string(*local)) : QString();
+    }
+    void say(const QJsonObject &event) {
+        std::shared_ptr<rtc::DataChannel> channel;
+        {
+            std::lock_guard<std::mutex> locked(lock);
+            channel = dc;
+        }
+        if (channel)
+            channel->send(QJsonDocument(event).toJson(QJsonDocument::Compact).toStdString());
+    }
+    // The voice's audio: a tone, in 20 ms pieces.
+    void speak(int frames) {
+        std::shared_ptr<rtc::Track> t;
+        {
+            std::lock_guard<std::mutex> locked(lock);
+            t = track;
+        }
+        if (!t)
+            return;
+        for (int f = 0; f < frames; ++f) {
+            opus_int16 pcm[960];
+            for (int i = 0; i < 960; ++i)
+                pcm[i] = opus_int16(8000 * std::sin(2 * M_PI * 440 * (f * 960 + i) / 48000.0));
+            unsigned char out[1500];
+            const int size = opus_encode(encoder, pcm, 960, out, int(sizeof out));
+            const QByteArray rtp = Gpt::rtpPacket(QByteArray(reinterpret_cast<const char *>(out), size), sequence++, timestamp, 0x1234);
+            timestamp += 960;
+            try {
+                t->send(reinterpret_cast<const std::byte *>(rtp.constData()), size_t(rtp.size()));
+            } catch (const std::exception &) {
+            }
+        }
+    }
+    bool heard(const QString &needle) {
+        std::lock_guard<std::mutex> locked(lock);
+        for (const QString &line : std::as_const(got))
+            if (line.contains(needle))
+                return true;
+        return false;
+    }
+    QJsonObject find(const QString &type, const QString &needle = {}) {
+        std::lock_guard<std::mutex> locked(lock);
+        for (const QString &line : std::as_const(got)) {
+            const QJsonObject json = QJsonDocument::fromJson(line.toUtf8()).object();
+            if (json.value("type").toString() == type && (needle.isEmpty() || line.contains(needle)))
+                return json;
+        }
+        return {};
     }
 };
 
@@ -3918,6 +4032,185 @@ private slots:
         QCOMPARE(find(voice->speech(), "tts.edge.voice").value("value").toString(), QString("en-GB-SoniaNeural"));
     }
 
+    void gptLiveFollowsHQsWire() {
+        QCOMPARE(Gpt::mode("gpt_live"), QString("gpt-live"));
+        QCOMPARE(Gpt::mode("Live"), QString("gpt-live"));
+        QCOMPARE(Gpt::mode("chained"), QString("standard"));
+        QVERIFY(!Gpt::Status::from(QJsonObject{{"ok", false}}));
+        const auto status = Gpt::Status::from(QJsonObject{{"ok", true}, {"mode", "gpt-live"}, {"available", true}});
+        QVERIFY(status && status->available && status->mode == "gpt-live" && status->voice == "marin");
+        QCOMPARE(Gpt::answerSdp(QJsonObject{{"ok", true}, {"transport", QJsonObject{{"type", "webrtc"}, {"sdp", "v=0"}}}}), QString("v=0"));
+        QVERIFY(Gpt::answerSdp(QJsonObject{{"ok", false}, {"transport", QJsonObject{{"type", "webrtc"}, {"sdp", "v=0"}}}}).isEmpty());
+        QVERIFY(!Gpt::sessionBody("v=0", {}).contains("history"));
+        // What comes in.
+        using K = Gpt::Event::Kind;
+        QCOMPARE(Gpt::Event::parse("{\"type\":\"session.started\",\"session\":{\"id\":\"s1\"}}").kind, K::Started);
+        const Gpt::Event heard = Gpt::Event::parse("{\"type\":\"session.input_transcript.delta\",\"delta\":\"Hi \"}");
+        QCOMPARE(heard.kind, K::Heard);
+        QCOMPARE(heard.text, QString("Hi "));
+        QCOMPARE(Gpt::Event::parse("{\"type\":\"session.delegation.created\",\"delegation\":{\"id\":\"d1\"}}").id, QString("d1"));
+        QCOMPARE(Gpt::Event::parse("{\"type\":\"session.delegation.created\",\"delegation\":{}}").kind, K::Other);
+        QCOMPARE(Gpt::Event::parse("{\"type\":\"response.done\",\"response\":{\"status\":\"cancelled\"}}").kind, K::BargeIn);
+        QCOMPARE(Gpt::Event::parse("{\"type\":\"error\",\"error\":{\"code\":\"context_injection_incomplete\"}}").kind, K::Other);
+        QCOMPARE(Gpt::Event::parse("{\"type\":\"session.closed\",\"reason\":\"idle\"}").text, QString("idle"));
+        // What goes out: replies in sentence-cut pieces of 1,400 characters at most.
+        QString longer;
+        for (int i = 0; i < 60; ++i)
+            longer += QString("Sentence number %1 says a little more about the plan. ").arg(i);
+        const QStringList pieces = Gpt::chunks(longer);
+        QVERIFY(pieces.size() >= 3);
+        for (const QString &piece : pieces) {
+            QVERIFY(piece.size() <= 1400);
+            QVERIFY(piece.endsWith("."));
+        }
+        const QJsonObject said = QJsonDocument::fromJson(Gpt::commentary("d1", "Lunch at noon.").at(0).toUtf8()).object();
+        QCOMPARE(said.value("type").toString(), QString("session.commentary.append"));
+        QCOMPARE(said.value("delegation_id").toString(), QString("d1"));
+        QVERIFY(QJsonDocument::fromJson(Gpt::commentary({}, "News.").at(0).toUtf8()).object().value("delegation_id").isNull());
+        QVERIFY(Gpt::thinking("d1", "  ").isEmpty());
+        QCOMPARE(Gpt::mute(true), QString("{\"type\":\"session.input_audio.mute\"}"));
+        // Opus in RTP, both ways, with a header extension skipped.
+        const QByteArray packet = Gpt::rtpPacket("opus", 7, 960, 42);
+        QCOMPARE(packet.size(), 16);
+        QCOMPARE(Gpt::rtpPayload(packet), QByteArray("opus"));
+        QByteArray extended = packet.left(12) + QByteArray::fromHex("bede0001") + QByteArray::fromHex("10ff0000") + "opus";
+        extended[0] = char(0x90);
+        QCOMPARE(Gpt::rtpPayload(extended), QByteArray("opus"));
+        QByteArray rtcp = packet;
+        rtcp[1] = char(200);
+        QVERIFY(Gpt::rtpPayload(rtcp).isEmpty());
+    }
+
+    void gptLiveTalksThroughTheChat() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        GptVoice::setGatherWaits(100, 1000);
+        QTemporaryDir dir;
+        Backend backend;
+        backend.talk()->setCaptureFactory([&](QObject *parent) { return new FakeTalkCapture(dir.path() + "/takes", parent); });
+        QPointer<GptVoice> voice;
+        backend.liveTalk()->setVoiceFactory([&](const QString &engine, QObject *parent) -> LiveVoice * {
+            if (engine != QLatin1String("gpt-live"))
+                return new GrokVoice(parent);
+            voice = new GptVoice(parent);
+            voice->setSilent(true);
+            return voice.data();
+        });
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        TalkDock *talk = backend.talk();
+
+        // Until a Voice Model is chosen, the gateway's voice mode decides; GPT-Live isn't available yet.
+        gateway.post("/__fixture/voice", {{"voice_chat_mode", "gpt-live"}});
+        backend.startTalk();
+        QTRY_VERIFY_WITH_TIMEOUT(talk->active(), 5000);
+        QCOMPARE(backend.effectiveVoiceEngine(), QString("gpt-live"));
+        QCOMPARE(talk->engine(), QString("standard"));
+        QVERIFY2(talk->endedCaption().startsWith("GPT-Live isn’t available: OPENAI_API_KEY is not set"), qPrintable(talk->endedCaption()));
+        talk->end();
+        QTRY_VERIFY(!talk->active());
+
+        // GPT-Live: the offer goes to the gateway with the chat's seed, and OpenAI's answer comes back.
+        QVERIFY(backend.send("Remember the dentist on Friday."));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && gateway.state().value("prompts").toArray().size() == 1, 8000);
+        gateway.post("/__fixture/voice_live", {{"available", true}});
+        backend.startTalk();
+        QTRY_VERIFY_WITH_TIMEOUT(!gateway.post("/__fixture/voice_live", {}).value("offer").toString().isEmpty(), 8000);
+        QJsonObject live = gateway.post("/__fixture/voice_live", {});
+        const QString offer = live.value("offer").toString();
+        QVERIFY(offer.contains("m=audio") && offer.contains("opus/48000") && offer.contains("webrtc-datachannel"));
+        QVERIFY(live.value("history").toArray().size() >= 2);
+        QCOMPARE(talk->engine(), QString("gpt-live"));
+        QCOMPARE(talk->title(), QString("Starting…"));
+        FakeOpenAI openai;
+        const QString answer = openai.answer(offer);
+        QVERIFY(!answer.isEmpty());
+        gateway.post("/__fixture/voice_live_answer", {{"sdp", answer}});
+        QTRY_VERIFY_WITH_TIMEOUT(openai.open, 10000);
+        openai.say({{"type", "session.started"}, {"session", QJsonObject{{"id", "live_1"}}}});
+        QTRY_COMPARE_WITH_TIMEOUT(talk->title(), QString("Listening"), 5000);
+        // It's told to keep quiet while working, and that it joins a chat under way.
+        QTRY_VERIFY(openai.heard("No backchannels"));
+        QTRY_VERIFY(openai.heard("You are joining a chat that is already under way."));
+        QVERIFY(voice);
+
+        // A delegation before the person said a word isn't run.
+        openai.say({{"type", "session.delegation.created"}, {"delegation", QJsonObject{{"id", "d0"}}}});
+        QTRY_VERIFY(!openai.find("session.thinking.append", "the user has not spoken yet").isEmpty());
+        QCOMPARE(gateway.state().value("prompts").toArray().size(), 1);
+
+        // The microphone reaches OpenAI in Opus.
+        QTRY_VERIFY_WITH_TIMEOUT(openai.trackOpen, 10000);
+        voice->feedMicrophone(QByteArray(9600, '\0'));
+        QTRY_VERIFY_WITH_TIMEOUT(openai.audio > 0, 5000);
+
+        // The person asks; the request is a turn in the chat, and the reply goes back to be said.
+        openai.say({{"type", "session.input_transcript.delta"}, {"delta", "Book a table "}});
+        openai.say({{"type", "session.output_transcript.delta"}, {"delta", "Mm-hmm."}});
+        openai.say({{"type", "session.input_transcript.delta"}, {"delta", "for two at seven."}});
+        openai.say({{"type", "session.delegation.created"}, {"delegation", QJsonObject{{"id", "d1"}}}});
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("prompts").toArray().size(), 2, 5000);
+        const QJsonObject prompt = gateway.state().value("prompts").toArray().at(1).toObject();
+        QCOMPARE(prompt.value("text").toString(), QString("Book a table for two at seven."));
+        QCOMPARE(prompt.value("surface").toString(), QString("voice-live"));
+        QVERIFY(prompt.value("voice_context").toString().contains("User: Book a table\nVoice assistant: Mm-hmm.\nUser: for two at seven."));
+        QTRY_VERIFY_WITH_TIMEOUT(!openai.find("session.commentary.append", "d1").isEmpty(), 8000);
+        QVERIFY(openai.find("session.commentary.append", "d1").value("content").toString().startsWith("Hello from the fake gateway."));
+        // Its voice plays, then it listens again.
+        openai.speak(15);
+        QTRY_COMPARE_WITH_TIMEOUT(talk->phase(), QString("speaking"), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(talk->title(), QString("Listening"), 5000);
+
+        // Mute tells OpenAI; Send Now asks it to answer.
+        talk->mute();
+        QTRY_VERIFY(openai.heard("session.input_audio.mute"));
+        talk->mute();
+        QTRY_VERIFY(openai.heard("session.input_audio.unmute"));
+        talk->pressCenter();
+        QTRY_VERIFY(openai.heard("Respond now to what they said."));
+
+        // End: OpenAI is told, and what was said is kept with the chat.
+        talk->end();
+        QTRY_VERIFY(!talk->active());
+        QTRY_VERIFY(openai.heard("session.close"));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("prompts").toArray().size(), 3, 8000);
+        const QString record = gateway.state().value("prompts").toArray().at(2).toObject().value("text").toString();
+        QVERIFY2(record.contains("\nUser: Book a table\nVoice assistant: Mm-hmm.\nUser: for two at seven."), qPrintable(record));
+
+        // A session OpenAI closes: the same conversation goes on with the standard voice.
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 8000);
+        gateway.post("/__fixture/voice_live", {{"offer", QJsonValue()}});
+        backend.startTalk();
+        QTRY_VERIFY_WITH_TIMEOUT(!gateway.post("/__fixture/voice_live", {}).value("offer").toString().isEmpty(), 8000);
+        FakeOpenAI second;
+        gateway.post("/__fixture/voice_live_answer", {{"sdp", second.answer(gateway.post("/__fixture/voice_live", {}).value("offer").toString())}});
+        QTRY_VERIFY_WITH_TIMEOUT(second.open, 10000);
+        second.say({{"type", "session.started"}});
+        QTRY_COMPARE_WITH_TIMEOUT(talk->title(), QString("Listening"), 5000);
+        second.say({{"type", "session.closed"}, {"reason", "The session expired"}});
+        QTRY_VERIFY_WITH_TIMEOUT(talk->active() && talk->engine() == QString("standard"), 8000);
+        QVERIFY2(talk->endedCaption().startsWith("GPT-Live stopped: The session expired. Using the standard voice."), qPrintable(talk->endedCaption()));
+        talk->end();
+        QTRY_VERIFY(!talk->active());
+
+        // No key on the gateway: the standard voice, and why.
+        gateway.post("/__fixture/voice_live", {{"session", "none"}});
+        backend.startTalk();
+        QTRY_VERIFY_WITH_TIMEOUT(talk->active() && talk->engine() == QString("standard") && !talk->endedCaption().isEmpty(), 8000);
+        QVERIFY2(talk->endedCaption().contains("OPENAI_API_KEY"), qPrintable(talk->endedCaption()));
+        talk->end();
+        QTRY_VERIFY(!talk->active());
+
+        // Choosing Standard here wins over the gateway's mode.
+        backend.setVoiceEngine("standard");
+        QCOMPARE(backend.effectiveVoiceEngine(), QString("standard"));
+        backend.startTalk();
+        QTRY_VERIFY_WITH_TIMEOUT(talk->active(), 5000);
+        QCOMPARE(talk->engine(), QString("standard"));
+        QVERIFY(talk->endedCaption().isEmpty());
+        talk->end();
+    }
+
     void grokLiveFollowsHQsWire() {
         // The add-on's answers.
         QVERIFY(!Grok::Status::from(QJsonObject{{"ok", false}}));
@@ -4053,7 +4346,7 @@ private slots:
             return mic.data();
         });
         QPointer<GrokVoice> voice;
-        backend.grokTalk()->setVoiceFactory([&](QObject *parent) {
+        backend.liveTalk()->setVoiceFactory([&](const QString &, QObject *parent) {
             voice = new GrokVoice(parent);
             voice->setSilent(true);
             return voice.data();
@@ -4064,9 +4357,9 @@ private slots:
 
         // Chosen, but the add-on says no: the standard voice runs, and says why.
         backend.setVoiceEngine("grok-live");
-        QTRY_VERIFY_WITH_TIMEOUT(backend.grokLive().value("checked").toBool(), 5000);
-        QVERIFY(!backend.grokLive().value("available").toBool());
-        QCOMPARE(backend.grokLive().value("reason").toString(), QString("No xAI login or key on this computer."));
+        QTRY_VERIFY_WITH_TIMEOUT(backend.liveVoice().value("checked").toBool(), 5000);
+        QVERIFY(!backend.liveVoice().value("available").toBool());
+        QCOMPARE(backend.liveVoice().value("reason").toString(), QString("No xAI login or key on this computer."));
         backend.startTalk();
         QTRY_VERIFY_WITH_TIMEOUT(talk->active(), 5000);
         QCOMPARE(talk->engine(), QString("standard"));
@@ -16986,9 +17279,12 @@ private slots:
         QCOMPARE(engineBox->property("currentIndex").toInt(), 0);
         QVERIFY(item(voiceView, "voiceEngineNote")->property("text").toString().startsWith("Your gateway turns your speech"));
         backend.setVoiceEngine("grok-live");
-        QCOMPARE(engineBox->property("currentIndex").toInt(), 1);
+        QCOMPARE(engineBox->property("currentIndex").toInt(), 2);
         QTRY_VERIFY_WITH_TIMEOUT(item(voiceView, "voiceEngineNote")->property("text").toString().startsWith("Grok Live isn’t available for this bot"), 5000);
         QVERIFY(item(voiceView, "voiceEngineNote")->property("text").toString().endsWith("No xAI login or key on this computer."));
+        backend.setVoiceEngine("gpt-live");
+        QCOMPARE(engineBox->property("currentIndex").toInt(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(item(voiceView, "voiceEngineNote")->property("text").toString().startsWith("GPT-Live isn’t available on this gateway"), 5000);
         backend.setVoiceEngine("standard");
         backend.settings()->hide();
 
