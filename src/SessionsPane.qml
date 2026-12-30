@@ -569,6 +569,12 @@ Rectangle {
                 onTriggered: backend.watchBrowser(botMenu.profile)
             }
             MenuItem {
+                objectName: "botTerminal"
+                text: qsTr("Terminal…")
+                enabled: backend.status === "connected"
+                onTriggered: backend.openTerminal(botMenu.profile)
+            }
+            MenuItem {
                 objectName: "botPin"
                 text: botMenu.pinned ? qsTr("Unpin") : qsTr("Pin")
                 onTriggered: backend.setBotPinned(botMenu.profile, !botMenu.pinned)

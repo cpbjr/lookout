@@ -191,6 +191,9 @@ WATCH_JPEG_B64 = ('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLD
                   '9fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl'
                   '8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna'
                   '4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDi6KKK+ZP3E//Z')
+# Terminal (HQ's spec docs/spec/terminal.md): the hermes-hq-push terminal socket and status, POST /__fixture/terminal.
+TERMINAL = {'addon': 'ready', 'supported': True, 'off': False, 'blocked': False, 'full': False, 'echo': True,
+            'dials': 0, 'calls': [], 'sockets': [], 'sessions': {}}
 # Each bot's capabilities, by profile (POST /__fixture/capabilities): {"skills": [...], "toolsets": [...],
 # "servers": [...] (with "status"), "plugins": [...]}, and "refuse": {name: [status, detail]} to refuse a write.
 CAPS = {}
@@ -2974,6 +2977,243 @@ def watch_websocket(connection, key, row_id):
                 WATCH_SOCKETS.remove(sock)
 
 
+class TerminalSocket:
+    def __init__(self, connection, session=''):
+        self.connection = connection
+        self.session = session
+        self.lock = threading.Lock()
+        self._closed = False
+
+    def _frame(self, opcode, payload):
+        n = len(payload)
+        if n < 126:
+            head = bytes([0x80 | opcode, n])
+        elif n < 65536:
+            head = bytes([0x80 | opcode, 126]) + struct.pack('>H', n)
+        else:
+            head = bytes([0x80 | opcode, 127]) + struct.pack('>Q', n)
+        with self.lock:
+            if self._closed:
+                return
+            self.connection.sendall(head + payload)
+
+    def send_json(self, payload):
+        self._frame(1, json.dumps(payload).encode())
+
+    def send_binary(self, data):
+        self._frame(2, bytes(data))
+
+    def close_terminal(self, code=1000, reason=''):
+        payload = struct.pack('>H', code) + reason.encode()[:120]
+        with self.lock:
+            if self._closed:
+                return
+            self._closed = True
+            try:
+                if len(payload) < 126:
+                    head = bytes([0x88, len(payload)])
+                else:
+                    head = bytes([0x88, 126]) + struct.pack('>H', len(payload))
+                self.connection.sendall(head + payload)
+            except OSError:
+                pass
+
+
+def terminal_answer():
+    sessions = []
+    with LOCK:
+        for sid, sess in TERMINAL['sessions'].items():
+            sessions.append({'id': sid, 'printed': sess['printed'].decode('utf-8', 'replace'),
+                             'printed_len': len(sess['printed']), 'finished': sess.get('finished', False),
+                             'cols': sess.get('cols', 80), 'rows': sess.get('rows', 24),
+                             'sockets': sum(1 for sock in TERMINAL['sockets'] if sock.session == sid)})
+        return {'addon': TERMINAL['addon'], 'supported': TERMINAL['supported'], 'off': TERMINAL['off'],
+                'blocked': TERMINAL['blocked'], 'full': TERMINAL['full'], 'echo': TERMINAL['echo'],
+                'dials': TERMINAL['dials'], 'sockets': len(TERMINAL['sockets']),
+                'calls': copy.deepcopy(TERMINAL['calls']), 'sessions': sessions}
+
+
+def terminal_fixture(body):
+    actions = []
+    with LOCK:
+        if body.pop('reset', False):
+            TERMINAL.update({'addon': 'ready', 'supported': True, 'off': False, 'blocked': False, 'full': False,
+                             'echo': True, 'dials': 0, 'calls': [], 'sessions': {}})
+        if 'addon' in body:
+            TERMINAL['addon'] = body['addon']
+        for key_ in ('supported', 'off', 'blocked', 'full', 'echo'):
+            if key_ in body:
+                TERMINAL[key_] = bool(body[key_])
+        target = body.get('session') or next(iter(TERMINAL['sessions']), '')
+        if 'output' in body:
+            text = str(body['output']).encode()
+            sess = TERMINAL['sessions'].setdefault(target, {'printed': b'', 'finished': False, 'cols': 80, 'rows': 24})
+            sess['printed'] += text
+            for sock in [sock for sock in TERMINAL['sockets'] if sock.session == target]:
+                actions.append(('binary', sock, text))
+        if 'exit' in body:
+            code = body['exit'] if isinstance(body['exit'], int) and not isinstance(body['exit'], bool) else 0
+            sess = TERMINAL['sessions'].setdefault(target, {'printed': b'', 'finished': False, 'cols': 80, 'rows': 24})
+            sess['finished'] = True
+            for sock in [sock for sock in TERMINAL['sockets'] if sock.session == target]:
+                actions.append(('json', sock, {'type': 'exit', 'code': code}))
+                actions.append(('close', sock, 1000, ''))
+        if 'close' in body:
+            code = int(body.get('close') or 0)
+            reason = str(body.get('reason') or '')
+            for sock in [sock for sock in TERMINAL['sockets'] if sock.session == target]:
+                actions.append(('close', sock, code, reason))
+        if body.get('ping'):
+            for sock in [sock for sock in TERMINAL['sockets'] if sock.session == target]:
+                actions.append(('json', sock, {'type': 'ping'}))
+    for action in actions:
+        try:
+            if action[0] == 'binary':
+                action[1].send_binary(action[2])
+            elif action[0] == 'json':
+                action[1].send_json(action[2])
+            elif action[0] == 'close':
+                action[1].close_terminal(action[2], action[3])
+        except OSError:
+            pass
+    return terminal_answer()
+
+
+def terminal_websocket(connection, key, query):
+    accept = auth.base64.b64encode(auth.hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
+    connection.sendall(('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+                        f'Sec-WebSocket-Accept: {accept}\r\n\r\n').encode())
+    session_id = query.get('session', '')
+    t = TerminalSocket(connection, session_id)
+    if not re.fullmatch(r'[0-9a-f]{32}', session_id):
+        t.close_terminal(4400, 'bad session')
+        return
+    if not TERMINAL['supported']:
+        t.close_terminal(4501, "This computer can't open a terminal")
+        return
+    if TERMINAL['off']:
+        t.close_terminal(4403, 'Terminal is turned off on this computer')
+        return
+    if TERMINAL['full']:
+        t.close_terminal(4429, 'Too many shells')
+        return
+    try:
+        cols = int(query.get('cols') or 80)
+        rows = int(query.get('rows') or 24)
+        since = int(query.get('since') or 0)
+    except ValueError:
+        cols, rows, since = 80, 24, 0
+    with LOCK:
+        sess = TERMINAL['sessions'].setdefault(session_id, {'printed': b'', 'finished': False, 'cols': cols, 'rows': rows})
+        sess['cols'] = cols
+        sess['rows'] = rows
+        sess['finished'] = False
+        total = len(sess['printed'])
+        start = since if 0 <= since <= total else 0
+        data = sess['printed'][start:]
+        resumed = total > 0
+        TERMINAL['sockets'].append(t)
+        TERMINAL['dials'] += 1
+        TERMINAL['calls'].append({'type': 'connect', 'session': session_id, 'cols': cols, 'rows': rows,
+                                  'since': since, 'start': start})
+    try:
+        t.send_json({'type': 'ready', 'session': session_id, 'offset': start, 'shell': 'zsh', 'resumed': resumed})
+        if data:
+            t.send_binary(data)
+    except OSError:
+        pass
+
+    def read(count):
+        data = b''
+        while len(data) < count:
+            chunk = connection.recv(count - len(data))
+            if not chunk:
+                raise ConnectionError
+            data += chunk
+        return data
+
+    try:
+        while True:
+            first, second = read(2)
+            opcode, length = first & 0x0F, second & 0x7F
+            if length == 126:
+                length = struct.unpack('>H', read(2))[0]
+            elif length == 127:
+                length = struct.unpack('>Q', read(8))[0]
+            mask = read(4) if second & 0x80 else b'\0\0\0\0'
+            payload = bytes(b ^ mask[i % 4] for i, b in enumerate(read(length)))
+            if opcode == 8:
+                return
+            if opcode == 9:
+                t._frame(10, payload)
+                continue
+            if opcode == 10:
+                continue
+            if opcode == 2:
+                text = payload.decode('utf-8', 'replace')
+                with LOCK:
+                    TERMINAL['calls'].append({'type': 'input', 'session': session_id, 'text': text,
+                                              'data': base64.b64encode(payload).decode()})
+                    echo = TERMINAL['echo']
+                    if echo:
+                        sess = TERMINAL['sessions'].setdefault(session_id, {'printed': b'', 'finished': False, 'cols': cols, 'rows': rows})
+                        sess['printed'] += payload
+                        live = [sock for sock in TERMINAL['sockets'] if sock.session == session_id]
+                if echo:
+                    for sock in live:
+                        try:
+                            sock.send_binary(payload)
+                        except OSError:
+                            pass
+                continue
+            if opcode != 1:
+                continue
+            try:
+                message = json.loads(payload)
+            except ValueError:
+                continue
+            if not isinstance(message, dict):
+                continue
+            kind = message.get('type')
+            if kind == 'end':
+                with LOCK:
+                    TERMINAL['calls'].append({'type': 'end', 'session': session_id})
+                    sess = TERMINAL['sessions'].setdefault(session_id, {'printed': b'', 'finished': False, 'cols': cols, 'rows': rows})
+                    sess['finished'] = True
+                    live = [sock for sock in TERMINAL['sockets'] if sock.session == session_id]
+                for sock in live:
+                    try:
+                        sock.send_json({'type': 'exit', 'code': 0})
+                        sock.close_terminal(1000, '')
+                    except OSError:
+                        pass
+                return
+            if kind == 'ping':
+                with LOCK:
+                    TERMINAL['calls'].append({'type': 'ping', 'session': session_id})
+                try:
+                    t.send_json({'type': 'pong'})
+                except OSError:
+                    pass
+                continue
+            if kind == 'resize':
+                with LOCK:
+                    TERMINAL['calls'].append({'type': 'resize', 'session': session_id,
+                                              'cols': message.get('cols'), 'rows': message.get('rows')})
+                    sess = TERMINAL['sessions'].setdefault(session_id, {'printed': b'', 'finished': False, 'cols': cols, 'rows': rows})
+                    sess['cols'] = message.get('cols') or cols
+                    sess['rows'] = message.get('rows') or rows
+                continue
+            with LOCK:
+                TERMINAL['calls'].append({'type': str(kind), 'session': session_id, **copy.deepcopy(message)})
+    except (ConnectionError, OSError):
+        return
+    finally:
+        with LOCK:
+            if t in TERMINAL['sockets']:
+                TERMINAL['sockets'].remove(t)
+
+
 def plugin_websocket(connection, key):
     accept = auth.base64.b64encode(auth.hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
     connection.sendall(('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
@@ -4057,6 +4297,8 @@ def handler(gateway):
                         return self.reply(409, {'detail': 'exists'})
                     FILES[target] = fields['file'][1]
                 return self.reply(200, {'ok': True, 'path': target, 'size': len(fields['file'][1])})
+            if path == '/__fixture/terminal':
+                return self.reply(200, terminal_fixture(self.body_json()))
             if path == '/__fixture/redirect':
                 body = self.rfile.read(int(self.headers.get('Content-Length') or 0))
                 with LOCK:
@@ -4087,6 +4329,31 @@ def handler(gateway):
 
         def do_GET(self):
             path = self.path.split('?')[0]
+            if path == '/api/plugins/hermes-hq-push/terminal' and (self.headers.get('Upgrade') or '').lower() == 'websocket':
+                query = {k: v[-1] for k, v in parse_qs(urlsplit(self.path).query).items()}
+                if not self.session() and 'ticket' not in query:
+                    return self.reply(401, {'detail': 'unauthorized'})
+                with LOCK:
+                    ready = TERMINAL['addon'] == 'ready' and not TERMINAL['blocked']
+                if not ready or 'ticket' not in query:
+                    return self.reply(404, {'detail': 'Not Found'})
+                terminal_websocket(self.connection, self.headers['Sec-WebSocket-Key'], query)
+                self.close_connection = True
+                return
+            if path == '/api/plugins/hermes-hq-push/status':
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                with LOCK:
+                    addon = TERMINAL['addon']
+                    supported = TERMINAL['supported']
+                    off = TERMINAL['off']
+                if addon == 'missing':
+                    return self.reply(404, {'detail': 'Not Found'})
+                if addon == 'outdated':
+                    return self.reply(200, {'pluginVersion': '0.9.20'})
+                return self.reply(200, {'pluginVersion': '0.9.25', 'terminal': supported, 'terminalOff': off})
+            if path == '/__fixture/terminal':
+                return self.reply(200, terminal_answer())
             if path in ('/api/plugins/hermes-hq-browser/activity', '/api/plugins/dispatch-browser/activity') \
                     and (self.headers.get('Upgrade') or '').lower() == 'websocket':
                 if not self.session() and 'ticket=' not in self.path:

@@ -806,6 +806,20 @@ Restart the fake gateway first. It has one endpoint of your own, Home Server.
 5. Press + Add Your Own. Name it Lab, give the address `http://unreachable.example` and press Test Connection: "Nothing answered at that address." in red. Change it to `http://lab.example:8000` and test again: the address becomes `http://lab.example:8000/v1` and qwen-2.5 is filled in as the model. Type any key and 32000 for the context window, then press Save: Lab joins the list, and its key field is empty when you open it again, with "Saved. Type a new one to replace it."
 6. On your own gateway, add an endpoint only if you mean to.
 
+## O45: Terminal (Phase 5)
+
+Restart the fake gateway first. It serves the add-on status and the terminal socket.
+
+1. Open Settings and press Terminal (or a bot's menu and Terminal…). The card asks "Open a Terminal on Fixture?"; press Not Now: it says "Terminal Is Off" with Turn On. Press Turn On: the card says "Opening a shell…" then the dark terminal appears with a tab "1 zsh" and "zsh" in the footer. Send a line with `curl -s -X POST http://127.0.0.1:9400/__fixture/terminal -d '{"output": "$ "}'`: it draws in the terminal. Click the screen, type a word and Enter: the fake echoes what you typed; `curl -s -X POST http://127.0.0.1:9400/__fixture/terminal` lists `input` calls with the bytes.
+
+2. Press New Tab: a tab strip appears with "1 zsh" and "2 zsh"; click the first. Right-click a tab for Rename…, Move Left, Move Right and Close Tab; press ✕ on the front tab: "Close This Tab?" asks before its shell ends. Press End Shell: the card says "Shell Ended" and "You ended this shell."; New Shell starts another shell with a fresh session id, and exit 3 through `curl -s -X POST http://127.0.0.1:9400/__fixture/terminal -d '{"exit": 3}'` says "It exited with code 3.".
+
+3. Copy and paste: click Copy All and paste into another app: it has the screen and scrollback. Set the clipboard to two lines and press Paste: "Paste 2 Lines?" asks first, and Paste sends them with Return between; send `curl -s -X POST http://127.0.0.1:9400/__fixture/terminal -d '{"output": "\u001b[?2004h"}'` and paste two lines again: it no longer asks and the calls show the bracketed-paste markers. Select Text… opens a page of plain text that can be selected and copied. An OSC 52 copy from the shell (`printf '\033]52;c;%s\007' "$(printf copied | base64)"`) replaces the clipboard and shows "Copied by the Shell".
+
+4. Leave with ‹ Settings and come back: the shell reconnects with `since` and anything printed meanwhile (`{"output": "later\r\n"}`) appears once. Quit and reopen Lookout: the tabs, their names and the selected tab come back, turned on. Scroll the terminal with the wheel to see scrollback.
+
+5. Add-on and close cards: set `{"addon": "missing"}` and open Terminal: "Update the Add-on"; set `{"addon": "outdated"}` and press Try Again: the same; set `{"addon": "ready", "supported": false}` and reopen Terminal: "No Terminal Here"; set `{"supported": true, "off": true}` and reopen: "Turned Off on Fixture"; set `{"off": false, "blocked": true}` and reopen: "Terminal Blocked on the Way"; set `{"blocked": false, "full": true}` and press Try Again: "Too Many Shells Open". With a shell open, `{"close": 4409}` says "Open in Another Window" with Open Here, and `{"close": 4403}` says "Turned Off on Fixture". On your own gateway with Hermes HQ add-on 0.9.25 or later, a real shell types, resizes and survives leaving the page for 15 minutes.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.
