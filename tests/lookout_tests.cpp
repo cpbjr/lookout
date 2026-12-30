@@ -465,6 +465,32 @@ int mode(const QString &path) {
 
 } // namespace
 
+// A microphone for tests: it "records" a few bytes, at the levels it's told.
+class FakeMemoEngine : public Memo::Engine {
+public:
+    QString path;
+    QString failWith;
+    int starts = 0;
+    void start(const QString &where, double) override {
+        ++starts;
+        path = where;
+        if (!failWith.isEmpty()) {
+            QTimer::singleShot(0, this, [this] { emit failed(failWith, {}); });
+            return;
+        }
+        QTimer::singleShot(0, this, [this] {
+            emit started();
+            emit level(0.7);
+        });
+    }
+    void stop() override {
+        QFile f(path);
+        const bool ok = f.open(QIODevice::WriteOnly) && f.write(QByteArray("fake m4a bytes")) > 0;
+        f.close();
+        QTimer::singleShot(0, this, [this, ok] { emit stopped(ok, {}); });
+    }
+};
+
 class LookoutTests : public QObject {
     Q_OBJECT
 
@@ -14915,6 +14941,248 @@ private slots:
             QVERIFY(c.toObject().value("method").toString().startsWith("display."));
     }
 
+    void voiceMemosFollowHQsRules() {
+        // The words on the wire.
+        QCOMPARE(Memo::reference("/u/a/voice-memo.m4a", "Pick up milk."), QString("MEDIA:\"/u/a/voice-memo.m4a\"\n\nVoice memo transcript: Pick up milk."));
+        QCOMPARE(Memo::reference("/u/a/voice-memo.m4a", ""), QString("MEDIA:\"/u/a/voice-memo.m4a\"\n\nVoice memo transcript: (No speech detected)"));
+        QCOMPARE(Memo::reference("/u/a.m4a", "", "off"), QString("MEDIA:\"/u/a.m4a\"\n\nVoice memo transcript: (unavailable: speech-to-text is off on the gateway)"));
+        QCOMPARE(Memo::prompt("REF", "  and more "), QString("REF\n\nand more"));
+        QCOMPARE(Memo::prompt("REF", ""), QString("REF"));
+        QVERIFY(Memo::isMemoPath("/Users/o/.hermes/attachments/voice-memo-2.m4a"));
+        QVERIFY(Memo::isMemoPath("C:\\Users\\o\\voice-memo.m4a"));
+        QVERIFY(!Memo::isMemoPath("/u/notes.txt"));
+        QVERIFY(!Memo::isMemoPath("relative/voice-memo.m4a"));
+        QVERIFY(!Memo::isMemoPath("/u/a\"b.m4a"));
+        const auto memo = Memo::parse("MEDIA:\"/u/p/attachments/voice-memo-2.m4a\"\n\nVoice memo transcript: Pick up milk on the way home.\n\nAnd eggs");
+        QVERIFY(memo);
+        QCOMPARE(memo->path, QString("/u/p/attachments/voice-memo-2.m4a"));
+        QCOMPARE(memo->transcript, QString("Pick up milk on the way home."));
+        QCOMPARE(memo->state, QString("text"));
+        QCOMPARE(memo->rest, QString("And eggs"));
+        QVERIFY(memo->recorded);
+        QCOMPARE(Memo::parse("MEDIA:\"/u/voice-memo.m4a\"\n\nVoice memo transcript: (unavailable)")->state, QString("failed"));
+        QCOMPARE(Memo::parse("MEDIA:\"/u/voice-memo.m4a\"")->state, QString("pending"));
+        QVERIFY(!Memo::parse("Hello MEDIA:\"/u/voice-memo.m4a\""));
+        QVERIFY(Memo::transcriptMissing(Memo::reference("/u/a.m4a", "", "failed")));
+        QCOMPARE(Memo::length(59.9), QString("0:59"));
+        QCOMPARE(Memo::total(1.9), QString("0:02"));
+        QCOMPARE(Memo::total(75.4), QString("1:15"));
+        QCOMPARE(Memo::limitSeconds(), 600.0);
+        QCOMPARE(Memo::limitSeconds(1000000), 158.0);
+        QCOMPARE(Memo::peaks({0.1, 0.5, 0.2, 0.9}, 2), (QList<double>{0.5, 0.9}));
+        QCOMPARE(Memo::peaks({0.3}, 3), (QList<double>{0.3, 0.3, 0.3}));
+        const QList<double> bars = Memo::bars({0, 0.5, 1, 0.25}, 4);
+        QCOMPARE(bars.first(), 0.12);
+        QCOMPARE(bars.at(2), 1.0);
+        QCOMPARE(Memo::bars({}, 3), (QList<double>{0.18, 0.18, 0.18}));
+
+        // The gesture, as HQ's reducer runs it.
+        const auto in = [](const QString &kind, double at = 0) {
+            Memo::Input i;
+            i.kind = kind;
+            i.at = at;
+            return i;
+        };
+        const auto mv = [](double dx, double dy) {
+            Memo::Input i;
+            i.kind = "move";
+            i.dx = dx;
+            i.dy = dy;
+            return i;
+        };
+        Memo::Gesture g;
+        Memo::Input down = in("down", 0);
+        down.width = 400;
+        auto step = Memo::reduce(g, down, true);
+        QCOMPARE(step.state.phase, QString("pressing"));
+        QCOMPARE(step.effects, QStringList{"begin"});
+        step = Memo::reduce(step.state, in("started", 100), true);
+        QCOMPARE(step.state.phase, QString("holding"));
+        // Let go after a second of recording: it sends.
+        auto held = Memo::reduce(step.state, in("up", 1200), true);
+        QCOMPARE(held.effects, QStringList{"end:send"});
+        QCOMPARE(Memo::reduce(step.state, in("up", 1200), false).effects, QStringList{"end:review"});
+        // Under a second: hands-free, never sent.
+        auto tap = Memo::reduce(step.state, in("up", 600), true);
+        QCOMPARE(tap.state.phase, QString("locked"));
+        QVERIFY(tap.state.tapLocked);
+        // Slide left past the line, then let go: cancelled. The line is 35 % of 400 = 140, capped at 120.
+        QCOMPARE(Memo::cancelLine(400), -120.0);
+        auto armed = Memo::reduce(step.state, mv(-121, 0), true);
+        QVERIFY(armed.state.cancelArmed);
+        QCOMPARE(armed.effects, QStringList{"haptic:cancel-armed"});
+        QCOMPARE(Memo::reduce(armed.state, in("up", 3000), true).effects, QStringList{"end:cancel"});
+        // Slide up: locked; Stop goes to review.
+        auto up = Memo::reduce(step.state, mv(0, -73), true);
+        QCOMPARE(up.state.phase, QString("locked"));
+        auto review = Memo::reduce(up.state, in("stop"), true);
+        QCOMPARE(review.effects, QStringList{"end:review"});
+        Memo::Input ended = in("ended");
+        ended.action = "review";
+        ended.seconds = 12;
+        auto inReview = Memo::reduce(review.state, ended, true);
+        QCOMPARE(inReview.state.phase, QString("review"));
+        // A long take asks before it's deleted.
+        auto ask = Memo::reduce(inReview.state, in("delete"), true);
+        QCOMPARE(ask.effects, QStringList{"confirm-delete"});
+        QCOMPARE(Memo::reduce(ask.state, in("delete-confirmed"), true).effects, QStringList{"discard-reviewed"});
+        QCOMPARE(Memo::reduce(inReview.state, in("send"), true).effects, QStringList{"send-reviewed"});
+        // Let go before the microphone started: hands-free once it does.
+        auto early = Memo::reduce(Memo::reduce(Memo::Gesture{}, down, true).state, in("up", 50), true);
+        QCOMPARE(Memo::reduce(early.state, in("started", 300), true).state.phase, QString("locked"));
+        // The chat left mid-take: kept as its draft.
+        QCOMPARE(Memo::reduce(step.state, in("leave"), true).effects, QStringList{"end:draft"});
+        Memo::Input refused = in("begin-failed");
+        refused.code = "no-microphone";
+        QCOMPARE(Memo::reduce(Memo::reduce(Memo::Gesture{}, down, true).state, refused, true).effects, QStringList{"failed:no-microphone"});
+    }
+
+    void voiceMemosGoUpTranscribedAndPlay() {
+        QTemporaryDir dir;
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.setSettingsPath(dir.path() + "/settings.json");
+        FakeMemoEngine engine;
+        backend.setMemoEngine(&engine);
+        backend.setMemoDirectory(dir.path() + "/memos");
+        backend.memoPlayer()->setSilent(true);
+        double ms = 0;
+        backend.memo()->setClock([&] { return ms; });
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        MemoRecorder *memo = backend.memo();
+        const auto prompts = [&] { return gateway.state().value("prompts").toArray(); };
+        const int before = int(prompts().size());
+
+        // Hold, talk two seconds, let go: it goes up, is transcribed, and is sent.
+        memo->down(400);
+        QTRY_COMPARE(memo->phase(), QString("holding"));
+        ms = 2000;
+        QTRY_VERIFY(memo->seconds() >= 1.9);
+        memo->up();
+        QTRY_COMPARE_WITH_TIMEOUT(int(prompts().size()), before + 1, 8000);
+        const QJsonObject sent = prompts().last().toObject();
+        const QString text = sent.value("text").toString();
+        QVERIFY2(text.startsWith("MEDIA:\"/srv/hermes/workspace/.dispatch-attachments/"), qPrintable(text));
+        QVERIFY(text.endsWith("/voice-memo.m4a\"\n\nVoice memo transcript: Pick up milk on the way home."));
+        QCOMPARE(memo->phase(), QString("idle"));
+        const QJsonObject state = gateway.state();
+        QCOMPARE(state.value("uploads").toArray().last().toObject().value("overwrite").toString(), QString("false"));
+        QCOMPARE(state.value("uploads").toArray().last().toObject().value("filename").toString(), QString("voice-memo.m4a"));
+        const QJsonObject attached = state.value("attached").toArray().last().toObject();
+        QCOMPARE(attached.value("method").toString(), QString("file.attach"));
+        QCOMPARE(attached.value("name").toString(), QString("voice-memo.m4a"));
+        const QJsonObject stt = gateway.post("/__fixture/stt", {});
+        const QJsonObject call = stt.value("calls").toArray().last().toObject();
+        QCOMPARE(call.value("keys").toArray(), (QJsonArray{"data_url", "mime_type"}));
+        QCOMPARE(call.value("prefix").toString(), QString("data:audio/x-m4a;base64,"));
+        QCOMPARE(call.value("bytes").toInt(), 14);
+        QCOMPARE(call.value("profile").toString(), QString("default"));
+
+        // Its bubble: the memo's parts, playing the file recorded here.
+        QModelIndex last;
+        for (int row = backend.messages()->rowCount() - 1; row >= 0; --row)
+            if (backend.messages()->data(backend.messages()->index(row), MessageModel::KindRole).toString() == "user") {
+                last = backend.messages()->index(row);
+                break;
+            }
+        QVERIFY(last.isValid());
+        const QVariantMap bubble = backend.messages()->data(last, MessageModel::MemoRole).toMap();
+        QCOMPARE(bubble.value("transcript").toString(), QString("Pick up milk on the way home."));
+        QCOMPARE(bubble.value("title").toString(), QString("Voice Memo"));
+        const QString gatewayPath = bubble.value("path").toString();
+        QCOMPARE(backend.memoPlayer()->localFor(gatewayPath), engine.path);
+        QCOMPARE(backend.memoPlayer()->secondsFor(gatewayPath), 2.0);
+        QCOMPARE(backend.memoPlayer()->timeFor(gatewayPath), QString("0:02"));
+        QCOMPARE(backend.memoPlayer()->barsFor(gatewayPath, 10).size(), 10);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 10000);
+
+        // Played: one at a time, at the speed you chose, which is kept.
+        MemoPlayer *player = backend.memoPlayer();
+        player->toggle(gatewayPath);
+        QVERIFY(player->playing());
+        QCOMPARE(player->current(), gatewayPath);
+        player->cycleSpeed();
+        QCOMPARE(player->speedLabel(), QString("1.5×"));
+        QTRY_VERIFY_WITH_TIMEOUT(!player->playing(), 4000); // two seconds at 1.5×
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            QFile f(dir.path() + "/settings.json");
+            return f.open(QIODevice::ReadOnly) && QJsonDocument::fromJson(f.readAll()).object().value("memos").toObject().value("speed").toDouble() == 1.5;
+        }(), 3000);
+        player->seek(gatewayPath, 0.5);
+        QVERIFY(player->playing());
+        QVERIFY(qAbs(player->position() - 1.0) < 0.3);
+        player->pause();
+
+        // Speech to text off: it says so, and nothing is paid for.
+        gateway.post("/__fixture/stt", {{"enabled", false}});
+        const int calls = int(gateway.post("/__fixture/stt", {}).value("calls").toArray().size());
+        memo->down(400);
+        QTRY_COMPARE(memo->phase(), QString("holding"));
+        ms += 3000;
+        QTRY_VERIFY(memo->seconds() >= 2.9);
+        memo->up();
+        QTRY_COMPARE_WITH_TIMEOUT(int(prompts().size()), before + 2, 8000);
+        QVERIFY(prompts().last().toObject().value("text").toString().endsWith("Voice memo transcript: (unavailable: speech-to-text is off on the gateway)"));
+        QCOMPARE(int(gateway.post("/__fixture/stt", {}).value("calls").toArray().size()), calls);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 10000);
+
+        // Transcription fails: the memo still goes, with the notice.
+        gateway.post("/__fixture/stt", {{"enabled", true}, {"status", 500}});
+        memo->open(); // hands-free
+        QTRY_COMPARE(memo->phase(), QString("locked"));
+        ms += 1500;
+        QTRY_VERIFY(memo->seconds() >= 1.4);
+        memo->send();
+        QTRY_COMPARE_WITH_TIMEOUT(int(prompts().size()), before + 3, 8000);
+        QVERIFY(prompts().last().toObject().value("text").toString().endsWith("Voice memo transcript: (unavailable)"));
+        QCOMPARE(memo->notice().value("title").toString(), QString("No Transcript for This Voice Memo"));
+        memo->closeNotice();
+        gateway.post("/__fixture/stt", {{"status", QJsonValue()}});
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 10000);
+
+        // The upload refused: nothing is sent, and the memo waits as the chat's draft.
+        gateway.post("/__fixture/files", {{"status", 413}});
+        memo->open();
+        QTRY_COMPARE(memo->phase(), QString("locked"));
+        ms += 1000;
+        QTest::qWait(150);
+        memo->stop();
+        QTRY_COMPARE(memo->phase(), QString("review"));
+        QVERIFY(!memo->reviewPath().isEmpty());
+        QCOMPARE(memo->reviewPeaks().size(), 48);
+        memo->send();
+        QTRY_VERIFY_WITH_TIMEOUT(memo->hasDraft(), 8000);
+        QCOMPARE(int(prompts().size()), before + 3);
+        QCOMPARE(memo->draftLabel(), QString("Voice Memo 0:01"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 10000);
+        // Sent from its chip, with words: the words follow the memo.
+        gateway.post("/__fixture/files", {{"status", QJsonValue()}});
+        QVERIFY(memo->sendDraft("And eggs"));
+        QTRY_COMPARE_WITH_TIMEOUT(int(prompts().size()), before + 4, 8000);
+        QVERIFY(prompts().last().toObject().value("text").toString().endsWith("Pick up milk on the way home.\n\nAnd eggs"));
+        QVERIFY(!memo->hasDraft());
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 10000);
+
+        // A slide left cancels: no file kept, nothing sent.
+        memo->down(400);
+        QTRY_COMPARE(memo->phase(), QString("holding"));
+        memo->move(-130, 0);
+        QVERIFY(memo->cancelArmed());
+        ms += 3000;
+        memo->up();
+        QTRY_COMPARE(memo->phase(), QString("idle"));
+        QTRY_VERIFY(!QFileInfo::exists(engine.path));
+        QCOMPARE(int(prompts().size()), before + 4);
+
+        // No microphone: it says so in words.
+        engine.failWith = "no-microphone";
+        memo->down(400);
+        QTRY_COMPARE(memo->phase(), QString("idle"));
+        QCOMPARE(memo->notice().value("title").toString(), QString("Couldn’t Record"));
+    }
+
     void kanbanSaysItsWordsAsHQDoes() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language"); // English, with its plural forms
@@ -15735,6 +16003,99 @@ private slots:
         QTRY_VERIFY(item(view, "screenStart")->isVisible());
         QMetaObject::invokeMethod(item(view, "screenStart"), "clicked");
         QTRY_COMPARE_WITH_TIMEOUT(backend.screen()->state(), QString("live"), 8000);
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void windowRecordsAndPlaysVoiceMemos() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        FakeMemoEngine engine;
+        backend.setMemoEngine(&engine);
+        backend.setMemoDirectory(dir.path() + "/memos");
+        backend.memoPlayer()->setSilent(true);
+        double ms = 0;
+        backend.memo()->setClock([&] { return ms; });
+        QQmlApplicationEngine qml;
+        QStringList warnings;
+        connect(&qml, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        qml.rootContext()->setContextProperty("translator", &translator);
+        qml.rootContext()->setContextProperty("theme", &theme);
+        qml.rootContext()->setContextProperty("backend", &backend);
+        qml.addImageProvider("gateway", new MediaProvider(&backend));
+        qml.addImageProvider("head", new HeadProvider);
+        qml.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!qml.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(qml.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+
+        // The mic shows while the field is empty, and goes once something is typed.
+        auto *mic = item(window->contentItem(), "memoMic");
+        auto *composerField = item(window->contentItem(), "composer");
+        QTRY_VERIFY(mic && mic->isVisible());
+        composerField->setProperty("text", "hi");
+        QTRY_VERIFY(!mic->isVisible());
+        composerField->setProperty("text", "");
+        QTRY_VERIFY(mic->isVisible());
+
+        // Hold it, talk, let go: the recorder takes the field's place, then the memo is sent.
+        const QPoint at = mic->mapToScene(QPointF(mic->width() / 2, mic->height() / 2)).toPoint();
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, at);
+        QTRY_COMPARE(backend.memo()->phase(), QString("holding"));
+        auto *memoBar = item(window->contentItem(), "memoBar");
+        QTRY_VERIFY(memoBar && memoBar->isVisible());
+        QCOMPARE(item(memoBar, "memoSlide")->property("text").toString(), QString("‹  Slide to cancel   ·   Up to lock"));
+        ms = 2500;
+        QTRY_COMPARE(item(memoBar, "memoTime")->property("text").toString(), QString("0:02"));
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, at);
+        QTRY_VERIFY_WITH_TIMEOUT(gateway.state().value("prompts").toArray().size() > 0, 8000);
+        QTRY_VERIFY(!memoBar->isVisible());
+        QQuickItem *card = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            for (int i = 0; i < 20 && !card; ++i)
+                if (auto *c = item(window->contentItem(), "memo-" + QString::number(i)); c && c->isVisible())
+                    card = c;
+            return card != nullptr;
+        }(), 5000);
+        const QString cardName = card->objectName();
+        QTRY_COMPARE_WITH_TIMEOUT(item(card, cardName + "-transcript")->property("text").toString(),
+                                  QString("Pick up milk on the way home."), 5000);
+        QCOMPARE(item(card, cardName + "-time")->property("text").toString(), QString("0:03"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 8000);
+
+        // Play it: the button turns to pause, and the speed shows.
+        QMetaObject::invokeMethod(item(card, cardName + "-play"), "clicked");
+        QTRY_VERIFY(backend.memoPlayer()->playing());
+        QTRY_VERIFY(item(card, cardName + "-speed")->isVisible());
+        QMetaObject::invokeMethod(item(card, cardName + "-play"), "clicked");
+        QTRY_VERIFY(!backend.memoPlayer()->playing());
+
+        // A press and a slide up locks it hands-free; Stop goes to review, and Delete takes it away.
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, at);
+        QTRY_COMPARE(backend.memo()->phase(), QString("holding"));
+        QTest::mouseMove(window, at + QPoint(0, -40));
+        QTest::mouseMove(window, at + QPoint(0, -80));
+        QTRY_COMPARE(backend.memo()->phase(), QString("locked"));
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, at + QPoint(0, -80));
+        QCOMPARE(backend.memo()->phase(), QString("locked"));
+        QCOMPARE(item(window->contentItem(), "sendButton")->property("text").toString(), QString("Send"));
+        QMetaObject::invokeMethod(item(memoBar, "memoStop"), "clicked");
+        QTRY_COMPARE(backend.memo()->phase(), QString("review"));
+        QVERIFY(item(memoBar, "memoReviewPlay")->isVisible());
+        QMetaObject::invokeMethod(item(memoBar, "memoReviewDelete"), "clicked");
+        QTRY_COMPARE(backend.memo()->phase(), QString("idle"));
+        QTRY_VERIFY(mic->isVisible());
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }

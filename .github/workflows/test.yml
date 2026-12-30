@@ -30,7 +30,7 @@ jobs:
         # syntax highlighting for code in replies.
         run: >
           pacman -S --noconfirm --needed base-devel cmake ninja dbus tzdata
-          qt6-base qt6-declarative qt6-websockets qt6-svg qt6-wayland
+          qt6-base qt6-declarative qt6-websockets qt6-svg qt6-wayland qt6-multimedia qt6-multimedia-ffmpeg
           libsecret gnome-keyring python syntax-highlighting
 
       - name: Set up a user and a locale like a desktop's

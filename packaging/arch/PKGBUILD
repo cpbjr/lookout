@@ -12,7 +12,7 @@ license=('GPL-3.0-or-later')
 # libstdc++ from gcc-libs directly, and Qt loads the other two as plugins at run time, which namcap
 # can't see: qt6-svg draws the window's icon, and qt6-wayland is what makes the window native Wayland
 # rather than XWayland (check O1).
-depends=('gcc-libs' 'glibc' 'qt6-base' 'qt6-declarative' 'qt6-websockets' 'qt6-svg' 'qt6-wayland'
+depends=('gcc-libs' 'glibc' 'qt6-base' 'qt6-declarative' 'qt6-websockets' 'qt6-svg' 'qt6-wayland' 'qt6-multimedia'
          'libsecret' 'syntax-highlighting' 'zlib')
 optdepends=('gnome-keyring: keeps gateway passwords'
             'xdg-utils: opens Sign in with Nous in your browser'

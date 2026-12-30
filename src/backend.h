@@ -48,6 +48,7 @@
 #include "tiles.h"
 #include "gatewaysync.h"
 #include "screen.h"
+#include "memo.h"
 #include "projects.h"
 #include "sessions.h"
 #include "threads.h"
@@ -77,7 +78,7 @@ class MessageModel : public QAbstractListModel {
 
 public:
     enum Role { KindRole = Qt::UserRole + 1, TextRole, StreamingRole, MarkdownRole, PartsRole, KeyRole, RowIdRole, ReactionsRole,
-                AttachmentsRole, SideBodyRole, SideOpenRole, SideMarkdownRole };
+                AttachmentsRole, SideBodyRole, SideOpenRole, SideMarkdownRole, MemoRole };
     struct Message {
         QString kind; // "user", "assistant", "notice", "error", "slash", "btw" or "background"
         QString text;
@@ -252,6 +253,8 @@ class Backend : public QObject {
     Q_PROPERTY(BrowserPage *browser READ browser CONSTANT)
     Q_PROPERTY(BrowserWatchPage *browserWatch READ browserWatch CONSTANT)
     Q_PROPERTY(ScreenPage *screen READ screen CONSTANT)
+    Q_PROPERTY(MemoRecorder *memo READ memo CONSTANT)
+    Q_PROPERTY(MemoPlayer *memoPlayer READ memoPlayer CONSTANT)
     Q_PROPERTY(TerminalPage *terminal READ terminal CONSTANT)
     Q_PROPERTY(SettingsPage *settings READ settings CONSTANT)
     // "0.22.3", from GET /api/status; empty until read.
@@ -492,6 +495,11 @@ public:
     BrowserPage *browser() { return &m_browser; }
     BrowserWatchPage *browserWatch() { return &m_browserWatch; }
     ScreenPage *screen() { return &m_screen; }
+    MemoRecorder *memo() { return &m_memo; }
+    MemoPlayer *memoPlayer() { return &m_memoPlayer; }
+    // Tests: what records, and where memos are kept.
+    void setMemoEngine(Memo::Engine *engine);
+    void setMemoDirectory(const QString &dir);
     TerminalPage *terminal() { return &m_terminal; }
     SettingsPage *settings() { return &m_settings; }
     QString hermesVersion() const { return m_hermesVersion; }
@@ -937,6 +945,15 @@ private:
     TilesPage m_tiles{&m_client, &m_botModel};
     GatewaySync m_sync{&m_client};
     ScreenPage m_screen{&m_client};
+    MemoRecorder m_memo;
+    MemoPlayer m_memoPlayer{&m_client};
+    Memo::QtEngine *m_memoEngine = nullptr;
+    QString m_memoDir;
+    // Memos sent while a reply runs go once it ends, in order.
+    QList<std::pair<MemoRecorder::File, QString>> m_memosWaiting;
+    bool sendMemo(const MemoRecorder::File &file, const QString &chat, const QString &typed);
+    void stageMemo(const MemoRecorder::File &file, const QString &typed);
+    QString memoChat() const;
     ArtifactsPage m_artifacts{&m_client, &m_botModel};
     ProjectList m_projects{&m_client, &m_botModel};
     CapabilitiesPage m_capabilities{&m_client, &m_botModel};

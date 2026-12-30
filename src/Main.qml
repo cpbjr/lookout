@@ -128,6 +128,13 @@ ApplicationWindow {
         if (backend.chatViewOnlyReason.length > 0) {
             return
         }
+        // A voice memo waiting in the field goes, with whatever was typed after it.
+        if (backend.memo.hasDraft && backend.tray.count === 0) {
+            if (backend.memo.sendDraft(composer.text))
+                composer.clear()
+            chat.following = true
+            return
+        }
         if (composer.text.trim().length === 0 && backend.tray.count === 0) {
             backend.sendFromEmptyField()
             return
@@ -991,6 +998,9 @@ ApplicationWindow {
                         required property string sideBody
                         required property bool sideOpen
                         required property string sideMarkdown
+                        // A voice memo you sent: {path, transcript, state, rest, title}, or empty.
+                        required property var memo
+                        readonly property bool hasMemo: memo.path !== undefined
                         // A /btw or /bg result: one line that opens on its answer.
                         readonly property bool sideResult: kind === "btw" || kind === "background"
                         property bool sideToggled: false
@@ -999,14 +1009,14 @@ ApplicationWindow {
                         // Markdown tables in a reply, for the Expand buttons and Table sheet.
                         readonly property var tables: kind === "assistant" && markdown.length > 0 ? backend.markdownTables(markdown) : []
                         readonly property bool stepped: parts.length > 0
-                        readonly property bool hasMedia: attachments.length > 0
-                        // A message that was only photos or files has no words to draw.
-                        readonly property bool bare: hasMedia && kind === "user" && text.length === 0
+                        readonly property bool hasMedia: attachments.length > 0 || hasMemo
+                        // A message that was only photos, files or a memo has no words to draw.
+                        readonly property bool bare: hasMedia && kind === "user" && (hasMemo ? (memo.rest || "").length === 0 : text.length === 0)
                         width: chat.width
                         // Threads hanging under it (spec 3x-threads), read again whenever one changes.
                         readonly property var threads: { backend.threadsVersion; return backend.threadsAt(key) }
                         implicitHeight: sideResult ? sideCard.height
-                                        : (hasMedia ? media.height + 4 : 0) + (bare ? 0 : bubble.height)
+                                        : (hasMedia ? (hasMemo ? memoCard.height : media.height) + 4 : 0) + (bare ? 0 : bubble.height)
                                           + (reactions.length > 0 ? chips.height + 4 : 0)
                                           + (threads.length > 0 ? threadBox.height + 6 : 0)
 
@@ -1153,10 +1163,20 @@ ApplicationWindow {
                             }
                         }
 
+                        MemoCard {
+                            id: memoCard
+                            name: "memo-" + row.index
+                            visible: row.hasMemo
+                            memo: row.hasMemo ? row.memo : ({})
+                            pending: row.rowId === 0
+                            anchors.top: parent.top
+                            anchors.right: parent.right
+                            width: Math.min(360, row.width * 0.8)
+                        }
                         AttachmentList {
                             id: media
                             name: "attachments-" + row.index
-                            visible: row.hasMedia
+                            visible: row.hasMedia && !row.hasMemo
                             items: row.attachments
                             mine: row.kind === "user"
                             anchors.top: parent.top
@@ -1169,7 +1189,7 @@ ApplicationWindow {
                             id: chips
                             objectName: "reactions-" + row.index
                             visible: row.reactions.length > 0
-                            anchors.top: row.bare ? media.bottom : bubble.bottom
+                            anchors.top: row.bare ? (row.hasMemo ? memoCard.bottom : media.bottom) : bubble.bottom
                             anchors.topMargin: 4
                             anchors.right: bubble.mine ? bubble.right : undefined
                             anchors.left: bubble.mine ? undefined : bubble.left
@@ -1199,7 +1219,7 @@ ApplicationWindow {
                             readonly property bool mine: row.kind === "user"
                             readonly property bool notice: row.kind === "notice"
                             visible: !row.bare && !row.sideResult
-                            anchors.top: row.hasMedia ? media.bottom : parent.top
+                            anchors.top: row.hasMedia ? (row.hasMemo ? memoCard.bottom : media.bottom) : parent.top
                             anchors.topMargin: row.hasMedia ? 4 : 0
                             anchors.right: mine ? parent.right : undefined
                             anchors.left: mine || notice ? undefined : parent.left
@@ -1324,7 +1344,7 @@ ApplicationWindow {
                                 anchors.bottomMargin: row.tables.length > 0 ? 36 : 8
                                 // Replies are Markdown, drawn by Qt's GitHub-flavoured renderer; what you typed stays as typed.
                                 readonly property bool rich: row.kind === "assistant" && row.text.length > 0
-                                text: rich ? row.markdown : (row.text.length > 0 ? row.text : (row.streaming ? "…" : ""))
+                                text: rich ? row.markdown : row.hasMemo ? (row.memo.rest || "") : (row.text.length > 0 ? row.text : (row.streaming ? "…" : ""))
                                 textFormat: rich ? TextEdit.MarkdownText : TextEdit.PlainText
                                 wrapMode: TextEdit.Wrap
                                 readOnly: true
@@ -1820,6 +1840,120 @@ ApplicationWindow {
                     }
                 }
 
+                // A voice memo's notice: what went wrong, in words, until you close it.
+                Rectangle {
+                    objectName: "memoNotice"
+                    Layout.fillWidth: true
+                    visible: backend.memo.notice.title !== undefined
+                    implicitHeight: noticeColumn.implicitHeight + 24
+                    radius: theme.radius
+                    color: theme.colors.selection
+                    border.color: backend.memo.notice.tone === "error" ? theme.colors.red
+                                  : backend.memo.notice.tone === "warning" ? theme.colors.orange : "transparent"
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        ColumnLayout {
+                            id: noticeColumn
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Label {
+                                objectName: "memoNoticeTitle"
+                                Layout.fillWidth: true
+                                text: backend.memo.notice.title || ""
+                                font.bold: true
+                                wrapMode: Text.Wrap
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: backend.memo.notice.message || ""
+                                color: theme.colors.muted
+                                wrapMode: Text.Wrap
+                                maximumLineCount: 4
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                visible: text.length > 0
+                                text: backend.memo.notice.detail || ""
+                                font.family: "monospace"
+                                font.pixelSize: 11
+                                color: theme.colors.muted
+                                wrapMode: Text.Wrap
+                            }
+                        }
+                        Button {
+                            visible: (backend.memo.notice.detail || "").length > 0 || backend.memo.notice.tone === "error"
+                            flat: true
+                            focusPolicy: Qt.NoFocus
+                            font.capitalization: Font.MixedCase
+                            text: qsTr("Copy Details")
+                            onClicked: backend.memo.copyNotice()
+                        }
+                        Button {
+                            objectName: "memoNoticeClose"
+                            flat: true
+                            focusPolicy: Qt.NoFocus
+                            text: "✕"
+                            Accessible.name: qsTr("Close")
+                            onClicked: backend.memo.closeNotice()
+                        }
+                    }
+                }
+                // A tip for the mic, until it's closed.
+                RowLayout {
+                    objectName: "memoTip"
+                    Layout.fillWidth: true
+                    visible: backend.memo.tip.title !== undefined && backend.memo.phase === "idle"
+                    Label {
+                        Layout.fillWidth: true
+                        text: "🎙  " + (backend.memo.tip.title || "") + "  ·  " + (backend.memo.tip.message || "")
+                        wrapMode: Text.Wrap
+                    }
+                    Button {
+                        flat: true
+                        focusPolicy: Qt.NoFocus
+                        text: "✕"
+                        Accessible.name: qsTr("Close tip")
+                        onClicked: backend.memo.closeTip()
+                    }
+                }
+                // A memo waiting to be sent from this chat: play it, or take it out.
+                Rectangle {
+                    objectName: "memoDraft"
+                    visible: backend.memo.hasDraft && backend.memo.phase === "idle" && !win.editing
+                    implicitWidth: draftRow.implicitWidth + 16
+                    implicitHeight: 44
+                    radius: 22
+                    color: theme.colors.selection
+                    RowLayout {
+                        id: draftRow
+                        anchors.fill: parent
+                        anchors.leftMargin: 8
+                        anchors.rightMargin: 8
+                        Button {
+                            objectName: "memoDraftPlay"
+                            flat: true
+                            focusPolicy: Qt.NoFocus
+                            readonly property bool on: backend.memoPlayer.playing && backend.memoPlayer.current === backend.memo.draftPath
+                            text: on ? "❚❚" : "▶"
+                            Accessible.name: on ? qsTr("Pause Voice Memo") : qsTr("Play Voice Memo")
+                            onClicked: backend.memoPlayer.toggle(backend.memo.draftPath)
+                        }
+                        Label {
+                            objectName: "memoDraftLabel"
+                            text: backend.memo.draftLabel
+                        }
+                        Button {
+                            objectName: "memoDraftRemove"
+                            flat: true
+                            focusPolicy: Qt.NoFocus
+                            text: "✕"
+                            Accessible.name: qsTr("Remove voice memo")
+                            onClicked: backend.memo.removeDraft()
+                        }
+                    }
+                }
+
                 RowLayout {
                     objectName: "composerRow"
                     Layout.fillWidth: true
@@ -1883,9 +2017,15 @@ ApplicationWindow {
                         }
                     }
 
+                    // While a voice memo records or waits in review, the recorder takes the field's place.
+                    MemoBar {
+                        Layout.fillWidth: true
+                        visible: ["holding", "locked", "ending", "review"].indexOf(backend.memo.phase) >= 0
+                    }
                     // The box wraps and grows with what's typed, up to about eight lines, then it scrolls,
                     // as the room's composer does (spec 3x-composer).
                     ScrollView {
+                        visible: ["holding", "locked", "ending", "review"].indexOf(backend.memo.phase) < 0
                         Layout.fillWidth: true
                         Layout.maximumHeight: 160
                         ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
@@ -1960,22 +2100,58 @@ ApplicationWindow {
                             }
                         }
                     }
+                    // The mic (spec 1x-voice §3.1): hold, talk, let go to send. A short press records hands-free;
+                    // slide left to cancel, up to lock. Space or Enter on it records hands-free.
+                    Button {
+                        id: micButton
+                        objectName: "memoMic"
+                        flat: true
+                        text: "🎙"
+                        font.pixelSize: 16
+                        Layout.alignment: Qt.AlignBottom
+                        visible: (backend.memo.phase === "idle" || backend.memo.phase === "pressing" || backend.memo.phase === "holding")
+                                 && composer.text.length === 0 && backend.tray.count === 0 && !win.editing && !backend.memo.hasDraft
+                        enabled: backend.ready && backend.chatViewOnlyReason.length === 0
+                        highlighted: backend.memo.phase === "holding"
+                        Accessible.name: qsTr("Record Voice Memo")
+                        Accessible.description: qsTr("Hold to record, let go to send. Or click to record hands-free.")
+                        Keys.onSpacePressed: backend.memo.open()
+                        Keys.onReturnPressed: backend.memo.open()
+                        MouseArea {
+                            anchors.fill: parent
+                            preventStealing: true
+                            property point start
+                            onPressed: (mouse) => {
+                                start = mapToItem(null, mouse.x, mouse.y)
+                                backend.memo.down(micButton.parent.width)
+                            }
+                            onPositionChanged: (mouse) => {
+                                const now = mapToItem(null, mouse.x, mouse.y)
+                                backend.memo.move(now.x - start.x, now.y - start.y)
+                            }
+                            onReleased: backend.memo.up()
+                            onCanceled: backend.memo.pointerCancel()
+                        }
+                    }
                     Button {
                         id: sendButton
                         objectName: "sendButton"
                         // One button: Save while a queued message is edited, Stop while a reply runs and nothing is
                         // typed, Send otherwise. Right-click it to choose how this one message goes.
+                        readonly property bool memoSends: backend.memo.phase === "locked" || backend.memo.phase === "review"
                         readonly property bool typed: composer.text.trim().length > 0 || (backend.tray.count > 0 && !win.editing)
+                                                      || (backend.memo.hasDraft && !win.editing)
                         readonly property bool stops: backend.busy && !typed && !win.editing
-                        text: win.queueEditing ? qsTr("Save") : win.editingKey !== 0 ? qsTr("Send edit") : stops ? qsTr("Stop") : qsTr("Send")
+                        text: memoSends ? qsTr("Send") : win.queueEditing ? qsTr("Save") : win.editingKey !== 0 ? qsTr("Send edit") : stops ? qsTr("Stop") : qsTr("Send")
                         highlighted: true
                         // An edit of a sent message waits for the reply to end, like the rest of its menu.
                         // Photos and files go once every one of them is up.
-                        enabled: backend.ready && backend.chatViewOnlyReason.length === 0
-                                 && (stops || (typed && backend.tray.ready)) && !(win.editingKey !== 0 && backend.busy)
+                        visible: backend.memo.phase !== "holding"
+                        enabled: memoSends || (backend.ready && backend.chatViewOnlyReason.length === 0
+                                 && (stops || (typed && backend.tray.ready)) && !(win.editingKey !== 0 && backend.busy))
                         focusPolicy: Qt.NoFocus
                         Layout.alignment: Qt.AlignBottom
-                        onClicked: stops ? backend.stop() : win.sendComposer()
+                        onClicked: memoSends ? backend.memo.send() : stops ? backend.stop() : win.sendComposer()
                         TapHandler {
                             acceptedButtons: Qt.RightButton
                             enabled: composer.text.trim().length > 0 && backend.tray.count === 0 && !win.editing && backend.ready

@@ -879,6 +879,17 @@ On a gateway whose bot has a desktop (Linux with Xvnc, or a Mac with Hermes HQ S
 5. On a gateway without a live screen: the heading says why, and the bot's latest screenshot shows with what it did and how long ago. Ask the bot to take a screenshot: the new one replaces it within a few seconds.
 6. Minimise Lookout for ten seconds and bring it back: the picture comes back by itself, and you're still in control if you were.
 
+## O50: Voice memos (Phase 6)
+
+With a microphone, and speech to text on at your gateway (Settings › Voice in Hermes):
+
+1. With the message field empty, the 🎙 shows beside Send. Hold it with the mouse: within a moment the red dot and the time start, with "Slide to cancel". Say a sentence, then let go: the memo appears as your bubble, "Transcribing…" turns into what you said, and the bot answers it.
+2. Press ▶ on the memo: you hear it. Press the speed until it reads 2×, play again: it's faster, and stays 2× after a restart. Click halfway along its bars: it plays from there.
+3. Press the mic briefly: it keeps recording hands-free, with Delete, the time, a moving wave and Stop. Press Stop, play it back in review, then Send.
+4. Hold the mic and drag left past "Release to Cancel", then let go: nothing is sent.
+5. Hold the mic and drag up: it locks. Let go, record for over ten seconds, press Delete: it asks first.
+6. Unplug the gateway's network (or stop Hermes) and send a memo: it doesn't go, and waits above the field as "Voice Memo 0:04". Bring the gateway back and press Send: it goes.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

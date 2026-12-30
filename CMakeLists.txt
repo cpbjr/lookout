@@ -9,7 +9,7 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Qml Quick QuickControls2 DBus WebSockets Svg Test)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Qml Quick QuickControls2 DBus WebSockets Svg Multimedia Test)
 # The keyring, through the Secret Service (gnome-keyring on Omarchy).
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(LIBSECRET REQUIRED IMPORTED_TARGET libsecret-1)
@@ -23,7 +23,7 @@ list(REMOVE_ITEM lookout_sources ${CMAKE_SOURCE_DIR}/src/main.cpp)
 add_library(lookout_core STATIC ${lookout_sources})
 target_include_directories(lookout_core PUBLIC src)
 target_link_libraries(lookout_core PUBLIC
-  Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus Qt6::WebSockets Qt6::Svg
+  Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus Qt6::WebSockets Qt6::Svg Qt6::Multimedia
   PkgConfig::LIBSECRET ZLIB::ZLIB)
 target_compile_options(lookout_core PUBLIC -Wall -Wextra)
 

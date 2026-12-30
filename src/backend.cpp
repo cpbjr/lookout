@@ -90,6 +90,16 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const {
         }
         return out;
     }
+    case MemoRole: {
+        // A voice memo you sent: its path, transcript and what was typed with it (spec 1x-voice §4.1).
+        if (message.kind != QLatin1String("user"))
+            return QVariantMap();
+        const auto memo = Memo::parse(message.text);
+        if (!memo)
+            return QVariantMap();
+        return QVariantMap{{"path", memo->path}, {"transcript", memo->transcript}, {"state", memo->state}, {"rest", memo->rest},
+                           {"title", memo->recorded ? QObject::tr("Voice Memo") : QFileInfo(memo->path).fileName()}};
+    }
     case SideBodyRole: return message.sideBody;
     case SideOpenRole: return message.sideOpen;
     case SideMarkdownRole: return Transcript::prepareMarkdown(message.sideBody);
@@ -111,7 +121,7 @@ QHash<int, QByteArray> MessageModel::roleNames() const {
     return {{KindRole, "kind"}, {TextRole, "text"}, {StreamingRole, "streaming"}, {MarkdownRole, "markdown"},
             {PartsRole, "parts"}, {KeyRole, "key"}, {RowIdRole, "rowId"}, {ReactionsRole, "reactions"},
             {AttachmentsRole, "attachments"}, {SideBodyRole, "sideBody"}, {SideOpenRole, "sideOpen"},
-            {SideMarkdownRole, "sideMarkdown"}};
+            {SideMarkdownRole, "sideMarkdown"}, {MemoRole, "memo"}};
 }
 
 MessageModel::Message MessageModel::keyed(Message message) {
@@ -186,7 +196,7 @@ void MessageModel::update(int row, const QString &text, bool streaming) {
         return;
     m_messages[row].text = text;
     m_messages[row].streaming = streaming;
-    emit dataChanged(index(row), index(row), {TextRole, StreamingRole, MarkdownRole, PartsRole});
+    emit dataChanged(index(row), index(row), {TextRole, StreamingRole, MarkdownRole, PartsRole, MemoRole});
 }
 
 void MessageModel::setSteps(int row, const QJsonArray &steps) {
@@ -346,6 +356,27 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     });
     connect(&m_tiles, &TilesPage::notice, this, &Backend::notice);
     connect(&m_tiles, &TilesPage::openChat, this, [this](const QString &profile, const QString &id) { openChat(profile, id); });
+    // Voice memos: recorded here, sent into the chat they began in.
+    m_memoEngine = new Memo::QtEngine(this);
+    m_memo.setEngine(m_memoEngine);
+    m_memo.setSender([this](const MemoRecorder::File &file, const QString &chat, const QString &typed) {
+        return sendMemo(file, chat, typed);
+    });
+    connect(&m_memo, &MemoRecorder::recordingStarts, &m_memoPlayer, &MemoPlayer::stop);
+    connect(&m_memo, &MemoRecorder::settingsChanged, this, [this] {
+        if (!m_readingSettings)
+            writeSettings();
+    });
+    connect(&m_memoPlayer, &MemoPlayer::speedChanged, this, [this] {
+        if (!m_readingSettings)
+            writeSettings();
+    });
+    connect(this, &Backend::chatChanged, this, [this] {
+        m_memo.setChat(memoChat());
+        m_memo.setBotName(m_botName);
+        m_memoPlayer.setProfile(m_profile);
+    });
+    connect(this, &Backend::botChanged, this, [this] { m_memo.setBotName(m_botName); });
     // The chat open on a bot is that bot's own: its screenshots show on its Screen as they're taken.
     m_screen.setSessionOwner([this](const QString &sessionId, const QString &profile) {
         return !sessionId.isEmpty() && sessionId == m_sessionId && profile == m_profile;
@@ -696,6 +727,13 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         m_tiles.setScope(m_config.name);
         m_sync.setScope(m_config.name);
         m_screen.setScope(m_config.name);
+        if (m_memoDir.isEmpty() && !m_config.name.isEmpty()) {
+            // Each gateway's memos apart, under Lookout's own data folder.
+            const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/memos/")
+                                + QString::fromLatin1(QCryptographicHash::hash(m_config.name.toUtf8(), QCryptographicHash::Sha256).toHex().left(16));
+            m_memo.setDirectory(dir + QStringLiteral("/takes"));
+            m_memoPlayer.setDirectory(dir);
+        }
     });
     connect(&m_projects, &ProjectList::moved, this, [this](const QString &profile, const QString &id, const QString &cwd) {
         for (QList<Sessions::Row> *list : {&m_sessionRows, &m_archivedRows})
@@ -986,7 +1024,12 @@ void Backend::setBusy(bool busy) {
     emit busyChanged();
     emit canSteerChanged();
     showBots();
-    // The reply ended: the queue's oldest message goes, unless something holds it back.
+    // The reply ended: a memo sent meanwhile goes first, then the queue's oldest message, unless something holds it back.
+    if (!busy && !m_memosWaiting.isEmpty()) {
+        const auto next = m_memosWaiting.takeFirst();
+        stageMemo(next.first, next.second);
+        return;
+    }
     if (!busy) {
         if (m_inboxRunningChat && m_inboxLockId == m_storedId) {
             m_inboxResumeIdle = true;
@@ -3594,6 +3637,8 @@ void Backend::readSettings() {
     m_tiles.setSaved(settings.value("tiles").toObject());
     m_sync.setSaved(settings.value("sync").toObject());
     m_screen.setSaved(settings.value("screen").toObject());
+    m_memo.setSaved(settings.value("memos").toObject());
+    m_memoPlayer.setSpeed(settings.value("memos").toObject().value("speed").toDouble(1));
     m_capabilities.setSavedSettings(settings.value("capabilities").toObject());
     m_connectApps.setSaved(settings.value("connect_apps").toObject());
     m_browser.setSaved(settings.value("browser_previews").toObject());
@@ -3660,6 +3705,15 @@ void Backend::writeSettings() {
         settings.remove("providers");
     else
         settings.insert("providers", providers);
+    QJsonObject memos = m_memo.saved();
+    if (m_memoPlayer.speed() != 1)
+        memos.insert("speed", m_memoPlayer.speed());
+    else
+        memos.remove("speed");
+    if (memos.isEmpty())
+        settings.remove("memos");
+    else
+        settings.insert("memos", memos);
     if (m_screen.saved().isEmpty())
         settings.remove("screen");
     else
@@ -6656,4 +6710,207 @@ QList<Palette::Entry> Backend::paletteEntries() const {
     if (gateways().size() > 1)
         out.append({"actions", "action", "switch-gateway", {}, tr("Switch Gateway"), {}, QStringLiteral("⇄"), {"server", "change"}});
     return out;
+}
+
+// ------------------------------------------------------------------------- voice memos (spec 1x-voice §4)
+
+QString Backend::memoChat() const {
+    return m_config.name + QChar(0x1f) + m_profile + QChar(0x1f) + m_storedId;
+}
+
+void Backend::setMemoEngine(Memo::Engine *engine) {
+    m_memo.setEngine(engine);
+}
+
+void Backend::setMemoDirectory(const QString &dir) {
+    m_memoDir = dir;
+    m_memo.setDirectory(dir + QStringLiteral("/takes"));
+    m_memoPlayer.setDirectory(dir);
+}
+
+bool Backend::sendMemo(const MemoRecorder::File &file, const QString &chat, const QString &typed) {
+    if (chat != memoChat() || m_client.status() != GatewayClient::Status::Connected || !ready() || !chatViewOnlyReason().isEmpty())
+        return false;
+    // Its own shape, so its bubble draws at once.
+    m_memoPlayer.rememberShape(file.path, file.peaks, file.seconds);
+    if (m_busy) {
+        // After the reply in progress, in the order sent.
+        m_memosWaiting.append({file, typed});
+        emit notice(tr("Your voice memo goes when %1 finishes replying.").arg(m_botName));
+        return true;
+    }
+    stageMemo(file, typed);
+    return true;
+}
+
+void Backend::stageMemo(const MemoRecorder::File &file, const QString &typed) {
+    m_reader.stop();
+    const QString profile = m_profile;
+    const QString chat = memoChat();
+    const QString session = m_sessionId;
+    // The bubble shows at once, playing the file here, while it goes up.
+    m_messages.append(MessageModel::Message{QStringLiteral("user"), Memo::optimistic(file.path, typed), false});
+    const int key = m_messages.at(m_messages.count() - 1).key;
+    setBusy(true);
+    struct Run {
+        MemoRecorder::File file;
+        QString typed, profile, chat, session, root, staged, folder;
+        bool stt = true;
+        int sttDone = 0;
+        QString gatewayPath, refText;
+        bool uploaded = false;
+    };
+    auto run = std::make_shared<Run>();
+    run->file = file;
+    run->typed = typed;
+    run->profile = profile;
+    run->chat = chat;
+    run->session = session;
+    run->folder = QUuid::createUuid().toString(QUuid::WithoutBraces).toUpper();
+    QUrlQuery q;
+    q.addQueryItem(QStringLiteral("profile"), profile);
+
+    const auto fail = [this, run, key](const QString &why) {
+        const int row = m_messages.rowOfKey(key);
+        if (row >= 0)
+            m_messages.remove(row);
+        setBusy(false);
+        m_memo.addDraft(run->chat, run->file, run->typed);
+        emit notice(Diagnostics::failed(tr("Couldn't send the voice memo. %1").arg(why)));
+    };
+    const auto finish = [this, run, key](const QString &said, const QString &state) {
+        QString ref;
+        if (Memo::isMemoPath(run->gatewayPath))
+            ref = Memo::reference(run->gatewayPath, said, state);
+        else
+            ref = run->refText;
+        const QString text = Memo::prompt(ref, run->typed);
+        const int row = m_messages.rowOfKey(key);
+        if (row >= 0)
+            m_messages.update(row, text, false);
+        m_memoPlayer.alias(run->gatewayPath, run->file.path);
+        if (run->chat != memoChat()) {
+            // Its chat left the window meanwhile: what it would have said is kept as its draft.
+            m_memo.addDraft(run->chat, run->file, run->typed);
+            setBusy(false);
+            return;
+        }
+        submit(text, false, false, key);
+    };
+    // The transcript, once the memo is on the gateway (one paid call per recording).
+    const auto transcribe = [this, run, finish]() {
+        if (!run->stt) {
+            finish(QString(), QStringLiteral("off"));
+            return;
+        }
+        if (!Memo::isMemoPath(run->gatewayPath)) {
+            finish(QString(), QStringLiteral("text"));
+            return;
+        }
+        QFile f(run->file.path);
+        if (!f.open(QIODevice::ReadOnly)) {
+            finish(QString(), QStringLiteral("failed"));
+            return;
+        }
+        const QByteArray bytes = f.readAll();
+        QUrlQuery tq;
+        tq.addQueryItem(QStringLiteral("profile"), run->profile);
+        m_client.post(QStringLiteral("/api/audio/transcribe"), tq,
+                      QJsonObject{{"data_url", QStringLiteral("data:audio/x-m4a;base64,") + QString::fromLatin1(bytes.toBase64())},
+                                  {"mime_type", QStringLiteral("audio/x-m4a")}},
+                      [this, finish](int status, const QByteArray &body) {
+            const QJsonObject answer = QJsonDocument::fromJson(body).object();
+            if (status != 200 || !answer.value("ok").toBool()) {
+                const QString why = answer.value("detail").toString();
+                m_memo.showNotice(QStringLiteral("warning"), tr("No Transcript for This Voice Memo"),
+                                  tr("Transcription failed. The memo is still attached and plays in the chat; %1 gets it without the text.").arg(m_botName),
+                                  why.isEmpty() ? (status ? tr("HTTP %1").arg(status) : QString()) : why);
+                finish(QString(), QStringLiteral("failed"));
+                return;
+            }
+            finish(answer.value("transcript").toString(), QStringLiteral("text"));
+        });
+    };
+    const auto attach = [this, run, fail, transcribe]() {
+        m_client.call(QStringLiteral("file.attach"),
+                      QJsonObject{{"session_id", run->session}, {"profile", run->profile}, {"name", QStringLiteral("voice-memo.m4a")},
+                                  {"path", run->staged}},
+                      [this, run, fail, transcribe](const QJsonValue &result, const QJsonObject &error) {
+            const QJsonObject answer = result.toObject();
+            if (!error.isEmpty() || !answer.value("attached").toBool(true)) {
+                fail(error.value("message").toString(tr("Your gateway didn't accept it.")));
+                return;
+            }
+            run->gatewayPath = answer.value("path").toString(run->staged);
+            run->refText = answer.value("ref_text").toString();
+            const QString staging = QStringLiteral("/.dispatch-attachments/") + run->folder;
+            if (answer.value("uploaded").toBool() && !run->gatewayPath.contains(staging)) {
+                QUrlQuery dq;
+                dq.addQueryItem(QStringLiteral("profile"), run->profile);
+                m_client.send("DELETE", QStringLiteral("/api/files"), dq,
+                              QJsonObject{{"path", run->root + staging}, {"recursive", true}}, {});
+            }
+            // The STT lookup ran beside the upload: transcribe once both are done.
+            if (++run->sttDone == 2)
+                transcribe();
+        }, 30000);
+    };
+    const auto upload = [this, run, fail, attach]() {
+        run->staged = run->root + QStringLiteral("/.dispatch-attachments/") + run->folder + QStringLiteral("/voice-memo.m4a");
+        auto *multi = new QHttpMultiPart(QHttpMultiPart::FormDataType);
+        const auto field = [multi](const QByteArray &k, const QByteArray &v) {
+            QHttpPart part;
+            part.setHeader(QNetworkRequest::ContentDispositionHeader, QByteArray("form-data; name=\"") + k + "\"");
+            part.setBody(v);
+            multi->append(part);
+        };
+        field("path", run->staged.toUtf8());
+        field("overwrite", "false");
+        auto *f = new QFile(run->file.path, multi);
+        if (!f->open(QIODevice::ReadOnly)) {
+            delete multi;
+            fail(tr("Lookout can't read the recording."));
+            return;
+        }
+        QHttpPart content;
+        content.setHeader(QNetworkRequest::ContentDispositionHeader, QByteArray("form-data; name=\"file\"; filename=\"voice-memo.m4a\""));
+        content.setHeader(QNetworkRequest::ContentTypeHeader, QByteArray("application/octet-stream"));
+        content.setBodyDevice(f);
+        multi->append(content);
+        QUrlQuery uq;
+        uq.addQueryItem(QStringLiteral("profile"), run->profile);
+        m_client.upload(QStringLiteral("/api/files/upload-stream"), uq, multi, [this, run, fail, attach](int status, const QByteArray &body) {
+            const QString stored = QJsonDocument::fromJson(body).object().value("path").toString();
+            if (status != 200 || stored.isEmpty()) {
+                m_uploadRoot.clear();
+                fail(status == 413 ? tr("It's too big for your gateway.") : status == 403 ? tr("Your gateway has no folder for uploads.")
+                                                                                          : tr("The upload didn't go through."));
+                return;
+            }
+            run->staged = stored;
+            attach();
+        });
+    };
+    // Is speech to text on? Any failure counts as on.
+    m_client.get(QStringLiteral("/api/config"), q, [this, run, transcribe](int status, const QByteArray &body) {
+        if (status == 200)
+            run->stt = QJsonDocument::fromJson(body).object().value("stt").toObject().value("enabled").toBool(true);
+        if (++run->sttDone == 2)
+            transcribe();
+    });
+    if (!m_uploadRoot.isEmpty()) {
+        run->root = m_uploadRoot;
+        upload();
+        return;
+    }
+    m_client.get(QStringLiteral("/api/files"), q, [this, run, upload, fail](int status, const QByteArray &body) {
+        const QString root = QJsonDocument::fromJson(body).object().value("path").toString();
+        if (status != 200 || root.isEmpty()) {
+            fail(tr("Your gateway has no folder for uploads."));
+            return;
+        }
+        m_uploadRoot = root;
+        run->root = root;
+        upload();
+    });
 }

@@ -421,6 +421,9 @@ def slash_catalog():
 def caps_of(profile):
     return CAPS.setdefault(profile or 'default', {'skills': [], 'toolsets': [], 'servers': [], 'plugins': [],
                                                  'official': []})
+# Speech to text (POST /api/audio/transcribe), set by POST /__fixture/stt: enabled (GET /api/config's stt.enabled),
+# transcript (what it hears), status (an HTTP error to answer with); calls lists what came in.
+STT = {'enabled': True, 'transcript': 'Pick up milk on the way home.', 'status': None, 'calls': []}
 UPLOAD = {'root': '/srv/hermes/workspace', 'status': None, 'copy': False, 'refuse_image': None}   # set by /__fixture/files
 PENDING_IMAGES = []   # photos image.attach queued for the next prompt
 MODEL = {'model': 'claude-sonnet-5', 'provider': 'anthropic', 'reasoning_effort': '', 'fast': False}   # the chat's
@@ -4242,6 +4245,23 @@ def handler(gateway):
 
         def do_POST(self):
             path = self.path.split('?')[0]
+            if path == '/__fixture/stt':
+                with LOCK:
+                    STT.update(self.body_json())
+                    return self.reply(200, copy.deepcopy(STT))
+            if path == '/api/audio/transcribe':
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                body = self.body_json()
+                with LOCK:
+                    data = body.get('data_url') or ''
+                    STT['calls'].append({'keys': sorted(body), 'mime_type': body.get('mime_type'),
+                                         'prefix': data[:data.find(',') + 1] if ',' in data else data[:40],
+                                         'bytes': len(base64.b64decode(data.split(',', 1)[1])) if ',' in data else 0,
+                                         'profile': parse_qs(urlsplit(self.path).query).get('profile', [''])[0]})
+                    if STT['status']:
+                        return self.reply(int(STT['status']), {'detail': 'Transcription failed'})
+                    return self.reply(200, {'ok': True, 'transcript': STT['transcript'], 'provider': 'fixture'})
             if path == '/__fixture/screen':
                 return self.reply(200, display_fixture(self.body_json()))
             if path == '/__fixture/sync':
@@ -5397,7 +5417,7 @@ def handler(gateway):
                 with LOCK:
                     if CONNECTOR_CONFIG.get('config_fail'):
                         return self.reply(500, {'detail': 'config failed'})
-                    return self.reply(200, {'model': 'fixture-model', 'display': dict(DISPLAY),
+                    return self.reply(200, {'model': 'fixture-model', 'display': dict(DISPLAY), 'stt': {'enabled': STT['enabled']},
                                             'mcp_servers': copy.deepcopy(CONNECTOR_CONFIG.get('servers') or {})})
             if path.startswith('/api/sessions/') and path.endswith('/mutation-snapshot'):
                 if not self.session():
