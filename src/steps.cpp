@@ -2,6 +2,7 @@
 // Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
 #include "steps.h"
 #include "shopping.h"
+#include "travel.h"
 
 #include <QHash>
 #include <QJsonDocument>
@@ -182,7 +183,7 @@ QJsonObject projectArgs(const QJsonValue &value, const QString &name = {}) {
     QJsonObject args = value.toObject();
     const qsizetype size = QJsonDocument(args).toJson(QJsonDocument::Compact).size();
     // A shopping card's arguments are kept whole: the card draws them.
-    if (size <= MaxArgs || (Shopping::isTool(name) && size <= Shopping::MaxArgsBytes))
+    if (size <= MaxArgs || ((Shopping::isTool(name) || Travel::isTool(name)) && size <= Shopping::MaxArgsBytes))
         return args;
     // Too big to keep whole: the keys a step's title and details read, each cut short.
     QJsonObject kept;
@@ -568,10 +569,13 @@ QVariantList parts(const QString &text, const QJsonArray &steps, bool live) {
                 continue;
             flushRun();
             result.append(thoughtView(step, live));
-        } else if (const QString name = step.value("name").toString(); Shopping::isTool(name) && step.value("status").toString() != QLatin1String("failed")
+        } else if (const QString name = step.value("name").toString(); step.value("status").toString() != QLatin1String("failed")
                    && (name == Shopping::ProductsTool ? bool(Shopping::products(step.value("args").toObject()))
-                                                      : bool(Shopping::order(step.value("args").toObject())))) {
-            // A shopping card (spec 3x-shopping): the chat draws it with what the person has answered.
+                       : name == Shopping::OrderTool  ? bool(Shopping::order(step.value("args").toObject()))
+                       : name == Travel::FlightsTool  ? bool(Travel::flights(step.value("args").toObject()))
+                       : name == Travel::HotelsTool   ? bool(Travel::hotels(step.value("args").toObject()))
+                                                      : false)) {
+            // A shopping or travel card (spec 3x-shopping, HQ's TravelCards): drawn with what the person has answered.
             flushRun();
             result.append(QVariantMap{{"kind", "shopping"}, {"tool", name}, {"callId", step.value("id").toString()},
                                       {"args", step.value("args").toObject().toVariantMap()}});

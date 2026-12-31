@@ -132,6 +132,8 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const {
             // A card's answer shows as its few words; the card above says the rest.
             if (const QString words = Shopping::bubbleWords(message.text); !words.isEmpty())
                 return words;
+            if (const QString words = Travel::bubbleWords(message.text); !words.isEmpty())
+                return words;
         }
         return message.kind == QLatin1String("assistant") ? Transcript::prepareMarkdown(message.text) : message.text;
     case PartsRole: {
@@ -143,16 +145,32 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const {
                 steps.append(step);
         QVariantList parts = Steps::parts(message.text, steps, message.streaming);
         std::optional<Shopping::Answers> answers;
+        std::optional<Travel::Answers> trips;
         for (QVariant &part : parts) {
             QVariantMap map = part.toMap();
             if (map.value("kind").toString() != QLatin1String("shopping"))
                 continue;
-            if (!answers)
-                answers = shoppingAnswers();
             const QJsonObject args = QJsonObject::fromVariantMap(map.value("args").toMap());
             const QString callId = map.value("callId").toString();
+            const QString tool = map.value("tool").toString();
             QVariantMap card;
-            if (map.value("tool").toString() == Shopping::ProductsTool) {
+            if (Travel::isTool(tool)) {
+                if (!trips)
+                    trips = travelAnswers();
+                const bool live = !message.streaming && trips->lastUserRow < index.row();
+                if (tool == Travel::FlightsTool) {
+                    if (const auto shown = Travel::flights(args))
+                        card = Travel::flightsView(*shown, callId, *trips, live);
+                } else if (const auto shown = Travel::hotels(args)) {
+                    card = Travel::hotelsView(*shown, callId, *trips, live);
+                }
+                map.insert("card", card);
+                part = map;
+                continue;
+            }
+            if (!answers)
+                answers = shoppingAnswers();
+            if (tool == Shopping::ProductsTool) {
                 if (const auto shown = Shopping::products(args))
                     card = Shopping::productsView(*shown, callId, *answers, !message.streaming && answers->lastUserRow < index.row());
             } else if (const auto o = Shopping::order(args)) {
@@ -212,7 +230,7 @@ QString MessageModel::shoppingMark() const {
             continue;
         }
         for (const QJsonValue &step : m.steps)
-            if (Shopping::isTool(step.toObject().value("name").toString()))
+            if (const QString name = step.toObject().value("name").toString(); Shopping::isTool(name) || Travel::isTool(name))
                 mark += step.toObject().value("id").toString() + QLatin1Char(m.streaming ? '~' : '.');
     }
     return mark;
@@ -235,6 +253,24 @@ Shopping::Answers MessageModel::shoppingAnswers() const {
         rows << row;
     }
     return Shopping::answers(rows);
+}
+
+Travel::Answers MessageModel::travelAnswers() const {
+    QList<Travel::Row> rows;
+    rows.reserve(m_messages.size());
+    for (const Message &m : m_messages) {
+        Travel::Row row;
+        row.user = m.kind == QLatin1String("user");
+        row.text = m.text;
+        if (m.kind == QLatin1String("assistant"))
+            for (const QJsonValue &value : m.steps) {
+                const QJsonObject step = value.toObject();
+                if (Travel::isTool(step.value("name").toString()) && step.value("status").toString() != QLatin1String("failed"))
+                    row.calls << Travel::Row::Call{step.value("id").toString(), step.value("name").toString(), step.value("args").toObject()};
+            }
+        rows << row;
+    }
+    return Travel::answers(rows);
 }
 
 bool MessageModel::orderEcho(int row) const {
@@ -367,7 +403,7 @@ void MessageModel::setSteps(int row, const QJsonArray &steps) {
     m_messages[row].steps = steps;
     emit dataChanged(index(row), index(row), {PartsRole});
     for (const QJsonValue &step : steps)
-        if (Shopping::isTool(step.toObject().value("name").toString())) {
+        if (const QString name = step.toObject().value("name").toString(); Shopping::isTool(name) || Travel::isTool(name)) {
             refold(); // a new order card replaces an older one
             break;
         }
@@ -4682,15 +4718,15 @@ void Backend::tellAddOnAboutCards() {
         if (status != 200 || gateway != m_config.name)
             return;
         const QJsonObject addOn = QJsonDocument::fromJson(body).object();
-        if (!Shopping::cardsUntold(addOn)) {
-            if (addOn.value("shoppingCardsShown").toBool())
-                m_cardsTold.insert(gateway);
-            return;
-        }
-        m_client.send("PUT", Shopping::CardsPath, {}, {}, [this, gateway](int status, const QByteArray &) {
-            if (status == 200)
-                m_cardsTold.insert(gateway);
-        });
+        // Each kind of card the add-on keeps from its bots until an app that draws it says so.
+        m_cardsTold.insert(gateway);
+        for (const auto &[untold, path] : {std::pair{Shopping::cardsUntold(addOn), Shopping::CardsPath},
+                                           std::pair{Travel::cardsUntold(addOn), Travel::CardsPath}})
+            if (untold)
+                m_client.send("PUT", path, {}, {}, [this, gateway](int status, const QByteArray &) {
+                    if (status != 200)
+                        m_cardsTold.remove(gateway); // asked again next time
+                });
     });
 }
 

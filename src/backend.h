@@ -56,6 +56,7 @@
 #include "livetalk.h"
 #include "voicerecord.h"
 #include "shopping.h"
+#include "travel.h"
 #include <QDesktopServices>
 #include "tidy.h"
 #include "speech.h"
@@ -140,6 +141,7 @@ private:
     Message keyed(Message message);
     // What the chat's messages say about its shopping cards (spec 3x-shopping), and a mark of it that changes when they do.
     Shopping::Answers shoppingAnswers() const;
+    Travel::Answers travelAnswers() const;
     QString shoppingMark() const;
     bool orderEcho(int row) const;
     QString m_shoppingMark;

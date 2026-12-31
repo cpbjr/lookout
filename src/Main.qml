@@ -1303,12 +1303,21 @@ ApplicationWindow {
                                         required property int index
                                         Layout.fillWidth: true
                                         sourceComponent: modelData.kind === "text" ? replyPiece
-                                                       : modelData.kind === "shopping" ? shoppingPiece : stepPiece
+                                                       : modelData.kind === "shopping"
+                                                         ? (modelData.card.kind === "flights" || modelData.card.kind === "hotels" ? travelPiece : shoppingPiece)
+                                                         : stepPiece
                                         Component {
                                             id: shoppingPiece
                                             ShoppingCard {
                                                 card: piece.modelData.card
                                                 name: "shopping-" + row.index + "-" + piece.index
+                                            }
+                                        }
+                                        Component {
+                                            id: travelPiece
+                                            TravelCard {
+                                                card: piece.modelData.card
+                                                name: "travel-" + row.index + "-" + piece.index
                                             }
                                         }
                                         Component {

@@ -53,6 +53,7 @@
 #include "tidy.h"
 #include "speech.h"
 #include "shopping.h"
+#include "travel.h"
 #include "steps.h"
 #include "controlserver.h"
 #include "find.h"
@@ -4902,6 +4903,133 @@ private slots:
         QVERIFY(opened.isEmpty()); // no approval page: nothing opened
         const QString prompt = gateway.state().value("prompts").toArray().last().toObject().value("text").toString();
         QVERIFY2(prompt.startsWith("[Hermes HQ order o-"), qPrintable(prompt));
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void travelCardsFollowHQ() {
+        // The ids are the add-on's: SHA-256 over the fields, the airport codes in capitals.
+        QCOMPARE(Travel::flightId("Example Air", "SFO", "JFK", "08:15", "https://air.example/f/412"), QString("f-b1a0b14a"));
+        QCOMPARE(Travel::hotelId("Harbor Inn", "1 Pier Rd", "https://hotels.example/harbor"), QString("h-0af75553"));
+        const QJsonObject args = QJsonDocument::fromJson(
+            "{\"trip\": \"SFO to JFK, Fri\", \"flights\": ["
+            "{\"airline\": \"Example Air\", \"origin\": \"sfo\", \"destination\": \"jfk\", \"depart_time\": \"08:15\", \"arrive_time\": \"16:45\","
+            " \"stops\": 0, \"price\": 348, \"url\": \"https://air.example/f/412\"},"
+            "{\"airline\": \"CloudJet\", \"origin\": \"SFO\", \"destination\": \"JFK\", \"price\": \"1,412.50\", \"url\": \"https://cloudjet.example/b/9\","
+            " \"segments\": [{\"origin\": \"SFO\", \"destination\": \"ORD\"}, {\"origin\": \"ORD\", \"destination\": \"JFK\"}]},"
+            "{\"airline\": \"Unknown\", \"origin\": \"SFO\", \"destination\": \"JFK\", \"price\": 99, \"url\": \"https://x.example/y\"},"
+            "{\"airline\": \"No price\", \"origin\": \"SFO\", \"destination\": \"JFK\", \"url\": \"https://x.example/z\"}]}").object();
+        const auto shown = Travel::flights(args);
+        QVERIFY(shown);
+        QCOMPARE(shown->flights.size(), 3);
+        const Travel::Flight &f = shown->flights.at(0);
+        QCOMPARE(f.id, QString("f-b1a0b14a"));
+        QCOMPARE(f.stopsLabel(), QString("Nonstop"));
+        QCOMPARE(shown->flights.at(1).price, 1412.5);
+        QCOMPARE(*shown->flights.at(1).stops, 1); // shown by its two legs
+        QVERIFY(!shown->flights.at(2).stops); // unsaid: never guessed as nonstop
+        QCOMPARE(Travel::message(Travel::Ask::Book, f, shown->trip),
+                 QString("[Hermes HQ travel f-b1a0b14a: book]\nBook this flight for me: Example Air SFO → JFK (08:15 – 16:45) for $348.00.\n"
+                         "Trip: SFO to JFK, Fri.\nhttps://air.example/f/412\nVerify the current fare, bag rules, and seat availability, then stop "
+                         "before final payment and confirm the total with me."));
+        QCOMPARE(Travel::bubbleWords(Travel::message(Travel::Ask::Book, f)), QString("Book: Example Air SFO → JFK (08:15 – 16:45) for $348.00"));
+        QVERIFY(Travel::message(Travel::Ask::Book, shown->flights.at(1), {}, &f)
+                    .contains("\nInstead of the Example Air SFO → JFK (08:15 – 16:45) I asked for before: drop that one."));
+        QVERIFY(Travel::bubbleWords(Travel::message(Travel::Ask::WatchPrice, f)).startsWith("Watch price: "));
+
+        const auto stay = Travel::hotels(QJsonDocument::fromJson(
+            "{\"check_in\": \"Mar 6\", \"check_out\": \"Mar 9\", \"guests\": 2, \"hotels\": ["
+            "{\"name\": \"Harbor Inn\", \"address\": \"1 Pier Rd\", \"url\": \"https://hotels.example/harbor\", \"stars\": 7, \"rating\": 9,"
+            " \"price_per_night\": 219, \"total_price\": 657},"
+            "{\"name\": \"Insecure\", \"url\": \"http://hotels.example/x\"}]}").object());
+        QVERIFY(stay);
+        QCOMPARE(stay->hotels.size(), 1);
+        QCOMPARE(stay->guests, QString("2"));
+        QVERIFY(!stay->hotels.at(0).stars); // seven stars is a mistake
+        QCOMPARE(*stay->hotels.at(0).rating, 4.5); // out of 10, read out of 5
+        QCOMPARE(Travel::message(Travel::Ask::Book, stay->hotels.at(0), &*stay).section('\n', 1, 1),
+                 QString("Book this hotel for me: Harbor Inn at $219.00/night (Mar 6 – Mar 9, 2, $657.00 total)."));
+
+        // Asks are kept per card, and a second Book on the card replaces the first.
+        const Travel::Row card{false, "", {Travel::Row::Call{"t1", Travel::FlightsTool, args}}};
+        const Travel::Row book{true, Travel::message(Travel::Ask::Book, f), {}};
+        const Travel::Row again{false, "", {Travel::Row::Call{"t2", Travel::FlightsTool, args}}};
+        const Travel::Answers a = Travel::answers({card, book, again});
+        QVERIFY(a.asked.value("t1").value(f.id).contains(Travel::Ask::Book));
+        QVERIFY(a.asked.value("t2").value(f.id).isEmpty()); // a new search starts fresh
+        const QVariantMap view = Travel::flightsView(*shown, "t1", a, true);
+        const QVariantList options = view.value("options").toList();
+        QCOMPARE(options.at(0).toMap().value("asked").toString(), QString("Asked to book"));
+        QCOMPARE(options.at(1).toMap().value("bookLabel").toString(), QString("Book This Instead"));
+        QVERIFY(options.at(1).toMap().value("bookMessage").toString().contains("Instead of the Example Air"));
+        QVERIFY(Travel::cardsUntold(QJsonObject{{"travelCards", true}}));
+    }
+
+    void windowBooksTravel() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.setUrlOpener([](const QUrl &) {});
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                if (!error.toString().contains("Proxy denied"))
+                    warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.post("/__fixture/shopping").value("travel_told").toInt(), 1, 5000);
+        const auto find = [&](const QString &prefix, const QString &suffix = {}) -> QQuickItem * {
+            std::function<QQuickItem *(QQuickItem *)> walk = [&](QQuickItem *at) -> QQuickItem * {
+                if (at->objectName().startsWith(prefix) && at->objectName().endsWith(suffix) && at->isVisible())
+                    return at;
+                for (QQuickItem *child : at->childItems())
+                    if (QQuickItem *found = walk(child))
+                        return found;
+                return nullptr;
+            };
+            return walk(window->contentItem());
+        };
+        QVERIFY(backend.send("Find flights to New York"));
+        QTRY_VERIFY_WITH_TIMEOUT(find("travel-", "-option-1"), 8000);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 8000);
+        QVERIFY(!find("travel-", "-option-2")); // the one with no fare was dropped
+        QQuickItem *first = find("travel-", "-option-0");
+        const QString name = first->objectName().chopped(9);
+        QVERIFY(find(name + "-follow-0"));
+        QTest::qWait(300);
+        QVERIFY(QMetaObject::invokeMethod(first, "clicked"));
+        QTRY_VERIFY(find(name + "-book"));
+        QCOMPARE(find(name + "-book")->property("text").toString(), QString("Book"));
+        QVERIFY(QMetaObject::invokeMethod(find(name + "-book"), "clicked"));
+        QTRY_VERIFY_WITH_TIMEOUT(gateway.state().value("prompts").toArray().size() > 1, 8000);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 8000);
+        const QString prompt = gateway.state().value("prompts").toArray().last().toObject().value("text").toString();
+        QVERIFY2(prompt.startsWith("[Hermes HQ travel f-b1a0b14a: book]"), qPrintable(prompt));
+        int bookRow = -1;
+        for (int r = 0; r < backend.messages()->count(); ++r)
+            if (backend.messages()->at(r).text.startsWith("[Hermes HQ travel f-b1a0b14a: book]"))
+                bookRow = r;
+        QCOMPARE(backend.messages()->data(backend.messages()->index(bookRow), MessageModel::MarkdownRole).toString(),
+                 QString("Book: Example Air SFO → JFK (08:15 – 16:45) for $348.00"));
+        // Its card says it was asked, and the other flight offers itself instead; follow-ups go once you've written.
+        QTRY_VERIFY(!find(name + "-follow-0"));
+        QQuickItem *second = find(name + "-option-1");
+        QVERIFY(QMetaObject::invokeMethod(second, "clicked"));
+        QTRY_VERIFY(find(name + "-book"));
+        QCOMPARE(find(name + "-book")->property("text").toString(), QString("Book This Instead"));
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 

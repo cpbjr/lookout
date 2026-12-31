@@ -979,6 +979,14 @@ Needs the Hermes HQ add-on (hermes-hq-push) 0.9.98 or later on the gateway.
 3. Click Notify Me of a Price Drop. Your message shows as "Notify me of a price drop: …", and the page reads Watching when you open it again.
 4. Only if you mean to buy something: click Buy. The bot takes it to the last step of checkout and shows an order card with the real total. Cancel sends "Cancel order", and the card says nothing was charged.
 
+## O61: Travel cards (Phase 7)
+
+Needs the Hermes HQ add-on with travel cards on the gateway.
+
+1. Ask a bot for flights between two cities on a date. Its reply shows rows with times, airline, stops and fares under the trip.
+2. Click a row: its details show the bag and change rules, Book and Watch Price. Click Watch Price: your message shows as "Watch price: …", and the row reads Watching the price.
+3. Ask for hotels there. Click a tile: the hotel's terms, Book and Watch Price show. Only if you mean to book: Book asks the bot to stop before paying and confirm the total.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

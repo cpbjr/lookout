@@ -2010,7 +2010,7 @@ TOOLS = [('call_1', 'terminal', {'command': 'git status', 'timeout': 30}, {'stdo
 DIFF = '┊ review diff\na/src/app.ts → b/src/app.ts\n@@ -1 +1 @@\n-a\n+b'
 
 
-SHOPPING = {'told': 0, 'cards': True}
+SHOPPING = {'told': 0, 'cards': True, 'travel_told': 0}
 SHOES = [
     {'title': 'Trail Runner 2', 'store': 'Example Outfitters', 'url': 'https://example.com/p/trail-runner-2', 'price': 129.99,
      'was': 159.99, 'rating': 4.6, 'reviews': 1234, 'badge': 'Best value', 'why': ['Light and grippy on wet rock'],
@@ -2025,6 +2025,21 @@ ORDER = {'store': 'Example Outfitters', 'site': 'https://example.com/checkout',
          'charges': [{'label': 'Shipping', 'amount': 0}, {'label': 'Tax', 'amount': 10.4}],
          'total': 140.39, 'currency': 'USD', 'ship_to': {'name': 'Sam', 'address': '1 Main St'},
          'pay_with': 'Visa ending 4242', 'arrives': 'Fri, Nov 20'}
+
+
+FLIGHTS = {'trip': 'SFO → JFK · Fri Mar 6 · One way · 1 adult', 'note': 'The nonstop is my pick.',
+           'flights': [
+               {'airline': 'Example Air', 'flight_number': 'EA 412', 'origin': 'sfo', 'destination': 'jfk', 'depart_time': '08:15',
+                'arrive_time': '16:45', 'duration': '5h 30m', 'stops': 0, 'price': 348, 'url': 'https://air.example/f/412',
+                'badge': 'Cheapest', 'carry_on': 'Included', 'why': ['Nonstop']},
+               {'airline': 'CloudJet', 'origin': 'SFO', 'destination': 'JFK', 'depart_time': '10:00', 'arrive_time': '20:10',
+                'price': '412.50', 'url': 'https://cloudjet.example/b/9',
+                'segments': [{'origin': 'SFO', 'destination': 'ORD'}, {'origin': 'ORD', 'destination': 'JFK'}]},
+               {'airline': 'No Price Air', 'origin': 'SFO', 'destination': 'JFK', 'url': 'https://nope.example/x'}],
+           'follow_ups': ['Later flights']}
+HOTELS = {'location': 'Lower Manhattan', 'check_in': 'Mar 6', 'check_out': 'Mar 9', 'guests': 2,
+          'hotels': [{'name': 'Harbor Inn', 'address': '1 Pier Rd', 'url': 'https://hotels.example/harbor', 'stars': 4,
+                      'rating': 9, 'reviews': 812, 'price_per_night': 219, 'total_price': 657, 'cancellation': 'Free cancellation until Mar 4'}]}
 
 
 def card_turn(name, args, words):
@@ -2167,6 +2182,15 @@ def run_turn(text):
     if 'shop for shoes' in lowered:
         card_turn('show_products', {'note': 'The first fits best.', 'products': SHOES, 'follow_ups': ['Show cheaper ones']},
                   'The Trail Runner 2 is my pick.')
+        return
+    if 'find flights' in lowered:
+        card_turn('show_flights', FLIGHTS, 'Two fit.')
+        return
+    if 'find hotels' in lowered:
+        card_turn('show_hotels', HOTELS, 'One fits.')
+        return
+    if text.startswith('[Hermes HQ travel '):
+        reply('I will check it and confirm the total with you before paying.')
         return
     if 'shop one' in lowered:
         card_turn('show_products', {'products': SHOES[:1]}, 'This one.')
@@ -4427,11 +4451,11 @@ def handler(gateway):
 
         def do_PUT(self):
             path = self.path.split('?')[0]
-            if path == '/api/plugins/hermes-hq-push/shopping/cards':
+            if path in ('/api/plugins/hermes-hq-push/shopping/cards', '/api/plugins/hermes-hq-push/travel/cards'):
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})
                 with LOCK:
-                    SHOPPING['told'] += 1
+                    SHOPPING['travel_told' if 'travel' in path else 'told'] += 1
                 return self.reply(200, {'ok': True})
             if path == '/api/config':
                 if not self.session():
@@ -5422,7 +5446,8 @@ def handler(gateway):
                 if addon == 'outdated':
                     return self.reply(200, {'pluginVersion': '0.9.20'})
                 answer = {'pluginVersion': '0.9.25', 'terminal': supported, 'terminalOff': off,
-                          'shoppingCards': SHOPPING['cards'], 'shoppingCardsShown': SHOPPING['told'] > 0}
+                          'shoppingCards': SHOPPING['cards'], 'shoppingCardsShown': SHOPPING['told'] > 0,
+                          'travelCards': True, 'travelCardsShown': SHOPPING['travel_told'] > 0}
                 with LOCK:
                     if PUSH['installed']:
                         answer.update({'tasks': True, 'task_goals': True})
