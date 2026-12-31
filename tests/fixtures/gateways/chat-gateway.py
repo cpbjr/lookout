@@ -4751,6 +4751,8 @@ def handler(gateway):
                     GROK.update(self.body_json())
                     return self.reply(200, copy.deepcopy(GROK))
             if path == '/api/plugins/hermes-hq-push/voice/grok-live/session':
+                # Its body read first, so the next request on this connection reads clean.
+                self.body_json()
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})
                 with LOCK:
