@@ -560,6 +560,12 @@ public:
 };
 
 
+// The day heading for something that many seconds old: "Today", or "Yesterday" for a run just after midnight.
+static QString dayHeading(double secondsAgo) {
+    const QDateTime then = QDateTime::fromSecsSinceEpoch(qint64(double(QDateTime::currentSecsSinceEpoch()) - secondsAgo));
+    return then.date() == QDate::currentDate() ? QStringLiteral("Today") : QStringLiteral("Yesterday");
+}
+
 // A stand-in for OpenAI's side of GPT-Live: it answers the offer, opens the data channel and the audio track, and
 // says what a test tells it to.
 struct FakeOpenAI {
@@ -1762,7 +1768,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(list->count(), 2, 5000);
         const auto at = [list](int row, int role) { return list->data(list->index(row), role); };
         QCOMPARE(at(0, SessionModel::IdRole).toString(), QString("trip"));
-        QCOMPARE(at(0, SessionModel::SectionRole).toString(), QString("Today"));
+        QCOMPARE(at(0, SessionModel::SectionRole).toString(), dayHeading(60));
         QCOMPARE(at(0, SessionModel::LineRole).toString(), QString("Hermes · Plan three days in Lisbon"));
         QVERIFY(at(0, SessionModel::UnreadRole).toBool());
         QCOMPARE(at(1, SessionModel::TitleRole).toString(), QString("Which tomatoes grow best in shade?"));
@@ -14298,7 +14304,7 @@ private slots:
 
         // A project's own Sort: date groups by default, or one flat newest-first run.
         QCOMPARE(projects->sort(site), QString("date"));
-        QCOMPARE(backend.sessions()->data(backend.sessions()->index(0), SessionModel::SectionRole).toString(), QString("Today"));
+        QCOMPARE(backend.sessions()->data(backend.sessions()->index(0), SessionModel::SectionRole).toString(), dayHeading(60));
         QCOMPARE(backend.sessions()->data(backend.sessions()->index(1), SessionModel::SectionRole).toString(),
                  QString("Previous 7 Days"));
         projects->setSort(site, "newest");
@@ -14900,7 +14906,7 @@ private slots:
         for (const auto &row : page->rows()->rows())
             labels << row.label;
         QCOMPARE(QSet<QString>(labels.begin(), labels.end()), (QSet<QString>{"notes.md", "plan.pdf", "gone.txt", "Releases"}));
-        QCOMPARE(page->rows()->rows().first().heading, QString("Today"));
+        QCOMPARE(page->rows()->rows().first().heading, dayHeading(60));
         QVERIFY(page->rows()->rows().first().first);
         QVERIFY(page->rows()->rows().first().subtitle.startsWith("The 2.4 report · "));
         // The transcripts were read a page at a time, the long one twice.
