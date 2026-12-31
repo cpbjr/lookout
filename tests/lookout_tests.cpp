@@ -49,6 +49,7 @@
 #include "attachments.h"
 #include "backend.h"
 #include "promptlibrary.h"
+#include "sheets.h"
 #include "gptlive.h"
 #include "echo.h"
 #include "tidy.h"
@@ -2253,6 +2254,43 @@ private slots:
         QCOMPARE(gateway.state().value("created").toArray().size(), 1);
     }
 
+    void sheetsReadAsHQ2Reads() {
+        QVERIFY(Sheets::isSheet("Sales.CSV"));
+        QVERIFY(Sheets::isSheet("a.tsv"));
+        QVERIFY(!Sheets::isSheet("csv"));
+        QCOMPARE(Sheets::columnLetters(0), QString("A"));
+        QCOMPARE(Sheets::columnLetters(25), QString("Z"));
+        QCOMPARE(Sheets::columnLetters(26), QString("AA"));
+        QCOMPARE(Sheets::columnLetters(701), QString("ZZ"));
+        QVERIFY(Sheets::isAmount("$1,200.50"));
+        QVERIFY(Sheets::isAmount("(20)"));
+        QVERIFY(Sheets::isAmount("15%"));
+        QVERIFY(!Sheets::isAmount("007"));
+        QVERIFY(!Sheets::isAmount("North"));
+        // Quotes keep commas, doubled quotes and line breaks; CRLF and a byte order mark are fine.
+        const auto rows = Sheets::parse(QString(QChar(0xFEFF)) + "a,b\r\n\"x, y\",\"say \"\"hi\"\"\"\r\n\"two\nlines\",3\r\n\r\n", u',');
+        QCOMPARE(rows.size(), 3);
+        QCOMPARE(rows.at(1), (QStringList{"x, y", "say \"hi\""}));
+        QCOMPARE(rows.at(2).first(), QString("two\nlines"));
+        QCOMPARE(Sheets::parse("a\tb\n1\t2\n", u'\t').at(1), (QStringList{"1", "2"}));
+        const QVariantMap sheet = Sheets::view("Name,Score,Note\nAda,10,\nBo,9,ok\nCy,,late\n", "s.csv");
+        QCOMPARE(sheet.value("total").toInt(), 3);
+        QCOMPARE(sheet.value("amounts").toList(), (QVariantList{false, true, false}));
+        QCOMPARE(sheet.value("label").toInt(), 0);
+        QCOMPARE(sheet.value("letters").toList().last().toString(), QString("C"));
+        // Sorting by an amount puts the blank last either way; filtering keeps rows with every word.
+        auto shown = Sheets::rowsFor(sheet, "", 1, false);
+        QCOMPARE(shown.first().toMap().value("cells").toStringList().first(), QString("Bo"));
+        QCOMPARE(shown.last().toMap().value("cells").toStringList().first(), QString("Cy"));
+        shown = Sheets::rowsFor(sheet, "", 1, true);
+        QCOMPARE(shown.first().toMap().value("cells").toStringList().first(), QString("Ada"));
+        QCOMPARE(shown.last().toMap().value("cells").toStringList().first(), QString("Cy"));
+        shown = Sheets::rowsFor(sheet, "bo OK", -1, false);
+        QCOMPARE(shown.size(), 1);
+        QCOMPARE(shown.first().toMap().value("number").toInt(), 2);
+        QVERIFY(Sheets::view("", "e.csv").isEmpty());
+    }
+
     void promptsAreKeptAsHQKeepsThem() {
         PromptLibrary library;
         QCOMPARE(library.add("", "   "), QString()); // blank saves nothing
@@ -2371,6 +2409,7 @@ private slots:
         QVERIFY(saveAs);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
+        QTest::qWait(400); // the sheet's closing transition ends before the window goes
     }
 
     void settingsFollowYouInHQsSettingsDocument() {
@@ -15608,6 +15647,22 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(ws->file().value("status").toString(), QString("ok"), 5000);
         QTRY_VERIFY(item(view, "workspaceFile")->isVisible());
         QCOMPARE(item(view, "workspaceText")->property("text").toString(), QString("# Site\n\nA small site.\n"));
+        QMetaObject::invokeMethod(item(view, "workspaceBack"), "clicked");
+        QTRY_VERIFY(!item(view, "workspaceFile")->isVisible());
+        // A CSV file opens as a grid: sorted by a heading, filtered, a cell read whole above.
+        ws->openFile("/home/hermes/projects/site/sales.csv");
+        QTRY_VERIFY_WITH_TIMEOUT(item(view, "workspaceSheetGrid") && item(view, "workspaceSheetGrid")->isVisible(), 5000);
+        QVERIFY(!item(view, "workspaceText")->isVisible());
+        QTRY_VERIFY(item(view, "workspaceSheet-cell-0-0"));
+        QCOMPARE(item(view, "workspaceSheet-cell-0-0")->property("contentItem").value<QQuickItem *>()->property("text").toString(), QString("North"));
+        QMetaObject::invokeMethod(item(view, "workspaceSheet-heading-2"), "clicked"); // Revenue, smallest first
+        QTRY_COMPARE(item(view, "workspaceSheet-cell-0-0")->property("contentItem").value<QQuickItem *>()->property("text").toString(), QString("West, far"));
+        QMetaObject::invokeMethod(item(view, "workspaceSheet-cell-0-2"), "clicked");
+        QTRY_COMPARE(item(view, "workspaceSheet-cellName")->property("text").toString(), QString("C3"));
+        QCOMPARE(item(view, "workspaceSheet-cellText")->property("text").toString(), QString("$5"));
+        item(view, "workspaceSheet-filter")->setProperty("text", QString("south"));
+        QTRY_COMPARE(item(view, "workspaceSheet-cell-0-0")->property("contentItem").value<QQuickItem *>()->property("text").toString(), QString("South"));
+        QVERIFY(!item(view, "workspaceSheet-cell-1-0"));
         QMetaObject::invokeMethod(item(view, "workspaceBack"), "clicked");
         QTRY_VERIFY(!item(view, "workspaceFile")->isVisible());
         ws->openFile("/home/hermes/projects/site/big.log");

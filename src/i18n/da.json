@@ -1106,6 +1106,7 @@
   "Files you add here go to the bot with the task.": "Filer, du tilføjer her, sendes til botten sammen med opgaven.",
   "Files your bots create or send appear here.": "Filer, dine botter laver eller sender, vises her.",
   "Fill in every field.": "Udfyld alle felter.",
+  "Filter": "Filtrér",
   "Find Photos": "Find billeder",
   "Find in chat": "Find i chatten",
   "Find in the chat": "Find i chatten",
@@ -1644,6 +1645,7 @@
   "No providers are available for this toolset right now.": "Ingen udbydere er tilgængelige for dette værktøj lige nu.",
   "No report.": "Ingen rapport.",
   "No results for “%1”": "Ingen resultater for “%1”",
+  "No rows match": "Ingen rækker passer",
   "No runs yet.": "Ingen kørsler endnu.",
   "No saved runs yet": "Ingen gemte kørsler endnu",
   "No screenshots yet. When %1 uses its computer or browser, the newest one appears here.": "Ingen skærmbilleder endnu. Når %1 bruger sin computer eller browser, vises det nyeste her.",
@@ -2947,6 +2949,10 @@
   "sudo password": "sudo-adgangskode",
   "the bot": "botten",
   "the computer running Hermes": "computeren, der kører Hermes",
+  "the first %n shown": {
+    "one": "den første %n vist",
+    "other": "de første %n vist"
+  },
   "the gateway refused it.": "gatewayen afviste det.",
   "the gateway’s answer couldn’t be read": "gatewayens svar kunne ikke læses",
   "the microphone did not start recording": "mikrofonen begyndte ikke at optage",

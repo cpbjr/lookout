@@ -2,6 +2,7 @@
 // Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
 #include "diagnostics.h"
 #include "backend.h"
+#include "sheets.h"
 #include "voicerecord.h"
 #include "gptlive.h"
 #include "tables.h"
@@ -4763,6 +4764,10 @@ void Backend::setSessionColor(const QString &profile, const QString &id, int col
         colors.remove(key);
     setChatColors(colors);
     m_sync.changed(QStringLiteral("sessions"));
+}
+
+QVariantList Backend::sheetRows(const QVariantMap &sheet, const QString &filter, int sort, bool descending) const {
+    return Sheets::rowsFor(sheet, filter, sort, descending);
 }
 
 QStringList Backend::chatColorNames() const { return Sessions::ChatColors::names(); }

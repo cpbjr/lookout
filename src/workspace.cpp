@@ -1,6 +1,7 @@
 // Lookout: HQ for Hermes agents, as a native Omarchy app.
 // Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
 #include "workspace.h"
+#include "sheets.h"
 
 #include <QCryptographicHash>
 #include <QDesktopServices>
@@ -500,6 +501,8 @@ void WorkspacePage::openFile(const QString &path) {
         } else {
             m_file.insert("status", QStringLiteral("ok"));
             m_file.insert("text", json.value("text").toString());
+            if (Sheets::isSheet(path))
+                m_file.insert("sheet", Sheets::view(json.value("text").toString(), path));
             if (json.value("truncated").toBool())
                 m_file.insert("notice", Workspace::truncatedNotice(qint64(json.value("byteSize").toDouble())));
         }

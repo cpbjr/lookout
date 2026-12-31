@@ -1106,6 +1106,7 @@
   "Files you add here go to the bot with the task.": "Files you add here go to the bot with the task.",
   "Files your bots create or send appear here.": "Files your bots create or send appear here.",
   "Fill in every field.": "Fill in every field.",
+  "Filter": "Filter",
   "Find Photos": "Find Photos",
   "Find in chat": "Find in chat",
   "Find in the chat": "Find in the chat",
@@ -1644,6 +1645,7 @@
   "No providers are available for this toolset right now.": "No providers are available for this toolset right now.",
   "No report.": "No report.",
   "No results for “%1”": "No results for “%1”",
+  "No rows match": "No rows match",
   "No runs yet.": "No runs yet.",
   "No saved runs yet": "No saved runs yet",
   "No screenshots yet. When %1 uses its computer or browser, the newest one appears here.": "No screenshots yet. When %1 uses its computer or browser, the newest one appears here.",
@@ -2947,6 +2949,10 @@
   "sudo password": "sudo password",
   "the bot": "the bot",
   "the computer running Hermes": "the computer running Hermes",
+  "the first %n shown": {
+    "one": "the first %n shown",
+    "other": "the first %n shown"
+  },
   "the gateway refused it.": "the gateway refused it.",
   "the gateway’s answer couldn’t be read": "the gateway’s answer couldn’t be read",
   "the microphone did not start recording": "the microphone did not start recording",

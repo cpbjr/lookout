@@ -1055,6 +1055,12 @@ Needs the Hermes HQ add-on with travel cards on the gateway.
 3. Right-click one of your own messages and choose Save as Prompt. Right-click a prompt in Prompts and choose Delete, then Undo: it comes back where it was.
 4. With HQ signed in to the same gateway elsewhere, its ⋯ › Prompts shows the same prompts within a minute.
 
+## O73: Spreadsheet files as a grid (Phase 7)
+
+1. Ask a bot to write a small CSV file, then open it from Artifacts or Files: it shows as a grid with lettered columns and numbered rows, amounts on the right.
+2. Click a heading: the rows sort by it; click again for the other way. Type in Filter: only matching rows stay.
+3. Click a cell: its name (like C3) and its whole text show above, with Copy.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

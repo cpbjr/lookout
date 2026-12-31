@@ -356,7 +356,9 @@ TREE = {'/home/hermes': ['projects', '.hermes'], '/home/hermes/projects': ['site
         SITE + '/src/util': ['strings.py'], '/home/hermes/projects/notes': ['todo.txt'], '/': ['home'], '/home': ['hermes'],
         '/home/hermes/.hermes': []}
 TEXTS = {SITE + '/README.md': '# Site\n\nA small site.\n', SITE + '/src/app.py': 'print("hello")\n',
-         SITE + '/src/util/strings.py': 'WORDS = []\n', '/home/hermes/projects/notes/todo.txt': 'Buy milk\n'}
+         SITE + '/src/util/strings.py': 'WORDS = []\n', '/home/hermes/projects/notes/todo.txt': 'Buy milk\n',
+         # Opened by path only (not listed): a sheet.
+         SITE + '/sales.csv': 'Region,Units,Revenue\nNorth,12,"$1,200.50"\nSouth,3,$80\n"West, far",40,$5\n'}
 CHANGES = [{'path': 'src/app.py', 'added': 3, 'removed': 1, 'status': 'M', 'staged': False},
            {'path': 'NEW.md', 'added': 5, 'removed': 0, 'status': '?', 'staged': False}]
 FILES[SITE + '/logo.png'] = b'\x89PNG\r\n\x1a\n' + b'\x00' * 32

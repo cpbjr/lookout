@@ -296,7 +296,17 @@ Item {
                 onClicked: textSheet.close()
             }
         }
-        contentItem: ScrollView {
+        contentItem: Item {
+          // A CSV or TSV file as a grid; any other text as it is.
+          SheetGrid {
+            anchors.fill: parent
+            name: "artifactsSheet"
+            visible: !!textSheet.t.sheet && !!textSheet.t.sheet.headers
+            sheet: textSheet.t.sheet || ({})
+          }
+          ScrollView {
+            anchors.fill: parent
+            visible: !(textSheet.t.sheet && textSheet.t.sheet.headers)
             clip: true
             TextArea {
                 objectName: "artifactsTextBody"
@@ -309,6 +319,7 @@ Item {
                 text: textSheet.t.body || ""
                 background: null
             }
+          }
         }
     }
 

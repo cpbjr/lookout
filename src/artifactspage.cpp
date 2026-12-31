@@ -2,6 +2,7 @@
 // Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
 #include "diagnostics.h"
 #include "artifactspage.h"
+#include "sheets.h"
 
 #include <QCryptographicHash>
 #include <QDesktopServices>
@@ -775,6 +776,8 @@ void ArtifactsPage::openFile(const Artifacts::Record &item, bool text) {
         if (text) {
             m_text = {{"key", key}, {"name", label}, {"path", value}, {"body", QString::fromUtf8(body)},
                       {"markdown", QStringList{"md", "markdown", "mdx"}.contains(label.section(QLatin1Char('.'), -1).toLower())}};
+            if (Sheets::isSheet(label))
+                m_text.insert("sheet", Sheets::view(QString::fromUtf8(body), label));
             emit textChanged();
             return;
         }
