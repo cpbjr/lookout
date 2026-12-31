@@ -473,8 +473,11 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         m_memo.showNotice(tone, title, message, detail, QStringLiteral("dictate"));
     });
     connect(&m_dictation, &Dictation::heard, this, [this](const QString &chat, const QString &text) {
-        if (chat == memoChat())
-            emit dictated(text);
+        if (chat == memoChat()) {
+            const QString words = tidied(text);
+            if (!words.trimmed().isEmpty())
+                emit dictated(words);
+        }
     });
     m_dictation.setTranscriber([this](const QString &path, std::function<void(const QString &, const QString &)> done) {
         if (m_heard.contains(path)) {
@@ -518,6 +521,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     };
     // Live Words: the gateway writes a memo's or a dictation's words as they're said.
     m_words.setClient(&m_client);
+    m_words.setTidy([this](const QString &words) { return tidied(words); });
     connect(&m_memo, &MemoRecorder::takeBegins, this, [this](const QString &path) { listenFor(path); });
     connect(&m_memo, &MemoRecorder::takeEnds, this, [this](const QString &path, bool cancelled) {
         if (m_words.key() != path)
@@ -566,7 +570,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_client.post(QStringLiteral("/api/audio/transcribe"), query,
                           QJsonObject{{"data_url", QStringLiteral("data:audio/wav;base64,") + QString::fromLatin1(f.readAll().toBase64())},
                                       {"mime_type", QStringLiteral("audio/wav")}},
-                          [done](int status, const QByteArray &body) {
+                          [this, done](int status, const QByteArray &body) {
                 const QJsonObject answer = QJsonDocument::fromJson(body).object();
                 if (status == 0) {
                     done({}, tr("The computer running Hermes isn't reachable right now."), {});
@@ -577,7 +581,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
                     done({}, why.isEmpty() ? tr("HTTP %1").arg(status) : why, tr("HTTP %1").arg(status));
                     return;
                 }
-                done(answer.value("transcript").toString(), {}, {});
+                done(tidied(answer.value("transcript").toString()), {}, {});
             });
         },
         [this](const QString &text, bool interrupted) {
@@ -4059,6 +4063,13 @@ void Backend::readSettings() {
         m_gatewayAutoTts = voice.value("gateway_auto_tts").toBool();
         m_voiceInstall = voice.value("install").toString();
         m_liveWordsOn = voice.value("live_words").toBool(true);
+        m_wordFixes.clear();
+        for (const QJsonValue &fix : voice.value("word_fixes").toArray()) {
+            const QString heard = fix.toObject().value("heard").toString(), meant = fix.toObject().value("meant").toString();
+            if (!heard.isEmpty() && !meant.isEmpty() && m_wordFixes.size() < 200)
+                m_wordFixes.append({heard, meant});
+        }
+        emit wordFixesChanged();
         const QString engine = voice.value("engine").toString();
         m_voiceEngine = engine == QLatin1String("grok-live") || engine == QLatin1String("gpt-live") || engine == QLatin1String("standard") ? engine : QString();
         if (was != readRepliesAloud())
@@ -4149,6 +4160,12 @@ void Backend::writeSettings() {
         voice.insert("install", m_voiceInstall);
     if (!m_liveWordsOn)
         voice.insert("live_words", false);
+    if (!m_wordFixes.isEmpty()) {
+        QJsonArray fixes;
+        for (const Tidy::WordFix &fix : std::as_const(m_wordFixes))
+            fixes.append(QJsonObject{{"heard", fix.heard}, {"meant", fix.meant}});
+        voice.insert("word_fixes", fixes);
+    }
     if (!m_voiceEngine.isEmpty())
         voice.insert("engine", m_voiceEngine);
     if (voice.isEmpty())
@@ -4469,6 +4486,59 @@ void Backend::dictate() {
     m_dictation.start(memoChat());
     if (m_dictation.active())
         listenFor(m_dictation.path());
+}
+
+QString Backend::tidied(const QString &words) const {
+    if (words.trimmed().isEmpty())
+        return words;
+    Tidy::Pass pass;
+    pass.fixes = m_wordFixes;
+    pass.names = Tidy::builtInNames();
+    for (const QString &name : m_botNames)
+        if (!name.isEmpty() && !pass.names.contains(name))
+            pass.names << name;
+    return pass.apply(words);
+}
+
+QVariantList Backend::wordFixes() const {
+    QVariantList out;
+    for (const Tidy::WordFix &fix : m_wordFixes)
+        out << QVariantMap{{"heard", fix.heard}, {"meant", fix.meant}};
+    return out;
+}
+
+bool Backend::addWordFix(const QString &heard, const QString &meant) {
+    const QString h = heard.simplified(), m = meant.simplified();
+    if (h.isEmpty() || m.isEmpty() || h == m)
+        return false;
+    // One for the same heard words is replaced; the newest is first, and 200 are kept.
+    m_wordFixes.erase(std::remove_if(m_wordFixes.begin(), m_wordFixes.end(),
+                                     [&](const Tidy::WordFix &f) { return f.heard.compare(h, Qt::CaseInsensitive) == 0; }),
+                      m_wordFixes.end());
+    m_wordFixes.prepend({h, m});
+    while (m_wordFixes.size() > 200)
+        m_wordFixes.removeLast();
+    writeSettings();
+    emit wordFixesChanged();
+    return true;
+}
+
+void Backend::removeWordFix(const QString &heard) {
+    const auto before = m_wordFixes.size();
+    m_wordFixes.erase(std::remove_if(m_wordFixes.begin(), m_wordFixes.end(), [&](const Tidy::WordFix &f) { return f.heard == heard; }),
+                      m_wordFixes.end());
+    if (m_wordFixes.size() == before)
+        return;
+    writeSettings();
+    emit wordFixesChanged();
+}
+
+void Backend::removeAllWordFixes() {
+    if (m_wordFixes.isEmpty())
+        return;
+    m_wordFixes.clear();
+    writeSettings();
+    emit wordFixesChanged();
 }
 
 void Backend::setLiveWordsOn(bool on) {
@@ -7546,7 +7616,8 @@ void Backend::stageMemo(const MemoRecorder::File &file, const QString &typed) {
         m_memo.addDraft(run->chat, run->file, run->typed);
         emit notice(Diagnostics::failed(tr("Couldn't send the voice memo. %1").arg(why)));
     };
-    const auto finish = [this, run, key](const QString &said, const QString &state) {
+    const auto finish = [this, run, key](const QString &heard, const QString &state) {
+        const QString said = tidied(heard);
         QString ref;
         if (Memo::isMemoPath(run->gatewayPath))
             ref = Memo::reference(run->gatewayPath, said, state);

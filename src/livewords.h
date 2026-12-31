@@ -68,6 +68,8 @@ public:
     explicit GatewayWords(QObject *parent = nullptr);
     void setClient(GatewayClient *client) { m_client = client; }
     void setMicFactory(MicFactory factory) { m_factory = std::move(factory); }
+    // The tidy pass the shown words go through (fillers out, names written).
+    void setTidy(std::function<QString(const QString &)> tidy) { m_tidy = std::move(tidy); }
     // Tests: the waits, in milliseconds.
     void setWaits(int openMs, int finalMs) { m_openWait.setInterval(openMs); m_finalWait.setInterval(finalMs); }
 
@@ -92,6 +94,7 @@ signals:
     void done(const QString &key, const QString &words);
 
 private:
+    std::function<QString(const QString &)> m_tidy;
     void dial();
     void sendQueued();
     void finish(const QString &words);

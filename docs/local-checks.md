@@ -955,6 +955,12 @@ With a Hermes gateway that has GPT-Live (an OpenAI key on it; HQ's spec names He
 4. Click End. A moment later the chat shows a Voice Chat line with the conversation's length, which opens on what was said.
 5. Set Voice Model back to Standard and click Talk: the standard voice runs, with no line about GPT-Live.
 
+## O58: Tidy words and Word Fixes (Phase 6)
+
+1. Press Ctrl+Shift+S and say "um, open the, uh, test flight page". The field gets "Open the TestFlight page."
+2. In Settings › Voice, under Word Fixes, click Add Word Fix…, type a word your gateway keeps getting wrong under Heard as and how it should read under Write it as, and Save. Dictate a sentence with that word: it's written your way.
+3. Click Remove beside the fix: it's gone, and the count reads 0.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

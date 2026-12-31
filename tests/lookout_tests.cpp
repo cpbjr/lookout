@@ -49,6 +49,7 @@
 #include "backend.h"
 #include "gptlive.h"
 #include "echo.h"
+#include "tidy.h"
 #include "steps.h"
 #include "controlserver.h"
 #include "find.h"
@@ -4037,6 +4038,74 @@ private slots:
         QCOMPARE(gateway.state().value("config_puts").toArray().last().toObject(),
                  (QJsonObject{{"tts", QJsonObject{{"edge", QJsonObject{{"voice", "en-GB-SoniaNeural"}}}}}}));
         QCOMPARE(find(voice->speech(), "tts.edge.voice").value("value").toString(), QString("en-GB-SoniaNeural"));
+    }
+
+    void heardWordsAreTidiedAsHQDoes() {
+        Tidy::Pass tidy;
+        tidy.fixes = {{"Kua", "CUA"}, {"from mountain", "for Robin"}};
+        tidy.names = Tidy::builtInNames() + QStringList{"Ivy", "Home", "iPhone"};
+        // Fillers go, and the sentence still reads.
+        QCOMPARE(tidy.apply("So where exactly are the calls? And, uh, scored by an AI."), QString("So where exactly are the calls? And scored by an AI."));
+        QCOMPARE(tidy.apply("Uh, yeah, I'm okay with that."), QString("Yeah, I'm okay with that."));
+        QCOMPARE(tidy.apply("I need you to find there's a realistic toy robot. Uh, toy that I need."),
+                 QString("I need you to find there's a realistic toy robot. Toy that I need."));
+        QCOMPARE(tidy.apply("I think, um."), QString("I think."));
+        QCOMPARE(tidy.apply("Um"), QString());
+        QCOMPARE(tidy.apply("Ummm, erm, uhm"), QString());
+        // Names heard as other words are written as names.
+        QCOMPARE(tidy.apply("If that crash has not been fixed yet, create a, uh, clawed code session on my desktop to look into it."),
+                 QString("If that crash has not been fixed yet, create a Claude Code session on my desktop to look into it."));
+        QCOMPARE(tidy.apply("Have we had any recent crashes or test flight feedback submitted that we have not reviewed?"),
+                 QString("Have we had any recent crashes or TestFlight feedback submitted that we have not reviewed?"));
+        QCOMPARE(tidy.apply("Use cloud code and the testflight build on my iphone."), QString("Use Claude Code and the TestFlight build on my iPhone."));
+        QCOMPARE(tidy.apply("Open the github page and chat gpt."), QString("Open the GitHub page and ChatGPT."));
+        QCOMPARE(tidy.apply("Ask Hermes about the home assistant setup."), QString("Ask Hermes about the Home Assistant setup."));
+        // Everyday words that sound like a name are left alone.
+        QCOMPARE(tidy.apply("Go home and tidy the kitchen, some of it."), QString("Go home and tidy the kitchen, some of it."));
+        QCOMPARE(tidy.apply("Code the cloud function."), QString("Code the cloud function."));
+        // The person's fixes, never across a sentence's end.
+        QCOMPARE(tidy.apply("I need you to always remember that you, that you can use, Kua, like that."),
+                 QString("I need you to always remember that you, that you can use, CUA, like that."));
+        QCOMPARE(tidy.apply("Can you make me an image of, um, a rainbow with a bunch of hearts all over the page, from mountain to color?"),
+                 QString("Can you make me an image of a rainbow with a bunch of hearts all over the page, for Robin to color?"));
+        QCOMPARE(tidy.apply("Go from. Mountain air is cold."), QString("Go from. Mountain air is cold."));
+        // Sounds alike.
+        QCOMPARE(Tidy::phonetic("clawed"), Tidy::phonetic("Claude"));
+        QCOMPARE(Tidy::phonetic("cloud"), Tidy::phonetic("Claude"));
+        QCOMPARE(Tidy::phonetic("knight"), Tidy::phonetic("night"));
+        QVERIFY(Tidy::phonetic("Skeleton") != Tidy::phonetic("Skellington"));
+        QVERIFY(Tidy::phonetic("her") != Tidy::phonetic("Hermes"));
+        // What a correction teaches.
+        QCOMPARE(Tidy::lessons("you can use, Kua, like that", "you can use, CUA, like that"), (QList<Tidy::WordFix>{{"Kua", "CUA"}}));
+        QCOMPARE(Tidy::lessons("the page, from mountain to color?", "the page, for Robin to color?"), (QList<Tidy::WordFix>{{"from mountain", "for Robin"}}));
+        QCOMPARE(Tidy::lessons("a Jack Skeleton toy", "a Jack Skellington toy"), (QList<Tidy::WordFix>{{"Skeleton", "Skellington"}}));
+        QVERIFY(Tidy::lessons("Can you check it", "Can we check it").isEmpty());
+        QVERIFY(Tidy::lessons("Send it to him", "Send it to her now").isEmpty());
+        QVERIFY(Tidy::lessons("same words", "same words").isEmpty());
+        QVERIFY(Tidy::lessons("Ask Ivy", "").isEmpty());
+        QVERIFY(Tidy::lessons("That's done. Tomorrow we ship", "That's done, tomorrow we ship").isEmpty());
+
+        // Word Fixes are kept on this computer, newest first, one for the same heard words.
+        QTemporaryDir dir;
+        {
+            Backend backend;
+            backend.setSettingsPath(dir.path() + "/settings.json");
+            QVERIFY(backend.addWordFix(" Kua ", "CUA"));
+            QVERIFY(backend.addWordFix("jack skeleton", "Jack Skellington"));
+            QVERIFY(!backend.addWordFix("same", "same"));
+            QVERIFY(backend.addWordFix("kua", "Kuah"));
+            QCOMPARE(backend.wordFixes().size(), 2);
+            QCOMPARE(backend.wordFixes().at(0).toMap().value("meant").toString(), QString("Kuah"));
+            QCOMPARE(backend.tidied("Uh, ask kua about the jack skeleton toy and test flight."),
+                     QString("Ask Kuah about the Jack Skellington toy and TestFlight."));
+        }
+        Backend again;
+        again.setSettingsPath(dir.path() + "/settings.json");
+        QCOMPARE(again.wordFixes().size(), 2);
+        again.removeWordFix("jack skeleton");
+        QCOMPARE(again.wordFixes().size(), 1);
+        again.removeAllWordFixes();
+        QVERIFY(again.wordFixes().isEmpty());
     }
 
     void echoIsTakenOutOfTheMicrophone() {
@@ -17411,6 +17480,17 @@ private slots:
         QCOMPARE(engineBox->property("currentIndex").toInt(), 1);
         QTRY_VERIFY_WITH_TIMEOUT(item(voiceView, "voiceEngineNote")->property("text").toString().startsWith("GPT-Live isn’t available on this gateway"), 5000);
         backend.setVoiceEngine("standard");
+        // Word Fixes: add one here, and it's listed.
+        QCOMPARE(item(voiceView, "wordFixesCount")->property("text").toString(), QString("0"));
+        QMetaObject::invokeMethod(item(voiceView, "wordFixAdd"), "clicked");
+        QTRY_VERIFY(item(voiceView, "wordFixHeard")->isVisible());
+        item(voiceView, "wordFixHeard")->setProperty("text", "Kua");
+        item(voiceView, "wordFixMeant")->setProperty("text", "CUA");
+        QMetaObject::invokeMethod(item(voiceView, "wordFixSave"), "clicked");
+        QTRY_COMPARE(item(voiceView, "wordFixesCount")->property("text").toString(), QString("1"));
+        QVERIFY(!item(voiceView, "wordFixHeard")->isVisible());
+        QMetaObject::invokeMethod(item(voiceView, "wordFixRemove-0"), "clicked");
+        QTRY_VERIFY(backend.wordFixes().isEmpty());
         backend.settings()->hide();
 
         // A live voice chat's transcript is one Voice Chat line that opens on the words; the bot's NO_REPLY draws nothing.

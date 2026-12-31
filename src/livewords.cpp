@@ -180,6 +180,10 @@ void GatewayWords::dial() {
                     return;
                 const QString now = frame.value("text").toString().trimmed();
                 m_split = LiveWords::split(m_text, now);
+                if (m_tidy) {
+                    m_split.settled = m_tidy(m_split.settled);
+                    m_split.pending = m_tidy(m_split.pending);
+                }
                 m_text = now;
                 emit changed();
             } else if (type == QLatin1String("final")) {

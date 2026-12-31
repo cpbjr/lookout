@@ -182,6 +182,119 @@ Item {
                 on: backend.liveWordsOn
                 onToggled: (on) => backend.liveWordsOn = on
             }
+            // Word Fixes (HQ's spec 3x-live-words §5): words written in place of what was heard, kept on this computer.
+            ColumnLayout {
+                id: fixes
+                objectName: "wordFixes"
+                Layout.fillWidth: true
+                Layout.topMargin: 6
+                spacing: 4
+                property bool adding: false
+                property bool confirming: false
+                RowLayout {
+                    Layout.fillWidth: true
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Word Fixes")
+                    }
+                    Label {
+                        objectName: "wordFixesCount"
+                        text: backend.wordFixes.length
+                        color: theme.colors.muted
+                    }
+                }
+                Repeater {
+                    model: backend.wordFixes
+                    delegate: RowLayout {
+                        required property var modelData
+                        required property int index
+                        Layout.fillWidth: true
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+                            Label {
+                                text: modelData.meant
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                            Label {
+                                text: qsTr("Heard as “%1”").arg(modelData.heard)
+                                color: theme.colors.muted
+                                font.pixelSize: 12
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                        }
+                        Button {
+                            objectName: "wordFixRemove-" + index
+                            text: qsTr("Remove")
+                            flat: true
+                            onClicked: backend.removeWordFix(modelData.heard)
+                        }
+                    }
+                }
+                RowLayout {
+                    visible: fixes.adding
+                    Layout.fillWidth: true
+                    TextField {
+                        id: heardField
+                        objectName: "wordFixHeard"
+                        Layout.fillWidth: true
+                        placeholderText: qsTr("Heard as")
+                    }
+                    TextField {
+                        id: meantField
+                        objectName: "wordFixMeant"
+                        Layout.fillWidth: true
+                        placeholderText: qsTr("Write it as")
+                        onAccepted: saveFix.clicked()
+                    }
+                    Button {
+                        id: saveFix
+                        objectName: "wordFixSave"
+                        text: qsTr("Save")
+                        enabled: heardField.text.trim().length > 0 && meantField.text.trim().length > 0
+                        onClicked: {
+                            if (backend.addWordFix(heardField.text, meantField.text)) {
+                                heardField.text = ""
+                                meantField.text = ""
+                                fixes.adding = false
+                            }
+                        }
+                    }
+                }
+                RowLayout {
+                    Button {
+                        objectName: "wordFixAdd"
+                        visible: !fixes.adding
+                        text: qsTr("Add Word Fix…")
+                        onClicked: { fixes.adding = true; heardField.forceActiveFocus() }
+                    }
+                    Button {
+                        objectName: "wordFixesRemoveAll"
+                        visible: backend.wordFixes.length > 0
+                        text: fixes.confirming ? qsTr("Remove All %n Word Fixes", "", backend.wordFixes.length) : qsTr("Remove All Word Fixes…")
+                        onClicked: {
+                            if (fixes.confirming) {
+                                backend.removeAllWordFixes()
+                                fixes.confirming = false
+                            } else {
+                                fixes.confirming = true
+                            }
+                        }
+                    }
+                }
+                Label {
+                    objectName: "wordFixesNote"
+                    Layout.fillWidth: true
+                    color: theme.colors.muted
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                    text: backend.wordFixes.length === 0
+                          ? qsTr("When a word keeps coming out wrong, add a fix: Lookout writes it your way from then on. Bot names, Hermes and Claude Code are always spelt right, and “uh” and “um” are left out.")
+                          : qsTr("Memos, dictation and Talk write these your way. Bot names, Hermes and Claude Code are always spelt right, and “uh” and “um” are left out.")
+                }
+            }
             LocalSwitch {
                 objectName: "voiceSendOnRelease"
                 label: qsTr("Send Memo on Release")

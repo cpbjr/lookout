@@ -55,6 +55,7 @@
 #include "grok.h"
 #include "livetalk.h"
 #include "voicerecord.h"
+#include "tidy.h"
 #include "memo.h"
 #include "projects.h"
 #include "sessions.h"
@@ -238,6 +239,9 @@ class Backend : public QObject {
     // Words as You Speak: on unless turned off here; it works where the gateway offers live transcription.
     Q_PROPERTY(bool liveWordsOn READ liveWordsOn WRITE setLiveWordsOn NOTIFY voiceConfigChanged)
     Q_PROPERTY(bool liveWordsOffered READ liveWordsOffered NOTIFY voiceConfigChanged)
+    // Word Fixes (spec 3x-live-words §5): words this computer writes in place of what was heard, newest first:
+    // [{heard, meant}], at most 200. Every listening's words are tidied with them (Tidy).
+    Q_PROPERTY(QVariantList wordFixes READ wordFixes NOTIFY wordFixesChanged)
     // Voice Model (specs 3x-gpt-live §2, 3x-grok-live §2): "standard", "gpt-live" or "grok-live", this computer's
     // choice, or empty to go by the gateway's voice.voice_chat_mode (shownVoiceEngine). A live voice runs only when its
     // status says it's available; liveVoice is that answer as last read: {engine, checked, available, reason}.
@@ -440,6 +444,12 @@ public:
     GatewayWords *liveWords() { return &m_words; }
     bool liveWordsOn() const { return m_liveWordsOn; }
     void setLiveWordsOn(bool on);
+    QVariantList wordFixes() const;
+    Q_INVOKABLE bool addWordFix(const QString &heard, const QString &meant);
+    Q_INVOKABLE void removeWordFix(const QString &heard);
+    Q_INVOKABLE void removeAllWordFixes();
+    // Heard words made ready to show and send: fillers out, names and the person's fixes written.
+    QString tidied(const QString &words) const;
     bool liveWordsOffered() const { return m_wordsOffered; }
     QString voiceEngine() const { return m_voiceEngine; }
     void setVoiceEngine(const QString &engine);
@@ -738,6 +748,7 @@ signals:
     // A word for under the composer, gone after a moment: a correction that couldn't join the reply.
     void notice(const QString &text);
     void readRepliesAloudChanged();
+    void wordFixesChanged();
     // Dictated words, for the message field where the cursor is.
     void dictated(const QString &text);
     void voiceConfigChanged();
@@ -909,7 +920,8 @@ private:
     // Calls `then` with the take's heard words (empty when there are none), at once or when the stream ends.
     void whenHeard(const QString &path, std::function<void(const QString &)> then);
     bool m_talkInterrupted = false; // the next prompt follows a barge-in
-    QJsonObject m_talkExtra;        // rides the next prompt: a spoken request's surface and voice_context
+    QJsonObject m_talkExtra;
+    QList<Tidy::WordFix> m_wordFixes;        // rides the next prompt: a spoken request's surface and voice_context
     LiveTalk m_live;
     QString m_voiceEngine;
     QString m_gatewayVoiceMode = QStringLiteral("standard");
