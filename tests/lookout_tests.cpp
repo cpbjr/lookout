@@ -54,6 +54,7 @@
 #include "speech.h"
 #include "shopping.h"
 #include "travel.h"
+#include "drafts.h"
 #include "steps.h"
 #include "controlserver.h"
 #include "find.h"
@@ -5030,6 +5031,110 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(second, "clicked"));
         QTRY_VERIFY(find(name + "-book"));
         QCOMPARE(find(name + "-book")->property("text").toString(), QString("Book This Instead"));
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void draftCardsFollowHQ() {
+        QCOMPARE(Drafts::draftId("Slack (Acme workspace)", "#finance", "", "The invoice went out today."), QString("d-5cc1cfd3"));
+        const auto d = Drafts::draft(QJsonDocument::fromJson(
+            "{\"app\": \"Email — from me@example.com\", \"to\": \"dana@example.com\", \"cc\": [\"a@example.com\", \"b@example.com\\nc@example.com\"],"
+            " \"subject\": \"Invoice\", \"body\": \"Hi Dana,\\n\\nIt went out today.\","
+            " \"thread\": [{\"sender\": \"Dana\", \"time\": \"9:02\", \"content\": \"Did it go out?\"}, \"\", \"Second\"]}").object());
+        QVERIFY(d);
+        QCOMPARE(d->appName, QString("Email"));
+        QCOMPARE(d->from, QString("me@example.com"));
+        QCOMPARE(d->cc, QString("a@example.com, b@example.com, c@example.com"));
+        QCOMPARE(d->thread.size(), 2);
+        QCOMPARE(d->thread.first().from, QString("Dana"));
+        QCOMPARE(Drafts::splitApp("Slack (Acme workspace)").via, QString("Acme workspace"));
+        QCOMPARE(Drafts::sendMessage(*d, d->body), QString("[Hermes HQ draft %1: send]\nSend this to dana@example.com (Email) from me@example.com exactly as "
+                                                           "written:\nCc: a@example.com, b@example.com, c@example.com\nSubject: Invoice\n\n"
+                                                           "Hi Dana,\n\nIt went out today.").arg(d->id));
+        const QString edited = Drafts::sendMessage(*d, "Hi Dana, sent.");
+        QVERIFY(edited.section('\n', 1, 1).startsWith("I edited it. Send this to"));
+        QCOMPARE(Drafts::answer(edited)->body, QString("Hi Dana, sent."));
+        QCOMPARE(Drafts::bubbleWords(edited), QString("Send it with my edits"));
+        QCOMPARE(Drafts::bubbleWords(Drafts::sendMessage(*d, d->body)), QString("Send it"));
+        QCOMPARE(Drafts::bubbleWords(Drafts::skipMessage(*d)), QString::fromUtf8("Don’t send it"));
+        QVERIFY(!Drafts::draft(QJsonObject{{"app", "Slack"}}));
+        QStringList many;
+        for (int i = 0; i < 15; ++i)
+            many << QString("p%1@example.com").arg(i);
+        QVERIFY(Drafts::shownPeople(many.join(",")).endsWith("p11@example.com, and 3 more"));
+
+        // How cards stand: answered, replaced by a newer draft to the same place, or left once you've written twice.
+        const QJsonObject args{{"app", "Slack"}, {"to", "#finance"}, {"body", "One"}};
+        const QJsonObject newer{{"app", "Slack"}, {"to", "#finance"}, {"body", "Two"}};
+        const Drafts::Row a{false, "", false, {Drafts::Row::Call{"c1", args}}};
+        const Drafts::Row b{false, "", false, {Drafts::Row::Call{"c2", newer}}};
+        const Drafts::Row you{true, "hello", false, {}};
+        const Drafts::Row send{true, Drafts::sendMessage(*Drafts::draft(newer), "Two"), true, {}};
+        auto st = Drafts::states({a, you, b});
+        QCOMPARE(int(st.value("c1").first), int(Drafts::State::Replaced));
+        QCOMPARE(int(st.value("c2").first), int(Drafts::State::Waiting));
+        st = Drafts::states({a, b, send});
+        QCOMPARE(int(st.value("c2").first), int(Drafts::State::Sent));
+        st = Drafts::states({a, you, you});
+        QCOMPARE(int(st.value("c1").first), int(Drafts::State::Stale));
+        st = Drafts::states({a, you});
+        QCOMPARE(int(st.value("c1").first), int(Drafts::State::Waiting)); // one side question doesn't fold it
+    }
+
+    void windowSendsADraft() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                if (!error.toString().contains("Proxy denied"))
+                    warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.post("/__fixture/shopping").value("draft_told").toInt(), 1, 5000);
+        const auto find = [&](const QString &prefix, const QString &suffix = {}) -> QQuickItem * {
+            std::function<QQuickItem *(QQuickItem *)> walk = [&](QQuickItem *at) -> QQuickItem * {
+                if (at->objectName().startsWith(prefix) && at->objectName().endsWith(suffix) && at->isVisible())
+                    return at;
+                for (QQuickItem *child : at->childItems())
+                    if (QQuickItem *found = walk(child))
+                        return found;
+                return nullptr;
+            };
+            return walk(window->contentItem());
+        };
+        QVERIFY(backend.send("Draft a note to finance"));
+        QTRY_VERIFY_WITH_TIMEOUT(find("draft-", "-send"), 8000);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 8000);
+        const QString name = find("draft-", "-send")->objectName().chopped(5);
+        QCOMPARE(find(name + "-body")->property("text").toString(), QString("The invoice went out today."));
+        QVERIFY(find(name + "-thread"));
+        // Edit, then Send: the words go back with the edits, and the card says so.
+        QVERIFY(QMetaObject::invokeMethod(find(name + "-edit"), "clicked"));
+        QTRY_VERIFY(!find(name + "-body")->property("readOnly").toBool());
+        find(name + "-body")->setProperty("text", "The invoice went out this morning.");
+        QVERIFY(QMetaObject::invokeMethod(find(name + "-send"), "clicked"));
+        QTRY_VERIFY_WITH_TIMEOUT(find(name + "-status"), 8000);
+        QTRY_COMPARE_WITH_TIMEOUT(find(name + "-status")->property("text").toString(), QString("Sent to the bot to send, with your edits"), 8000);
+        const QString prompt = gateway.state().value("prompts").toArray().last().toObject().value("text").toString();
+        QVERIFY2(prompt.startsWith("[Hermes HQ draft d-5cc1cfd3: send]\nI edited it. Send this to #finance (Slack) (Acme workspace) exactly as written:"),
+                 qPrintable(prompt));
+        QVERIFY(prompt.endsWith("\n\nThe invoice went out this morning."));
+        QVERIFY(!find(name + "-send"));
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 

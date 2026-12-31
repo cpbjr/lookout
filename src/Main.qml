@@ -1304,13 +1304,21 @@ ApplicationWindow {
                                         Layout.fillWidth: true
                                         sourceComponent: modelData.kind === "text" ? replyPiece
                                                        : modelData.kind === "shopping"
-                                                         ? (modelData.card.kind === "flights" || modelData.card.kind === "hotels" ? travelPiece : shoppingPiece)
+                                                         ? (modelData.card.kind === "flights" || modelData.card.kind === "hotels" ? travelPiece
+                                                            : modelData.card.kind === "draft" ? draftPiece : shoppingPiece)
                                                          : stepPiece
                                         Component {
                                             id: shoppingPiece
                                             ShoppingCard {
                                                 card: piece.modelData.card
                                                 name: "shopping-" + row.index + "-" + piece.index
+                                            }
+                                        }
+                                        Component {
+                                            id: draftPiece
+                                            DraftCard {
+                                                card: piece.modelData.card
+                                                name: "draft-" + row.index + "-" + piece.index
                                             }
                                         }
                                         Component {

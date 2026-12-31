@@ -134,6 +134,8 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const {
                 return words;
             if (const QString words = Travel::bubbleWords(message.text); !words.isEmpty())
                 return words;
+            if (const QString words = Drafts::bubbleWords(message.text); !words.isEmpty())
+                return words;
         }
         return message.kind == QLatin1String("assistant") ? Transcript::prepareMarkdown(message.text) : message.text;
     case PartsRole: {
@@ -146,6 +148,7 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const {
         QVariantList parts = Steps::parts(message.text, steps, message.streaming);
         std::optional<Shopping::Answers> answers;
         std::optional<Travel::Answers> trips;
+        std::optional<QMap<QString, std::pair<Drafts::State, QString>>> drafts;
         for (QVariant &part : parts) {
             QVariantMap map = part.toMap();
             if (map.value("kind").toString() != QLatin1String("shopping"))
@@ -154,6 +157,17 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const {
             const QString callId = map.value("callId").toString();
             const QString tool = map.value("tool").toString();
             QVariantMap card;
+            if (tool == Drafts::Tool) {
+                if (!drafts)
+                    drafts = draftStates();
+                if (const auto d = Drafts::draft(args)) {
+                    const auto state = drafts->value(callId, {Drafts::State::Waiting, {}});
+                    card = Drafts::view(*d, callId, state.first, state.second);
+                }
+                map.insert("card", card);
+                part = map;
+                continue;
+            }
             if (Travel::isTool(tool)) {
                 if (!trips)
                     trips = travelAnswers();
@@ -230,7 +244,7 @@ QString MessageModel::shoppingMark() const {
             continue;
         }
         for (const QJsonValue &step : m.steps)
-            if (const QString name = step.toObject().value("name").toString(); Shopping::isTool(name) || Travel::isTool(name))
+            if (const QString name = step.toObject().value("name").toString(); Shopping::isTool(name) || Travel::isTool(name) || name == Drafts::Tool)
                 mark += step.toObject().value("id").toString() + QLatin1Char(m.streaming ? '~' : '.');
     }
     return mark;
@@ -273,10 +287,42 @@ Travel::Answers MessageModel::travelAnswers() const {
     return Travel::answers(rows);
 }
 
+QMap<QString, std::pair<Drafts::State, QString>> MessageModel::draftStates() const {
+    QList<Drafts::Row> rows;
+    rows.reserve(m_messages.size());
+    for (const Message &m : m_messages) {
+        Drafts::Row row;
+        row.user = m.kind == QLatin1String("user");
+        row.text = m.text;
+        row.answerOrCard = row.user && m.text.startsWith(QLatin1String("[Hermes HQ "));
+        if (m.kind == QLatin1String("assistant"))
+            for (const QJsonValue &value : m.steps) {
+                const QJsonObject step = value.toObject();
+                if (step.value("name").toString() == Drafts::Tool && step.value("status").toString() != QLatin1String("failed"))
+                    row.calls << Drafts::Row::Call{step.value("id").toString(), step.value("args").toObject()};
+            }
+        if (m.kind == QLatin1String("user") || m.kind == QLatin1String("assistant"))
+            rows << row;
+    }
+    return Drafts::states(rows);
+}
+
 bool MessageModel::orderEcho(int row) const {
-    // Pay or Cancel right under its order card: the card's foot is the receipt, so no bubble is drawn.
+    // Pay or Cancel right under its order card, or a draft's answer under its draft: the card's foot is the
+    // receipt, so no bubble is drawn.
     if (row <= 0 || row >= m_messages.size() || m_messages.at(row).kind != QLatin1String("user"))
         return false;
+    if (const auto answered = Drafts::answer(m_messages.at(row).text)) {
+        if (m_messages.at(row - 1).kind != QLatin1String("assistant"))
+            return false;
+        for (const QJsonValue &value : m_messages.at(row - 1).steps) {
+            const QJsonObject step = value.toObject();
+            if (step.value("name").toString() == Drafts::Tool)
+                if (const auto d = Drafts::draft(step.value("args").toObject()); d && d->id == answered->id)
+                    return true;
+        }
+        return false;
+    }
     const auto answer = Shopping::orderAnswer(m_messages.at(row).text);
     if (!answer || m_messages.at(row - 1).kind != QLatin1String("assistant"))
         return false;
@@ -403,7 +449,7 @@ void MessageModel::setSteps(int row, const QJsonArray &steps) {
     m_messages[row].steps = steps;
     emit dataChanged(index(row), index(row), {PartsRole});
     for (const QJsonValue &step : steps)
-        if (const QString name = step.toObject().value("name").toString(); Shopping::isTool(name) || Travel::isTool(name)) {
+        if (const QString name = step.toObject().value("name").toString(); Shopping::isTool(name) || Travel::isTool(name) || name == Drafts::Tool) {
             refold(); // a new order card replaces an older one
             break;
         }
@@ -4721,13 +4767,29 @@ void Backend::tellAddOnAboutCards() {
         // Each kind of card the add-on keeps from its bots until an app that draws it says so.
         m_cardsTold.insert(gateway);
         for (const auto &[untold, path] : {std::pair{Shopping::cardsUntold(addOn), Shopping::CardsPath},
-                                           std::pair{Travel::cardsUntold(addOn), Travel::CardsPath}})
+                                           std::pair{Travel::cardsUntold(addOn), Travel::CardsPath},
+                                           std::pair{Drafts::cardsUntold(addOn), Drafts::CardsPath}})
             if (untold)
                 m_client.send("PUT", path, {}, {}, [this, gateway](int status, const QByteArray &) {
                     if (status != 200)
                         m_cardsTold.remove(gateway); // asked again next time
                 });
     });
+}
+
+void Backend::answerDraft(const QString &callId, const QString &body, bool send) {
+    for (int row = m_messages.count() - 1; row >= 0; --row)
+        for (const QJsonValue &value : m_messages.at(row).steps) {
+            const QJsonObject step = value.toObject();
+            if (step.value("id").toString() != callId || step.value("name").toString() != Drafts::Tool)
+                continue;
+            if (const auto d = Drafts::draft(step.value("args").toObject())) {
+                if (send && body.trimmed().isEmpty())
+                    return;
+                answerCard(send ? Drafts::sendMessage(*d, body) : Drafts::skipMessage(*d));
+            }
+            return;
+        }
 }
 
 void Backend::answerCard(const QString &message) {

@@ -57,6 +57,7 @@
 #include "voicerecord.h"
 #include "shopping.h"
 #include "travel.h"
+#include "drafts.h"
 #include <QDesktopServices>
 #include "tidy.h"
 #include "speech.h"
@@ -142,6 +143,7 @@ private:
     // What the chat's messages say about its shopping cards (spec 3x-shopping), and a mark of it that changes when they do.
     Shopping::Answers shoppingAnswers() const;
     Travel::Answers travelAnswers() const;
+    QMap<QString, std::pair<Drafts::State, QString>> draftStates() const;
     QString shoppingMark() const;
     bool orderEcho(int row) const;
     QString m_shoppingMark;
@@ -417,6 +419,8 @@ public:
     // names one (Link or PayPal, checked again here); a product's or a store's page opens when it's public https.
     // Both go after the press is handled: the answer draws the cards again, the pressed button included.
     Q_INVOKABLE void answerCard(const QString &message);
+    // A draft card's Send (with the card's text, edits included) or Don't Send.
+    Q_INVOKABLE void answerDraft(const QString &callId, const QString &body, bool send);
     Q_INVOKABLE void answerOrder(const QString &message, const QString &approveUrl);
     Q_INVOKABLE bool openShoppingLink(const QString &url);
     // Tests: what opens a web page in the person's browser.

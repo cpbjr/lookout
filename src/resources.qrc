@@ -42,6 +42,7 @@
         <file alias="VoiceChatCard.qml">VoiceChatCard.qml</file>
         <file alias="ShoppingCard.qml">ShoppingCard.qml</file>
         <file alias="TravelCard.qml">TravelCard.qml</file>
+        <file alias="DraftCard.qml">DraftCard.qml</file>
         <file alias="TerminalView.qml">TerminalView.qml</file>
         <file alias="KanbanView.qml">KanbanView.qml</file>
         <file alias="TasksView.qml">TasksView.qml</file>

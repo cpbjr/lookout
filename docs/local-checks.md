@@ -987,6 +987,12 @@ Needs the Hermes HQ add-on with travel cards on the gateway.
 2. Click a row: its details show the bag and change rules, Book and Watch Price. Click Watch Price: your message shows as "Watch price: …", and the row reads Watching the price.
 3. Ask for hotels there. Click a tile: the hotel's terms, Book and Watch Price show. Only if you mean to book: Book asks the bot to stop before paying and confirm the total.
 
+## O62: Draft cards (Phase 7)
+
+1. Ask a bot to draft a short Slack message or email to someone. The reply shows a draft card with To, Subject and the words.
+2. Click Edit, change a word and click Send. The card reads "Sent to the bot to send, with your edits", and the bot sends that text with its own tool.
+3. Ask for another draft and click Don't Send: the card reads Not sent, and nothing goes out.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.
