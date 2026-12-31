@@ -1092,6 +1092,10 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
                 [](const QJsonValue &v) {
                     return v.toObject().value("pinOrder").toArray().isEmpty() && !v.toObject().value("rowOrder").isArray();
                 }});
+    connect(&m_promptLibrary, &PromptLibrary::changed, this, [this] {
+        if (!m_readingSettings)
+            writeSettings();
+    });
     connect(&m_sessionModel, &SessionModel::chatOrderMoved, this, [this](const QStringList &order) { keepChatOrder(true, order); });
     connect(&m_botModel, &BotModel::ordersChanged, this, [this] {
         keepBotOrders();
@@ -4431,6 +4435,8 @@ void Backend::readSettings() {
     m_botOrders = settings.value("bot_orders").toObject();
     m_chatColors = settings.value("chat_colors").toObject();
     m_chatOrders = settings.value("chat_orders").toObject();
+    if (settings.contains("prompt_library"))
+        m_promptLibrary.fromData(QJsonDocument(settings.value("prompt_library").toArray()).toJson(QJsonDocument::Compact));
     m_settingsStamps = settings.value("settings_stamps").toObject();
     applyBotOrders();
     m_providersPage.setSaved(settings.value("providers").toObject());
@@ -4538,7 +4544,7 @@ QStringList rebaseList(const QStringList &base, const QStringList &theirs, const
             out << x;
     return out;
 }
-const QStringList LibraryKeys{QStringLiteral("hq.voice.wordFixes")};
+const QStringList LibraryKeys{QStringLiteral("hq.voice.wordFixes"), QStringLiteral("hq.prompts.library")};
 } // namespace
 
 QString Backend::stampsKey(bool library) const {
@@ -4557,6 +4563,8 @@ QJsonObject Backend::sharedSettings(bool library) const {
             out.insert("hq.voice.wordFixes",
                        QJsonObject{{"d", QString::fromLatin1(QJsonDocument(fixes).toJson(QJsonDocument::Compact).toBase64())}});
         }
+        if (m_promptLibrary.count() > 0)
+            out.insert("hq.prompts.library", QJsonObject{{"d", QString::fromLatin1(m_promptLibrary.toData().toBase64())}});
         return out;
     }
     if (m_sendMode != QLatin1String("auto"))
@@ -4663,6 +4671,11 @@ void Backend::adoptSettings(const QJsonObject &doc, bool library, int merge, con
             }
             m_wordFixes = fixes;
             emit wordFixesChanged();
+        } else if (library && key == u"hq.prompts.library") {
+            if (v.isEmpty())
+                m_promptLibrary.setPrompts({});
+            else if (!m_promptLibrary.fromData(QByteArray::fromBase64(v.value("d").toString().toLatin1())))
+                continue;
         } else if (library) {
             continue;
         } else if (key == u"hqn.sendWhileBusy")
@@ -4865,6 +4878,10 @@ void Backend::writeSettings() {
         settings.remove("settings_stamps");
     else
         settings.insert("settings_stamps", m_settingsStamps);
+    if (m_promptLibrary.count() == 0)
+        settings.remove("prompt_library");
+    else
+        settings.insert("prompt_library", QJsonDocument::fromJson(m_promptLibrary.toData()).array());
     if (m_chatOrders.isEmpty())
         settings.remove("chat_orders");
     else
@@ -8546,6 +8563,9 @@ QList<Palette::Entry> Backend::paletteEntries() const {
         out.append({"actions", "settings", "status", {}, tr("Restart Gateway"), version, QStringLiteral("↻"), {"reboot", "reload"}});
         out.append({"actions", "action", "update-hermes", {}, tr("Update Hermes"), version, QStringLiteral("⬆"), {"upgrade", "version", "channel"}});
     }
+    out.append({"actions", "action", "prompts", {}, tr("Prompts"),
+                m_promptLibrary.count() > 0 ? tr("%n saved", "", m_promptLibrary.count()) : QString(), QStringLiteral("📖"),
+                {"library", "saved", "snippets", "templates"}});
     if (gateways().size() > 1)
         out.append({"actions", "action", "switch-gateway", {}, tr("Switch Gateway"), {}, QStringLiteral("⇄"), {"server", "change"}});
     return out;

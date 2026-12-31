@@ -48,6 +48,7 @@
 
 #include "attachments.h"
 #include "backend.h"
+#include "promptlibrary.h"
 #include "gptlive.h"
 #include "echo.h"
 #include "tidy.h"
@@ -2250,6 +2251,126 @@ private slots:
         QVERIFY(backend.openBot("research"));
         QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && backend.messages()->count() == 2, 5000);
         QCOMPARE(gateway.state().value("created").toArray().size(), 1);
+    }
+
+    void promptsAreKeptAsHQKeepsThem() {
+        PromptLibrary library;
+        QCOMPARE(library.add("", "   "), QString()); // blank saves nothing
+        const QString first = library.add("", "Summarise this thread\nin three lines");
+        QVERIFY(!first.isEmpty());
+        QCOMPARE(first, first.toUpper()); // a UUID in capitals, as HQ writes it
+        library.add("Standup", "What did you do yesterday?");
+        QCOMPARE(library.count(), 2);
+        QCOMPARE(library.prompts().first().displayTitle(), QString("Standup")); // newest on top
+        QCOMPARE(library.prompts().at(1).displayTitle(), QString("Summarise this thread"));
+        QCOMPARE(library.prompts().at(1).preview(), QString("in three lines"));
+        // The same words again keep one, moved to the top.
+        library.add("", "Summarise this thread\nin three lines");
+        QCOMPARE(library.count(), 2);
+        QCOMPARE(library.prompts().first().id, first);
+        // Delete and Undo put it back where it was.
+        library.remove(first);
+        QCOMPARE(library.count(), 1);
+        library.undoRemove();
+        QCOMPARE(library.prompts().first().id, first);
+        library.update(first, "Recap", "Recap this");
+        QCOMPARE(library.prompts().first().displayTitle(), QString("Recap"));
+        library.move(0, 1);
+        QCOMPARE(library.prompts().at(1).id, first);
+        // HQ's own data: [{id, title, text, updated}], updated in seconds since 2001.
+        const QJsonArray data = QJsonDocument::fromJson(library.toData()).array();
+        QCOMPARE(data.size(), 2);
+        QVERIFY(data.at(0).toObject().value("updated").toDouble() > 8e8);
+        const QByteArray hq = R"([{"id":"8E1C1A9A-1111-4222-8333-944455556666","title":"","text":"Ship it","updated":788918400}])";
+        PromptLibrary again;
+        QVERIFY(again.fromData(hq));
+        QCOMPARE(again.prompts().first().updated, QDateTime(QDate(2026, 1, 1), QTime(0, 0), QTimeZone::utc()));
+        QCOMPARE(again.prompts().first().displayTitle(), QString("Ship it"));
+        QVERIFY(!again.fromData("not json"));
+
+        // Through the gateway: the prompts go in HQ's library document, and a newer list from the phone comes in.
+        QTemporaryDir dir;
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.setSettingsPath(dir.path() + "/settings.json");
+        backend.gatewaySync()->setDelay(50);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        backend.promptLibrary()->add("", "Ship it");
+        const auto doc = [&] {
+            return gateway.post("/__fixture/sync").value("meta").toObject().value("hermes-hq-sync.library").toObject().value("data").toObject();
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(doc().contains("hq.prompts.library"), 5000);
+        const QJsonArray sent = QJsonDocument::fromJson(QByteArray::fromBase64(
+            doc().value("hq.prompts.library").toObject().value("v").toObject().value("d").toString().toLatin1())).array();
+        QCOMPARE(sent.first().toObject().value("text").toString(), QString("Ship it"));
+        QJsonObject phone = doc();
+        phone.insert("hq.prompts.library", QJsonObject{{"at", double(QDateTime::currentMSecsSinceEpoch()) + 600000},
+                                                       {"v", QJsonObject{{"d", QString::fromLatin1(hq.toBase64())}}}});
+        gateway.post("/__fixture/sync", {{"meta", QJsonObject{{"hermes-hq-sync.library", QJsonObject{{"v", 1}, {"at", 9e12}, {"by", "iPhone"}, {"data", phone}}}}}});
+        backend.gatewaySync()->pullNow();
+        QTRY_COMPARE_WITH_TIMEOUT(backend.promptLibrary()->prompts().first().id, QString("8E1C1A9A-1111-4222-8333-944455556666"), 5000);
+        // Kept on this computer between launches.
+        Backend later;
+        later.setSettingsPath(dir.path() + "/settings.json");
+        QCOMPARE(later.promptLibrary()->count(), 1);
+    }
+
+    void windowKeepsPrompts() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.setSettingsPath(dir.path() + "/settings.json");
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                if (!error.toString().contains("Proxy denied"))
+                    warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto *composer = item(window->contentItem(), "composer");
+        QVERIFY(composer);
+        composer->setProperty("text", QString("Check the build"));
+        // Model › Prompts, with nothing saved yet: Save Current Message keeps what the box holds.
+        QVERIFY(QMetaObject::invokeMethod(window, "openPrompts"));
+        auto *sheet = window->findChild<QObject *>("promptsSheet");
+        QVERIFY(sheet);
+        QTRY_VERIFY(sheet->property("opened").toBool());
+        QTRY_VERIFY(item(window->contentItem(), "promptsEmpty") || window->findChild<QQuickItem *>("promptsEmpty"));
+        auto *save = window->findChild<QQuickItem *>("promptsSaveDraft");
+        QVERIFY(save && save->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(save, "clicked"));
+        QCOMPARE(backend.promptLibrary()->count(), 1);
+        QTRY_VERIFY(!save->isVisible()); // it's kept already
+        // A press puts the prompt after what the box holds, and sends nothing.
+        composer->setProperty("text", QString("Hi"));
+        QQuickItem *row = nullptr;
+        QTRY_VERIFY((row = item(window->contentItem(), "prompt-0")));
+        QVERIFY(QMetaObject::invokeMethod(row, "clicked"));
+        QTRY_COMPARE(composer->property("text").toString(), QString("Hi\n\nCheck the build"));
+        QTRY_VERIFY(!sheet->property("opened").toBool());
+        QCOMPARE(backend.messages()->count(), 0);
+        // Your own message's menu: Save as Prompt.
+        auto *saveAs = window->findChild<QObject *>("messageSavePrompt");
+        QVERIFY(saveAs);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
     }
 
     void settingsFollowYouInHQsSettingsDocument() {

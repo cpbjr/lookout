@@ -14,6 +14,7 @@ Popup {
     // What the window does with a pick; the window knows the sidebar and the gateway menu.
     signal searchSaid(string text)
     signal switchGateway()
+    signal openPrompts()
 
     parent: Overlay.overlay
     x: Math.round((parent.width - width) / 2)
@@ -67,6 +68,7 @@ Popup {
             else if (r.id === "new-bot") backend.settings.askNewBot()
             else if (r.id === "new-task") backend.kanban.askNewTask()
             else if (r.id === "switch-gateway") switchGateway()
+            else if (r.id === "prompts") openPrompts()
             else if (r.id === "update-hermes") { backend.settings.open("status"); backend.openUpdate() }
         }
     }

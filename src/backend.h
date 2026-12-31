@@ -63,6 +63,7 @@
 #include "coding.h"
 #include "deviceaccess.h"
 #include "transcript.h"
+#include "promptlibrary.h"
 #include <QDesktopServices>
 #include "tidy.h"
 #include "speech.h"
@@ -233,7 +234,7 @@ class Backend : public QObject {
     Q_PROPERTY(QObject *messages READ messages CONSTANT)
     Q_PROPERTY(QObject *approvals READ approvals CONSTANT)
     // Questions and prompts for a password, a key, a login or a code (HQ's spec 1x-questions).
-    Q_PROPERTY(QObject *prompts READ prompts CONSTANT)
+    Q_PROPERTY(QObject *promptLibrary READ promptLibrary CONSTANT)
     // The window's own bot is asking questions, so they take the composer's place (spec 1x, §4.3).
     Q_PROPERTY(bool asking READ asking NOTIFY askingChanged)
     // Messages waiting for the running reply to end (spec 3x-composer, §15 and §16).
@@ -302,6 +303,8 @@ class Backend : public QObject {
     Q_PROPERTY(QObject *sessions READ sessions CONSTANT)
     // Every bot on the gateway, with its head; the one whose chat is open is current.
     Q_PROPERTY(QObject *bots READ bots CONSTANT)
+    // ⋯ › Prompts: HQ's prompt library, kept on this computer and in HQ's library document.
+    Q_PROPERTY(QObject *promptLibrary READ promptLibrary CONSTANT)
     Q_PROPERTY(GroupRooms *groups READ groups CONSTANT)
     Q_PROPERTY(JobsPage *jobs READ jobs CONSTANT)
     Q_PROPERTY(BriefsPage *briefs READ briefs CONSTANT)
@@ -600,6 +603,7 @@ public:
     // Reads the gateway's Hermes version for Settings.
     Q_INVOKABLE void loadVersion();
     BotModel *bots() { return &m_botModel; }
+    PromptLibrary *promptLibrary() { return &m_promptLibrary; }
     GroupRooms *groups() { return &m_groups; }
     JobsPage *jobs() { return &m_jobs; }
     BriefsPage *briefs() { return &m_briefs; }
@@ -1126,6 +1130,7 @@ private:
     // Sessions: the bots by profile, the list as last read, and a search's state.
     QHash<QString, QString> m_botNames;
     BotModel m_botModel;
+    PromptLibrary m_promptLibrary;
     GroupRooms m_groups{&m_client, &m_botModel};
     JobsPage m_jobs{&m_client};
     BriefsPage m_briefs{&m_client};

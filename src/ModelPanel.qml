@@ -22,6 +22,7 @@ Popup {
     }
     signal openPrices()
     signal openUsage()
+    signal openPrompts()
 
     readonly property string priceFact: {
         backend.models
@@ -153,6 +154,18 @@ Popup {
                 onClicked: {
                     panel.close()
                     panel.openUsage()
+                }
+            }
+            // HQ's Prompts row under Model: the library, with how many are saved.
+            Button {
+                objectName: "modelPromptsButton"
+                Layout.fillWidth: true
+                flat: true
+                font.capitalization: Font.MixedCase
+                text: qsTr("Prompts") + (backend.promptLibrary.count > 0 ? ": " + qsTr("%n saved", "", backend.promptLibrary.count) : "") + "  ›"
+                onClicked: {
+                    panel.close()
+                    panel.openPrompts()
                 }
             }
         }

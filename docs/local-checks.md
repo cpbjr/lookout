@@ -1048,6 +1048,13 @@ Needs the Hermes HQ add-on with travel cards on the gateway.
 2. Quit and reopen Lookout: the order is the same. With HQ signed in to the same gateway elsewhere, its list shows Sort By Manual in the same order within a minute.
 3. Choose Sort Chats By › Recent Activity: the newest chat is on top again.
 
+## O72: The prompt library (Phase 7)
+
+1. Type something in the message box, open the model menu and choose Prompts: Save Current Message keeps it.
+2. Clear the box, open Prompts and press the prompt: its words go in the message box and nothing is sent.
+3. Right-click one of your own messages and choose Save as Prompt. Right-click a prompt in Prompts and choose Delete, then Undo: it comes back where it was.
+4. With HQ signed in to the same gateway elsewhere, its ⋯ › Prompts shows the same prompts within a minute.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

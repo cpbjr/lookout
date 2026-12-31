@@ -354,6 +354,7 @@ ApplicationWindow {
             sessionsPane.searchFor(text)
         }
         onSwitchGateway: gatewayMenu.open()
+        onOpenPrompts: win.openPrompts()
     }
     Shortcut {
         objectName: "settingsShortcut"
@@ -443,6 +444,15 @@ ApplicationWindow {
             }
         }
         MenuItem {
+            objectName: "messageSavePrompt"
+            // Your own message, kept in Prompts (HQ's Save as Prompt).
+            text: qsTr("Save as Prompt")
+            visible: textMenu.message.kind === "user"
+            height: visible ? implicitHeight : 0
+            enabled: textMenu.message.text.trim().length > 0 && backend.promptLibrary.count >= 0 && !backend.promptLibrary.contains(textMenu.message.text)
+            onTriggered: backend.promptLibrary.add("", textMenu.message.text)
+        }
+        MenuItem {
             objectName: "messageEdit"
             text: qsTr("Edit")
             visible: textMenu.message.kind === "user"
@@ -505,8 +515,22 @@ ApplicationWindow {
         id: modelPanel
         onOpenPrices: modelPricesSheet.open()
         onOpenUsage: usageLimitsSheet.open()
+        onOpenPrompts: win.openPrompts()
     }
     ModelPricesSheet { id: modelPricesSheet }
+    PromptsSheet {
+        id: promptsSheet
+        onInsert: (words) => {
+            // A prompt joins what the message box holds, after it; nothing is sent.
+            composer.text = composer.text.trim().length > 0 ? composer.text.replace(/\s+$/, "") + "\n\n" + words : words
+            composer.cursorPosition = composer.length
+            composer.forceActiveFocus()
+        }
+    }
+    function openPrompts() {
+        promptsSheet.draft = composer.text
+        promptsSheet.open()
+    }
     UsageLimitsSheet { id: usageLimitsSheet }
     Connections {
         target: backend
