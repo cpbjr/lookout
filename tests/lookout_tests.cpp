@@ -5290,7 +5290,10 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(find(name + "-send"), "clicked"));
         QTRY_VERIFY_WITH_TIMEOUT(find(name + "-status"), 8000);
         QTRY_COMPARE_WITH_TIMEOUT(find(name + "-status")->property("text").toString(), QString("You answered: Yes · Reply approved"), 8000);
-        const QString prompt = gateway.state().value("prompts").toArray().last().toObject().value("text").toString();
+        // The card settles as soon as the answer is in the chat; the gateway has it a moment later.
+        const auto lastPrompt = [&] { return gateway.state().value("prompts").toArray().last().toObject().value("text").toString(); };
+        QTRY_VERIFY_WITH_TIMEOUT(lastPrompt().startsWith("[Hermes HQ ask a-"), 8000);
+        const QString prompt = lastPrompt();
         QVERIFY2(prompt.startsWith("[Hermes HQ ask a-") && prompt.contains(": 1 send]\nYes. Send this to Dana Reyes (Slack) exactly as written:"),
                  qPrintable(prompt));
         QVERIFY(prompt.endsWith("\n\nYes, pilot group first."));
@@ -5394,7 +5397,9 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(find(name + "-send"), "clicked"));
         QTRY_VERIFY_WITH_TIMEOUT(find(name + "-status"), 8000);
         QTRY_COMPARE_WITH_TIMEOUT(find(name + "-status")->property("text").toString(), QString("Sent to the bot to send, with your edits"), 8000);
-        const QString prompt = gateway.state().value("prompts").toArray().last().toObject().value("text").toString();
+        const auto lastPrompt = [&] { return gateway.state().value("prompts").toArray().last().toObject().value("text").toString(); };
+        QTRY_VERIFY_WITH_TIMEOUT(lastPrompt().startsWith("[Hermes HQ draft "), 8000);
+        const QString prompt = lastPrompt();
         QVERIFY2(prompt.startsWith("[Hermes HQ draft d-5cc1cfd3: send]\nI edited it. Send this to #finance (Slack) (Acme workspace) exactly as written:"),
                  qPrintable(prompt));
         QVERIFY(prompt.endsWith("\n\nThe invoice went out this morning."));
