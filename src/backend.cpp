@@ -1071,8 +1071,8 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     for (const bool library : {false, true})
         m_sync.add({library ? QStringLiteral("library") : QStringLiteral("settings"),
                     [this, library] { return QJsonValue(settingsDocument(library)); },
-                    [this, library](const QJsonValue &data, GatewaySync::Merge, const QJsonValue &) {
-                        adoptSettings(data.toObject(), library);
+                    [this, library](const QJsonValue &data, GatewaySync::Merge merge, const QJsonValue &base) {
+                        adoptSettings(data.toObject(), library, int(merge), base.toObject());
                     },
                     [](const QJsonValue &v) {
                         // Nothing changed here since settings synced: the gateway's copy sets the starting point.
@@ -4500,8 +4500,44 @@ void Backend::rememberChat() {
 }
 
 namespace {
+const QString FavoritesKey = QStringLiteral("hermes.desktop.favorite-models|{account}");
 const QStringList SettingKeys{QStringLiteral("hqn.sendWhileBusy"), QStringLiteral("hq.voice.readRepliesAloud"),
-                              QStringLiteral("hq.voice.liveWords"), QStringLiteral("hq.voice.memoSpeed")};
+                              QStringLiteral("hq.voice.liveWords"), QStringLiteral("hq.voice.memoSpeed"), FavoritesKey};
+
+// A string list kept as HQ keeps it: the JSON of the list, as data.
+QJsonObject dataList(const QStringList &list) {
+    return {{"d", QString::fromLatin1(QJsonDocument(QJsonArray::fromStringList(list)).toJson(QJsonDocument::Compact).toBase64())}};
+}
+QStringList listOf(const QJsonValue &encoded) {
+    QStringList out;
+    for (const QJsonValue &v : QJsonDocument::fromJson(QByteArray::fromBase64(encoded.toObject().value("d").toString().toLatin1())).array())
+        if (v.isString() && !v.toString().isEmpty() && !out.contains(v.toString()))
+            out << v.toString();
+    return out;
+}
+// HQ's UiPreferencesMerge.rebaseList: removals on either side stick, additions on both survive.
+QStringList rebaseList(const QStringList &base, const QStringList &theirs, const QStringList &mine) {
+    const auto reordered = [&](const QStringList &list) {
+        QStringList projected, baseProjected;
+        for (const QString &x : list)
+            if (base.contains(x))
+                projected << x;
+        for (const QString &x : base)
+            if (list.contains(x))
+                baseProjected << x;
+        return projected != baseProjected;
+    };
+    const bool theirsFirst = reordered(theirs) && !reordered(mine);
+    const QStringList &first = theirsFirst ? theirs : mine, &second = theirsFirst ? mine : theirs;
+    QStringList out;
+    for (const QString &x : first)
+        if (!(base.contains(x) && (!theirs.contains(x) || !mine.contains(x))) && !out.contains(x))
+            out << x;
+    for (const QString &x : second)
+        if (!out.contains(x) && !base.contains(x))
+            out << x;
+    return out;
+}
 const QStringList LibraryKeys{QStringLiteral("hq.voice.wordFixes")};
 } // namespace
 
@@ -4531,6 +4567,8 @@ QJsonObject Backend::sharedSettings(bool library) const {
         out.insert("hq.voice.liveWords", QJsonObject{{"b", false}});
     if (m_memoPlayer.speed() != 1.0)
         out.insert("hq.voice.memoSpeed", QJsonObject{{"n", m_memoPlayer.speed()}});
+    if (!m_favorites.isEmpty())
+        out.insert(FavoritesKey, dataList(m_favorites)); // per gateway account, as HQ keeps it
     return out;
 }
 
@@ -4573,10 +4611,11 @@ QJsonObject Backend::settingsDocument(bool library) const {
     return doc;
 }
 
-void Backend::adoptSettings(const QJsonObject &doc, bool library) {
+void Backend::adoptSettings(const QJsonObject &doc, bool library, int merge, const QJsonObject &base) {
     m_settingsSynced[library] = doc;
     QJsonObject stamps = m_settingsStamps.value(stampsKey(library)).toObject();
     const QJsonObject here = sharedSettings(library);
+    bool goesUp = false;
     m_adoptingSettings = true;
     for (auto it = doc.begin(); it != doc.end(); ++it) {
         const QJsonObject entry = it.value().toObject();
@@ -4584,6 +4623,31 @@ void Backend::adoptSettings(const QJsonObject &doc, bool library) {
         double mine = stamps.value(it.key()).toDouble();
         if (mine <= 0 && here.contains(it.key()))
             mine = 1;
+        if (!library && it.key() == FavoritesKey) {
+            // A list, merged as HQ merges it (Replace 0, FirstContact 1, Rebase 2): on a first contact both
+            // devices' stars are kept; on a rebase a star taken off on either side stays off.
+            const QStringList local = m_favorites, remote = listOf(entry.value("v"));
+            const QStringList was = listOf(base.value(it.key()).toObject().value("v"));
+            QStringList chosen = local;
+            if (merge == 1) {
+                chosen = local.isEmpty() ? remote : remote.isEmpty() ? local : local;
+                for (const QString &x : remote)
+                    if (!chosen.contains(x))
+                        chosen << x;
+            } else if (merge == 2) {
+                const bool localChanged = local != was, remoteChanged = remote != was;
+                chosen = !localChanged && remoteChanged ? remote : localChanged && remoteChanged ? rebaseList(was, remote, local) : local;
+            } else if (at > mine || (!base.isEmpty() && local == was && remote != was)) {
+                chosen = remote;
+            }
+            if (chosen != local) {
+                m_favorites = chosen;
+                emit favoriteModelsChanged();
+            }
+            stamps.insert(it.key(), chosen == remote ? std::max(at, mine) : std::max({double(QDateTime::currentMSecsSinceEpoch()), at + 1, mine + 1}));
+            goesUp = goesUp || chosen != remote;
+            continue;
+        }
         if (at <= mine)
             continue; // this computer's copy is as new
         const QJsonObject v = entry.value("v").toObject();
@@ -4619,6 +4683,8 @@ void Backend::adoptSettings(const QJsonObject &doc, bool library) {
     if (!m_config.name.isEmpty())
         m_settingsStamps.insert(stampsKey(library), stamps);
     writeSettings();
+    if (goesUp)
+        m_sync.changed(QStringLiteral("settings")); // a merged list goes back up
 }
 
 bool Backend::chatsManual() const { return m_chatOrders.value(m_config.name).toObject().value("manual").toBool(); }

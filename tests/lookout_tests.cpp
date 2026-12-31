@@ -2287,6 +2287,13 @@ private slots:
         QTest::qWait(300);
         QVERIFY(backend.readRepliesAloud());
 
+        // Favourite models: HQ's own list per gateway account, as data.
+        backend.toggleFavoriteModel("gpt-5", "openai");
+        QTRY_VERIFY_WITH_TIMEOUT(data().contains("hermes.desktop.favorite-models|{account}"), 5000);
+        const QByteArray starred = QByteArray::fromBase64(data().value("hermes.desktop.favorite-models|{account}").toObject()
+            .value("v").toObject().value("d").toString().toLatin1());
+        QCOMPARE(QJsonDocument::fromJson(starred).array().first().toString(), QString("openai::gpt-5"));
+
         // Word Fixes go in HQ's library document, as HQ keeps them (the JSON of the list, as data).
         QVERIFY(backend.addWordFix("hermes h q", "Hermes HQ"));
         const auto library = [&] {

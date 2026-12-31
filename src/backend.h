@@ -1250,7 +1250,7 @@ private:
     QJsonObject sharedSettings(bool library) const; // {HQ key: {"b"|"n"|"s"|"d": value}}, those set away from their default
     void noteSharedSettings();             // stamps what changed and tells the sync
     QJsonObject settingsDocument(bool library) const;
-    void adoptSettings(const QJsonObject &doc, bool library);
+    void adoptSettings(const QJsonObject &doc, bool library, int merge = 0, const QJsonObject &base = {});
     QStringList chatOrder() const;
     void keepChatOrder(bool manual, const QStringList &order);
     QJsonObject chatColors() const { return m_chatColors.value(m_config.name).toObject(); }
