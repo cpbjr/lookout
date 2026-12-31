@@ -1143,23 +1143,26 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         if (!m_adoptingSessions)
             m_sync.changed(QStringLiteral("sessions"));
     });
-    // HQ's "settings" document: Send While Replying, Read Replies Aloud, Live Words, the memo speed and favourite models.
-    m_sync.add({QStringLiteral("settings"), [this] { return QJsonValue(settingsDocument()); },
-                [this](const QJsonValue &data, GatewaySync::Merge merge, const QJsonValue &base) {
-                    adoptSettings(data.toObject(), base.toObject(), merge);
-                },
-                [this](const QJsonValue &v) {
-                    // Nothing changed here since settings synced: the gateway's copy sets the starting point.
-                    // A setting made before sync (stamped 1) still has something to share.
-                    for (const QJsonValue &entry : v.toObject()) {
-                        const QJsonObject row = entry.toObject();
-                        if (row.value("at").toDouble() > 1)
-                            return false;
-                        if (row.value("at").toDouble() == 1 && !row.value("v").isNull())
-                            return false;
-                    }
-                    return true;
-                }});
+    // HQ's "settings" document: Send While Replying, Read Replies Aloud, Live Words, the memo speed and favourite
+    // models. Its "library" document holds Word Fixes, the big list.
+    for (const bool library : {false, true})
+        m_sync.add({library ? QStringLiteral("library") : QStringLiteral("settings"),
+                    [this, library] { return QJsonValue(settingsDocument(library)); },
+                    [this, library](const QJsonValue &data, GatewaySync::Merge merge, const QJsonValue &base) {
+                        adoptSettings(data.toObject(), library, merge, base.toObject());
+                    },
+                    [library](const QJsonValue &v) {
+                        // Nothing changed here since settings synced: the gateway's copy sets the starting point.
+                        // A setting made before sync (stamped 1) still has something to share.
+                        for (const QJsonValue &entry : v.toObject()) {
+                            const QJsonObject row = entry.toObject();
+                            if (row.value("at").toDouble() > 1)
+                                return false;
+                            if (!library && row.value("at").toDouble() == 1 && !row.value("v").isNull())
+                                return false;
+                        }
+                        return true;
+                    }});
     // The Bots list's tile order and Sort By › Manual's rows, in HQ's "bots" document.
     m_sync.add({QStringLiteral("bots"), [this] { return QJsonValue(m_botModel.syncDocument()); },
                 [this](const QJsonValue &data, GatewaySync::Merge merge, const QJsonValue &) {
@@ -4559,7 +4562,8 @@ void Backend::readSettings() {
         if (pair.size() == 2 && !pair.at(1).toString().isEmpty())
             m_rememberedChats.insert(it.key(), {pair.at(0).toString(), pair.at(1).toString()});
     }
-    m_settingsSeen = sharedSettings();
+    m_settingsSeen[0] = sharedSettings(false);
+    m_settingsSeen[1] = sharedSettings(true);
 }
 
 // A restart should come back to the chat you left, not to the bot's own chat. Real HQ keeps that on the
@@ -4579,9 +4583,30 @@ void Backend::rememberChat() {
     writeSettings();
 }
 
-QJsonObject Backend::sharedSettings() const {
+namespace {
+const QStringList SettingKeys{QStringLiteral("hqn.sendWhileBusy"), QStringLiteral("hq.voice.readRepliesAloud"),
+                              QStringLiteral("hq.voice.liveWords"), QStringLiteral("hq.voice.memoSpeed"), FavoriteModelsKey};
+const QStringList LibraryKeys{QStringLiteral("hq.voice.wordFixes")};
+} // namespace
+
+QString Backend::stampsKey(bool library) const {
+    return library ? m_config.name + QChar(0x1F) + QStringLiteral("library") : m_config.name;
+}
+
+QJsonObject Backend::sharedSettings(bool library) const {
     // HQ's keys (SyncedSettingKeys) for what Lookout has, each only when set away from HQ's default.
     QJsonObject out;
+    if (library) {
+        if (!m_wordFixes.isEmpty()) {
+            // As HQ keeps them: the JSON of [{heard, meant}], as data.
+            QJsonArray fixes;
+            for (const Tidy::WordFix &fix : m_wordFixes)
+                fixes.append(QJsonObject{{"heard", fix.heard}, {"meant", fix.meant}});
+            out.insert("hq.voice.wordFixes",
+                       QJsonObject{{"d", QString::fromLatin1(QJsonDocument(fixes).toJson(QJsonDocument::Compact).toBase64())}});
+        }
+        return out;
+    }
     if (m_sendMode != QLatin1String("auto"))
         out.insert("hqn.sendWhileBusy", QJsonObject{{"s", m_sendMode}});
     if (m_readReplies)
@@ -4598,30 +4623,31 @@ QJsonObject Backend::sharedSettings() const {
 void Backend::noteSharedSettings() {
     if (m_config.name.isEmpty() || m_adoptingSettings)
         return;
-    const QJsonObject now = sharedSettings();
-    QJsonObject stamps = m_settingsStamps.value(m_config.name).toObject();
-    bool changed = false;
-    const double clock = double(QDateTime::currentMSecsSinceEpoch());
-    QStringList keys = now.keys() + m_settingsSeen.keys();
-    keys.removeDuplicates();
-    for (const QString &key : std::as_const(keys))
-        if (now.value(key) != m_settingsSeen.value(key)) {
-            stamps.insert(key, std::max(clock, stamps.value(key).toDouble() + 1));
-            changed = true;
-        }
-    m_settingsSeen = now;
-    if (!changed)
-        return;
-    m_settingsStamps.insert(m_config.name, stamps);
-    m_sync.changed(QStringLiteral("settings"));
+    for (const bool library : {false, true}) {
+        const QJsonObject now = sharedSettings(library);
+        QJsonObject stamps = m_settingsStamps.value(stampsKey(library)).toObject();
+        bool changed = false;
+        const double clock = double(QDateTime::currentMSecsSinceEpoch());
+        QStringList keys = now.keys() + m_settingsSeen[library].keys();
+        keys.removeDuplicates();
+        for (const QString &key : std::as_const(keys))
+            if (now.value(key) != m_settingsSeen[library].value(key)) {
+                stamps.insert(key, std::max(clock, stamps.value(key).toDouble() + 1));
+                changed = true;
+            }
+        m_settingsSeen[library] = now;
+        if (!changed)
+            continue;
+        m_settingsStamps.insert(stampsKey(library), stamps);
+        m_sync.changed(library ? QStringLiteral("library") : QStringLiteral("settings"));
+    }
 }
 
-QJsonObject Backend::settingsDocument() const {
-    QJsonObject doc = m_settingsSynced;
-    const QJsonObject stamps = m_settingsStamps.value(m_config.name).toObject();
-    const QJsonObject now = sharedSettings();
-    for (const QString &key : {QStringLiteral("hqn.sendWhileBusy"), QStringLiteral("hq.voice.readRepliesAloud"),
-                               QStringLiteral("hq.voice.liveWords"), QStringLiteral("hq.voice.memoSpeed"), FavoriteModelsKey}) {
+QJsonObject Backend::settingsDocument(bool library) const {
+    QJsonObject doc = m_settingsSynced[library];
+    const QJsonObject stamps = m_settingsStamps.value(stampsKey(library)).toObject();
+    const QJsonObject now = sharedSettings(library);
+    for (const QString &key : library ? LibraryKeys : SettingKeys) {
         // A setting never changed here and still at its default is HQ's to say.
         double at = stamps.value(key).toDouble();
         if (at <= 0 && !now.contains(key))
@@ -4633,18 +4659,19 @@ QJsonObject Backend::settingsDocument() const {
     return doc;
 }
 
-void Backend::adoptSettings(const QJsonObject &doc, const QJsonObject &base, GatewaySync::Merge merge) {
-    m_settingsSynced = doc;
-    QJsonObject stamps = m_settingsStamps.value(m_config.name).toObject();
-    const QJsonObject here = sharedSettings();
-    const bool hasBase = merge != GatewaySync::Merge::FirstContact;
+void Backend::adoptSettings(const QJsonObject &doc, bool library, GatewaySync::Merge merge, const QJsonObject &base) {
+    m_settingsSynced[library] = doc;
+    QJsonObject stamps = m_settingsStamps.value(stampsKey(library)).toObject();
+    const QJsonObject here = sharedSettings(library);
+    const bool hasBase = !library && merge != GatewaySync::Merge::FirstContact;
     m_adoptingSettings = true;
     bool favoritesChanged = false;
     for (auto it = doc.begin(); it != doc.end(); ++it) {
         const QString &key = it.key();
-        const bool favorite = key == FavoriteModelsKey;
-        if (!favorite && key != u"hqn.sendWhileBusy" && key != u"hq.voice.readRepliesAloud"
-            && key != u"hq.voice.liveWords" && key != u"hq.voice.memoSpeed")
+        const bool favorite = !library && key == FavoriteModelsKey;
+        if (library ? key != u"hq.voice.wordFixes"
+                    : !favorite && key != u"hqn.sendWhileBusy" && key != u"hq.voice.readRepliesAloud"
+                          && key != u"hq.voice.liveWords" && key != u"hq.voice.memoSpeed")
             continue;
         const QJsonObject entry = it.value().toObject();
         const double at = entry.value("at").toDouble();
@@ -4720,7 +4747,18 @@ void Backend::adoptSettings(const QJsonObject &doc, const QJsonObject &base, Gat
         if (!(at > localAt || (localAt <= 1 && at >= localAt)))
             continue; // this computer's copy is as new
         const QJsonObject v = remoteVal.toObject();
-        if (key == u"hqn.sendWhileBusy")
+        if (library) {
+            QList<Tidy::WordFix> fixes;
+            const QJsonArray list = QJsonDocument::fromJson(QByteArray::fromBase64(v.value("d").toString().toLatin1())).array();
+            for (const QJsonValue &fix : list) {
+                const QString heard = fix.toObject().value("heard").toString().trimmed();
+                const QString meant = fix.toObject().value("meant").toString().trimmed();
+                if (!heard.isEmpty() && !meant.isEmpty() && fixes.size() < 200)
+                    fixes.append({heard, meant});
+            }
+            m_wordFixes = fixes;
+            emit wordFixesChanged();
+        } else if (key == u"hqn.sendWhileBusy")
             setSendMode(v.value("s").toString(QStringLiteral("auto")));
         else if (key == u"hq.voice.readRepliesAloud")
             setReadRepliesAloud(v.value("b").toBool(false));
@@ -4733,9 +4771,9 @@ void Backend::adoptSettings(const QJsonObject &doc, const QJsonObject &base, Gat
         stamps.insert(key, at);
     }
     m_adoptingSettings = false;
-    m_settingsSeen = sharedSettings();
+    m_settingsSeen[library] = sharedSettings(library);
     if (!m_config.name.isEmpty())
-        m_settingsStamps.insert(m_config.name, stamps);
+        m_settingsStamps.insert(stampsKey(library), stamps);
     if (favoritesChanged)
         emit favoriteModelsChanged();
     writeSettings();

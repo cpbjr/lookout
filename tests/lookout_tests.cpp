@@ -2286,6 +2286,24 @@ private slots:
         backend.gatewaySync()->pullNow();
         QTest::qWait(300);
         QVERIFY(backend.readRepliesAloud());
+
+        // Word Fixes go in HQ's library document, as HQ keeps them (the JSON of the list, as data).
+        QVERIFY(backend.addWordFix("hermes h q", "Hermes HQ"));
+        const auto library = [&] {
+            return gateway.post("/__fixture/sync").value("meta").toObject().value("hermes-hq-sync.library").toObject().value("data").toObject();
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(library().contains("hq.voice.wordFixes"), 5000);
+        const QByteArray fixes = QByteArray::fromBase64(
+            library().value("hq.voice.wordFixes").toObject().value("v").toObject().value("d").toString().toLatin1());
+        QCOMPARE(QJsonDocument::fromJson(fixes).array().first().toObject().value("meant").toString(), QString("Hermes HQ"));
+        // A newer list from the phone comes in whole.
+        QJsonObject book = library();
+        book.insert("hq.voice.wordFixes", QJsonObject{{"at", later + 120000}, {"v", QJsonObject{{"d", QString::fromLatin1(
+            QJsonDocument(QJsonArray{QJsonObject{{"heard", "lux"}, {"meant", "Lookout"}}}).toJson(QJsonDocument::Compact).toBase64())}}}});
+        gateway.post("/__fixture/sync", {{"meta", QJsonObject{{"hermes-hq-sync.library", QJsonObject{{"v", 1}, {"at", 9e12}, {"by", "iPhone"}, {"data", book}}}}}});
+        backend.gatewaySync()->pullNow();
+        QTRY_COMPARE_WITH_TIMEOUT(backend.wordFixes().first().toMap().value("meant").toString(), QString("Lookout"), 5000);
+        QCOMPARE(backend.wordFixes().size(), 1);
     }
 
     void favoriteModelsFollowYouInHQsSettingsDocument() {
