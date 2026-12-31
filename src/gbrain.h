@@ -24,9 +24,15 @@ bool validFactId(const QString &id);
 // canCorrect, error}.
 QVariantMap status(const QJsonObject &answer);
 // Rows as the page lists them: {slug, sourceId, title, text, type, date}; bad slugs and sources dropped, 100 at most.
-QVariantList pages(const QJsonValue &rows);
-// Facts: {id, text, title, type, sourceId, visibility, provenance, date}.
-QVariantList facts(const QJsonValue &rows);
+// For the bot (Ask GBrain's sources), nothing private or kept for some readers.
+QVariantList pages(const QJsonValue &rows, bool bot = false);
+// Facts: {id, text, title, type, sourceId, visibility, provenance, date}; for the bot, Shared facts only.
+QVariantList facts(const QJsonValue &rows, bool bot = false);
+// Ask GBrain's words in the draft, after what is there.
+QString question(const QString &text, const QString &draft);
+// A reply's link to a GBrain page, "#gbrain/<slug>?source_id=<source>": {slug, sourceId}, or empty. A reply can
+// name a page but not another gateway, bot or route.
+QVariantMap citation(const QString &href);
 } // namespace GBrain
 
 class GBrainPage : public QObject {
@@ -43,6 +49,12 @@ class GBrainPage : public QObject {
     Q_PROPERTY(QVariantMap page READ page NOTIFY changed)
     Q_PROPERTY(QString warning READ warning NOTIFY changed)
     Q_PROPERTY(QString notice READ notice NOTIFY changed)
+    // Whether the current bot's GBrain is set up (Ask GBrain shows then), and what Find Sources found:
+    // {question, loading, results, facts, warning, error}.
+    Q_PROPERTY(bool available READ available NOTIFY changed)
+    Q_PROPERTY(QVariantMap sources READ sources NOTIFY sourcesChanged)
+    // A page opened from a reply's link: Back returns to the chat.
+    Q_PROPERTY(bool fromChat READ fromChat NOTIFY changed)
 
 public:
     explicit GBrainPage(GatewayClient *client, QObject *parent = nullptr);
@@ -58,6 +70,9 @@ public:
     QVariantMap page() const { return m_page; }
     QString warning() const { return m_warning; }
     QString notice() const { return m_notice; }
+    bool available() const { return m_status.value("ready").toBool(); }
+    QVariantMap sources() const { return m_sources; }
+    bool fromChat() const { return m_fromChat; }
 
     Q_INVOKABLE void show(const QString &profile);
     Q_INVOKABLE void hide();
@@ -72,17 +87,27 @@ public:
     // From a message's menu: the bot's GBrain, without leaving the chat.
     Q_INVOKABLE void saveFact(const QString &profile, const QString &fact, const QString &visibility);
     Q_INVOKABLE void correctFact(const QVariantMap &original, const QString &fact);
+    // The bot's GBrain status alone, for Ask GBrain and Save to GBrain while the page is closed.
+    Q_INVOKABLE void prepare(const QString &profile);
+    Q_INVOKABLE void findSources(const QString &question);
+    Q_INVOKABLE QString questionFor(const QString &text, const QString &draft) const { return GBrain::question(text, draft); }
+    Q_INVOKABLE bool isCitation(const QString &href) const { return !GBrain::citation(href).isEmpty(); }
+    Q_INVOKABLE void openCitation(const QString &profile, const QString &href);
+    Q_INVOKABLE void back();
     void reset();
 
 signals:
     void shownChanged();
     void changed();
     void saved(bool ok, const QString &words);
+    void sourcesChanged();
 
 private:
     QString path(const QString &rest) const;
     QUrlQuery query() const;
     void read();
+    void readStatus(bool andList);
+    void setProfile(const QString &profile);
     void write(const QByteArray &verb, const QString &rest, const QJsonObject &body, const QString &done);
     void fail(int status, const QByteArray &body, int generation);
 
@@ -100,4 +125,6 @@ private:
     QVariantMap m_page;
     QString m_warning;
     QString m_notice;
+    QVariantMap m_sources;
+    bool m_fromChat = false;
 };

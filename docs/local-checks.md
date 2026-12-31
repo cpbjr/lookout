@@ -1065,11 +1065,12 @@ Needs the Hermes HQ add-on with travel cards on the gateway.
 
 Needs a Hermes host with HQ's GBrain add-on (hermes-hq-gbrain). Without it, step 1 says to set GBrain up and nothing else happens.
 
-1. Click GBrain in the sidebar (or Ctrl+K, "GBrain"): recent pages list with their count; the chat and its draft stay as they were.
+1. Click GBrain in the sidebar (it shows when the bot has GBrain; or Ctrl+K, "GBrain"): recent pages list with their count; the chat and its draft stay as they were.
 2. Type a word in Search GBrain and press Enter: only matching pages stay. Click one: it reads whole, with Links, Linked From and History; links open in place, Back returns.
-3. Right-click one of your replies, Save to GBrain › Private: a notice says it was saved, and it shows under Facts as Private.
+3. Right-click one of your replies, Save to GBrain…: the words show to review; Save keeps it Private unless you tick Share. It then shows under Facts.
 4. Under Facts, right-click it and correct its words: the new words show, still Private.
 5. Turn Recall by Itself on, then Refresh: it stays on.
+6. In a chat, the attach menu's Ask GBrain…: type a question, Find Sources lists Shared facts and pages (none of your Private facts); Add to Draft puts the question in the message box without sending. When the reply links a GBrain page, clicking the link opens it, and Back returns to the chat.
 
 ## What to send back
 

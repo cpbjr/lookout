@@ -12,6 +12,7 @@ Item {
     objectName: "gbrainView"
     readonly property var brain: backend.gbrain
     readonly property bool reading: brain.page.slug !== undefined
+    signal addFact()
 
     ColumnLayout {
         anchors.fill: parent
@@ -25,7 +26,7 @@ Item {
                 visible: page.reading
                 flat: true
                 text: "‹ " + qsTr("Back")
-                onClicked: page.brain.closePage()
+                onClicked: page.brain.back()
             }
             Label {
                 Layout.fillWidth: true
@@ -99,6 +100,12 @@ Item {
                     font.capitalization: Font.MixedCase
                     onClicked: page.brain.setScope("facts")
                 }
+            }
+            Button {
+                objectName: "gbrainAddFact"
+                visible: page.brain.scope === "facts" && page.brain.status.canSave === true
+                text: qsTr("Add Fact…")
+                onClicked: page.addFact()
             }
             TextField {
                 id: search

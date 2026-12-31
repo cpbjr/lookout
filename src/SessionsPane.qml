@@ -167,10 +167,11 @@ Rectangle {
                 list.opened()
             }
         }
-        // GBrain: the bot's knowledge base, through HQ's GBrain add-on.
+        // GBrain: the bot's knowledge base, when the bot has HQ's GBrain add-on (as HQ 2 shows it).
         ItemDelegate {
             objectName: "gbrainPlace"
             Layout.fillWidth: true
+            visible: backend.gbrain.available || backend.gbrain.shown
             highlighted: backend.gbrain.shown
             enabled: backend.status === "connected"
             topPadding: 6

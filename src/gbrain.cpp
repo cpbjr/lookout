@@ -48,7 +48,8 @@ QVariantMap status(const QJsonObject &r) {
     const bool canSave = ready && r.value("supports_private_facts").toBool();
     QVariantMap out{{"ready", ready}, {"enabled", settings.value("enabled").toBool()},
                     {"autoRecall", settings.value("auto_recall").toBool()}, {"canSave", canSave},
-                    {"canCorrect", canSave && r.value("supports_fact_corrections").toBool()}};
+                    {"canCorrect", canSave && r.value("supports_fact_corrections").toBool()},
+                    {"canAsk", ready && r.value("supports_ask").toBool()}};
     if (r.value("installed").isBool())
         out.insert("installed", r.value("installed").toBool());
     if (count.isDouble() && count.toDouble() >= 0)
@@ -60,7 +61,7 @@ QVariantMap status(const QJsonObject &r) {
     return out;
 }
 
-QVariantList pages(const QJsonValue &rows) {
+QVariantList pages(const QJsonValue &rows, bool bot) {
     QVariantList out;
     for (const QJsonValue &v : rows.toArray()) {
         if (out.size() == 100)
@@ -69,6 +70,9 @@ QVariantList pages(const QJsonValue &rows) {
         const QString slug = r.value("slug").toString(), source = r.value("source_id").toString();
         if (!validSlug(slug) || (!source.isEmpty() && !validSource(source)))
             continue;
+        if (bot && (r.value("visibility").toString() == u"private" || !r.value("readable_by").isUndefined()
+                    || r.value("result_type").toString() == u"fact" || !r.value("fact_id").isUndefined()))
+            continue;
         out << QVariantMap{{"slug", slug}, {"sourceId", source}, {"title", field(r.value("title"), 300).isEmpty() ? slug : field(r.value("title"), 300)},
                            {"text", field(r.value("snippet"), 600)}, {"type", field(r.value("type"), 80)},
                            {"date", field(r.value("updated_at"), 48)}};
@@ -76,14 +80,14 @@ QVariantList pages(const QJsonValue &rows) {
     return out;
 }
 
-QVariantList facts(const QJsonValue &rows) {
+QVariantList facts(const QJsonValue &rows, bool bot) {
     QVariantList out;
     for (const QJsonValue &v : rows.toArray()) {
         if (out.size() == 100)
             break;
         const QJsonObject r = v.toObject();
         const QString text = field(r.value("fact"), 2000);
-        if (text.isEmpty())
+        if (text.isEmpty() || (bot && r.value("visibility").toString() != u"world"))
             continue;
         const QJsonValue id = r.value("id");
         out << QVariantMap{{"id", id.isDouble() ? QString::number(qint64(id.toDouble())) : id.toString()}, {"text", text},
@@ -92,6 +96,24 @@ QVariantList facts(const QJsonValue &rows) {
                            {"provenance", field(r.value("provenance"), 300)}, {"date", field(r.value("created_at"), 48)}};
     }
     return out;
+}
+
+QString question(const QString &text, const QString &draft) {
+    return (draft.isEmpty() ? QString() : draft + QStringLiteral("\n\n")) + QStringLiteral("Ask GBrain · ") + text.trimmed()
+           + QStringLiteral("\nPlease link the GBrain sources you used.");
+}
+
+QVariantMap citation(const QString &href) {
+    static const QRegularExpression re(QStringLiteral("^#gbrain/([^?#]+)(?:\\?source_id=([^?#]+))?$"));
+    if (href.size() > 3200)
+        return {};
+    const QRegularExpressionMatch m = re.match(href);
+    if (!m.hasMatch() || (m.hasCaptured(2) && !validSource(m.captured(2))))
+        return {};
+    const QString slug = QUrl::fromPercentEncoding(m.captured(1).toUtf8());
+    if (!validSlug(slug))
+        return {};
+    return {{"slug", slug}, {"sourceId", m.captured(2)}};
 }
 
 } // namespace GBrain
@@ -107,11 +129,23 @@ QUrlQuery GBrainPage::query() const {
     return q;
 }
 
+void GBrainPage::setProfile(const QString &profile) {
+    const QString bot = profile.isEmpty() ? QStringLiteral("default") : profile;
+    if (bot == m_profile)
+        return;
+    reset();
+    m_profile = bot;
+}
+
+void GBrainPage::prepare(const QString &profile) {
+    setProfile(profile);
+    if (m_client && !m_loading)
+        readStatus(false);
+}
+
 void GBrainPage::show(const QString &profile) {
-    if (profile != m_profile) {
-        reset();
-        m_profile = profile.isEmpty() ? QStringLiteral("default") : profile;
-    }
+    setProfile(profile);
+    m_fromChat = false;
     if (!m_shown) {
         m_shown = true;
         emit shownChanged();
@@ -138,7 +172,10 @@ void GBrainPage::reset() {
     m_search.clear();
     m_scope = QStringLiteral("pages");
     m_loading = false;
+    m_fromChat = false;
+    m_sources.clear();
     emit changed();
+    emit sourcesChanged();
 }
 
 void GBrainPage::fail(int status, const QByteArray &body, int generation) {
@@ -156,22 +193,31 @@ void GBrainPage::fail(int status, const QByteArray &body, int generation) {
 }
 
 void GBrainPage::refresh() {
-    if (!m_client)
-        return;
+    if (m_client)
+        readStatus(true);
+}
+
+void GBrainPage::readStatus(bool andList) {
     const int generation = ++m_generation;
     m_loading = true;
     m_error.clear();
     emit changed();
     // Only the add-on's own status route says it is set up.
-    m_client->get(path(QStringLiteral("/status")), query(), [this, generation](int code, const QByteArray &body) {
+    m_client->get(path(QStringLiteral("/status")), query(), [this, generation, andList](int code, const QByteArray &body) {
         if (generation != m_generation)
             return;
         if (code != 200)
             return fail(code, body, generation);
         m_status = GBrain::status(QJsonDocument::fromJson(body).object());
-        if (!m_status.value("ready").toBool()) {
+        if (!m_status.value("ready").toBool() || !andList) {
             m_loading = false;
             m_error = m_status.value("error").toString();
+            emit changed();
+            return;
+        }
+        if (!m_status.value("enabled").toBool()) {
+            m_loading = false;
+            m_error = Words::tr("GBrain reads are turned off for this bot.");
             emit changed();
             return;
         }
@@ -291,6 +337,81 @@ void GBrainPage::closePage() {
         return;
     m_page.clear();
     emit changed();
+}
+
+void GBrainPage::back() {
+    if (m_fromChat) {
+        m_page.clear();
+        m_fromChat = false;
+        hide();
+        emit changed();
+        return;
+    }
+    closePage();
+}
+
+void GBrainPage::openCitation(const QString &profile, const QString &href) {
+    const QVariantMap source = GBrain::citation(href);
+    if (source.isEmpty())
+        return;
+    setProfile(profile);
+    if (!m_shown) {
+        m_shown = true;
+        emit shownChanged();
+    }
+    m_fromChat = true;
+    emit changed();
+    const QString slug = source.value("slug").toString(), sourceId = source.value("sourceId").toString();
+    if (m_status.value("ready").toBool())
+        return openPage(slug, sourceId);
+    // Not checked yet: the status first, then the page.
+    const int generation = ++m_generation;
+    m_client->get(path(QStringLiteral("/status")), query(), [this, generation, slug, sourceId](int code, const QByteArray &body) {
+        if (generation != m_generation)
+            return;
+        if (code != 200)
+            return fail(code, body, generation);
+        m_status = GBrain::status(QJsonDocument::fromJson(body).object());
+        if (!m_status.value("ready").toBool()) {
+            m_error = m_status.value("error").toString();
+            emit changed();
+            return;
+        }
+        openPage(slug, sourceId);
+    });
+}
+
+void GBrainPage::findSources(const QString &question) {
+    QString q = question.trimmed().left(1000);
+    if (q.startsWith(u'-'))
+        q = q.mid(1).trimmed();
+    if (q.isEmpty() || !m_status.value("ready").toBool())
+        return;
+    m_sources = {{"question", q}, {"loading", true}};
+    emit sourcesChanged();
+    QUrlQuery params = query();
+    params.addQueryItem(QStringLiteral("limit"), QStringLiteral("8"));
+    params.addQueryItem(QStringLiteral("q"), q);
+    params.addQueryItem(QStringLiteral("mode"), QStringLiteral("keyword"));
+    const QString asked = q;
+    // /ask alone: /search and /facts are for you, not for what the bot may see.
+    m_client->get(path(QStringLiteral("/ask")), params, [this, asked](int code, const QByteArray &body) {
+        if (m_sources.value("question").toString() != asked)
+            return;
+        const QJsonObject data = QJsonDocument::fromJson(body).object();
+        QVariantMap out{{"question", asked}, {"loading", false}};
+        if (code != 200 || !data.value("ok").toBool() || !data.value("results").isArray()) {
+            out.insert("error", code == 200 ? Words::tr("GBrain returned an incomplete result. Check the add-on's version.")
+                                            : Words::tr("GBrain could not complete this request. Check the host and try again."));
+        } else {
+            out.insert("results", GBrain::pages(data.value("results"), true));
+            out.insert("facts", GBrain::facts(data.value("facts"), true));
+            if (!data.value("warnings").toArray().isEmpty())
+                out.insert("warning", Words::tr("Some GBrain sources were unavailable."));
+        }
+        m_sources = out;
+        emit sourcesChanged();
+    });
 }
 
 void GBrainPage::write(const QByteArray &verb, const QString &rest, const QJsonObject &body, const QString &done) {

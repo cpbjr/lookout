@@ -1313,6 +1313,17 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         return QJsonObject{{"profile", m_profile}};
     });
     connect(this, &Backend::botChanged, &m_slash, &SlashMenu::reset);
+    // Whether the bot has GBrain, so Ask GBrain and Save to GBrain show (HQ 2 asks the add-on's status route a
+    // moment after it connects, and again for another bot).
+    const auto checkBrain = [this] {
+        if (m_client.status() == GatewayClient::Status::Connected && !m_gbrain.shown() && !m_profile.isEmpty())
+            QTimer::singleShot(300, this, [this] {
+                if (m_client.status() == GatewayClient::Status::Connected && !m_gbrain.shown())
+                    m_gbrain.prepare(m_profile);
+            });
+    };
+    connect(this, &Backend::botChanged, this, checkBrain);
+    connect(this, &Backend::readyChanged, this, checkBrain);
     connect(this, &Backend::gatewayChanged, &m_slash, &SlashMenu::reset);
     m_spawn.setSources(
         [this] {

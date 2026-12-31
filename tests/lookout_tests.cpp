@@ -2298,6 +2298,21 @@ private slots:
                                                             QJsonObject{{"id", 8}, {"fact", "  "}}});
         QCOMPARE(facts.size(), 1);
         QCOMPARE(facts[0].toMap().value("id").toString(), QString("7"));
+        // What the bot may see: never a private fact or a page kept for some readers.
+        QCOMPARE(GBrain::facts(QJsonArray{QJsonObject{{"fact", "Mine"}, {"visibility", "private"}},
+                                          QJsonObject{{"fact", "Ours"}, {"visibility", "world"}}}, true).size(), 1);
+        QCOMPARE(GBrain::pages(QJsonArray{QJsonObject{{"slug", "a"}, {"visibility", "private"}}, QJsonObject{{"slug", "b"}, {"readable_by", QJsonArray{"x"}}},
+                                          QJsonObject{{"slug", "c"}, {"result_type", "fact"}}, QJsonObject{{"slug", "d"}}}, true).size(), 1);
+        // Ask GBrain's words, and a reply's link to a page.
+        QCOMPARE(GBrain::question("  What did we decide? ", ""), QString::fromUtf8("Ask GBrain · What did we decide?\nPlease link the GBrain sources you used."));
+        QCOMPARE(GBrain::question("Launch?", "Hi"), QString::fromUtf8("Hi\n\nAsk GBrain · Launch?\nPlease link the GBrain sources you used."));
+        QCOMPARE(GBrain::citation("#gbrain/people/ana?source_id=default").value("slug").toString(), QString("people/ana"));
+        QCOMPARE(GBrain::citation("#gbrain/people/ana?source_id=default").value("sourceId").toString(), QString("default"));
+        QCOMPARE(GBrain::citation("#gbrain/caf%C3%A9").value("slug").toString(), QString::fromUtf8("café"));
+        QVERIFY(GBrain::citation("#gbrain/../etc").isEmpty());
+        QVERIFY(GBrain::citation("#gbrain/a?source_id=Bad").isEmpty());
+        QVERIFY(GBrain::citation("https://example.com/#gbrain/a").isEmpty());
+        QVERIFY(GBrain::citation("#gbrain/a?other=1").isEmpty());
 
         // The page against the add-on: not set up, then set up, search, a page, a save and a correction.
         Gateway gateway;
@@ -2311,7 +2326,9 @@ private slots:
         QCOMPARE(brain->error(), QString("Set up GBrain for this bot."));
         gateway.post("/__fixture/gbrain", {{"on", true},
             {"status", QJsonObject{{"installed", true}, {"ready", true}, {"supports_private_facts", true}, {"supports_fact_corrections", true},
+                                   {"supports_ask", true},
                                    {"settings", QJsonObject{{"enabled", true}, {"auto_recall", false}}}, {"stats", QJsonObject{{"total_pages", 2}}}}},
+            {"ask_extra", QJsonArray{QJsonObject{{"slug", "notes/secret"}, {"title", "Lisbon secret"}, {"visibility", "private"}}}},
             {"pages", QJsonArray{QJsonObject{{"slug", "people/ana"}, {"source_id", "default"}, {"title", "Ana Lopez"}, {"snippet", "Runs the flower shop"}},
                                  QJsonObject{{"slug", "notes/trip"}, {"source_id", "default"}, {"title", "Lisbon trip"}, {"snippet", "Flights in May"}}}},
             {"facts", QJsonArray{QJsonObject{{"id", 1}, {"fact", "Ana likes tea"}, {"visibility", "private"}, {"source_id", "default"}, {"kind", "fact"}}}},
@@ -2362,6 +2379,29 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(brain->facts().last().toMap().value("text").toString() == "Ana likes green tea", 5000);
         brain->setAutoRecall(true);
         QTRY_VERIFY_WITH_TIMEOUT(brain->status().value("autoRecall").toBool(), 5000);
+        // Find Sources: /ask, with only what the bot may see (the private page and fact left out).
+        QVERIFY(brain->available() && brain->status().value("canAsk").toBool());
+        brain->findSources("Lisbon tea");
+        QTRY_VERIFY_WITH_TIMEOUT(brain->sources().value("loading") == false, 5000);
+        QCOMPARE(brain->sources().value("results").toList().size(), 1);
+        QCOMPARE(brain->sources().value("results").toList()[0].toMap().value("slug").toString(), QString("notes/trip"));
+        QVERIFY(brain->sources().value("facts").toList().isEmpty());
+        // A reply's link opens the page, and Back returns to the chat.
+        brain->hide();
+        brain->openCitation("default", "#gbrain/people/ana?source_id=default");
+        QVERIFY(brain->shown() && brain->fromChat());
+        QTRY_VERIFY_WITH_TIMEOUT(brain->page().value("body").toString().startsWith("Ana runs"), 5000);
+        brain->back();
+        QVERIFY(!brain->shown() && brain->page().isEmpty());
+        // Reads turned off on the host: said, and nothing listed.
+        gateway.post("/__fixture/gbrain", {{"status", QJsonObject{{"installed", true}, {"ready", true}, {"settings", QJsonObject{{"enabled", false}}}}}});
+        brain->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(!brain->loading() && !brain->error().isEmpty(), 5000);
+        QCOMPARE(brain->error(), QString("GBrain reads are turned off for this bot."));
+        gateway.post("/__fixture/gbrain", {{"status", QJsonObject{{"installed", true}, {"ready", true}, {"supports_private_facts", true},
+                                                                  {"settings", QJsonObject{{"enabled", true}}}}}});
+        brain->prepare("default");
+        QTRY_VERIFY_WITH_TIMEOUT(!brain->loading() && brain->error().isEmpty() && brain->status().value("canSave").toBool(), 5000);
         // An add-on that doesn't say it saved: nothing claimed.
         gateway.post("/__fixture/gbrain", {{"refuse_save", true}});
         brain->saveFact("default", "Never mind", "private");
@@ -3812,6 +3852,7 @@ private slots:
         QVERIFY(gateway.running());
         gateway.post("/__fixture/gbrain", {{"on", true},
             {"status", QJsonObject{{"installed", true}, {"ready", true}, {"supports_private_facts", true}, {"supports_fact_corrections", true},
+                                   {"supports_ask", true},
                                    {"settings", QJsonObject{{"enabled", true}, {"auto_recall", false}}}, {"stats", QJsonObject{{"total_pages", 1}}}}},
             {"pages", QJsonArray{QJsonObject{{"slug", "people/ana"}, {"source_id", "default"}, {"title", "Ana Lopez"}, {"snippet", "Runs the flower shop"}}}},
             {"details", QJsonObject{{"people/ana", QJsonObject{{"slug", "people/ana"}, {"source_id", "default"}, {"title", "Ana Lopez"},
@@ -3836,8 +3877,58 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(window));
         backend.start(gateway.config(), gateway.password);
         QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        // The bot has GBrain: Ask GBrain is in the attach menu.
+        QTRY_VERIFY_WITH_TIMEOUT(backend.gbrain()->available(), 5000);
+        QObject *attachMenu = window->findChild<QObject *>("attachMenu");
+        QVERIFY(attachMenu);
+        QMetaObject::invokeMethod(attachMenu, "open");
+        QTRY_VERIFY(attachMenu->property("opened").toBool());
+        QQuickItem *askItem = item(window->contentItem(), "attachAskBrain");
+        if (!askItem)
+            askItem = item(qvariant_cast<QQuickItem *>(attachMenu->property("contentItem")), "attachAskBrain");
+        QVERIFY(askItem);
+        QTRY_VERIFY(askItem->isVisible());
+        QMetaObject::invokeMethod(askItem, "triggered");
+        QMetaObject::invokeMethod(attachMenu, "close");
+        QObject *ask = window->findChild<QObject *>("gbrainAsk");
+        QTRY_VERIFY(ask->property("opened").toBool());
+        QQuickItem *question = item(window->contentItem(), "gbrainAskQuestion");
+        if (!question)
+            question = item(qvariant_cast<QQuickItem *>(ask->property("contentItem")), "gbrainAskQuestion");
+        QVERIFY(question);
+        question->setProperty("text", "Ana");
+        QMetaObject::invokeMethod(item(qvariant_cast<QQuickItem *>(ask->property("contentItem")), "gbrainAskFind"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(backend.gbrain()->sources().value("loading") == false, 5000);
+        QTRY_VERIFY(item(qvariant_cast<QQuickItem *>(ask->property("contentItem")), "gbrainAskSource-0"));
+        QQuickItem *askFooter = qvariant_cast<QQuickItem *>(ask->property("footer"));
+        QMetaObject::invokeMethod(item(askFooter, "gbrainAskAdd"), "clicked");
+        QTRY_VERIFY(!ask->property("visible").toBool());
+        QCOMPARE(item(window->contentItem(), "composer")->property("text").toString(),
+                 QString::fromUtf8("Ask GBrain · Ana\nPlease link the GBrain sources you used."));
+        // Save to GBrain, from GBrain's Facts: reviewed, kept Private unless shared.
         QMetaObject::invokeMethod(item(window->contentItem(), "gbrainPlace"), "clicked");
         QTRY_VERIFY(item(window->contentItem(), "gbrainView")->isVisible());
+        backend.gbrain()->setScope("facts");
+        QTRY_VERIFY(item(window->contentItem(), "gbrainAddFact")->isVisible());
+        QMetaObject::invokeMethod(item(window->contentItem(), "gbrainAddFact"), "clicked");
+        QObject *save = window->findChild<QObject *>("gbrainSave");
+        QTRY_VERIFY(save->property("opened").toBool());
+        QQuickItem *saveBody = qvariant_cast<QQuickItem *>(save->property("contentItem"));
+        item(saveBody, "gbrainSaveWords")->setProperty("text", "The shop opens at 9");
+        QQuickItem *saveFooter = qvariant_cast<QQuickItem *>(save->property("footer"));
+        QTRY_VERIFY(item(saveFooter, "gbrainSaveButton")->property("enabled").toBool());
+        QMetaObject::invokeMethod(item(saveFooter, "gbrainSaveButton"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(item(saveFooter, "gbrainSaveButton")->property("text").toString(), QString("Done"), 5000);
+        QJsonObject post;
+        for (const QJsonValue &c : gateway.state().value("gbrain_calls").toArray())
+            if (c.toObject().value("verb").toString() == "POST")
+                post = c.toObject().value("body").toObject();
+        QCOMPARE(post.value("fact").toString(), QString("The shop opens at 9"));
+        QCOMPARE(post.value("visibility").toString(), QString("private"));
+        QMetaObject::invokeMethod(item(saveFooter, "gbrainSaveButton"), "clicked");
+        QTRY_VERIFY(!save->property("visible").toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(backend.gbrain()->facts().size() == 1, 5000);
+        backend.gbrain()->setScope("pages");
         QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("GBrain"));
         QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "gbrainItem-0"), 5000);
         QVERIFY(item(window->contentItem(), "gbrainRecall")->isVisible());

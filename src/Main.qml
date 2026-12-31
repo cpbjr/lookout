@@ -443,23 +443,15 @@ ApplicationWindow {
                 onTriggered: backend.react(textMenu.message.key, text)
             }
         }
-        Menu {
-            id: brainMenu
+        MenuItem {
             objectName: "messageSaveBrain"
-            // HQ 2's Save to GBrain: Private keeps it from the bot's recall; Shared lets agents on the same knowledge
-            // base recall it. People who can open the database can still read either.
-            title: qsTr("Save to GBrain")
-            enabled: textMenu.message.text.trim().length > 0 && textMenu.message.text.length <= 2000
-            MenuItem {
-                objectName: "messageSaveBrainPrivate"
-                text: qsTr("Private")
-                onTriggered: backend.gbrain.saveFact(backend.botProfile, textMenu.message.text, "private")
-            }
-            MenuItem {
-                objectName: "messageSaveBrainShared"
-                text: qsTr("Shared")
-                onTriggered: backend.gbrain.saveFact(backend.botProfile, textMenu.message.text, "world")
-            }
+            // HQ 2's Save to GBrain: what you selected, or the whole message, to review before it is kept.
+            text: qsTr("Save to GBrain…")
+            visible: backend.gbrain.available && !win.roomOpen
+            height: visible ? implicitHeight : 0
+            enabled: textMenu.message.text.trim().length > 0
+            onTriggered: gbrainSave.ask(backend.botProfile, textMenu.target && textMenu.target.selectedText.length > 0
+                                        ? textMenu.target.selectedText : textMenu.message.text)
         }
         MenuItem {
             objectName: "messageSavePrompt"
@@ -544,6 +536,17 @@ ApplicationWindow {
             composer.cursorPosition = composer.length
             composer.forceActiveFocus()
         }
+    }
+    GBrainSave { id: gbrainSave }
+    GBrainAsk {
+        id: gbrainAsk
+        onAddToDraft: (words) => {
+            // The question joins what the message box holds; nothing is sent.
+            composer.text = backend.gbrain.questionFor(words, composer.text.replace(/\s+$/, ""))
+            composer.cursorPosition = composer.length
+            composer.forceActiveFocus()
+        }
+        onOpenSource: (slug, sourceId) => backend.gbrain.openCitation(backend.botProfile, "#gbrain/" + encodeURIComponent(slug).replace(/%2F/g, "/") + (sourceId.length > 0 ? "?source_id=" + sourceId : ""))
     }
     function openPrompts() {
         promptsSheet.draft = composer.text
@@ -1421,7 +1424,9 @@ ApplicationWindow {
                                                     function onChanged() { theme.styleReply(words.textDocument) }
                                                 }
                                                 onLinkActivated: link => {
-                                                    if (/^https?:\/\//i.test(link))
+                                                    if (backend.gbrain.isCitation(link))
+                                                        backend.gbrain.openCitation(backend.botProfile, link)
+                                                    else if (/^https?:\/\//i.test(link))
                                                         backend.browser.openLink(link)
                                                 }
                                                 HoverHandler {
@@ -1478,7 +1483,9 @@ ApplicationWindow {
                                     function onChanged() { if (body.rich) theme.styleReply(body.textDocument) }
                                 }
                                 onLinkActivated: link => {
-                                    if (/^https?:\/\//i.test(link))
+                                    if (backend.gbrain.isCitation(link))
+                                        backend.gbrain.openCitation(backend.botProfile, link)
+                                    else if (/^https?:\/\//i.test(link))
                                         backend.browser.openLink(link)
                                 }
                                 HoverHandler {
@@ -1688,6 +1695,7 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 visible: win.gbrainOpen
+                onAddFact: gbrainSave.ask(backend.gbrain.profile, "")
             }
             KanbanView {
                 Layout.fillWidth: true
@@ -2367,6 +2375,14 @@ ApplicationWindow {
                                 visible: backend.chatViewOnlyReason.length === 0
                                 height: visible ? implicitHeight : 0
                                 onTriggered: backend.startTalk()
+                            }
+                            MenuItem {
+                                objectName: "attachAskBrain"
+                                // HQ 2's Ask GBrain, when the bot has GBrain and this is its own chat.
+                                text: qsTr("Ask GBrain…")
+                                visible: backend.gbrain.available && !win.roomOpen
+                                height: visible ? implicitHeight : 0
+                                onTriggered: gbrainAsk.ask(backend.botProfile)
                             }
                             MenuItem {
                                 id: pasteItem

@@ -1496,6 +1496,12 @@ def gbrain_rest(verb, path, query, body=None):
         words = (query.get('q') or '').lower()
         return 200, {'ok': True, 'results': [p for p in GBRAIN['pages']
                                              if words in (p.get('title', '') + ' ' + p.get('snippet', '')).lower()]}
+    if verb == 'GET' and rest == '/ask':
+        words = (query.get('q') or '').lower()
+        hits = lambda text: any(w in text.lower() for w in words.split())
+        return 200, {'ok': True, 'results': [p for p in GBRAIN['pages'] + GBRAIN.get('ask_extra', [])
+                                             if hits(p.get('title', '') + ' ' + p.get('snippet', ''))],
+                     'facts': [f for f in GBRAIN['facts'] if hits(f.get('fact', ''))]}
     if verb == 'GET' and rest == '/facts':
         words = (query.get('q') or '').lower()
         return 200, {'ok': True, 'facts': [f for f in GBRAIN['facts'] if words in f.get('fact', '').lower()]}
