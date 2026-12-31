@@ -2687,6 +2687,98 @@ private slots:
         QCOMPARE(backend.wordFixes().size(), 1);
     }
 
+    void favoriteModelsFollowYouInHQsSettingsDocument() {
+        // HQ's favourite models in its "settings" document: both devices' stars survive first contact, concurrent
+        // stars and removals merge as HQ merges them, and an older copy doesn't undo a newer one.
+        QTemporaryDir dir;
+        const QString favKey = QStringLiteral("hermes.desktop.favorite-models|{account}");
+        QFile settings(dir.path() + "/settings.json");
+        QVERIFY(settings.open(QIODevice::WriteOnly));
+        settings.write(QJsonDocument(QJsonObject{{"favorite_models", QJsonArray{"local::star"}}}).toJson());
+        settings.close();
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double later = double(QDateTime::currentMSecsSinceEpoch()) + 60000;
+        const auto encode = [](const QStringList &keys) {
+            const QByteArray json = QJsonDocument(QJsonArray::fromStringList(keys)).toJson(QJsonDocument::Compact);
+            return QJsonObject{{"d", QString::fromLatin1(json.toBase64())}};
+        };
+        const auto decode = [](const QJsonValue &value) {
+            const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromBase64(value.toObject().value("d").toString().toLatin1()));
+            QStringList out;
+            for (const QJsonValue &item : doc.array())
+                out << item.toString();
+            return out;
+        };
+        const QStringList phone{"anthropic::claude-opus-4-5-20251101", "openai-codex::gpt-5.5"};
+        gateway.post("/__fixture/sync", {{"meta", QJsonObject{{"hermes-hq-sync.settings", QJsonObject{{"v", 1}, {"at", 1000}, {"by", "iPhone"},
+            {"data", QJsonObject{{favKey, QJsonObject{{"at", later}, {"v", encode(phone)}}},
+                                 {"hqn.appearance", QJsonObject{{"at", later}, {"v", QJsonObject{{"s", "dark"}}}}}}}}}}}});
+        Backend backend;
+        backend.setSettingsPath(dir.path() + "/settings.json");
+        backend.gatewaySync()->setDelay(50);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        const auto envelope = [&] {
+            return gateway.post("/__fixture/sync").value("meta").toObject().value("hermes-hq-sync.settings").toObject();
+        };
+        const auto document = [&] { return envelope().value("data").toObject(); };
+        const QStringList both{"local::star", "anthropic::claude-opus-4-5-20251101", "openai-codex::gpt-5.5"};
+        QTRY_COMPARE_WITH_TIMEOUT(backend.favoriteModels(), both, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(decode(document().value(favKey).toObject().value("v")), both, 5000);
+        QCOMPARE(document().value("hqn.appearance").toObject().value("v").toObject().value("s").toString(), QString("dark"));
+
+        // Starring a model here goes up in HQ's encoding, newer, and leaves HQ's other settings alone.
+        const double beforeStar = document().value(favKey).toObject().value("at").toDouble();
+        backend.toggleFavoriteModel("gpt-5.5", "openrouter");
+        const QStringList starred{"local::star", "anthropic::claude-opus-4-5-20251101", "openai-codex::gpt-5.5", "openrouter::gpt-5.5"};
+        QCOMPARE(backend.favoriteModels(), starred);
+        QTRY_COMPARE_WITH_TIMEOUT(decode(document().value(favKey).toObject().value("v")), starred, 5000);
+        QVERIFY(document().value(favKey).toObject().value("at").toDouble() > beforeStar);
+        QCOMPARE(document().value("hqn.appearance").toObject().value("v").toObject().value("s").toString(), QString("dark"));
+
+        // An older copy from elsewhere in a newer envelope doesn't undo it.
+        QJsonObject stale = document();
+        stale.insert(favKey, QJsonObject{{"at", 5}, {"v", encode(QStringList{"stale::model"})}});
+        gateway.post("/__fixture/sync", {{"meta", QJsonObject{{"hermes-hq-sync.settings", QJsonObject{{"v", 1}, {"at", 9e12}, {"by", "iPhone"}, {"data", stale}}}}}});
+        backend.gatewaySync()->pullNow();
+        QTest::qWait(400);
+        QCOMPARE(backend.favoriteModels(), starred);
+        QTRY_VERIFY_WITH_TIMEOUT(envelope().value("at").toDouble() > 9e12 && !backend.gatewaySync()->pending("settings"), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(decode(document().value(favKey).toObject().value("v")), starred, 5000);
+
+        // One device unstarring here and another adding and unstarring there: both changes survive the rebase.
+        const QJsonObject base = document();
+        const double baseAt = envelope().value("at").toDouble();
+        backend.gatewaySync()->setDelay(1000);
+        backend.toggleFavoriteModel("claude-opus-4-5-20251101", "anthropic");
+        QJsonObject remote = base;
+        const QStringList theirs{"anthropic::claude-opus-4-5-20251101", "openai-codex::gpt-5.5", "openrouter::gpt-5.5", "remote::new"};
+        remote.insert(favKey, QJsonObject{{"at", baseAt + 100}, {"v", encode(theirs)}});
+        gateway.post("/__fixture/sync", {{"meta", QJsonObject{{"hermes-hq-sync.settings", QJsonObject{{"v", 1}, {"at", baseAt + 100}, {"by", "Mac"}, {"data", remote}}}}}});
+        const QStringList merged{"openai-codex::gpt-5.5", "openrouter::gpt-5.5", "remote::new"};
+        QTRY_COMPARE_WITH_TIMEOUT(backend.favoriteModels(), merged, 8000);
+        QTRY_COMPARE_WITH_TIMEOUT(decode(document().value(favKey).toObject().value("v")), merged, 5000);
+
+        // Clearing every star goes up as HQ's null, so another device clears too.
+        backend.toggleFavoriteModel("gpt-5.5", "openai-codex");
+        backend.toggleFavoriteModel("gpt-5.5", "openrouter");
+        backend.toggleFavoriteModel("new", "remote");
+        QVERIFY(backend.favoriteModels().isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(document().value(favKey).toObject().contains("v") && document().value(favKey).toObject().value("v").isNull(), 5000);
+        QCOMPARE(document().value("hqn.appearance").toObject().value("v").toObject().value("s").toString(), QString("dark"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.gatewaySync()->pending("settings"), 5000);
+
+        // A newer star from elsewhere comes in again.
+        const double clearedAt = envelope().value("at").toDouble();
+        QJsonObject again = document();
+        again.insert(favKey, QJsonObject{{"at", clearedAt + 60000}, {"v", encode(QStringList{"github::star"})}});
+        gateway.post("/__fixture/sync", {{"meta", QJsonObject{{"hermes-hq-sync.settings", QJsonObject{{"v", 1}, {"at", clearedAt + 60000}, {"by", "Mac"}, {"data", again}}}}}});
+        backend.gatewaySync()->pullNow();
+        QTRY_COMPARE_WITH_TIMEOUT(backend.favoriteModels(), QStringList{"github::star"}, 5000);
+    }
+
+
     void chatsKeepYourOwnOrderAsHQ() {
         const QDateTime now = QDateTime::currentDateTime();
         const auto row = [&](const char *id, int minutesAgo) {

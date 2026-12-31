@@ -1081,9 +1081,14 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
                     },
                     [](const QJsonValue &v) {
                         // Nothing changed here since settings synced: the gateway's copy sets the starting point.
-                        for (const QJsonValue &entry : v.toObject())
-                            if (entry.toObject().value("at").toDouble() > 1)
+                        // A setting made before sync (stamped 1) still has something to share.
+                        for (const QJsonValue &entry : v.toObject()) {
+                            const QJsonObject row = entry.toObject();
+                            if (row.value("at").toDouble() > 1)
                                 return false;
+                            if (row.value("at").toDouble() == 1 && !row.value("v").isNull())
+                                return false;
+                        }
                         return true;
                     }});
     // The Bots list's tile order and Sort By › Manual's rows, in HQ's "bots" document.
@@ -4526,6 +4531,8 @@ void Backend::readSettings() {
         if (pair.size() == 2 && !pair.at(1).toString().isEmpty())
             m_rememberedChats.insert(it.key(), {pair.at(0).toString(), pair.at(1).toString()});
     }
+    m_settingsSeen[0] = sharedSettings(false);
+    m_settingsSeen[1] = sharedSettings(true);
 }
 
 // A restart should come back to the chat you left, not to the bot's own chat. Real HQ keeps that on the
@@ -4685,7 +4692,7 @@ void Backend::adoptSettings(const QJsonObject &doc, bool library, int merge, con
             } else if (merge == 2) {
                 const bool localChanged = local != was, remoteChanged = remote != was;
                 chosen = !localChanged && remoteChanged ? remote : localChanged && remoteChanged ? rebaseList(was, remote, local) : local;
-            } else if (at > mine || (!base.isEmpty() && local == was && remote != was)) {
+            } else if (at > mine || (mine <= 1 && at >= mine)) {
                 chosen = remote;
             }
             if (chosen != local) {
