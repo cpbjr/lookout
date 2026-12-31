@@ -16825,6 +16825,138 @@ private slots:
             QVERIFY(c.toObject().value("method").toString().startsWith("display."));
     }
 
+    void screenSetupRulesFollowHQsSpec() {
+        using Screen::readinessMessage;
+        Screen::Status status;
+        status.supported = true;
+        status.installed = true;
+        status.running = false;
+        status.display = QStringLiteral("This Mac");
+        QCOMPARE(readinessMessage(nullptr, status), QStringLiteral("The Mac screen plugin is not loaded in this gateway yet."));
+        QJsonObject health{{"installed", true}, {"platform", "darwin"}, {"ok", true}, {"drift", QJsonArray{}},
+                           {"enabled", true}, {"control", true}, {"helper", QJsonObject{{"ok", true}, {"tcc", QJsonObject{{"screen", true}, {"events", true}}}}}};
+        QCOMPARE(readinessMessage(&health, status), QStringLiteral("The Mac screen helper is ready. Open Screen to start sharing."));
+        status.running = true;
+        QCOMPARE(readinessMessage(&health, status), QStringLiteral("Viewing and control are ready. Open Screen, then press Take Control to use the pointer and keyboard."));
+        QJsonObject h = health;
+        h["control"] = false;
+        QCOMPARE(readinessMessage(&h, status), QStringLiteral("Viewing is ready. Finish setup with Hermes to enable pointer, clicks, and typing."));
+        h = health;
+        h["helper"] = QJsonObject{{"ok", true}, {"tcc", QJsonObject{{"screen", true}, {"events", false}}}};
+        QCOMPARE(readinessMessage(&h, status), QStringLiteral("Allow Accessibility for Hermes HQ Screen on the Mac to use control."));
+        h = health;
+        h["enabled"] = false;
+        QCOMPARE(readinessMessage(&h, status), QStringLiteral("Screen sharing is not enabled on the Mac yet."));
+        h = health;
+        h["platform"] = "linux";
+        QCOMPARE(readinessMessage(&h, status), QStringLiteral("Live Mac screen sharing needs a Mac gateway."));
+        h = health;
+        h["installed"] = false;
+        QCOMPARE(readinessMessage(&h, status), QStringLiteral("The Mac screen plugin is not loaded in this gateway yet."));
+        QCOMPARE(Screen::hostKind({QStringLiteral("C:/Users/hermes/.hermes/screenshots"), QStringLiteral("/home/u")}), 2);
+        QCOMPARE(Screen::hostKind({QStringLiteral("/Users/hermes/.hermes/screenshots")}), 1);
+        QCOMPARE(Screen::hostKind({QStringLiteral("/home/u")}), 0);
+    }
+
+    void screenSetupCardChecksAndRequestsInstaller() {
+        QTemporaryDir dir;
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.setSettingsPath(dir.path() + "/settings.json");
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        ScreenPage *sc = backend.screen();
+        const auto fixture = [&](const QJsonObject &body = {}) { return gateway.post("/__fixture/screen", body); };
+        fixture({{"mode", "blocked"}});
+        QVERIFY(backend.openScreen("default"));
+        QTRY_COMPARE_WITH_TIMEOUT(sc->state(), QString("screenshots"), 5000);
+        QCOMPARE(sc->setupHeading(), QString("Set Up Viewing and Control"));
+        QCOMPARE(sc->setupPrimary(), QString("Set up with Hermes"));
+        QCOMPARE(sc->setupCheck(), QString("Check Setup"));
+        QVERIFY(!sc->setupWindows());
+        QVERIFY(sc->setupButtonsShown());
+        QVERIFY(sc->setupPointsShown());
+        QVERIFY(!sc->setupUpdateShown());
+        QVERIFY(!sc->setupMessageShown());
+        QVERIFY(!sc->setupErrorShown());
+
+        sc->checkSetup();
+        QTRY_COMPARE_WITH_TIMEOUT(sc->setupMessage(),
+                                  QString("Screen sharing is off on this Mac. Choose Set up with Hermes to enable it"), 5000);
+        QCOMPARE(sc->setupError(), QString());
+        QTRY_VERIFY_WITH_TIMEOUT(fixture().value("health_hits").toObject().value("new").toInt() >= 1, 5000);
+        // Health route memory: a legacy gateway is remembered and the current route is not asked again.
+        fixture({{"plugin", "legacy"}});
+        QTRY_VERIFY_WITH_TIMEOUT(!sc->setupChecking(), 5000);
+        sc->checkSetup();
+        QTRY_VERIFY_WITH_TIMEOUT(fixture().value("health_hits").toObject().value("legacy").toInt() >= 1, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!sc->setupChecking(), 5000);
+        const int newHits = fixture().value("health_hits").toObject().value("new").toInt();
+        sc->checkSetup();
+        QTRY_VERIFY_WITH_TIMEOUT(fixture().value("health_hits").toObject().value("legacy").toInt() >= 2, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!sc->setupChecking(), 5000);
+        QCOMPARE(fixture().value("health_hits").toObject().value("new").toInt(), newHits);
+        fixture({{"plugin", "none"}});
+        sc->checkSetup();
+        QTRY_COMPARE_WITH_TIMEOUT(sc->setupMessage(), QString("The Mac screen plugin is not loaded in this gateway yet."), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!sc->setupChecking(), 5000);
+        fixture({{"plugin", "new"}, {"health", QJsonObject{{"status", 500}}}});
+        sc->checkSetup();
+        QTRY_COMPARE_WITH_TIMEOUT(sc->setupError(), QString("The gateway didn’t answer."), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!sc->setupChecking(), 5000);
+        fixture({{"health", QJsonObject{{"status", 200}}}});
+        sc->checkSetup();
+        QTRY_VERIFY_WITH_TIMEOUT(sc->setupError().isEmpty() && !sc->setupMessage().isEmpty(), 5000);
+        sc->close();
+
+        // A live Mac that needs control permission offers the control-only card.
+        fixture({{"mode", "mac"}, {"health", QJsonObject{{"control", false}}}});
+        QVERIFY(backend.openScreen("default"));
+        QTRY_COMPARE_WITH_TIMEOUT(sc->state(), QString("live"), 8000);
+        QTRY_VERIFY_WITH_TIMEOUT(!sc->canTakeControl(), 5000);
+        QVERIFY(sc->enableControlRow());
+        sc->openControlSetup();
+        QVERIFY(sc->controlSetupOpen());
+        QCOMPARE(sc->setupHeading(), QString("Enable Screen Control"));
+        QCOMPARE(sc->setupPrimary(), QString("Enable control with Hermes"));
+        sc->closeControlSetup();
+        QVERIFY(!sc->controlSetupOpen());
+        QCOMPARE(sc->setupHeading(), QString("Set Up Viewing and Control"));
+        fixture({{"health", QJsonObject{{"control", true}}}});
+        sc->close();
+
+        // Set up with Hermes: the Screen closes, the bot's chat opens, the installer is attached and the prompt queued.
+        fixture({{"mode", "unsupported"}, {"plugin", "new"}});
+        QVERIFY(backend.openScreen("default"));
+        QTRY_COMPARE_WITH_TIMEOUT(sc->state(), QString("screenshots"), 5000);
+        sc->requestSetup();
+        QTRY_VERIFY_WITH_TIMEOUT(!sc->open(), 5000);
+        auto requestDone = [&] {
+            const QJsonObject ledger = fixture();
+            const QJsonObject state = gateway.state();
+            return ledger.value("attach").toArray().size() == 1 && !state.value("prompts").toArray().isEmpty();
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(requestDone(), 10000);
+        const QJsonObject attach = fixture().value("attach").toArray().at(0).toObject();
+        QCOMPARE(attach.value("name").toString(), QString("hermes-hq-screen-setup.zip"));
+        QCOMPARE(attach.value("bytes").toInt(), 550200);
+        QCOMPARE(attach.value("sha256").toString(), QString("71ff241d0a3e803b8a457a9df5f91c14df48c1f227893d785974837af0c8de09"));
+        const QJsonObject prompt = gateway.state().value("prompts").toArray().last().toObject();
+        QVERIFY(prompt.value("text").toString().startsWith("Set up live Mac screen sharing for me in Hermes HQ on the computer running Hermes for this chat."));
+        QVERIFY(prompt.value("text").toString().contains("Installer source: @file:"));
+        QVERIFY(prompt.value("text").toString().contains("/tmp/fixture/hermes-hq-screen-setup.zip"));
+        QVERIFY(prompt.value("text").toString().contains("SHA-256: 71ff241d0a3e803b8a457a9df5f91c14df48c1f227893d785974837af0c8de09"));
+        bool shownTitle = false;
+        for (int i = 0; i < backend.messages()->count(); ++i)
+            shownTitle = shownTitle || backend.messages()->at(i).text == QString("Set up live screen sharing on my Mac and verify it.");
+        QVERIFY(shownTitle);
+        QVERIFY(backend.openScreen("default"));
+        QTRY_COMPARE_WITH_TIMEOUT(sc->state(), QString("screenshots"), 5000);
+        QCOMPARE(sc->setupPrimary(), QString("Continue with Hermes"));
+        sc->close();
+    }
+
     void voiceMemosFollowHQsRules() {
         // The words on the wire.
         QCOMPARE(Memo::reference("/u/a/voice-memo.m4a", "Pick up milk."), QString("MEDIA:\"/u/a/voice-memo.m4a\"\n\nVoice memo transcript: Pick up milk."));
@@ -17881,6 +18013,9 @@ private slots:
         QTRY_VERIFY(item(view, "screenShotFrame")->isVisible());
         QTRY_COMPARE_WITH_TIMEOUT(item(view, "screenShotLine")->property("text").toString(),
                                   QString("No screenshots yet. When Hermes uses its computer or browser, the newest one appears here."), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(item(view, "screenSetupCard") && item(view, "screenSetupCard")->isVisible(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(item(view, "screenSetupPrimary")->property("text").toString(), QString("Set up with Hermes"), 5000);
+        QCOMPARE(item(view, "screenSetupCheck")->property("text").toString(), QString("Check Setup"));
         backend.screen()->close();
         fixture({{"mode", "off"}});
         QVERIFY(backend.openScreen("default"));

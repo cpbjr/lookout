@@ -88,6 +88,10 @@ std::optional<Shot> latestShot(const QJsonArray &rows);
 std::optional<Shot> liveShot(const QJsonObject &payload, double now);
 // "just now", "12 s ago", "3 min ago", "2 h ago", else a short date.
 QString shotAge(double at, double now);
+// The Mac setup card's readiness line from the helper health and display status.
+QString readinessMessage(const QJsonObject *health, const std::optional<Status> &status);
+// 0 none, 1 Mac, 2 Windows: where the bot's files say its computer runs.
+int hostKind(const QStringList &paths);
 
 } // namespace Screen
 
@@ -123,6 +127,25 @@ class ScreenPage : public QObject {
     Q_PROPERTY(QString shotLine READ shotLine NOTIFY shotChanged)
     Q_PROPERTY(bool hasShot READ hasShot NOTIFY shotChanged)
     Q_PROPERTY(QString shotCaption READ shotCaptionText NOTIFY shotChanged)
+    // The Mac setup card (HQ's spec docs/spec/3x-screen §5.13).
+    Q_PROPERTY(QString setupHeading READ setupHeading NOTIFY changed)
+    Q_PROPERTY(QString setupPrimary READ setupPrimary NOTIFY changed)
+    Q_PROPERTY(QString setupCheck READ setupCheck NOTIFY changed)
+    Q_PROPERTY(QString setupMessage READ setupMessage NOTIFY changed)
+    Q_PROPERTY(QString setupError READ setupError NOTIFY changed)
+    Q_PROPERTY(bool setupWindows READ setupWindows NOTIFY changed)
+    Q_PROPERTY(bool setupNeedsUpdate READ setupNeedsUpdate NOTIFY changed)
+    Q_PROPERTY(bool setupButtonsShown READ setupButtonsShown NOTIFY changed)
+    Q_PROPERTY(bool setupPointsShown READ setupPointsShown NOTIFY changed)
+    Q_PROPERTY(bool setupUpdateShown READ setupUpdateShown NOTIFY changed)
+    Q_PROPERTY(bool setupMessageShown READ setupMessageShown NOTIFY changed)
+    Q_PROPERTY(bool setupErrorShown READ setupErrorShown NOTIFY changed)
+    Q_PROPERTY(bool setupEnabled READ setupEnabled NOTIFY changed)
+    Q_PROPERTY(bool setupRequested READ setupRequested NOTIFY changed)
+    Q_PROPERTY(bool setupBusy READ setupBusy NOTIFY changed)
+    Q_PROPERTY(bool setupChecking READ setupChecking NOTIFY changed)
+    Q_PROPERTY(bool controlSetupOpen READ controlSetupOpen NOTIFY changed)
+    Q_PROPERTY(bool enableControlRow READ enableControlRow NOTIFY changed)
 
 public:
     explicit ScreenPage(GatewayClient *client, QObject *parent = nullptr);
@@ -134,6 +157,9 @@ public:
     void setSaved(const QJsonObject &saved);
     // Whether a session belongs to a bot in this run (the chat open on it, a reply still running).
     void setSessionOwner(std::function<bool(const QString &sessionId, const QString &profile)> owner) { m_owner = std::move(owner); }
+    void setSetupRequester(std::function<void(const QString &profile, bool resume, std::function<void(const QString &error)>)> requester) {
+        m_setupRequester = std::move(requester);
+    }
     void connectionReady();
     void connectionClosed();
     void reset();
@@ -155,6 +181,10 @@ public:
     Q_INVOKABLE void endTheirControl();
     Q_INVOKABLE void dismissError();
     Q_INVOKABLE void copyInstall();
+    Q_INVOKABLE void requestSetup();
+    Q_INVOKABLE void checkSetup();
+    Q_INVOKABLE void openControlSetup();
+    Q_INVOKABLE void closeControlSetup();
     // The window is shown (true) or hidden or minimised: a stream out of view pauses and comes back by itself.
     Q_INVOKABLE void setOnView(bool on);
     // Input, in the screen's own pixels, sent only while this viewer holds control.
@@ -195,6 +225,24 @@ public:
     bool hasShot() const { return !m_shotImage.isNull(); }
     QString shotCaptionText() const;
     QImage shotImage() const { return m_shotImage; }
+    QString setupHeading() const;
+    QString setupPrimary() const;
+    QString setupCheck() const { return m_setupChecking ? tr("Checking…") : tr("Check Setup"); }
+    QString setupMessage() const { return m_setupMessage; }
+    QString setupError() const { return m_setupError; }
+    bool setupWindows() const { return m_setupHost == 2 && !m_controlSetupOpen; }
+    bool setupNeedsUpdate() const { return m_unavailable.contains(m_profile); }
+    bool setupButtonsShown() const { return !setupWindows(); }
+    bool setupPointsShown() const { return !setupWindows(); }
+    bool setupUpdateShown() const { return setupNeedsUpdate() && !setupWindows(); }
+    bool setupMessageShown() const { return !setupWindows() && !m_setupMessage.isEmpty(); }
+    bool setupErrorShown() const { return !setupWindows() && !m_setupError.isEmpty(); }
+    bool setupEnabled() const { return !m_setupBusy && !m_setupChecking; }
+    bool setupRequested() const { return m_setupRequested.contains(key()); }
+    bool setupBusy() const { return m_setupBusy; }
+    bool setupChecking() const { return m_setupChecking; }
+    bool controlSetupOpen() const { return m_controlSetupOpen; }
+    bool enableControlRow() const;
     // Tests.
     QString viewerId() const { return m_viewerId; }
     int sentKeys() const { return m_sentKeys; }
@@ -234,6 +282,7 @@ private:
     void startHealth();
     void readHealth();
     void pollShots();
+    bool controlOnlySetup() const { return m_controlSetupOpen; }
     void loadShot(const Screen::Shot &shot);
     void onEvent(const QString &type, const QString &sessionId, const QJsonObject &payload);
     void clearButtons();
@@ -241,6 +290,7 @@ private:
 
     GatewayClient *m_client;
     std::function<bool(const QString &, const QString &)> m_owner;
+    std::function<void(const QString &, bool, std::function<void(const QString &)>)> m_setupRequester;
     QString m_scope;
     QJsonObject m_saved;
     bool m_open = false;
@@ -303,6 +353,13 @@ private:
     QString m_healthRoute;
     std::optional<QJsonObject> m_health;
     bool m_healthKnown = false;
+    QSet<QString> m_setupRequested;
+    QString m_setupMessage;
+    QString m_setupError;
+    bool m_setupBusy = false;
+    bool m_setupChecking = false;
+    bool m_controlSetupOpen = false;
+    int m_setupHost = 0;
     // The latest screenshots.
     QTimer m_shotTimer;
     QTimer m_ageTimer;

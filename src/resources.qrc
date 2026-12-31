@@ -32,6 +32,9 @@
         <file alias="WorkspaceView.qml">WorkspaceView.qml</file>
         <file alias="BrowserWatchView.qml">BrowserWatchView.qml</file>
         <file alias="ScreenView.qml">ScreenView.qml</file>
+        <file alias="ScreenSetupCard.qml">ScreenSetupCard.qml</file>
+        <file alias="screen/HermesHQScreenSetup.zip">../resources/screen/HermesHQScreenSetup.zip</file>
+        <file alias="screen/setup-prompt.txt">../resources/screen/setup-prompt.txt</file>
         <file alias="MemoBar.qml">MemoBar.qml</file>
         <file alias="VoiceView.qml">VoiceView.qml</file>
         <file alias="MemoWave.qml">MemoWave.qml</file>
