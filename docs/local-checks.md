@@ -1030,6 +1030,12 @@ Needs the Hermes HQ add-on with travel cards on the gateway.
 3. Turn on Set Alarms & Timers and ask a bot for a one-minute timer: a notification comes when it ends.
 4. Turn on Email Drafts and ask a bot to write an email: a notification says it wrote one, and Open in Mail in Settings opens it in your mail app.
 
+## O69: The Bots list's own orders (Phase 7)
+
+1. Pin two bots. Right-click the first tile and choose Move Later: the two tiles swap.
+2. Right-click any bot and choose Sort Bots By › Manual. Right-click a row and choose Move Up: it moves up one place and stays there when that bot next replies.
+3. Quit and reopen Lookout: the tiles and rows are in the same order. If HQ is signed in to the same gateway on a phone or another computer, its Bots list shows the same order within a minute.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

@@ -1017,6 +1017,22 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         if (!m_adoptingSessions)
             m_sync.changed(QStringLiteral("sessions"));
     });
+    // The Bots list's tile order and Sort By › Manual's rows, in HQ's "bots" document.
+    m_sync.add({QStringLiteral("bots"), [this] { return QJsonValue(m_botModel.syncDocument()); },
+                [this](const QJsonValue &data, GatewaySync::Merge merge, const QJsonValue &) {
+                    m_adoptingBots = true;
+                    m_botModel.adoptSynced(data.toObject(), int(merge));
+                    keepBotOrders();
+                    m_adoptingBots = false;
+                },
+                [](const QJsonValue &v) {
+                    return v.toObject().value("pinOrder").toArray().isEmpty() && !v.toObject().value("rowOrder").isArray();
+                }});
+    connect(&m_botModel, &BotModel::ordersChanged, this, [this] {
+        keepBotOrders();
+        if (!m_adoptingBots)
+            m_sync.changed(QStringLiteral("bots"));
+    });
     m_sync.add({QStringLiteral("hidden"), [this] { return QJsonValue(m_artifacts.hiddenDocument()); },
                 [this](const QJsonValue &data, GatewaySync::Merge, const QJsonValue &) { m_artifacts.adoptHidden(data.toArray()); }});
     connect(&m_artifacts, &ArtifactsPage::hiddenChanged, this, [this] { m_sync.changed(QStringLiteral("hidden")); });
@@ -1346,6 +1362,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         emit sessionsChanged();
     });
     connect(this, &Backend::gatewayChanged, this, [this] {
+        applyBotOrders();
         m_projects.setScope(m_config.name);
         m_providersPage.setScope(m_config.name);
         m_tiles.setScope(m_config.name);
@@ -4346,6 +4363,8 @@ void Backend::readSettings() {
     m_groupByProject = grouped;
     m_readingSettings = true;
     m_projects.setSaved(settings.value("projects").toObject());
+    m_botOrders = settings.value("bot_orders").toObject();
+    applyBotOrders();
     m_providersPage.setSaved(settings.value("providers").toObject());
     m_tiles.setSaved(settings.value("tiles").toObject());
     m_sync.setSaved(settings.value("sync").toObject());
@@ -4410,6 +4429,37 @@ void Backend::rememberChat() {
         m_rememberedChats.insert(m_config.name, {m_profile, chat});
     }
     writeSettings();
+}
+
+void Backend::applyBotOrders() {
+    const QJsonObject saved = m_botOrders.value(m_config.name).toObject();
+    QStringList pins;
+    for (const QJsonValue &v : saved.value("pin_order").toArray())
+        pins << v.toString();
+    std::optional<QStringList> rows;
+    if (saved.value("row_order").isArray()) {
+        QStringList list;
+        for (const QJsonValue &v : saved.value("row_order").toArray())
+            list << v.toString();
+        rows = list;
+    }
+    m_botModel.setOrders(pins, rows);
+}
+
+void Backend::keepBotOrders() {
+    if (m_config.name.isEmpty())
+        return;
+    QJsonObject saved;
+    if (!m_botModel.pinOrder().isEmpty())
+        saved.insert("pin_order", QJsonArray::fromStringList(m_botModel.pinOrder()));
+    if (const auto rows = m_botModel.rowOrder())
+        saved.insert("row_order", QJsonArray::fromStringList(*rows));
+    if (saved.isEmpty())
+        m_botOrders.remove(m_config.name);
+    else
+        m_botOrders.insert(m_config.name, saved);
+    if (!m_readingSettings)
+        writeSettings();
 }
 
 void Backend::writeSettings() {
@@ -4485,6 +4535,10 @@ void Backend::writeSettings() {
         settings.remove("tiles");
     else
         settings.insert("tiles", tiles);
+    if (m_botOrders.isEmpty())
+        settings.remove("bot_orders");
+    else
+        settings.insert("bot_orders", m_botOrders);
     const QJsonObject projects = m_projects.saved();
     if (projects.isEmpty())
         settings.remove("projects");

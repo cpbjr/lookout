@@ -600,10 +600,14 @@ Rectangle {
             property string profile: ""
             property bool pinned: false
             property bool hidden: false
+            property var tileMoves: []
+            property var rowMoves: []
             function show(from, x, y) {
                 profile = from.profile
                 pinned = from.pinned
                 hidden = from.hidden
+                tileMoves = backend.bots.tileMoves(profile)
+                rowMoves = backend.bots.rowMoves(profile)
                 popup(from, x, y)
             }
             MenuItem {
@@ -634,6 +638,54 @@ Rectangle {
                 objectName: "botHide"
                 text: botMenu.hidden ? qsTr("Show in list") : qsTr("Hide from list")
                 onTriggered: backend.setBotHidden(botMenu.profile, !botMenu.hidden)
+            }
+            // A pinned tile's place among the tiles, and a row's under Sort By › Manual.
+            MenuSeparator {}
+            MenuItem {
+                objectName: "botMoveEarlier"
+                text: qsTr("Move Earlier")
+                height: visible ? implicitHeight : 0
+                visible: botMenu.tileMoves.indexOf(-1) >= 0
+                onTriggered: backend.bots.moveTile(botMenu.profile, -1)
+            }
+            MenuItem {
+                objectName: "botMoveLater"
+                text: qsTr("Move Later")
+                height: visible ? implicitHeight : 0
+                visible: botMenu.tileMoves.indexOf(1) >= 0
+                onTriggered: backend.bots.moveTile(botMenu.profile, 1)
+            }
+            MenuItem {
+                objectName: "botMoveUp"
+                text: qsTr("Move Up")
+                height: visible ? implicitHeight : 0
+                visible: botMenu.rowMoves.indexOf(-1) >= 0
+                onTriggered: backend.bots.moveRow(botMenu.profile, -1)
+            }
+            MenuItem {
+                objectName: "botMoveDown"
+                text: qsTr("Move Down")
+                height: visible ? implicitHeight : 0
+                visible: botMenu.rowMoves.indexOf(1) >= 0
+                onTriggered: backend.bots.moveRow(botMenu.profile, 1)
+            }
+            Menu {
+                objectName: "botSortMenu"
+                title: qsTr("Sort Bots By")
+                MenuItem {
+                    objectName: "botSortRecent"
+                    text: qsTr("Recent Activity")
+                    checkable: true
+                    checked: !backend.bots.manual
+                    onTriggered: backend.bots.manual = false
+                }
+                MenuItem {
+                    objectName: "botSortManual"
+                    text: qsTr("Manual")
+                    checkable: true
+                    checked: backend.bots.manual
+                    onTriggered: backend.bots.manual = true
+                }
             }
         }
 

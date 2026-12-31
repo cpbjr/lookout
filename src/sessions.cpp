@@ -10,6 +10,7 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <algorithm>
+#include <limits>
 
 #include "find.h"
 
@@ -330,9 +331,91 @@ QHash<int, QByteArray> BotModel::roleNames() const {
             {PresenceBrowserRole, "presenceBrowser"}};
 }
 
+namespace BotOrder {
+QStringList nextPins(const QStringList &saved, const QStringList &before, const QStringList &after, int limit) {
+    const QSet<QString> shown(before.cbegin(), before.cend());
+    qsizetype next = 0;
+    QStringList placed;
+    for (const QString &key : saved)
+        placed << (shown.contains(key) && next < after.size() ? after.at(next++) : key);
+    for (; next < after.size(); ++next)
+        placed << after.at(next);
+    qsizetype extra = placed.size() - limit;
+    if (extra <= 0)
+        return placed;
+    QStringList kept;
+    for (const QString &key : std::as_const(placed)) {
+        if (!shown.contains(key) && extra > 0) {
+            --extra;
+            continue;
+        }
+        kept << key;
+    }
+    return kept;
+}
+
+QStringList ordered(const QStringList &rows, const QStringList &ids) {
+    if (ids.isEmpty() || rows.isEmpty())
+        return rows;
+    const QSet<QString> inBlock(rows.cbegin(), rows.cend());
+    QSet<QString> seen;
+    QStringList named;
+    for (const QString &key : ids)
+        if (inBlock.contains(key) && !seen.contains(key)) {
+            seen.insert(key);
+            named << key;
+        }
+    qsizetype firstNamed = -1;
+    for (qsizetype i = 0; i < rows.size() && firstNamed < 0; ++i)
+        if (seen.contains(rows.at(i)))
+            firstNamed = i;
+    QStringList newer, older;
+    for (qsizetype i = 0; i < rows.size(); ++i) {
+        if (seen.contains(rows.at(i)))
+            continue;
+        seen.insert(rows.at(i));
+        (firstNamed >= 0 && i < firstNamed ? newer : older) << rows.at(i);
+    }
+    return newer + named + older;
+}
+
+QStringList placed(const QStringList &rows, const QStringList &saved) {
+    QSet<QString> seen;
+    QStringList next;
+    for (const QString &key : saved)
+        if (!seen.contains(key)) {
+            seen.insert(key);
+            next << key;
+        }
+    for (const QString &key : rows)
+        if (!seen.contains(key)) {
+            seen.insert(key);
+            next << key;
+        }
+    QSet<QString> unique;
+    QStringList queue;
+    for (const QString &key : rows)
+        if (!unique.contains(key)) {
+            unique.insert(key);
+            queue << key;
+        }
+    qsizetype at = 0;
+    for (QString &key : next)
+        if (unique.contains(key) && at < queue.size())
+            key = queue.at(at++);
+    return next;
+}
+} // namespace BotOrder
+
 void BotModel::set(const QList<Bot> &bots, const QDateTime &now) {
-    beginResetModel();
+    m_given = bots;
     m_now = now;
+    rebuild();
+}
+
+void BotModel::rebuild() {
+    beginResetModel();
+    const QList<Bot> &bots = m_given;
     // Pinned first, then newest; ties keep the gateway's order.
     QList<Bot> sorted = bots;
     std::stable_sort(sorted.begin(), sorted.end(), [](const Bot &a, const Bot &b) {
@@ -344,12 +427,22 @@ void BotModel::set(const QList<Bot> &bots, const QDateTime &now) {
     QStringList sectionOrder;
     QHash<QString, QList<Bot>> sections;
     QHash<QString, QString> sectionNames;
+    // Tiles: the first six visible pins, in your tile order first, never-placed pins after in sort order.
+    QList<Bot> pins;
+    for (const Bot &bot : std::as_const(sorted))
+        if (bot.pinned() && !bot.hidden())
+            pins.append(bot);
+    std::stable_sort(pins.begin(), pins.end(), [this](const Bot &a, const Bot &b) {
+        const qsizetype x = m_pinOrder.indexOf(a.profile), y = m_pinOrder.indexOf(b.profile);
+        return (x < 0 ? std::numeric_limits<qsizetype>::max() : x) < (y < 0 ? std::numeric_limits<qsizetype>::max() : y);
+    });
+    for (const Bot &bot : std::as_const(pins))
+        (tiles.size() < MaxTiles ? tiles : pinnedRows).append(bot);
     for (const Bot &bot : std::as_const(sorted)) {
         if (bot.hidden()) {
             hidden.append(bot);
         } else if (bot.pinned()) {
-            // A pinned bot is in the Pinned section, even before its meta says so.
-            (tiles.size() < MaxTiles ? tiles : pinnedRows).append(bot);
+            continue; // a pinned bot is in the Pinned section, even before its meta says so
         } else if (!bot.sectionId().isEmpty() && bot.sectionId() != PinnedSection) {
             if (!sections.contains(bot.sectionId()))
                 sectionOrder.append(bot.sectionId());
@@ -370,14 +463,154 @@ void BotModel::set(const QList<Bot> &bots, const QDateTime &now) {
             m_tiles.append(tile);
         }
     };
+    // Sort By › Manual: every block draws its rows in your order; the tiles keep their own.
+    const auto manual = [this](const QList<Bot> &block) {
+        if (!m_rowOrder)
+            return block;
+        QStringList ids;
+        QHash<QString, Bot> byId;
+        for (const Bot &bot : block) {
+            ids << bot.profile;
+            byId.insert(bot.profile, bot);
+        }
+        QList<Bot> out;
+        for (const QString &id : BotOrder::ordered(ids, *m_rowOrder))
+            out << byId.value(id);
+        return out;
+    };
     add(tiles, {}, true);
-    add(pinnedRows, QObject::tr("Pinned"), false);
+    add(manual(pinnedRows), QObject::tr("Pinned"), false);
     for (const QString &id : std::as_const(sectionOrder))
-        add(sections.value(id), sectionNames.value(id, QObject::tr("Section")), false);
-    add(rest, {}, false); // the rest last, with no heading (spec 02 §7.4)
-    add(hidden, QObject::tr("Hidden"), false);
+        add(manual(sections.value(id)), sectionNames.value(id, QObject::tr("Section")), false);
+    add(manual(rest), {}, false); // the rest last, with no heading (spec 02 §7.4)
+    add(manual(hidden), QObject::tr("Hidden"), false);
     endResetModel();
     emit countChanged();
+}
+
+QList<QStringList> BotModel::blocks() const {
+    QList<QStringList> out;
+    for (qsizetype i = 0; i < m_bots.size(); ++i) {
+        if (m_tiles.value(i))
+            continue;
+        if (out.isEmpty() || i == 0 || m_tiles.value(i - 1) || m_sections.value(i) != m_sections.value(i - 1))
+            out.append(QStringList());
+        out.last() << m_bots.at(i).profile;
+    }
+    return out;
+}
+
+void BotModel::setManual(bool manual) {
+    if (manual == m_rowOrder.has_value())
+        return;
+    if (manual) {
+        QStringList rows;
+        for (const QStringList &block : blocks())
+            rows += block;
+        m_rowOrder = rows; // every row stays where it is now
+    } else {
+        m_rowOrder.reset();
+    }
+    rebuild();
+    emit ordersChanged();
+}
+
+void BotModel::setOrders(const QStringList &pinOrder, const std::optional<QStringList> &rowOrder) {
+    if (pinOrder == m_pinOrder && rowOrder == m_rowOrder)
+        return;
+    m_pinOrder = pinOrder.mid(0, BotOrder::PinLimit);
+    m_rowOrder = rowOrder;
+    rebuild();
+}
+
+QVariantList BotModel::tileMoves(const QString &profile) const {
+    QStringList tiles;
+    for (qsizetype i = 0; i < m_bots.size(); ++i)
+        if (m_tiles.value(i))
+            tiles << m_bots.at(i).profile;
+    const qsizetype at = tiles.indexOf(profile);
+    QVariantList out;
+    if (at > 0)
+        out << -1;
+    if (at >= 0 && at + 1 < tiles.size())
+        out << 1;
+    return out;
+}
+
+QVariantList BotModel::rowMoves(const QString &profile) const {
+    QVariantList out;
+    if (!m_rowOrder)
+        return out;
+    for (const QStringList &block : blocks()) {
+        const qsizetype at = block.indexOf(profile);
+        if (at < 0)
+            continue;
+        if (at > 0)
+            out << -1;
+        if (at + 1 < block.size())
+            out << 1;
+    }
+    return out;
+}
+
+void BotModel::moveTile(const QString &profile, int delta) {
+    QStringList before;
+    for (qsizetype i = 0; i < m_bots.size(); ++i)
+        if (m_tiles.value(i))
+            before << m_bots.at(i).profile;
+    const qsizetype at = before.indexOf(profile), to = at + delta;
+    if (at < 0 || to < 0 || to >= before.size())
+        return;
+    QStringList after = before;
+    after.move(at, to);
+    m_pinOrder = BotOrder::nextPins(m_pinOrder, before, after);
+    rebuild();
+    emit ordersChanged();
+}
+
+void BotModel::moveRow(const QString &profile, int delta) {
+    if (!m_rowOrder)
+        return;
+    for (const QStringList &block : blocks()) {
+        const qsizetype at = block.indexOf(profile), to = at + delta;
+        if (at < 0 || to < 0 || to >= block.size())
+            continue;
+        QStringList rows = block;
+        rows.move(at, to);
+        m_rowOrder = BotOrder::placed(rows, *m_rowOrder);
+        rebuild();
+        emit ordersChanged();
+        return;
+    }
+}
+
+QJsonObject BotModel::syncDocument() const {
+    return {{"pinOrder", QJsonArray::fromStringList(m_pinOrder)},
+            {"rowOrder", m_rowOrder ? QJsonValue(QJsonArray::fromStringList(*m_rowOrder)) : QJsonValue(QJsonValue::Null)}};
+}
+
+void BotModel::adoptSynced(const QJsonObject &doc, int merge) {
+    // GatewaySync::Merge: Replace 0, FirstContact 1, Rebase 2. On a rebase this device's order is the newest word.
+    if (merge == 2)
+        return;
+    QStringList pins;
+    for (const QJsonValue &v : doc.value("pinOrder").toArray())
+        if (v.isString())
+            pins << v.toString();
+    QStringList pinOrder = m_pinOrder;
+    if (!(merge == 1 && pins.isEmpty()))
+        pinOrder = pins.mid(0, BotOrder::PinLimit);
+    std::optional<QStringList> rowOrder = m_rowOrder;
+    if (doc.value("rowOrder").isArray()) {
+        QStringList rows;
+        for (const QJsonValue &v : doc.value("rowOrder").toArray())
+            if (v.isString())
+                rows << v.toString();
+        rowOrder = rows;
+    } else if (merge == 0) {
+        rowOrder.reset();
+    }
+    setOrders(pinOrder, rowOrder);
 }
 
 int BotModel::hiddenCount() const {

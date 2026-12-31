@@ -1224,6 +1224,11 @@ private:
     bool m_prUnsupported = false;
     // The gateway's own "sessions" document as last taken, so HQ's parts of it go back as they came.
     QJsonObject m_sessionsSynced;
+    // The Bots list's own orders, per gateway: {name: {pin_order, row_order}} (settings.json "bot_orders").
+    QJsonObject m_botOrders;
+    bool m_adoptingBots = false;
+    void applyBotOrders();
+    void keepBotOrders();
     bool m_adoptingSessions = false;
     qint64 m_prAskedAt = 0;
     QVariantList m_pipeline;

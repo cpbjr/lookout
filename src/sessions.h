@@ -10,6 +10,10 @@
 #include <QList>
 #include <QSet>
 #include <QString>
+#include <QStringList>
+#include <QVariantList>
+
+#include <optional>
 
 #include "heads.h"
 
@@ -101,12 +105,27 @@ private:
     QDateTime m_now;
 };
 
+// HQ's hand-picked orders for the Bots list (PinOrder.swift, BotRowOrder.swift): profile names, first first.
+namespace BotOrder {
+constexpr int PinLimit = 64;
+// The saved tile order after a move: the tiles' new order fills the places the tiles held in it, so a pin out of
+// view keeps its own; tiles never placed follow. Past `limit`, the oldest names not on show go first.
+QStringList nextPins(const QStringList &saved, const QStringList &before, const QStringList &after, int limit = PinLimit);
+// `rows` (one block, in activity order) in the sequence `ids` names; a row it doesn't name goes on top when it is
+// ahead of the block's first named row, else below the named ones.
+QStringList ordered(const QStringList &rows, const QStringList &ids);
+// The saved order once a block's rows read `rows`: they fill the places they held, a name it lacked added first.
+QStringList placed(const QStringList &rows, const QStringList &saved);
+} // namespace BotOrder
+
 // The bots on the gateway, each with its head and its own chat (HQ's spec 02 §6 and 3x-botslist), the one in use
 // first among equals: listed in the gateway's order.
 class BotModel : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(int count READ count NOTIFY countChanged)
     Q_PROPERTY(int hiddenCount READ hiddenCount NOTIFY countChanged)
+    // Sort By › Manual: the rows below the tiles in your own order (else Recent Activity).
+    Q_PROPERTY(bool manual READ manual WRITE setManual NOTIFY ordersChanged)
 
 public:
     struct Bot {
@@ -139,6 +158,21 @@ public:
     int hiddenCount() const;
     const QList<Bot> &bots() const { return m_bots; }
     const Bot *find(const QString &profile) const;
+    // The hand-picked orders, kept per gateway (settings.json) and in HQ's "bots" document.
+    bool manual() const { return m_rowOrder.has_value(); }
+    void setManual(bool manual);
+    const QStringList &pinOrder() const { return m_pinOrder; }
+    std::optional<QStringList> rowOrder() const { return m_rowOrder; }
+    // Set from the saved or synced orders (no ordersChanged).
+    void setOrders(const QStringList &pinOrder, const std::optional<QStringList> &rowOrder);
+    // A tile's Move Earlier (-1) and Move Later (+1); a row's Move Up and Move Down under Manual. Each only with a
+    // neighbour on that side.
+    Q_INVOKABLE QVariantList tileMoves(const QString &profile) const;
+    Q_INVOKABLE QVariantList rowMoves(const QString &profile) const;
+    Q_INVOKABLE void moveTile(const QString &profile, int delta);
+    Q_INVOKABLE void moveRow(const QString &profile, int delta);
+    QJsonObject syncDocument() const;
+    void adoptSynced(const QJsonObject &doc, int merge);
     // Which bot's own chat is open (none: another chat), and whether it's replying.
     void setCurrent(const QString &profile, bool working);
     // What each bot is doing outside its chat (spec 3x-presence): its line, and whether it's browser use.
@@ -146,8 +180,15 @@ public:
 
 signals:
     void countChanged();
+    void ordersChanged();
 
 private:
+    void rebuild();
+    // Each block's rows (Pinned rows, each section, the rest, Hidden), top first, as drawn.
+    QList<QStringList> blocks() const;
+    QList<Bot> m_given;
+    QStringList m_pinOrder;
+    std::optional<QStringList> m_rowOrder;
     QList<Bot> m_bots;
     QStringList m_sections; // each row's heading ("" for none)
     QList<bool> m_tiles;

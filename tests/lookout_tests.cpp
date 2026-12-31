@@ -2252,6 +2252,101 @@ private slots:
         QCOMPARE(gateway.state().value("created").toArray().size(), 1);
     }
 
+    void botsKeepYourOwnOrdersAsHQ() {
+        // HQ's own rules (PinOrder, BotRowOrder).
+        QCOMPARE(BotOrder::nextPins({"x", "a", "b"}, {"a", "b"}, {"b", "a"}), (QStringList{"x", "b", "a"})); // x out of view keeps its place
+        QCOMPARE(BotOrder::nextPins({}, {"a", "b"}, {"b", "a"}), (QStringList{"b", "a"}));
+        QCOMPARE(BotOrder::nextPins({"old1", "old2", "a"}, {"a"}, {"a"}, 2), (QStringList{"old2", "a"}));
+        QCOMPARE(BotOrder::ordered({"new", "a", "b", "c"}, {"b", "a"}), (QStringList{"new", "b", "a", "c"}));
+        QCOMPARE(BotOrder::placed({"b", "a"}, {"x", "a", "b"}), (QStringList{"x", "b", "a"}));
+        QCOMPARE(BotOrder::placed({"a", "n"}, {"a"}), (QStringList{"a", "n"}));
+
+        const auto bot = [](const char *profile, QJsonObject meta, double last = 0) {
+            BotModel::Bot b;
+            b.profile = profile;
+            b.name = profile;
+            b.meta = meta;
+            b.lastActive = last;
+            return b;
+        };
+        const auto order = [](BotModel &model) {
+            QStringList out;
+            for (int row = 0; row < model.count(); ++row)
+                out << model.data(model.index(row), BotModel::ProfileRole).toString();
+            return out;
+        };
+        BotModel model;
+        QSignalSpy changed(&model, &BotModel::ordersChanged);
+        model.set({bot("p1", {{"pinned", true}}, 50), bot("p2", {{"pinned", true}}, 40), bot("a", {}, 30), bot("b", {}, 20), bot("c", {}, 10)});
+        QCOMPARE(order(model), (QStringList{"p1", "p2", "a", "b", "c"}));
+        // A tile's Move Later and Earlier, each only with a neighbour there.
+        QCOMPARE(model.tileMoves("p1"), (QVariantList{1}));
+        QCOMPARE(model.tileMoves("a"), QVariantList());
+        model.moveTile("p1", 1);
+        QCOMPARE(order(model), (QStringList{"p2", "p1", "a", "b", "c"}));
+        QCOMPARE(model.pinOrder(), (QStringList{"p2", "p1"}));
+        // Rows move only under Manual, which keeps every row where it is.
+        QVERIFY(model.rowMoves("b").isEmpty());
+        model.setManual(true);
+        QCOMPARE(model.rowMoves("a"), (QVariantList{1}));
+        QCOMPARE(model.rowMoves("b"), (QVariantList{-1, 1}));
+        model.moveRow("c", -1);
+        QCOMPARE(order(model), (QStringList{"p2", "p1", "a", "c", "b"}));
+        // New activity doesn't move a row you placed.
+        model.set({bot("p1", {{"pinned", true}}, 50), bot("p2", {{"pinned", true}}, 40), bot("a", {}, 30), bot("b", {}, 99), bot("c", {}, 10)});
+        QCOMPARE(order(model), (QStringList{"p2", "p1", "a", "c", "b"}));
+        QCOMPARE(changed.count(), 3);
+        QJsonObject doc = model.syncDocument();
+        QCOMPARE(doc.value("pinOrder").toArray().size(), 2);
+        QCOMPARE(doc.value("rowOrder").toArray().first().toString(), QString("a"));
+        // Recent Activity drops your order.
+        model.setManual(false);
+        QCOMPARE(order(model), (QStringList{"p2", "p1", "b", "a", "c"}));
+        QVERIFY(model.syncDocument().value("rowOrder").isNull());
+        // A synced order: a rebase keeps this device's; a first contact with no pins keeps the tiles; a replace takes all.
+        model.adoptSynced(doc, 2);
+        QVERIFY(!model.manual());
+        model.adoptSynced(QJsonObject{{"pinOrder", QJsonArray{}}, {"rowOrder", QJsonArray{"c", "a"}}}, 1);
+        QCOMPARE(model.pinOrder(), (QStringList{"p2", "p1"}));
+        QVERIFY(model.manual());
+        model.adoptSynced(QJsonObject{{"pinOrder", QJsonArray{"p1", "p2"}}, {"rowOrder", QJsonValue::Null}}, 0);
+        QCOMPARE(order(model), (QStringList{"p1", "p2", "b", "a", "c"}));
+
+        // Through the gateway: the phone's order is taken, a move here goes back up in HQ's bots document, and both
+        // stay after a restart.
+        QTemporaryDir dir;
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/bots", {{"research", QJsonObject{{"ui_meta", QJsonObject{{"hermes-bots", QJsonObject{{"pinned", true}}}}}}},
+                                         {"writer", QJsonObject{{"ui_meta", QJsonObject{{"hermes-bots", QJsonObject{{"pinned", true}}}}}}}});
+        gateway.post("/__fixture/sync", {{"meta", QJsonObject{{"hermes-hq-sync.bots", QJsonObject{{"v", 1}, {"at", 1000}, {"by", "iPhone"},
+            {"data", QJsonObject{{"pinOrder", QJsonArray{"writer", "research"}}, {"rowOrder", QJsonValue::Null}}}}}}}});
+        {
+            Backend backend;
+            backend.setSettingsPath(dir.path() + "/settings.json");
+            backend.gatewaySync()->setDelay(50);
+            backend.start(gateway.config(), gateway.password);
+            QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+            BotModel *bots = backend.bots();
+            QTRY_COMPARE_WITH_TIMEOUT(bots->pinOrder(), (QStringList{"writer", "research"}), 5000);
+            QTRY_COMPARE_WITH_TIMEOUT(order(*bots).mid(0, 2), (QStringList{"writer", "research"}), 5000);
+            bots->moveTile("research", -1);
+            const auto data = [&] {
+                return gateway.post("/__fixture/sync").value("meta").toObject().value("hermes-hq-sync.bots").toObject().value("data").toObject();
+            };
+            QTRY_COMPARE_WITH_TIMEOUT(data().value("pinOrder").toArray().first().toString(), QString("research"), 5000);
+            bots->setManual(true);
+            QTRY_VERIFY_WITH_TIMEOUT(data().value("rowOrder").isArray(), 5000);
+        }
+        gateway.post("/__fixture/sync", {{"meta", QJsonObject{}}}); // only this computer's copy is left
+        Backend again;
+        again.setSettingsPath(dir.path() + "/settings.json");
+        again.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(again.ready() && !again.busy(), 10000);
+        QCOMPARE(again.bots()->pinOrder().value(0), QString("research"));
+        QVERIFY(again.bots()->manual());
+    }
+
     void botsArePinnedFiledAndHiddenAsHQDrawsThem() {
         const auto bot = [](const char *profile, QJsonObject meta, double last = 0) {
             BotModel::Bot b;
