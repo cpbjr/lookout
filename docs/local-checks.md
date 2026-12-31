@@ -878,6 +878,7 @@ On a gateway whose bot has a desktop (Linux with Xvnc, or a Mac with Hermes HQ S
 4. Take Control, then quit Lookout with the screen open. Start it and open the Screen: "You were in control" in orange, with Resume Control and Give Back. Give Back hands it to the bot.
 5. On a gateway without a live screen: the heading says why, and the bot's latest screenshot shows with what it did and how long ago. Ask the bot to take a screenshot: the new one replaces it within a few seconds.
 6. Minimise Lookout for ten seconds and bring it back: the picture comes back by itself, and you're still in control if you were.
+7. Where the Mac needs setup (the screenshot fallback with "Screen sharing needs attention"): the card reads "Set Up Viewing and Control" with its three points. Press Check Setup: it shows the readiness line and remembers which health route answered. Press Set up with Hermes: the Screen closes, the bot's chat opens, the installer `hermes-hq-screen-setup.zip` is attached and the setup prompt is queued; reopen the Screen and the button reads Continue with Hermes. On a live Mac where control needs permission, Enable Screen Control opens the control-only sheet.
 
 ## O50: Voice memos (Phase 6)
 

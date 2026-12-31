@@ -335,6 +335,76 @@ QString shotAge(double at, double now) {
     return QLocale().toString(QDateTime::fromSecsSinceEpoch(qint64(at)).date(), QStringLiteral("MMM d"));
 }
 
+QString readinessMessage(const QJsonObject *health, const std::optional<Status> &status) {
+    const QJsonObject empty;
+    const QJsonObject &h = health ? *health : empty;
+    auto hstr = [&](const QString &key) { return h.value(key).toString(); };
+    auto hbool = [&](const QString &key, bool fallback = false) {
+        const QJsonValue value = h.value(key);
+        return value.isBool() ? value.toBool() : fallback;
+    };
+    if (!health || !h.value(QStringLiteral("installed")).toBool())
+        return ScreenPage::tr("The Mac screen plugin is not loaded in this gateway yet.");
+    if (hstr(QStringLiteral("platform")) != QLatin1String("darwin"))
+        return ScreenPage::tr("Live Mac screen sharing needs a Mac gateway.");
+    const QJsonValue drift = h.value(QStringLiteral("drift"));
+    if (!hbool(QStringLiteral("ok"), true) || !drift.isArray() || !drift.toArray().isEmpty())
+        return ScreenPage::tr("The screen plugin could not verify compatibility with this Hermes version.");
+    if (!hbool(QStringLiteral("enabled"), true))
+        return ScreenPage::tr("Screen sharing is not enabled on the Mac yet.");
+    const QString hblocker = hstr(QStringLiteral("blocker")).isEmpty() ? QString() : plain(hstr(QStringLiteral("blocker")));
+    if (!hblocker.isEmpty())
+        return hblocker;
+    if (status && !status->blocker.isEmpty())
+        return status->blocker;
+    if (!status || !status->supported)
+        return ScreenPage::tr("This bot does not have access to the Mac’s screen.");
+    if (!status->installed || !status->isMac())
+        return ScreenPage::tr("This gateway has not finished loading the Mac screen setup.");
+    const QJsonValue helperValue = h.value(QStringLiteral("helper"));
+    if (!helperValue.isObject() || helperValue.toObject().isEmpty())
+        return ScreenPage::tr("The Mac screen helper has not answered yet. Open Screen to start it.");
+    const QJsonObject helper = helperValue.toObject();
+    if (!helper.value(QStringLiteral("ok")).toBool(true))
+        return ScreenPage::tr("The Mac screen helper has not reported a healthy status yet.");
+    const QJsonObject tcc = helper.value(QStringLiteral("tcc")).toObject();
+    if (!tcc.value(QStringLiteral("screen")).toBool(true))
+        return ScreenPage::tr("Allow Screen Recording for Hermes HQ Screen on the Mac.");
+    if (!hbool(QStringLiteral("control"), true))
+        return ScreenPage::tr("Viewing is ready. Finish setup with Hermes to enable pointer, clicks, and typing.");
+    if (!tcc.value(QStringLiteral("events")).toBool(true))
+        return ScreenPage::tr("Allow Accessibility for Hermes HQ Screen on the Mac to use control.");
+    if (helper.value(QStringLiteral("paused")).toBool())
+        return ScreenPage::tr("Resume sharing from Hermes HQ Screen’s menu on the Mac.");
+    const QString capture = helper.value(QStringLiteral("capture_error")).toString();
+    if (!capture.isEmpty())
+        return plain(capture);
+    if (!status->running)
+        return ScreenPage::tr("The Mac screen helper is ready. Open Screen to start sharing.");
+    return ScreenPage::tr("Viewing and control are ready. Open Screen, then press Take Control to use the pointer and keyboard.");
+}
+
+int hostKind(const QStringList &paths) {
+    static const QStringList macRoots{QStringLiteral("/Users/"), QStringLiteral("/Volumes/"), QStringLiteral("/private/"),
+                                      QStringLiteral("/Applications/"), QStringLiteral("/opt/homebrew/")};
+    for (const QString &path : paths) {
+        if (path.isEmpty())
+            continue;
+        if (path.startsWith(QLatin1String("data:"), Qt::CaseInsensitive) || path.startsWith(QLatin1String("blob:"), Qt::CaseInsensitive)
+            || path.startsWith(QLatin1String("http:"), Qt::CaseInsensitive) || path.startsWith(QLatin1String("https:"), Qt::CaseInsensitive))
+            continue;
+        if (path.size() >= 3 && path.at(0).isLetter() && path.at(1) == QLatin1Char(':')
+            && (path.at(2) == QLatin1Char('\\') || path.at(2) == QLatin1Char('/')))
+            return 2;
+        if (path.contains(QLatin1Char('\\')))
+            return 2;
+        for (const QString &root : macRoots)
+            if (path.startsWith(root))
+                return 1;
+    }
+    return 0;
+}
+
 void registerTypes() {
     qmlRegisterType<ScreenStage>("Lookout", 1, 0, "ScreenStage");
     qmlRegisterUncreatableType<ScreenPage>("Lookout", 1, 0, "ScreenPage", QStringLiteral("backend.screen"));
@@ -614,6 +684,7 @@ void ScreenPage::reset() {
     m_known.clear();
     m_unavailable.clear();
     m_ownHolds.clear();
+    m_setupRequested.clear();
 }
 
 bool ScreenPage::openFor(const QString &profile, const QString &botName) {
@@ -639,6 +710,12 @@ bool ScreenPage::openFor(const QString &profile, const QString &botName) {
     m_paused = false;
     m_health.reset();
     m_healthRoute.clear();
+    m_setupMessage.clear();
+    m_setupError.clear();
+    m_setupBusy = false;
+    m_setupChecking = false;
+    m_controlSetupOpen = false;
+    m_setupHost = 0;
     m_shot.reset();
     m_shotImage = QImage();
     m_shotState = QStringLiteral("searching");
@@ -967,6 +1044,156 @@ void ScreenPage::reconnect() {
 void ScreenPage::copyInstall() {
     if (QClipboard *clip = QGuiApplication::clipboard(); clip && !installCommand().isEmpty())
         clip->setText(installCommand());
+}
+
+// ------------------------------------------------------------------------------------------------ setup card
+
+QString ScreenPage::setupHeading() const {
+    return controlOnlySetup() ? tr("Enable Screen Control") : tr("Set Up Viewing and Control");
+}
+
+QString ScreenPage::setupPrimary() const {
+    if (m_setupBusy)
+        return tr("Opening setup…");
+    if (setupRequested())
+        return tr("Continue with Hermes");
+    if (controlOnlySetup())
+        return tr("Enable control with Hermes");
+    return tr("Set up with Hermes");
+}
+
+bool ScreenPage::enableControlRow() const {
+    if (!mac() || m_state != QLatin1String("live"))
+        return false;
+    if (!m_health)
+        return true;
+    const QJsonObject helper = m_health->value(QStringLiteral("helper")).toObject();
+    return !(m_health->value(QStringLiteral("control")).toBool()
+             && helper.value(QStringLiteral("tcc")).toObject().value(QStringLiteral("events")).toBool());
+}
+
+void ScreenPage::checkSetup() {
+    if (m_setupChecking || m_setupBusy || !m_open || !m_client)
+        return;
+    m_setupChecking = true;
+    m_setupError.clear();
+    emit changed();
+    const QString profile = m_profile;
+    struct Wait {
+        int remaining = 2;
+        std::optional<QJsonObject> health;
+        QString healthError;
+        std::optional<Screen::Status> status;
+        QString statusError;
+    };
+    auto wait = std::make_shared<Wait>();
+    auto finish = [this, wait, profile] {
+        if (--wait->remaining > 0)
+            return;
+        if (!m_open || m_profile != profile)
+            return;
+        m_setupChecking = false;
+        const QJsonObject *health = wait->health ? &*wait->health : nullptr;
+        if (!wait->healthError.isEmpty())
+            m_setupError = wait->healthError;
+        else if (!wait->statusError.isEmpty())
+            m_setupError = wait->statusError;
+        else {
+            m_setupError.clear();
+            m_setupMessage = Screen::readinessMessage(health, wait->status);
+        }
+        emit changed();
+    };
+    auto fetchCheckHealth = std::make_shared<std::function<void(const QStringList &, int)>>();
+    *fetchCheckHealth = [this, wait, finish, fetchCheckHealth](const QStringList &routes, int index) {
+        if (!m_client || index >= routes.size()) {
+            finish();
+            return;
+        }
+        const QString route = routes.at(index);
+        m_client->get(QStringLiteral("/api/plugins/%1/health").arg(route), {}, [this, wait, finish, fetchCheckHealth, routes, index, route](int status, const QByteArray &body) {
+            if (status == 200) {
+                m_healthRoute = route;
+                QJsonObject object;
+                const QJsonDocument doc = QJsonDocument::fromJson(body);
+                if (doc.isObject())
+                    object = doc.object();
+                wait->health = object;
+                finish();
+            } else if (status == 404) {
+                (*fetchCheckHealth)(routes, index + 1);
+            } else {
+                wait->healthError = tr("The gateway didn’t answer.");
+                finish();
+            }
+        });
+    };
+    QStringList routes;
+    if (m_healthRoute == QLatin1String("dispatch-screen"))
+        routes << QStringLiteral("dispatch-screen") << QStringLiteral("hermes-hq-screen");
+    else
+        routes << QStringLiteral("hermes-hq-screen") << QStringLiteral("dispatch-screen");
+    (*fetchCheckHealth)(routes, 0);
+    m_client->call(QStringLiteral("display.status"), QJsonObject{{"profile", profile}},
+                   [this, wait, finish](const QJsonValue &result, const QJsonObject &error) {
+                       if (error.isEmpty()) {
+                           if (const auto parsed = Screen::parseStatus(result))
+                               wait->status = *parsed;
+                           else
+                               wait->statusError = tr("The gateway’s answer couldn’t be read");
+                       } else {
+                           const int code = error.value(QStringLiteral("code")).toInt();
+                           if (code != -32601)
+                               wait->statusError = callMessage(error);
+                       }
+                       finish();
+                   }, m_statusWaitMs);
+}
+
+void ScreenPage::requestSetup() {
+    if (m_setupBusy || !m_open)
+        return;
+    m_setupError.clear();
+    if (!m_setupRequester) {
+        m_setupError = tr("Hermes could not queue the setup request in this chat. Try again.");
+        emit changed();
+        return;
+    }
+    m_setupBusy = true;
+    emit changed();
+    const QString profile = m_profile;
+    const QString setupKey = key();
+    const bool resume = m_setupRequested.contains(setupKey);
+    m_setupRequester(profile, resume, [this, profile, setupKey](const QString &error) {
+        if (!error.isEmpty()) {
+            if (m_open && m_profile == profile) {
+                m_setupBusy = false;
+                m_setupError = error;
+                emit changed();
+            }
+            return;
+        }
+        m_setupRequested.insert(setupKey);
+        if (m_open && m_profile == profile) {
+            m_setupBusy = false;
+            m_setupMessage = tr("Setup was requested in your bot’s chat. Hermes will report any permissions or requirements that still need attention.");
+            emit changed();
+        }
+    });
+}
+
+void ScreenPage::openControlSetup() {
+    if (m_controlSetupOpen)
+        return;
+    m_controlSetupOpen = true;
+    emit changed();
+}
+
+void ScreenPage::closeControlSetup() {
+    if (!m_controlSetupOpen)
+        return;
+    m_controlSetupOpen = false;
+    emit changed();
 }
 
 // ------------------------------------------------------------------------------------------------ the stream
@@ -1488,12 +1715,20 @@ void ScreenPage::pollShots() {
         }
         const QJsonArray sessions = QJsonDocument::fromJson(body).object().value("sessions").toArray();
         QJsonObject newest;
+        QStringList paths;
         m_listed.clear();
         for (const QJsonValue &s : sessions) {
             const QJsonObject o = s.toObject();
             m_listed << o.value("id").toString();
+            if (o.value("cwd").isString())
+                paths << o.value("cwd").toString();
             if (newest.isEmpty() || seconds(o.value("last_active")) > seconds(newest.value("last_active")))
                 newest = o;
+        }
+        const int host = Screen::hostKind(paths);
+        if (host != 0 && host != m_setupHost) {
+            m_setupHost = host;
+            emit changed();
         }
         if (newest.isEmpty()) {
             m_polling = false;

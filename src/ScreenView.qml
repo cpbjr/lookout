@@ -18,6 +18,11 @@ Item {
                                    && Window.window.visibility !== Window.Hidden
     onOnViewChanged: sc.setOnView(onView)
 
+    function showControlSetup() {
+        page.sc.openControlSetup()
+        controlSetup.open()
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: 8
@@ -85,6 +90,15 @@ Item {
                     color: theme.colors.muted
                     wrapMode: Text.Wrap
                 }
+            }
+            Button {
+                objectName: "screenEnableControl"
+                visible: page.sc.enableControlRow
+                flat: true
+                focusPolicy: Qt.NoFocus
+                font.capitalization: Font.MixedCase
+                text: qsTr("Enable Screen Control") + "  ›"
+                onClicked: page.showControlSetup()
             }
         }
 
@@ -246,6 +260,12 @@ Item {
                     font.pixelSize: 12
                     wrapMode: Text.Wrap
                 }
+                ScreenSetupCard {
+                    objectName: "screenSetupCard"
+                    Layout.fillWidth: true
+                    visible: page.sc.state === "screenshots"
+                    screen: page.sc
+                }
             }
         }
 
@@ -299,6 +319,40 @@ Item {
                 focusPolicy: Qt.NoFocus
                 text: qsTr("End Their Control")
                 onClicked: page.sc.endTheirControl()
+            }
+        }
+    }
+
+    Dialog {
+        id: controlSetup
+        objectName: "screenControlSetupDialog"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(560, parent ? parent.width - 48 : 560)
+        modal: true
+        title: qsTr("Screen Control")
+        background: Rectangle { color: theme.background; border.color: theme.colors.selection; radius: theme.radius }
+        onClosed: page.sc.closeControlSetup()
+        contentItem: ColumnLayout {
+            spacing: 10
+            ScrollView {
+                Layout.fillWidth: true
+                Layout.maximumHeight: 420
+                contentWidth: availableWidth
+                clip: true
+                ScreenSetupCard {
+                    objectName: "screenControlSetupCard"
+                    width: parent.width
+                    screen: page.sc
+                }
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                AccentButton {
+                    objectName: "screenControlSetupDone"
+                    text: qsTr("Done")
+                    onClicked: controlSetup.close()
+                }
             }
         }
     }
