@@ -119,7 +119,9 @@ QDateTime nextFire(int hour, int minute, const QStringList &days, const QDateTim
         const QDate date = now.date().addDays(add);
         if (!days.isEmpty() && !days.contains(Days.at(date.dayOfWeek() - 1)))
             continue;
-        const QDateTime at(date, QTime(hour, minute), now.timeZone());
+        QDateTime at = now; // keeps now's own kind of time (local, UTC or a zone), which QDateTime compares by
+        at.setDate(date);
+        at.setTime(QTime(hour, minute));
         if (at > now)
             return at;
     }
