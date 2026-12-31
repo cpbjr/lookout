@@ -1,0 +1,216 @@
+// Lookout: HQ for Hermes agents, as a native Omarchy app.
+// Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
+#include "hoststore.h"
+
+#include <QDateTime>
+#include <QFile>
+#include <QSqlError>
+#include <QSqlQuery>
+#include <QUuid>
+#include <QVariant>
+
+namespace {
+double now() { return QDateTime::currentMSecsSinceEpoch() / 1000.0; }
+} // namespace
+
+HostStore::~HostStore() {
+    if (!m_name.isEmpty()) {
+        QSqlDatabase::database(m_name, false).close();
+        QSqlDatabase::removeDatabase(m_name);
+    }
+}
+
+QSqlDatabase HostStore::db() const { return QSqlDatabase::database(m_name, false); }
+
+bool HostStore::open(const QString &file, QString *error) {
+    m_name = QStringLiteral("lookout-host-") + QUuid::createUuid().toString(QUuid::Id128);
+    QSqlDatabase d = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), m_name);
+    d.setDatabaseName(file);
+    const bool fresh = !QFile::exists(file);
+    if (!d.open()) {
+        *error = d.lastError().text();
+        return false;
+    }
+    QFile::setPermissions(file, QFile::ReadOwner | QFile::WriteOwner);
+    QSqlQuery q(d);
+    q.exec(QStringLiteral("PRAGMA journal_mode=WAL"));
+    q.exec(QStringLiteral("PRAGMA user_version"));
+    const int version = q.next() ? q.value(0).toInt() : 0;
+    if (version > Version) {
+        *error = QStringLiteral("This file was made by a newer Lookout.");
+        d.close();
+        return false;
+    }
+    if (version < 1) {
+        if (!fresh)
+            QFile::copy(file, file + QStringLiteral(".v") + QString::number(version));
+        d.transaction();
+        const QStringList steps{
+            QStringLiteral("CREATE TABLE IF NOT EXISTS bots (name TEXT PRIMARY KEY, display_name TEXT, provider TEXT, base_url TEXT, "
+                           "model TEXT, created REAL)"),
+            QStringLiteral("CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, profile TEXT NOT NULL, title TEXT, hidden INTEGER DEFAULT 0, "
+                           "archived INTEGER DEFAULT 0, pinned INTEGER DEFAULT 0, started REAL, last_active REAL)"),
+            QStringLiteral("CREATE TABLE IF NOT EXISTS rows (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL, role TEXT, "
+                           "content TEXT, timestamp REAL)"),
+            QStringLiteral("CREATE INDEX IF NOT EXISTS rows_by_chat ON rows (chat_id, id)"),
+            QStringLiteral("PRAGMA user_version = 1")};
+        for (const QString &s : steps)
+            if (!q.exec(s)) {
+                *error = q.lastError().text();
+                d.rollback();
+                return false;
+            }
+        d.commit();
+    }
+    return true;
+}
+
+QList<HostStore::Bot> HostStore::bots() const {
+    QList<Bot> out;
+    QSqlQuery q(db());
+    q.exec(QStringLiteral("SELECT name, display_name, provider, base_url, model FROM bots ORDER BY created, name"));
+    while (q.next())
+        out << Bot{q.value(0).toString(), q.value(1).toString(), q.value(2).toString(), q.value(3).toString(), q.value(4).toString()};
+    return out;
+}
+
+std::optional<HostStore::Bot> HostStore::bot(const QString &name) const {
+    for (const Bot &b : bots())
+        if (b.name == name)
+            return b;
+    return std::nullopt;
+}
+
+bool HostStore::saveBot(const Bot &b) {
+    QSqlQuery q(db());
+    q.prepare(QStringLiteral("INSERT INTO bots (name, display_name, provider, base_url, model, created) VALUES (?, ?, ?, ?, ?, ?) "
+                             "ON CONFLICT(name) DO UPDATE SET display_name = excluded.display_name, provider = excluded.provider, "
+                             "base_url = excluded.base_url, model = excluded.model"));
+    q.addBindValue(b.name);
+    q.addBindValue(b.displayName);
+    q.addBindValue(b.provider);
+    q.addBindValue(b.baseUrl);
+    q.addBindValue(b.model);
+    q.addBindValue(now());
+    return q.exec();
+}
+
+bool HostStore::removeBot(const QString &name) {
+    if (bots().size() <= 1)
+        return false; // there is always one Bot
+    QSqlQuery q(db());
+    q.prepare(QStringLiteral("DELETE FROM bots WHERE name = ?"));
+    q.addBindValue(name);
+    return q.exec() && q.numRowsAffected() > 0;
+}
+
+QJsonObject HostStore::chat(const QString &id) const {
+    QSqlQuery q(db());
+    q.prepare(QStringLiteral("SELECT c.id, c.profile, c.title, c.hidden, c.archived, c.pinned, c.started, c.last_active, "
+                             "(SELECT COUNT(*) FROM rows r WHERE r.chat_id = c.id), "
+                             "(SELECT content FROM rows r WHERE r.chat_id = c.id AND r.role = 'user' ORDER BY r.id LIMIT 1), b.model "
+                             "FROM chats c LEFT JOIN bots b ON b.name = c.profile WHERE c.id = ?"));
+    q.addBindValue(id);
+    if (!q.exec() || !q.next())
+        return {};
+    const QString preview = q.value(9).toString().left(60);
+    return {{"id", q.value(0).toString()}, {"profile", q.value(1).toString()}, {"title", q.value(2).isNull() ? QJsonValue() : q.value(2).toString()},
+            {"hidden", q.value(3).toBool()}, {"archived", q.value(4).toBool()}, {"pinned", q.value(5).toBool()},
+            {"started_at", q.value(6).toDouble()}, {"last_active", q.value(7).toDouble()}, {"ended_at", QJsonValue()},
+            {"message_count", q.value(8).toInt()}, {"tool_call_count", 0}, {"preview", preview.isEmpty() ? QJsonValue() : preview},
+            {"source", "desktop"}, {"model", q.value(10).toString()}, {"is_default_profile", q.value(1).toString() == u"default"},
+            {"unread", false}, {"cwd", QJsonValue()}, {"project_id", QJsonValue()}};
+}
+
+QJsonArray HostStore::chats(const QString &profile, bool hidden) const {
+    QSqlQuery q(db());
+    q.prepare(profile.isEmpty() ? QStringLiteral("SELECT id FROM chats WHERE hidden = ? ORDER BY last_active DESC")
+                                : QStringLiteral("SELECT id FROM chats WHERE hidden = ? AND profile = ? ORDER BY last_active DESC"));
+    q.addBindValue(hidden ? 1 : 0);
+    if (!profile.isEmpty())
+        q.addBindValue(profile);
+    QJsonArray out;
+    if (q.exec())
+        while (q.next())
+            out << chat(q.value(0).toString());
+    return out;
+}
+
+QString HostStore::createChat(const QString &profile, const QString &title, bool hidden) {
+    const QString id = QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd_HHmmss_")) + QUuid::createUuid().toString(QUuid::Id128).left(8);
+    QSqlQuery q(db());
+    q.prepare(QStringLiteral("INSERT INTO chats (id, profile, title, hidden, started, last_active) VALUES (?, ?, ?, ?, ?, ?)"));
+    q.addBindValue(id);
+    q.addBindValue(profile);
+    q.addBindValue(title.isEmpty() ? QVariant() : QVariant(title));
+    q.addBindValue(hidden ? 1 : 0);
+    q.addBindValue(now());
+    q.addBindValue(now());
+    return q.exec() ? id : QString();
+}
+
+bool HostStore::renameChat(const QString &id, const QString &title) {
+    QSqlQuery q(db());
+    q.prepare(QStringLiteral("UPDATE chats SET title = ? WHERE id = ?"));
+    q.addBindValue(title.trimmed().isEmpty() ? QVariant() : QVariant(title.trimmed().left(200)));
+    q.addBindValue(id);
+    return q.exec() && q.numRowsAffected() > 0;
+}
+
+bool HostStore::archiveChat(const QString &id, bool archived) {
+    QSqlQuery q(db());
+    q.prepare(QStringLiteral("UPDATE chats SET archived = ? WHERE id = ?"));
+    q.addBindValue(archived ? 1 : 0);
+    q.addBindValue(id);
+    return q.exec() && q.numRowsAffected() > 0;
+}
+
+bool HostStore::removeChat(const QString &id) {
+    QSqlQuery q(db());
+    q.prepare(QStringLiteral("DELETE FROM rows WHERE chat_id = ?"));
+    q.addBindValue(id);
+    q.exec();
+    q.prepare(QStringLiteral("DELETE FROM chats WHERE id = ?"));
+    q.addBindValue(id);
+    return q.exec() && q.numRowsAffected() > 0;
+}
+
+QJsonArray HostStore::rows(const QString &chat, int limit, int offset, bool latest) const {
+    QSqlQuery q(db());
+    q.prepare(latest ? QStringLiteral("SELECT id, role, content, timestamp FROM (SELECT * FROM rows WHERE chat_id = ? ORDER BY id DESC "
+                                      "LIMIT ? OFFSET ?) ORDER BY id")
+                     : QStringLiteral("SELECT id, role, content, timestamp FROM rows WHERE chat_id = ? ORDER BY id LIMIT ? OFFSET ?"));
+    q.addBindValue(chat);
+    q.addBindValue(limit);
+    q.addBindValue(offset);
+    QJsonArray out;
+    if (q.exec())
+        while (q.next())
+            out << QJsonObject{{"id", q.value(0).toLongLong()}, {"session_id", chat}, {"role", q.value(1).toString()},
+                               {"content", q.value(2).toString()}, {"timestamp", q.value(3).toDouble()}};
+    return out;
+}
+
+qint64 HostStore::addRow(const QString &chat, const QString &role, const QString &content) {
+    QSqlQuery q(db());
+    q.prepare(QStringLiteral("INSERT INTO rows (chat_id, role, content, timestamp) VALUES (?, ?, ?, ?)"));
+    q.addBindValue(chat);
+    q.addBindValue(role);
+    q.addBindValue(content);
+    q.addBindValue(now());
+    if (!q.exec())
+        return -1;
+    const qint64 id = q.lastInsertId().toLongLong();
+    q.prepare(QStringLiteral("UPDATE chats SET last_active = ? WHERE id = ?"));
+    q.addBindValue(now());
+    q.addBindValue(chat);
+    q.exec();
+    return id;
+}
+
+int HostStore::rowCount(const QString &chat) const {
+    QSqlQuery q(db());
+    q.prepare(QStringLiteral("SELECT COUNT(*) FROM rows WHERE chat_id = ?"));
+    q.addBindValue(chat);
+    return q.exec() && q.next() ? q.value(0).toInt() : 0;
+}

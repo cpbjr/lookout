@@ -26,7 +26,8 @@ Bots on this computer, and the host saves as one more gateway, **This computer**
   `~/.local/share/lookout/host/token` (0600). The port and token never leave the computer; a phone or another computer
   can't reach it.
 - **Data** lives in `~/.local/share/lookout/host/`: `host.db` (SQLite through Qt SQL, WAL, 0600, `user_version`
-  migrated once per step, an older file copied first) and API keys in the keyring, never in the database.
+  migrated once per step, an older file copied first). API keys are never in the database: for now they are in
+  `keys.json` (0600) beside it, by Bot, and they move to the keyring with the setup sheet.
 - **Folders:** each Bot works in `~/Lookout/Bots/<bot>` unless you pick another.
 
 ## What a Bot can do
@@ -35,6 +36,13 @@ As in HQ 2: read and write files in its folder, run commands, search the web and
 something, runs a command or leaves the folder asks first, with Lookout's own approval card; Allow for this chat covers
 the same command in the same folder, never a program. Full access (no asking) is a per-Bot choice made in Lookout's
 Bot settings, never from a message. Requests expire after 30 minutes, and silence is never a yes.
+
+## Where it stands
+
+- Step 1's host answers sign-in, the socket, Bots (`profiles.list`), new and resumed chats, streamed replies with
+  Stop, history, the chat list, renaming, archiving and deleting. Anything else answers that Bots on this computer
+  can't do it yet. `ownBotsChatOnThisComputer` signs Lookout in to it and chats through a fake model.
+- Next in step 1: Run Bots on this computer in Lookout (start the host, save it as a gateway, the setup sheet).
 
 ## Order of work
 

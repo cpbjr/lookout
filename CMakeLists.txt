@@ -9,7 +9,7 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Qml Quick QuickControls2 DBus WebSockets Svg Multimedia Test)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Qml Quick QuickControls2 DBus WebSockets Svg Multimedia Sql Test)
 # The keyring, through the Secret Service (gnome-keyring on Omarchy).
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(LIBSECRET REQUIRED IMPORTED_TARGET libsecret-1)
@@ -50,13 +50,23 @@ endif()
 add_executable(lookout src/main.cpp src/resources.qrc)
 target_link_libraries(lookout PRIVATE lookout_core)
 
+# Bots on this computer (docs/own-bots.md): lookout-host, which answers Lookout as a gateway does, on 127.0.0.1 only.
+file(GLOB lookout_host_sources CONFIGURE_DEPENDS host/*.cpp host/*.h)
+list(REMOVE_ITEM lookout_host_sources ${CMAKE_SOURCE_DIR}/host/main.cpp)
+add_library(lookout_host_core STATIC ${lookout_host_sources})
+target_include_directories(lookout_host_core PUBLIC host)
+target_link_libraries(lookout_host_core PUBLIC Qt6::Core Qt6::Network Qt6::Sql)
+target_compile_options(lookout_host_core PUBLIC -Wall -Wextra)
+add_executable(lookout-host host/main.cpp)
+target_link_libraries(lookout-host PRIVATE lookout_host_core)
+
 # The tests load the real Main.qml, so they carry the resources too.
 # A package build leaves them out (-DLOOKOUT_TESTS=OFF).
 option(LOOKOUT_TESTS "Build the tests" ON)
 if(LOOKOUT_TESTS)
   enable_testing()
   add_executable(lookout_tests tests/lookout_tests.cpp src/resources.qrc)
-  target_link_libraries(lookout_tests PRIVATE lookout_core Qt6::Test)
+  target_link_libraries(lookout_tests PRIVATE lookout_core lookout_host_core Qt6::Test)
   add_test(NAME lookout_tests COMMAND lookout_tests)
   set_tests_properties(lookout_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen TIMEOUT 900)
 endif()
@@ -64,7 +74,7 @@ endif()
 # `cmake --install build --prefix ~/.local` puts the app in the launcher
 # before it is packaged; a package installs the same files under /usr.
 include(GNUInstallDirs)
-install(TARGETS lookout RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS lookout lookout-host RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES share/lookout.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES share/lookout.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
 install(FILES LICENSE NOTICE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/lookout)

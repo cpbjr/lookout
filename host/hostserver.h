@@ -1,0 +1,69 @@
+// Lookout: HQ for Hermes agents, as a native Omarchy app.
+// Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
+#pragma once
+
+#include "hostmodel.h"
+#include "hoststore.h"
+
+#include <QHash>
+#include <QJsonObject>
+#include <QNetworkAccessManager>
+#include <QObject>
+#include <QPointer>
+#include <QSet>
+#include <QTcpServer>
+
+class QTcpSocket;
+
+// Bots on this computer (docs/own-bots.md): the part of Hermes' gateway that Lookout uses, answered here on
+// 127.0.0.1 only, so every Lookout page works with them. Sign-in is the one account "lookout" with the password
+// in the data folder's token file (0600); nothing else is ever accepted.
+class HostServer : public QObject {
+    Q_OBJECT
+public:
+    // `dataDir` holds host.db, token and keys.json; created 0700 if missing.
+    explicit HostServer(const QString &dataDir, QObject *parent = nullptr);
+    ~HostServer() override;
+    bool start(quint16 port, QString *error);
+    quint16 port() const { return m_server.serverPort(); }
+    QString password() const { return m_password; }
+    static constexpr const char *Username = "lookout";
+    HostStore &store() { return m_store; }
+    // The key a Bot's model takes, from keys.json (0600), by Bot.
+    QString keyFor(const QString &bot) const;
+
+private:
+    struct Client {
+        QTcpSocket *socket = nullptr;
+        QByteArray buffer;
+        bool websocket = false;
+    };
+    struct Run {
+        QPointer<ModelRun> model;
+        QString bot;
+        QStringList waiting; // messages sent while it answered, taken one by one afterwards
+    };
+    void readable(QTcpSocket *socket);
+    void http(QTcpSocket *socket, const QByteArray &method, const QString &target, const QHash<QByteArray, QByteArray> &headers,
+              const QByteArray &body);
+    void respond(QTcpSocket *socket, int status, const QJsonObject &body, const QList<QByteArray> &extra = {});
+    bool signedIn(const QHash<QByteArray, QByteArray> &headers) const;
+    void frames(Client &client);
+    void sendText(QTcpSocket *socket, const QByteArray &text);
+    void rpc(QTcpSocket *socket, const QJsonObject &message);
+    QJsonObject call(const QString &method, const QJsonObject &params, int *code, QString *error);
+    void emitEvent(const QString &type, const QString &session, const QJsonObject &payload = {});
+    QJsonObject info(const QString &bot) const;
+    QJsonObject profiles() const;
+    void answer(const QString &chat);
+    QString defaultBot() const;
+
+    QString m_dir, m_password;
+    QTcpServer m_server;
+    HostStore m_store;
+    QNetworkAccessManager m_network;
+    QHash<QTcpSocket *, Client> m_clients;
+    QSet<QString> m_sessions, m_tickets;
+    QHash<QString, Run> m_runs;            // by chat
+    QHash<QString, QJsonObject> m_receipts; // prompt.submit answers, by submission id
+};

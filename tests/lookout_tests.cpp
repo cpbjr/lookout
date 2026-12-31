@@ -38,6 +38,7 @@
 #include <QMutex>
 #include <QProcess>
 #include <QTcpServer>
+#include <QTcpSocket>
 #include <QUrl>
 #include <QUrlQuery>
 
@@ -51,6 +52,7 @@
 #include "promptlibrary.h"
 #include "sheets.h"
 #include "workbook.h"
+#include "hostserver.h"
 #include "gbrain.h"
 #include "gptlive.h"
 #include "echo.h"
@@ -746,6 +748,101 @@ class LookoutTests : public QObject {
 
 private slots:
     void initTestCase() { QQuickStyle::setStyle("Material"); }
+
+    // Bots on this computer (docs/own-bots.md): Lookout signs in to its own host as to any gateway and chats there.
+    void ownBotsChatOnThisComputer() {
+        // A fake model provider on a free port.
+        QTcpServer probe;
+        QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
+        const quint16 modelPort = probe.serverPort();
+        probe.close();
+        QProcess model;
+        model.start("python3", {QFINDTESTDATA("fixtures/gateways/fake-model.py"), "--port", QString::number(modelPort)});
+        QVERIFY(model.waitForStarted());
+        const auto cleanup = qScopeGuard([&] { model.kill(); model.waitForFinished(); });
+        QTRY_VERIFY_WITH_TIMEOUT([&] { QTcpSocket s; s.connectToHost(QHostAddress::LocalHost, modelPort); return s.waitForConnected(200); }(), 5000);
+        const auto seen = [&] {
+            QNetworkAccessManager network;
+            QNetworkReply *reply = network.get(QNetworkRequest(QUrl(QString("http://127.0.0.1:%1/__state").arg(modelPort))));
+            QSignalSpy done(reply, &QNetworkReply::finished);
+            done.wait(5000);
+            const QJsonArray all = QJsonDocument::fromJson(reply->readAll()).object().value("seen").toArray();
+            reply->deleteLater();
+            return all;
+        };
+
+        QTemporaryDir dir;
+        HostServer host(dir.path() + "/host");
+        QString error;
+        QVERIFY2(host.start(0, &error), qPrintable(error));
+        // Only this computer, with its own password, kept 0600.
+        QCOMPARE(QFileInfo(dir.path() + "/host/token").permissions() & (QFile::ReadGroup | QFile::ReadOther), QFile::Permissions());
+        QCOMPARE(QFileInfo(dir.path() + "/host/host.db").permissions() & (QFile::ReadGroup | QFile::ReadOther), QFile::Permissions());
+        QVERIFY(host.password().size() >= 20);
+        QCOMPARE(host.store().bots().size(), 1);
+        host.store().saveBot({"default", "Lookout", "openai", QString("http://127.0.0.1:%1/v1").arg(modelPort), "llama3.2"});
+
+        Backend backend;
+        backend.start({"This computer", QUrl(QString("http://127.0.0.1:%1").arg(host.port())), "lookout"}, host.password());
+        QTRY_COMPARE_WITH_TIMEOUT(backend.status(), QString("connected"), 10000);
+        QTRY_COMPARE(backend.botName(), QString("Lookout"));
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QVERIFY(backend.send("hello there"));
+        auto *messages = backend.messages();
+        QTRY_VERIFY_WITH_TIMEOUT(messages->count() >= 2 && !messages->at(messages->count() - 1).streaming && !backend.busy(), 10000);
+        QCOMPARE(messages->at(messages->count() - 2).text, QString("hello there"));
+        QCOMPARE(messages->at(messages->count() - 1).kind, QString("assistant"));
+        QCOMPARE(messages->at(messages->count() - 1).text, QString("Hi from your own Bot. You said: hello there."));
+        QJsonArray asked = seen();
+        QCOMPARE(asked.size(), 1);
+        QCOMPARE(asked.at(0).toObject().value("model").toString(), QString("llama3.2"));
+        // The model hears the chat so far, with the Bot's instructions first.
+        QCOMPARE(asked.at(0).toObject().value("messages").toArray().first().toObject().value("role").toString(), QString("system"));
+
+        // A second message carries the first exchange.
+        QVERIFY(backend.send("and again"));
+        QTRY_VERIFY_WITH_TIMEOUT(messages->count() >= 4 && !messages->at(messages->count() - 1).streaming && !backend.busy(), 10000);
+        QCOMPARE(messages->at(messages->count() - 1).text, QString("Hi from your own Bot. You said: and again."));
+        asked = seen();
+        QCOMPARE(asked.at(1).toObject().value("messages").toArray().size(), 4); // its instructions, both turns, the new message
+        // What was said is kept: the host's history has both turns.
+        const QString chat = host.store().chats("default").first().toObject().value("id").toString();
+        QCOMPARE(host.store().rowCount(chat), 4);
+
+        // A refused key is said in words.
+        QFile keys(dir.path() + "/host/keys.json");
+        QVERIFY(keys.open(QIODevice::WriteOnly));
+        keys.write(R"({"default": "wrong-key"})");
+        keys.close();
+        QVERIFY(backend.send("one more"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && messages->at(messages->count() - 1).kind == "error", 10000);
+        QCOMPARE(messages->at(messages->count() - 1).text, QString("The model provider refused the key. Check it in Bots on this computer."));
+
+        // Stop ends a reply, and what it said so far stays.
+        keys.remove();
+        QVERIFY(backend.send("slow reply please"));
+        QTRY_VERIFY_WITH_TIMEOUT(messages->at(messages->count() - 1).kind == "assistant" && !messages->at(messages->count() - 1).text.isEmpty(), 10000);
+        backend.stop();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 10000);
+        const QString partial = messages->at(messages->count() - 1).text;
+        QVERIFY(QString("Hi from your own Bot. You said: slow reply please.").startsWith(partial));
+        QVERIFY(partial.size() < 40);
+
+        // Another account, or the wrong password, never gets in.
+        QNetworkAccessManager network;
+        QNetworkRequest login(QUrl(QString("http://127.0.0.1:%1/auth/password-login").arg(host.port())));
+        login.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+        QNetworkReply *refused = network.post(login, R"({"provider": "lookout", "username": "lookout", "password": "guess"})");
+        QSignalSpy done(refused, &QNetworkReply::finished);
+        QVERIFY(done.wait(5000));
+        QCOMPARE(refused->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(), 401);
+        refused->deleteLater();
+        QNetworkReply *chats = network.get(QNetworkRequest(QUrl(QString("http://127.0.0.1:%1/api/profiles/sessions").arg(host.port()))));
+        QSignalSpy listed(chats, &QNetworkReply::finished);
+        QVERIFY(listed.wait(5000));
+        QCOMPARE(chats->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(), 401);
+        chats->deleteLater();
+    }
 
     void gatewaySignsInAndStreamsAReply() {
         Gateway gateway;
