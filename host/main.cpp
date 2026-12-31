@@ -17,7 +17,7 @@ int main(int argc, char **argv) {
     parser.addHelpOption();
     parser.addOption({QStringLiteral("data"), QStringLiteral("The folder its chats and settings live in."), QStringLiteral("folder"),
                       QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/lookout/host")});
-    parser.addOption({QStringLiteral("port"), QStringLiteral("The port on 127.0.0.1 (0: one that is free)."), QStringLiteral("port"), QStringLiteral("0")});
+    parser.addOption({QStringLiteral("port"), QStringLiteral("The port on 127.0.0.1 (0: one that is free)."), QStringLiteral("port"), QString::number(HostServer::Port)});
     parser.process(app);
     HostServer server(parser.value(QStringLiteral("data")));
     QString error;
@@ -25,6 +25,7 @@ int main(int argc, char **argv) {
         std::fprintf(stderr, "lookout-host: %s\n", qPrintable(error));
         return 1;
     }
+    QObject::connect(&server, &HostServer::quitAsked, &app, &QCoreApplication::quit);
     std::printf("%u\n", unsigned(server.port()));
     std::fflush(stdout);
     return app.exec();

@@ -1073,6 +1073,16 @@ Needs a Hermes host with HQ's GBrain add-on (hermes-hq-gbrain). Without it, step
 5. Turn Recall by Itself on, then Refresh: it stays on.
 6. In a chat, the attach menu's Ask GBrain…: type a question, Find Sources lists Shared facts and pages (none of your Private facts); Add to Draft puts the question in the message box without sending. When the reply links a GBrain page, clicking the link opens it, and Back returns to the chat.
 
+## O75: Run Bots on this computer (Phase 7)
+
+Needs a model: Ollama running on this computer (`ollama serve`, with a model pulled), or an API key.
+
+1. Settings, under Gateways: Run Bots on this computer. Lookout switches to the gateway This computer and opens Bots on This Computer.
+2. Pick Ollama on this computer and the model you pulled (or a provider and paste its key), then Save.
+3. Send a message: the reply streams in. Stop ends it partway, and what it said stays.
+4. Quit Lookout and open it again: it starts the Bots again by itself and the chat is still there.
+5. Settings: Bots on this computer… shows the model; a saved key is never shown again.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

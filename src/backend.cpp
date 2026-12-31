@@ -3,6 +3,7 @@
 #include "diagnostics.h"
 #include "backend.h"
 #include "gbrain.h"
+#include "ownbots.h"
 #include "sheets.h"
 #include "voicerecord.h"
 #include "gptlive.h"
@@ -1668,6 +1669,14 @@ QString Backend::status() const {
 }
 
 void Backend::start(const GatewayConfig &config) {
+    // Bots on this computer: their program is started first if it isn't running, and its own password is the one.
+    if (OwnBots::isOwn(config)) {
+        m_ownBots.ensureRunning([this, config](const QString &password) {
+            if (!password.isEmpty())
+                start(config, password);
+        });
+        return;
+    }
     std::optional<QString> password;
     if (m_secrets)
         password = m_secrets->lookup(config.name);
@@ -3888,6 +3897,26 @@ void Backend::reloadGateways() {
     } else {
         start(m_saved.first());
     }
+}
+
+void Backend::runOwnBots() {
+    m_ownBots.ensureRunning([this](const QString &password) {
+        if (password.isEmpty())
+            return; // ownBots.error says why
+        const GatewayConfig own{OwnBots::Name, m_ownBots.url(), OwnBots::Username};
+        if (m_secrets)
+            m_secrets->store(own.name, password);
+        if (!m_gatewaysPath.isEmpty())
+            m_saved = readGateways(m_gatewaysPath);
+        m_saved.erase(std::remove_if(m_saved.begin(), m_saved.end(), [&](const GatewayConfig &c) { return c.name == own.name; }), m_saved.end());
+        m_saved.prepend(own);
+        if (!m_gatewaysPath.isEmpty())
+            writeGateways(m_gatewaysPath, m_saved);
+        emit gatewaysChanged();
+        leaveGateway();
+        start(own, password);
+        m_ownBots.loadBot();
+    });
 }
 
 bool Backend::use(const QString &name) {

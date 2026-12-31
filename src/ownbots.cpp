@@ -1,0 +1,124 @@
+// Lookout: HQ for Hermes agents, as a native Omarchy app.
+// Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
+#include "ownbots.h"
+
+#include "backend.h"
+
+#include <QCoreApplication>
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QNetworkReply>
+#include <QProcess>
+#include <QStandardPaths>
+#include <QTcpSocket>
+#include <QTimer>
+
+OwnBots::OwnBots(QObject *parent) : QObject(parent) {
+    m_dir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/lookout/host");
+}
+
+QString OwnBots::program() const {
+    if (!m_program.isEmpty())
+        return m_program;
+    const QString beside = QStandardPaths::findExecutable(QStringLiteral("lookout-host"), {QCoreApplication::applicationDirPath()});
+    return beside.isEmpty() ? QStandardPaths::findExecutable(QStringLiteral("lookout-host")) : beside;
+}
+
+QUrl OwnBots::url() const { return QUrl(QStringLiteral("http://127.0.0.1:%1").arg(Port)); }
+
+bool OwnBots::isOwn(const GatewayConfig &config) {
+    return config.username == Username && config.url.host() == u"127.0.0.1" && config.url.port() == Port;
+}
+
+QString OwnBots::password() const {
+    QFile file(m_dir + QStringLiteral("/token"));
+    return file.open(QIODevice::ReadOnly) ? QString::fromLatin1(file.readAll()).trimmed() : QString();
+}
+
+void OwnBots::ensureRunning(std::function<void(const QString &)> done) {
+    QTcpSocket probe;
+    probe.connectToHost(QHostAddress::LocalHost, Port);
+    if (probe.waitForConnected(300) && !password().isEmpty()) {
+        done(password());
+        return;
+    }
+    if (program().isEmpty()) {
+        m_error = tr("Lookout's Bots program isn't installed. Install Lookout again to run Bots on this computer.");
+        emit changed();
+        done({});
+        return;
+    }
+    if (!QProcess::startDetached(program(), {QStringLiteral("--data"), m_dir, QStringLiteral("--port"), QString::number(Port)})) {
+        m_error = tr("Couldn't start Bots on this computer.");
+        emit changed();
+        done({});
+        return;
+    }
+    wait(30, std::move(done));
+}
+
+void OwnBots::wait(int left, std::function<void(const QString &)> done) {
+    QTcpSocket probe;
+    probe.connectToHost(QHostAddress::LocalHost, Port);
+    if (probe.waitForConnected(100) && !password().isEmpty()) {
+        m_error.clear();
+        emit changed();
+        done(password());
+        return;
+    }
+    if (left <= 0) {
+        m_error = tr("Bots on this computer didn't start. Another program may be using port %1.").arg(Port);
+        emit changed();
+        done({});
+        return;
+    }
+    QTimer::singleShot(200, this, [this, left, done = std::move(done)]() mutable { wait(left - 1, std::move(done)); });
+}
+
+void OwnBots::quit() {
+    QNetworkRequest request(QUrl(url().toString() + QStringLiteral("/api/host/quit")));
+    request.setRawHeader("Authorization", "Bearer " + password().toLatin1());
+    QNetworkReply *reply = m_network.post(request, QByteArray());
+    connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
+}
+
+void OwnBots::loadBot() {
+    QNetworkRequest request(QUrl(url().toString() + QStringLiteral("/api/host/bot")));
+    request.setRawHeader("Authorization", "Bearer " + password().toLatin1());
+    QNetworkReply *reply = m_network.get(request);
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 200)
+            m_bot = QJsonDocument::fromJson(reply->readAll()).object().toVariantMap();
+        emit changed();
+    });
+}
+
+void OwnBots::saveBot(const QString &provider, const QString &address, const QString &model, const QString &key, bool clearKey) {
+    QJsonObject body{{"provider", provider}, {"base_url", address.trimmed()}, {"model", model.trimmed()}};
+    if (!key.trimmed().isEmpty() || clearKey)
+        body.insert("key", clearKey ? QString() : key.trimmed());
+    QNetworkRequest request(QUrl(url().toString() + QStringLiteral("/api/host/bot")));
+    request.setRawHeader("Authorization", "Bearer " + password().toLatin1());
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    m_busy = true;
+    emit changed();
+    QNetworkReply *reply = m_network.post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        m_busy = false;
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QString said = QJsonDocument::fromJson(reply->readAll()).object().value("detail").toString();
+        if (status == 200) {
+            m_error.clear();
+            loadBot();
+            emit saved(true, tr("Saved. Your next message goes to this model."));
+        } else {
+            m_error = status == 0 ? tr("Bots on this computer aren't running. Open Lookout again to start them.")
+                                  : said.isEmpty() ? tr("Couldn't save this Bot.") : said;
+            emit changed();
+            emit saved(false, m_error);
+        }
+    });
+}

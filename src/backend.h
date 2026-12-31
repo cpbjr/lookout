@@ -61,6 +61,7 @@
 #include "asks.h"
 #include "briefs.h"
 #include "gbrain.h"
+#include "ownbots.h"
 #include "coding.h"
 #include "deviceaccess.h"
 #include "transcript.h"
@@ -311,6 +312,9 @@ class Backend : public QObject {
     Q_PROPERTY(BriefsPage *briefs READ briefs CONSTANT)
     // GBrain: a bot's knowledge base, through HQ's GBrain add-on (gbrain.h).
     Q_PROPERTY(GBrainPage *gbrain READ gbrain CONSTANT)
+    // Run Bots on this computer (docs/own-bots.md).
+    Q_PROPERTY(OwnBots *ownBots READ ownBots CONSTANT)
+    Q_PROPERTY(bool usingOwnBots READ usingOwnBots NOTIFY gatewayChanged)
     Q_PROPERTY(DeviceAccessPage *deviceAccess READ deviceAccess CONSTANT)
     // The selected project's chats by status, when any has a pull request: [{title, count}], Needs You first.
     Q_PROPERTY(QVariantList pipeline READ pipeline NOTIFY pipelineChanged)
@@ -611,6 +615,10 @@ public:
     JobsPage *jobs() { return &m_jobs; }
     BriefsPage *briefs() { return &m_briefs; }
     GBrainPage *gbrain() { return &m_gbrain; }
+    OwnBots *ownBots() { return &m_ownBots; }
+    bool usingOwnBots() const { return OwnBots::isOwn(m_config); }
+    // Starts Bots on this computer, saves them as the gateway "This computer" and moves the chat there.
+    Q_INVOKABLE void runOwnBots();
     DeviceAccessPage *deviceAccess() { return &m_deviceAccess; }
     QVariantList pipeline() const { return m_pipeline; }
     KanbanPage *kanban() { return &m_kanban; }
@@ -1141,6 +1149,7 @@ private:
     JobsPage m_jobs{&m_client};
     BriefsPage m_briefs{&m_client};
     GBrainPage m_gbrain{&m_client};
+    OwnBots m_ownBots;
     DeviceAccessPage m_deviceAccess{&m_client};
     KanbanPage m_kanban{&m_client, &m_botModel};
     TasksPage m_tasks{&m_client, &m_botModel};

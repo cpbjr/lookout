@@ -28,9 +28,14 @@ public:
     quint16 port() const { return m_server.serverPort(); }
     QString password() const { return m_password; }
     static constexpr const char *Username = "lookout";
+    // The port Lookout starts it on, so its saved address stays the same.
+    static constexpr quint16 Port = 18942;
     HostStore &store() { return m_store; }
     // The key a Bot's model takes, from keys.json (0600), by Bot.
     QString keyFor(const QString &bot) const;
+
+signals:
+    void quitAsked();
 
 private:
     struct Client {

@@ -1,0 +1,122 @@
+// Lookout: HQ for Hermes agents, as a native Omarchy app.
+// Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+// Bots on this computer (docs/own-bots.md): which model the Bot asks, and its key. Ollama on this computer needs
+// no key; any other provider takes the key you paste, kept on this computer only and never shown again.
+Dialog {
+    id: sheet
+    objectName: "ownBotsSheet"
+    parent: Overlay.overlay
+    anchors.centerIn: parent
+    modal: true
+    width: Math.min(parent ? parent.width - 40 : 520, 520)
+    title: qsTr("Bots on This Computer")
+    readonly property var own: backend.ownBots
+    readonly property var choices: [
+        { provider: "openai", name: qsTr("Ollama on this computer"), address: "http://127.0.0.1:11434/v1", model: "llama3.2", key: false },
+        { provider: "openai", name: qsTr("OpenAI"), address: "https://api.openai.com/v1", model: "gpt-5", key: true },
+        { provider: "anthropic", name: qsTr("Anthropic"), address: "", model: "claude-sonnet-5", key: true },
+        { provider: "openai", name: qsTr("OpenRouter"), address: "https://openrouter.ai/api/v1", model: "", key: true },
+        { provider: "openai", name: qsTr("Another address"), address: "", model: "", key: true }]
+    readonly property var choice: choices[pick.currentIndex] || choices[0]
+    property string said: ""
+
+    function ask() {
+        said = ""
+        key.text = ""
+        own.loadBot()
+        open()
+    }
+    // The saved Bot, shown as the choice it matches.
+    function showSaved() {
+        const b = own.bot
+        if (!b || !b.provider)
+            return
+        let at = choices.findIndex(c => c.provider === b.provider && c.address === (b.base_url || ""))
+        if (at < 0)
+            at = b.provider === "anthropic" ? 2 : 4
+        pick.currentIndex = at
+        address.text = b.base_url || ""
+        model.text = b.model || ""
+    }
+    Connections {
+        target: sheet.own
+        function onChanged() { if (sheet.opened && !sheet.own.busy) sheet.showSaved() }
+        function onSaved(ok, words) {
+            sheet.said = words
+            if (ok)
+                key.text = ""
+        }
+    }
+
+    footer: DialogButtonBox {
+        Button {
+            text: qsTr("Close")
+            DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+        }
+        Button {
+            objectName: "ownBotsSave"
+            text: qsTr("Save")
+            highlighted: true
+            enabled: !sheet.own.busy && model.text.trim().length > 0
+                     && (sheet.choice.provider === "anthropic" || address.text.trim().length > 0)
+            onClicked: sheet.own.saveBot(sheet.choice.provider, address.text, model.text, key.text, false)
+        }
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 8
+        Label {
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            color: theme.colors.muted
+            text: qsTr("Your Bot runs in Lookout on this computer and asks the model you choose here.")
+        }
+        ComboBox {
+            id: pick
+            objectName: "ownBotsProvider"
+            Layout.fillWidth: true
+            model: sheet.choices.map(c => c.name)
+            onActivated: {
+                address.text = sheet.choice.address
+                if (sheet.choice.model.length > 0)
+                    model.text = sheet.choice.model
+            }
+        }
+        TextField {
+            id: address
+            objectName: "ownBotsAddress"
+            Layout.fillWidth: true
+            visible: sheet.choice.provider !== "anthropic"
+            placeholderText: qsTr("Address, like https://example.com/v1")
+            selectByMouse: true
+        }
+        TextField {
+            id: model
+            objectName: "ownBotsModel"
+            Layout.fillWidth: true
+            placeholderText: qsTr("Model")
+            selectByMouse: true
+        }
+        TextField {
+            id: key
+            objectName: "ownBotsKey"
+            Layout.fillWidth: true
+            visible: sheet.choice.key
+            echoMode: TextInput.Password
+            placeholderText: sheet.own.bot && sheet.own.bot.has_key ? qsTr("Key saved. Paste a new one to change it.") : qsTr("API key")
+        }
+        Label {
+            objectName: "ownBotsSaid"
+            Layout.fillWidth: true
+            visible: text.length > 0
+            wrapMode: Text.Wrap
+            color: sheet.own.error.length > 0 ? theme.colors.red : theme.colors.muted
+            text: sheet.own.error.length > 0 ? sheet.own.error : sheet.said
+        }
+    }
+}

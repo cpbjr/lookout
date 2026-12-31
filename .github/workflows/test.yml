@@ -63,6 +63,7 @@ jobs:
           namcap packaging/arch/lookout-*.pkg.tar.zst
           pacman -U --noconfirm packaging/arch/lookout-*.pkg.tar.zst
           lookout --version
+          test -x /usr/bin/lookout-host
           test -f /usr/share/lookout/omarchy-plugin/lookout.bar/manifest.json
           test -f /usr/share/systemd/user/lookout.service
           grep -qx 'ExecStart=/usr/bin/lookout --background' /usr/share/systemd/user/lookout.service
@@ -70,3 +71,4 @@ jobs:
           pacman -R --noconfirm lookout
           ! test -e /usr/share/lookout
           ! test -e /usr/bin/lookout
+          ! test -e /usr/bin/lookout-host

@@ -1,0 +1,61 @@
+// Lookout: HQ for Hermes agents, as a native Omarchy app.
+// Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
+#pragma once
+
+#include <QNetworkAccessManager>
+#include <QObject>
+#include <QString>
+#include <QUrl>
+#include <QVariantMap>
+#include <functional>
+
+struct GatewayConfig;
+
+// Run Bots on this computer (docs/own-bots.md), from Lookout's side: starts lookout-host when it isn't running,
+// reads its password, and sets the Bot's model and key through it. The host answers on 127.0.0.1 only.
+class OwnBots : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(bool available READ available CONSTANT)
+    Q_PROPERTY(bool busy READ busy NOTIFY changed)
+    Q_PROPERTY(QString error READ error NOTIFY changed)
+    Q_PROPERTY(QVariantMap bot READ bot NOTIFY changed)
+
+public:
+    static constexpr quint16 Port = 18942;
+    static inline const QString Name = QStringLiteral("This computer");
+    static inline const QString Username = QStringLiteral("lookout");
+    explicit OwnBots(QObject *parent = nullptr);
+    // Where it keeps its chats and password; and the program, beside Lookout or on PATH.
+    void setDataDir(const QString &dir) { m_dir = dir; }
+    void setProgram(const QString &program) { m_program = program; }
+    QString dataDir() const { return m_dir; }
+    QString program() const;
+    bool available() const { return !program().isEmpty(); }
+    bool busy() const { return m_busy; }
+    QString error() const { return m_error; }
+    QVariantMap bot() const { return m_bot; }
+    QUrl url() const;
+    static bool isOwn(const GatewayConfig &config);
+
+    // Starts the host unless it answers already, then calls back with its password, or empty with error() set.
+    void ensureRunning(std::function<void(const QString &password)> done);
+    // The Bot's model as the host has it: {name, provider, base_url, model, has_key}.
+    Q_INVOKABLE void loadBot();
+    // provider "openai" (any OpenAI-compatible address, Ollama's included) or "anthropic"; an empty key keeps the
+    // one saved, unless clearKey.
+    // Ends the program (teardown, tests).
+    void quit();
+    Q_INVOKABLE void saveBot(const QString &provider, const QString &address, const QString &model, const QString &key, bool clearKey);
+
+signals:
+    void changed();
+    void saved(bool ok, const QString &words);
+
+private:
+    QString password() const;
+    void wait(int left, std::function<void(const QString &)> done);
+    QNetworkAccessManager m_network;
+    QString m_dir, m_program, m_error;
+    QVariantMap m_bot;
+    bool m_busy = false;
+};

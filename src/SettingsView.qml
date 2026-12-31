@@ -463,6 +463,32 @@ Item {
                     onClicked: if (modelData !== backend.gatewayName) backend.use(modelData)
                 }
             }
+            // HQ 2's Run Bots on this computer: Lookout runs a Bot itself, with the model you choose.
+            ItemDelegate {
+                objectName: "settingsOwnBots"
+                Layout.fillWidth: true
+                Layout.leftMargin: 8
+                Layout.rightMargin: 8
+                visible: backend.ownBots.available
+                text: "    " + (backend.usingOwnBots ? qsTr("Bots on this computer…") : qsTr("Run Bots on this computer"))
+                onClicked: {
+                    if (!backend.usingOwnBots)
+                        backend.runOwnBots()
+                    ownBotsSheet.ask()
+                }
+            }
+            Label {
+                objectName: "settingsOwnBotsError"
+                Layout.leftMargin: 16
+                Layout.rightMargin: 16
+                Layout.fillWidth: true
+                visible: backend.ownBots.error.length > 0 && !ownBotsSheet.visible
+                wrapMode: Text.Wrap
+                color: theme.colors.red
+                font.pixelSize: 12
+                text: backend.ownBots.error
+            }
+            OwnBotsSheet { id: ownBotsSheet }
             Label {
                 Layout.leftMargin: 16
                 Layout.rightMargin: 16

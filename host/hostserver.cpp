@@ -39,6 +39,27 @@ const char *reason(int status) {
     }
 }
 constexpr qsizetype MaxRequest = 8 * 1024 * 1024;
+// A file only you can read, made that way before anything is written to it.
+bool writePrivate(const QString &path, const QByteArray &data, QString *error) {
+    const QString temp = path + QStringLiteral(".new");
+    QFile::remove(temp);
+    QFile out(temp);
+    if (!out.open(QIODevice::WriteOnly | QIODevice::NewOnly, QFile::ReadOwner | QFile::WriteOwner) || out.write(data) != data.size()
+        || !out.flush()) {
+        if (error)
+            *error = out.errorString();
+        out.remove();
+        return false;
+    }
+    out.close();
+    QFile::remove(path);
+    if (!QFile::rename(temp, path)) {
+        if (error)
+            *error = QStringLiteral("Couldn't save %1.").arg(path);
+        return false;
+    }
+    return true;
+}
 } // namespace
 
 HostServer::HostServer(const QString &dataDir, QObject *parent) : QObject(parent), m_dir(dataDir) {
@@ -76,11 +97,8 @@ bool HostServer::start(quint16 port, QString *error) {
     tokenFile.close();
     if (m_password.size() < 20) {
         m_password = token(32);
-        QSaveFile out(m_dir + QStringLiteral("/token"));
-        if (!out.open(QIODevice::WriteOnly) || out.write(m_password.toLatin1()) < 0 || !out.commit()) {
-            *error = out.errorString();
+        if (!writePrivate(m_dir + QStringLiteral("/token"), m_password.toLatin1(), error))
             return false;
-        }
     }
     QFile::setPermissions(m_dir + QStringLiteral("/token"), QFile::ReadOwner | QFile::WriteOwner);
     if (!m_store.open(m_dir + QStringLiteral("/host.db"), error))
@@ -167,6 +185,9 @@ void HostServer::respond(QTcpSocket *socket, int status, const QJsonObject &body
 }
 
 bool HostServer::signedIn(const QHash<QByteArray, QByteArray> &headers) const {
+    // Lookout's own setup on this computer reads the token file and asks with it.
+    if (!m_password.isEmpty() && headers.value("authorization") == "Bearer " + m_password.toLatin1())
+        return true;
     for (const QByteArray &part : headers.value("cookie").split(';')) {
         const QByteArray p = part.trimmed();
         if (p.startsWith("hermes_session_at=") && m_sessions.contains(QString::fromLatin1(p.mid(18))))
@@ -213,6 +234,55 @@ void HostServer::http(QTcpSocket *socket, const QByteArray &method, const QStrin
                                                    {"params", QJsonObject{{"type", "gateway.ready"}, {"payload", QJsonObject{{"heartbeat", true}}}}}})
                              .toJson(QJsonDocument::Compact));
         return;
+    }
+    // Lookout's teardown, or its tests, end the program.
+    if (method == "POST" && path == u"/api/host/quit") {
+        respond(socket, 200, {{"ok", true}});
+        socket->flush();
+        QMetaObject::invokeMethod(this, [this] { emit quitAsked(); }, Qt::QueuedConnection);
+        return;
+    }
+    // A Bot's model and key, from Lookout's Bots on this computer sheet. The key is never sent back.
+    if (path == u"/api/host/bot") {
+        const QString name = (method == "GET" ? query.queryItemValue(QStringLiteral("name")) : json.value("name").toString()).trimmed();
+        const QString bot = name.isEmpty() ? defaultBot() : name;
+        if (method == "GET") {
+            const auto b = m_store.bot(bot);
+            if (!b)
+                return respond(socket, 404, {{"detail", "This Bot is gone."}});
+            return respond(socket, 200, {{"name", b->name}, {"display_name", b->displayName}, {"provider", b->provider},
+                                         {"base_url", b->baseUrl}, {"model", b->model}, {"has_key", !keyFor(b->name).isEmpty()}});
+        }
+        if (method == "POST") {
+            const QString provider = json.value("provider").toString();
+            const QString base = json.value("base_url").toString().trimmed();
+            const QString model = json.value("model").toString().trimmed();
+            const QUrl address(base);
+            if ((provider != u"openai" && provider != u"anthropic") || model.isEmpty() || model.size() > 200
+                || (!base.isEmpty() && (!address.isValid() || (address.scheme() != u"https" && address.scheme() != u"http") || address.host().isEmpty())))
+                return respond(socket, 422, {{"detail", "Choose a provider, a model and an http or https address."}});
+            const auto old = m_store.bot(bot);
+            HostStore::Bot b{bot, json.value("display_name").toString().trimmed().left(80), provider, base, model};
+            if (b.displayName.isEmpty())
+                b.displayName = old ? old->displayName : QStringLiteral("Lookout");
+            if (!m_store.saveBot(b))
+                return respond(socket, 500, {{"detail", "Couldn't save the Bot. Check that the disk has room."}});
+            if (json.contains("key")) {
+                QFile file(m_dir + QStringLiteral("/keys.json"));
+                QJsonObject keys;
+                if (file.open(QIODevice::ReadOnly))
+                    keys = QJsonDocument::fromJson(file.readAll()).object();
+                file.close();
+                const QString key = json.value("key").toString().trimmed();
+                if (key.isEmpty())
+                    keys.remove(bot);
+                else
+                    keys.insert(bot, key);
+                if (!writePrivate(m_dir + QStringLiteral("/keys.json"), QJsonDocument(keys).toJson(QJsonDocument::Compact), nullptr))
+                    return respond(socket, 500, {{"detail", "Couldn't save the key."}});
+            }
+            return respond(socket, 200, {{"ok", true}, {"name", bot}, {"has_key", !keyFor(bot).isEmpty()}});
+        }
     }
     if (method == "GET" && path == u"/api/status")
         return respond(socket, 200, {{"gateway", "lookout-host"}, {"version", "1"}});

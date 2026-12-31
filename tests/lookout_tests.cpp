@@ -844,6 +844,55 @@ private slots:
         chats->deleteLater();
     }
 
+    // Run Bots on this computer from Lookout: it starts the program, saves "This computer" and sets the model.
+    void runsBotsOnThisComputer() {
+        const QString program = QStandardPaths::findExecutable("lookout-host", {QCoreApplication::applicationDirPath()});
+        if (program.isEmpty())
+            QSKIP("lookout-host isn't built beside the tests");
+        QTcpServer probe;
+        QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
+        const quint16 modelPort = probe.serverPort();
+        probe.close();
+        QProcess model;
+        model.start("python3", {QFINDTESTDATA("fixtures/gateways/fake-model.py"), "--port", QString::number(modelPort)});
+        QVERIFY(model.waitForStarted());
+        const auto stopModel = qScopeGuard([&] { model.kill(); model.waitForFinished(); });
+        QTemporaryDir dir;
+        MemorySecretStore secrets;
+        Backend backend(&secrets);
+        OwnBots *own = backend.ownBots();
+        own->setDataDir(dir.path() + "/host");
+        own->setProgram(program);
+        const auto stopHost = qScopeGuard([&] { own->quit(); QTest::qWait(300); });
+        QVERIFY(own->available());
+        backend.runOwnBots();
+        QTRY_COMPARE_WITH_TIMEOUT(backend.status(), QString("connected"), 15000);
+        QCOMPARE(backend.gatewayName(), QString("This computer"));
+        QVERIFY(backend.usingOwnBots());
+        QCOMPARE(backend.gateways(), QStringList{"This computer"});
+        // Its password went to the keyring, not to the gateway list.
+        QCOMPARE(secrets.lookup("This computer").value_or(QString()).size() >= 20, true);
+        QTRY_COMPARE_WITH_TIMEOUT(own->bot().value("model").toString(), QString("llama3.2"), 5000);
+        // Point the Bot at a model and give it a key.
+        QSignalSpy saved(own, &OwnBots::saved);
+        own->saveBot("openai", QString("http://127.0.0.1:%1/v1").arg(modelPort), "fixture-model", "sk-test", false);
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 5000);
+        QVERIFY2(saved[0][0].toBool(), qPrintable(saved[0][1].toString()));
+        QTRY_VERIFY(own->bot().value("has_key").toBool());
+        QVERIFY(!own->bot().contains("key"));
+        QCOMPARE(QFileInfo(dir.path() + "/host/keys.json").permissions() & (QFile::ReadGroup | QFile::ReadOther), QFile::Permissions());
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QVERIFY(backend.send("hi"));
+        auto *messages = backend.messages();
+        QTRY_VERIFY_WITH_TIMEOUT(messages->count() >= 2 && messages->at(messages->count() - 1).text == "Hi from your own Bot. You said: hi."
+                                 && !backend.busy(), 10000);
+        // A bad model is refused with words.
+        own->saveBot("openai", "ftp://nowhere", "x", "", false);
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 2, 5000);
+        QVERIFY(!saved[1][0].toBool());
+        QCOMPARE(own->error(), QString("Choose a provider, a model and an http or https address."));
+    }
+
     void gatewaySignsInAndStreamsAReply() {
         Gateway gateway;
         QVERIFY(gateway.running());

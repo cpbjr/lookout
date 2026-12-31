@@ -42,7 +42,11 @@ Bot settings, never from a message. Requests expire after 30 minutes, and silenc
 - Step 1's host answers sign-in, the socket, Bots (`profiles.list`), new and resumed chats, streamed replies with
   Stop, history, the chat list, renaming, archiving and deleting. Anything else answers that Bots on this computer
   can't do it yet. `ownBotsChatOnThisComputer` signs Lookout in to it and chats through a fake model.
-- Next in step 1: Run Bots on this computer in Lookout (start the host, save it as a gateway, the setup sheet).
+- Run Bots on this computer is in Settings, under Gateways. It starts `lookout-host` on port 18942 if it isn't running,
+  saves it as the gateway This computer with its password in the keyring, and opens Bots on This Computer to pick
+  the provider, model and key. Opening Lookout on that gateway starts the host again by itself. `runsBotsOnThisComputer`
+  covers it.
+- Next: the systemd unit beside Lookout's, so jobs run with Lookout closed; then step 2.
 
 ## Order of work
 

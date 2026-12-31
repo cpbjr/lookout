@@ -4,6 +4,7 @@
 
 #include <QDateTime>
 #include <QFile>
+#include <QFileInfo>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QUuid>
@@ -24,9 +25,17 @@ QSqlDatabase HostStore::db() const { return QSqlDatabase::database(m_name, false
 
 bool HostStore::open(const QString &file, QString *error) {
     m_name = QStringLiteral("lookout-host-") + QUuid::createUuid().toString(QUuid::Id128);
+    const bool fresh = !QFile::exists(file);
+    if (fresh) {
+        // Made 0600 before SQLite writes to it; its journal files take the same.
+        QFile made(file);
+        if (!made.open(QIODevice::WriteOnly | QIODevice::NewOnly, QFile::ReadOwner | QFile::WriteOwner)) {
+            *error = made.errorString();
+            return false;
+        }
+    }
     QSqlDatabase d = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), m_name);
     d.setDatabaseName(file);
-    const bool fresh = !QFile::exists(file);
     if (!d.open()) {
         *error = d.lastError().text();
         return false;
@@ -42,7 +51,7 @@ bool HostStore::open(const QString &file, QString *error) {
         return false;
     }
     if (version < 1) {
-        if (!fresh)
+        if (!fresh && QFileInfo(file).size() > 0)
             QFile::copy(file, file + QStringLiteral(".v") + QString::number(version));
         d.transaction();
         const QStringList steps{
