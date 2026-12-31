@@ -1014,6 +1014,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
                         doc.insert("groupBy", QStringLiteral("project"));
                     else if (remote.isEmpty() || remote == u"project")
                         doc.insert("groupBy", QStringLiteral("date"));
+                    doc.insert("colors", chatColors());
                     return QJsonValue(doc);
                 },
                 [this](const QJsonValue &data, GatewaySync::Merge merge, const QJsonValue &) {
@@ -1022,10 +1023,24 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
                     m_projects.adoptSynced(m_sessionsSynced, int(merge));
                     if (merge != GatewaySync::Merge::Rebase && m_sessionsSynced.value("groupBy").isString())
                         setGroupByProject(m_sessionsSynced.value("groupBy").toString() == u"project");
+                    // Colours as HQ merges them: a rebase takes only those set elsewhere meanwhile; a first contact
+                    // adds the gateway's to this computer's; a replace takes the gateway's.
+                    QJsonObject colors = merge == GatewaySync::Merge::Replace ? QJsonObject() : chatColors();
+                    const QJsonObject remoteColors = m_sessionsSynced.value("colors").toObject();
+                    for (auto it = remoteColors.begin(); it != remoteColors.end(); ++it) {
+                        const int index = it.value().toInt(-1);
+                        if (index < 0 || index >= Sessions::ChatColors::Count)
+                            continue;
+                        if (merge != GatewaySync::Merge::Rebase || !colors.contains(it.key()))
+                            colors.insert(it.key(), index);
+                    }
+                    if (merge != GatewaySync::Merge::Rebase || !remoteColors.isEmpty())
+                        setChatColors(colors);
                     m_adoptingSessions = false;
                 },
                 [this](const QJsonValue &) {
-                    return !m_projects.hasSyncedChoices() && !m_groupByProject && m_sessionsSynced.isEmpty();
+                    return !m_projects.hasSyncedChoices() && !m_groupByProject && chatColors().isEmpty()
+                        && m_sessionsSynced.isEmpty();
                 }});
     connect(&m_projects, &ProjectList::settingsChanged, this, [this] {
         if (!m_adoptingSessions)
@@ -4378,6 +4393,7 @@ void Backend::readSettings() {
     m_readingSettings = true;
     m_projects.setSaved(settings.value("projects").toObject());
     m_botOrders = settings.value("bot_orders").toObject();
+    m_chatColors = settings.value("chat_colors").toObject();
     applyBotOrders();
     m_providersPage.setSaved(settings.value("providers").toObject());
     m_tiles.setSaved(settings.value("tiles").toObject());
@@ -4444,6 +4460,36 @@ void Backend::rememberChat() {
     }
     writeSettings();
 }
+
+void Backend::setChatColors(const QJsonObject &colors) {
+    if (m_config.name.isEmpty() || colors == chatColors())
+        return;
+    if (colors.isEmpty())
+        m_chatColors.remove(m_config.name);
+    else
+        m_chatColors.insert(m_config.name, colors);
+    if (!m_readingSettings)
+        writeSettings();
+    showSessions();
+}
+
+void Backend::setSessionColor(const QString &profile, const QString &id, int color) {
+    QString key = id;
+    for (const QList<Sessions::Row> *list : {&m_sessionRows, &m_archivedRows})
+        for (const Sessions::Row &row : *list)
+            if (row.id == id && (row.profile == profile || profile.isEmpty()))
+                key = Sessions::ChatColors::key(row);
+    QJsonObject colors = chatColors();
+    if (color >= 0 && color < Sessions::ChatColors::Count)
+        colors.insert(key, color);
+    else
+        colors.remove(key);
+    setChatColors(colors);
+    m_sync.changed(QStringLiteral("sessions"));
+}
+
+QStringList Backend::chatColorNames() const { return Sessions::ChatColors::names(); }
+QString Backend::chatColorCss(int index) const { return Sessions::ChatColors::css(index); }
 
 void Backend::applyBotOrders() {
     const QJsonObject saved = m_botOrders.value(m_config.name).toObject();
@@ -4549,6 +4595,10 @@ void Backend::writeSettings() {
         settings.remove("tiles");
     else
         settings.insert("tiles", tiles);
+    if (m_chatColors.isEmpty())
+        settings.remove("chat_colors");
+    else
+        settings.insert("chat_colors", m_chatColors);
     if (m_botOrders.isEmpty())
         settings.remove("bot_orders");
     else
@@ -6633,7 +6683,8 @@ void Backend::paintSessions() {
         for (Sessions::Row &row : listed)
             if (m_projects.isProjectPinned(selected, row.profile, row.id))
                 row.pinned = true;
-    // Each coding chat's pull request, and a project's chats by status.
+    // Each coding chat's pull request and colour, and a project's chats by status.
+    const QJsonObject colors = chatColors();
     QHash<QString, Coding::Bucket> buckets;
     bool anyPr = false;
     for (Sessions::Row &row : listed) {
@@ -6645,6 +6696,7 @@ void Backend::paintSessions() {
             row.prWords = Coding::words(*found);
             anyPr = anyPr || !row.pr.isEmpty();
         }
+        row.color = colors.value(Sessions::ChatColors::key(row)).toInt(-1);
         if (!selected.isEmpty() && !row.hit && !row.more)
             buckets.insert(row.profile + u'\n' + row.id, Coding::bucket(chatState(row), pr));
     }

@@ -44,7 +44,17 @@ struct Row {
     int moreCount = 0; // the chats Show More opens; 0 on Show Less
     QString pr;      // its pull request's mark ("#12 ✓"), from the push add-on (coding.h)
     QString prWords; // and in words
+    QString lineageRoot; // the first chat of its line, when it was continued (`_lineage_root_id`)
+    int color = -1;      // its colour, HQ's swatch number (0 to 11), or -1 for none
 };
+// HQ's chat colours (SessionColors): twelve swatches by name, each a hue 30° from the last.
+namespace ChatColors {
+constexpr int Count = 12;
+QStringList names(); // in words, translated
+QString css(int index); // "#rrggbb", empty for none
+// The key a chat's colour is kept under, as HQ keeps it: its line's first chat, else itself.
+inline QString key(const Row &row) { return row.lineageRoot.isEmpty() ? row.id : row.lineageRoot; }
+} // namespace ChatColors
 
 // A stored row, or a search hit (`session_id`, `last_active`); nothing without an id.
 Row fromJson(const QJsonObject &json, const QString &profile = {});
@@ -74,7 +84,7 @@ class SessionModel : public QAbstractListModel {
 
 public:
     enum Role { IdRole = Qt::UserRole + 1, ProfileRole, TitleRole, LineRole, TimeRole, SectionRole, UnreadRole,
-                PinnedRole, CurrentRole, HitRole, ArchivedRole, MoreRole, MoreCountRole, PrRole, PrWordsRole };
+                PinnedRole, CurrentRole, HitRole, ArchivedRole, MoreRole, MoreCountRole, PrRole, PrWordsRole, ColorRole, ColorIndexRole };
     using QAbstractListModel::QAbstractListModel;
     int rowCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : int(m_rows.size()); }
     QVariant data(const QModelIndex &index, int role) const override;

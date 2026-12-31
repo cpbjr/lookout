@@ -1036,6 +1036,12 @@ Needs the Hermes HQ add-on with travel cards on the gateway.
 2. Right-click any bot and choose Sort Bots By › Manual. Right-click a row and choose Move Up: it moves up one place and stays there when that bot next replies.
 3. Quit and reopen Lookout: the tiles and rows are in the same order. If HQ is signed in to the same gateway on a phone or another computer, its Bots list shows the same order within a minute.
 
+## O70: Chat colours (Phase 7)
+
+1. Right-click a chat in the list and choose Color › Teal: a teal stripe shows before its title.
+2. Quit and reopen Lookout: the stripe is still there. With HQ signed in to the same gateway elsewhere, the chat shows teal there within a minute.
+3. Choose Color › No Color: the stripe goes.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

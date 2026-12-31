@@ -10,6 +10,7 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <algorithm>
+#include <cmath>
 #include <limits>
 
 #include "find.h"
@@ -24,6 +25,29 @@ double number(const QJsonValue &value) {
 }
 } // namespace
 
+namespace ChatColors {
+struct Words {
+    Q_DECLARE_TR_FUNCTIONS(ChatColors)
+};
+QStringList names() {
+    return {Words::tr("Red"), Words::tr("Orange"), Words::tr("Yellow"), Words::tr("Lime"), Words::tr("Green"), Words::tr("Mint"),
+            Words::tr("Teal"), Words::tr("Sky"), Words::tr("Blue"), Words::tr("Purple"), Words::tr("Magenta"), Words::tr("Pink")};
+}
+
+QString css(int index) {
+    if (index < 0 || index >= Count)
+        return {};
+    // HQ's hslRgb: hue index × 30°, saturation 68%, lightness 58%.
+    const double h = (index * 30) % 360, s = 0.68, l = 0.58, a = s * std::min(l, 1 - l);
+    const auto f = [&](double n) {
+        const double k = std::fmod(n + h / 30, 12);
+        return l - a * std::max(-1.0, std::min({k - 3, 9 - k, 1.0}));
+    };
+    const auto byte = [](double v) { return QStringLiteral("%1").arg(int(std::lround(v * 255)), 2, 16, QLatin1Char('0')); };
+    return u'#' + byte(f(0)) + byte(f(8)) + byte(f(4));
+}
+} // namespace ChatColors
+
 Row fromJson(const QJsonObject &json, const QString &profile) {
     Row row;
     row.id = json.value("id").toString(json.value("session_id").toString()).trimmed();
@@ -36,6 +60,7 @@ Row fromJson(const QJsonObject &json, const QString &profile) {
     row.snippet = json.value("snippet").toString();
     row.cwd = json.value("cwd").toString().trimmed();
     row.projectId = json.value("project_id").toString().trimmed();
+    row.lineageRoot = json.value("_lineage_root_id").toString().trimmed();
     row.lastActive = number(json.value("last_active"));
     row.started = number(json.value("started_at"));
     if (row.started == 0)
@@ -196,6 +221,8 @@ QVariant SessionModel::data(const QModelIndex &index, int role) const {
     case PinnedRole: return row.pinned;
     case PrRole: return row.pr;
     case PrWordsRole: return row.prWords;
+    case ColorRole: return Sessions::ChatColors::css(row.color);
+    case ColorIndexRole: return row.color;
     case CurrentRole: return !row.more && row.id == m_current;
     case HitRole: return row.hit;
     case ArchivedRole: return row.archived;
@@ -208,7 +235,7 @@ QVariant SessionModel::data(const QModelIndex &index, int role) const {
 QHash<int, QByteArray> SessionModel::roleNames() const {
     return {{IdRole, "sessionId"}, {ProfileRole, "profile"}, {TitleRole, "title"}, {LineRole, "line"}, {TimeRole, "time"},
             {SectionRole, "section"}, {UnreadRole, "unread"}, {PinnedRole, "pinned"}, {CurrentRole, "current"},
-            {PrRole, "pr"}, {PrWordsRole, "prWords"},
+            {PrRole, "pr"}, {PrWordsRole, "prWords"}, {ColorRole, "color"}, {ColorIndexRole, "colorIndex"},
             {HitRole, "hit"}, {ArchivedRole, "archived"}, {MoreRole, "more"}, {MoreCountRole, "moreCount"}};
 }
 

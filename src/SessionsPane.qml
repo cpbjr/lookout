@@ -1154,6 +1154,8 @@ Rectangle {
                 required property string section
                 required property string pr
                 required property string prWords
+                required property string color
+                required property int colorIndex
                 objectName: row.more ? "sessionShowMore-" + index : "sessionRow-" + index
                 width: ListView.view.width
                 highlighted: current
@@ -1197,6 +1199,15 @@ Rectangle {
                             height: 8
                             radius: 4
                             color: theme.accent
+                        }
+                        // Its colour, as you picked it in More › Color (HQ's swatches).
+                        Rectangle {
+                            objectName: "sessionSwatch-" + row.index
+                            visible: row.color.length > 0
+                            width: 4
+                            Layout.preferredHeight: 14
+                            radius: 2
+                            color: row.color.length > 0 ? row.color : "transparent"
                         }
                         Label {
                             Layout.fillWidth: true
@@ -1274,6 +1285,30 @@ Rectangle {
                     objectName: "sessionUnread"
                     text: rowMenu.row && rowMenu.row.unread ? qsTr("Mark as read") : qsTr("Mark as unread")
                     onTriggered: backend.setSessionUnread(rowMenu.row.profile, rowMenu.row.sessionId, !rowMenu.row.unread)
+                }
+                Menu {
+                    id: colorMenu
+                    objectName: "sessionColorMenu"
+                    title: qsTr("Color")
+                    Instantiator {
+                        model: backend.chatColorNames()
+                        delegate: MenuItem {
+                            objectName: "sessionColor-" + index
+                            text: modelData
+                            checkable: true
+                            checked: rowMenu.row !== null && rowMenu.row.colorIndex === index
+                            onTriggered: backend.setSessionColor(rowMenu.row.profile, rowMenu.row.sessionId, index)
+                        }
+                        onObjectAdded: (index, object) => colorMenu.insertItem(index, object)
+                        onObjectRemoved: (index, object) => colorMenu.removeItem(object)
+                    }
+                    MenuSeparator {}
+                    MenuItem {
+                        objectName: "sessionNoColor"
+                        text: qsTr("No Color")
+                        enabled: rowMenu.row !== null && rowMenu.row.colorIndex >= 0
+                        onTriggered: backend.setSessionColor(rowMenu.row.profile, rowMenu.row.sessionId, -1)
+                    }
                 }
                 Menu {
                     id: moveMenu

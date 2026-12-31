@@ -673,6 +673,10 @@ public:
     Q_INVOKABLE bool canStartHere() const;
     // A chat's row: pinned first, named, marked unread, archived or deleted, here at once and on the gateway.
     Q_INVOKABLE void setSessionPinned(const QString &profile, const QString &id, bool pinned);
+    // More › Color: a chat's swatch (HQ's 0 to 11; -1 for No Color), kept here and in HQ's sessions document.
+    Q_INVOKABLE void setSessionColor(const QString &profile, const QString &id, int color);
+    Q_INVOKABLE QStringList chatColorNames() const;
+    Q_INVOKABLE QString chatColorCss(int index) const;
     Q_INVOKABLE void setSessionUnread(const QString &profile, const QString &id, bool unread);
     Q_INVOKABLE void renameSession(const QString &profile, const QString &id, const QString &title);
     Q_INVOKABLE void setSessionArchived(const QString &profile, const QString &id, bool archived);
@@ -1226,6 +1230,10 @@ private:
     QJsonObject m_sessionsSynced;
     // The Bots list's own orders, per gateway: {name: {pin_order, row_order}} (settings.json "bot_orders").
     QJsonObject m_botOrders;
+    // Chat colours, per gateway: {name: {key: swatch}} (settings.json "chat_colors"), keyed as HQ keys them.
+    QJsonObject m_chatColors;
+    QJsonObject chatColors() const { return m_chatColors.value(m_config.name).toObject(); }
+    void setChatColors(const QJsonObject &colors);
     bool m_adoptingBots = false;
     void applyBotOrders();
     void keepBotOrders();

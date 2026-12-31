@@ -8558,6 +8558,19 @@ private slots:
         auto *rowMenu = window->findChild<QObject *>("sessionMenu");
         QVERIFY(rowMenu);
         QTRY_VERIFY(rowMenu->property("opened").toBool());
+        {
+            // More › Color: HQ's swatches; the row shows the one picked.
+            QObject *teal = nullptr;
+            QTRY_VERIFY((teal = window->findChild<QObject *>("sessionColor-6")));
+            QCOMPARE(teal->property("text").toString(), QString("Teal"));
+            QVERIFY(QMetaObject::invokeMethod(teal, "triggered"));
+            QTRY_VERIFY(item(window->contentItem(), "sessionSwatch-0") && item(window->contentItem(), "sessionSwatch-0")->isVisible());
+            QMetaObject::invokeMethod(rowMenu, "close");
+            QTRY_VERIFY(!rowMenu->property("opened").toBool());
+            first = item(window->contentItem(), "sessionRow-0"); // the list was drawn again
+            QVERIFY(QMetaObject::invokeMethod(first, "showMenu", Q_ARG(QVariant, 10), Q_ARG(QVariant, 10)));
+            QTRY_VERIFY(rowMenu->property("opened").toBool());
+        }
         auto *renameItem = rowMenu->findChild<QQuickItem *>("sessionRename");
         QVERIFY(renameItem);
         QVERIFY(QMetaObject::invokeMethod(renameItem, "triggered"));
@@ -8596,7 +8609,15 @@ private slots:
         QCOMPARE(botMenu->property("profile").toString(), QString("research"));
         QVERIFY(QMetaObject::invokeMethod(botMenu->findChild<QQuickItem *>("botPin"), "triggered"));
         QTRY_VERIFY(item(window->contentItem(), "botTile-0") && item(window->contentItem(), "botTile-0")->isVisible());
-        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("configures").toArray().size(), 1, 5000);
+        // One write pins the bot (the chat's colour went up before it, in the synced sessions document).
+        const auto pinWrites = [&] {
+            int count = 0;
+            for (const QJsonValue &v : gateway.state().value("configures").toArray())
+                if (!QJsonDocument(v.toObject()).toJson().contains("hermes-hq-sync."))
+                    ++count;
+            return count;
+        };
+        QTRY_COMPARE_WITH_TIMEOUT(pinWrites(), 1, 5000);
         item(window->contentItem(), "composer")->forceActiveFocus();
 
         // Ctrl+B hides the list, and the chat takes the room.
@@ -17237,6 +17258,18 @@ private slots:
         // By Date here leaves HQ's own first sort, Needs Me First, as the phone had it.
         projects->setSort(site, "date");
         QTRY_VERIFY_WITH_TIMEOUT(!data().value("projectSorts").toObject().contains(site), 5000);
+        // A chat's colour: HQ's swatch, kept under the chat's id, beside the phone's own.
+        QCOMPARE(Sessions::ChatColors::css(0), QString("#dd4b4b"));
+        QCOMPARE(Sessions::ChatColors::names().size(), 12);
+        Sessions::Row continued;
+        continued.id = "c-2";
+        QCOMPARE(Sessions::ChatColors::key(continued), QString("c-2"));
+        continued.lineageRoot = "c-1";
+        QCOMPARE(Sessions::ChatColors::key(continued), QString("c-1")); // a continued chat keeps its line's colour
+        const QString chat = "c-site";
+        backend.setSessionColor("default", chat, 4);
+        QTRY_COMPARE_WITH_TIMEOUT(data().value("colors").toObject().value(chat).toInt(), 4, 5000);
+        QCOMPARE(data().value("colors").toObject().value("default\x1f" "c1").toInt(), 3);
         // Group By follows too: By Project here is HQ's "project", and the phone's choice comes back.
         backend.setGroupByProject(true);
         QTRY_COMPARE_WITH_TIMEOUT(data().value("groupBy").toString(), QString("project"), 5000);
