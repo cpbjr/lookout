@@ -51,6 +51,7 @@
 #include "secretstore.h"
 #include "setup.h"
 #include "theme.h"
+#include "typetochat.h"
 #include "translator.h"
 
 namespace {
@@ -611,6 +612,7 @@ int main(int argc, char *argv[]) {
             engine->addImageProvider(QStringLiteral("head"), new HeadProvider);
             engine->addImageProvider(QStringLiteral("browserwatch"), new BrowserWatchProvider(backend.browserWatch()));
             engine->load(QUrl("qrc:/Main.qml"));
+            TypeToChat::install(window());
         }
         if (QQuickWindow *w = window()) {
             w->show();

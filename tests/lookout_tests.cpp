@@ -59,6 +59,7 @@
 #include "cron.h"
 #include "briefs.h"
 #include "coding.h"
+#include "typetochat.h"
 #include "steps.h"
 #include "controlserver.h"
 #include "find.h"
@@ -3176,6 +3177,58 @@ private slots:
         QVERIFY(jobs->inboxItems().isEmpty());
         QCOMPARE(jobs->inboxUnread(), 0);
         QVERIFY(jobs->inboxError().isEmpty());
+    }
+
+    void windowTypesIntoTheChat() {
+        QKeyEvent a(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier, "a");
+        QVERIFY(TypeToChat::takes(a));
+        QVERIFY(TypeToChat::takes(QKeyEvent(QEvent::KeyPress, Qt::Key_A, Qt::ShiftModifier, "A")));
+        QVERIFY(TypeToChat::takes(QKeyEvent(QEvent::KeyPress, Qt::Key_E, Qt::ControlModifier | Qt::AltModifier, "€")));
+        QVERIFY(!TypeToChat::takes(QKeyEvent(QEvent::KeyPress, Qt::Key_A, Qt::ControlModifier, "\x01")));
+        QVERIFY(!TypeToChat::takes(QKeyEvent(QEvent::KeyPress, Qt::Key_K, Qt::ControlModifier, "k")));
+        QVERIFY(!TypeToChat::takes(QKeyEvent(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier, " ")));
+        QVERIFY(!TypeToChat::takes(QKeyEvent(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier, "\r")));
+        QVERIFY(!TypeToChat::takes(QKeyEvent(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier, "")));
+
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(TypeToChat::install(window));
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto *box = item(window->contentItem(), "composer");
+        // Something else has the keyboard (a button in the sidebar, say): a typed letter lands in the box.
+        auto *other = item(window->contentItem(), "jobsPlace");
+        other->forceActiveFocus();
+        QTRY_VERIFY(!box->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_H, Qt::NoModifier);
+        QTest::keyClick(window, Qt::Key_I, Qt::NoModifier);
+        QTRY_VERIFY(box->hasActiveFocus());
+        QCOMPARE(box->property("text").toString(), QString("hi"));
+        // Ctrl shortcuts and the window's own keys stay the window's.
+        other->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Down, Qt::NoModifier);
+        QVERIFY(!box->hasActiveFocus());
+        // With a page in the chat's place, nothing moves.
+        backend.jobs()->show();
+        QTRY_VERIFY(window->property("pageOpen").toBool());
+        other->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_X, Qt::NoModifier);
+        QCOMPARE(box->property("text").toString(), QString("hi"));
     }
 
     void windowShowsBriefs() {

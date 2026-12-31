@@ -1017,6 +1017,12 @@ Needs the Hermes HQ add-on with travel cards on the gateway.
 2. Above the project's chats, the counts read Needs You, Ready for Review, Active and Done.
 3. Choose Sort › By Status in the project's menu: the chats sit under those headings, Needs You first.
 
+## O67: Type to Chat (Phase 7)
+
+1. Click a chat in the sidebar, then type a word without clicking the message box. The word lands in the box.
+2. Press the arrow keys after clicking a chat: they still move through the list.
+3. Open Jobs and type: nothing lands in the chat's box.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.
