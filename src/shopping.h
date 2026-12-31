@@ -155,12 +155,20 @@ struct Answers {
     QMap<QString, QSet<Ask>> asked;      // product id → what you asked for it
     QMap<QString, State> orderStates;    // order call id → how its card stands
     int lastUserRow = -1;
+    QList<Product> shown;                // every product the chat has shown, oldest first
 };
 // A Buy counts as asked only while it's in flight: once a finished reply follows it with no order card waiting, Buy
 // is offered again. A watch stays asked. Each Pay or Cancel answers the newest matching order card before it; a
 // waiting card with a newer order card after it is replaced.
 // `now` in seconds since 1970; 0 reads the clock.
 Answers answers(const QList<Row> &rows, double now = 0);
+
+// The product page an order line opens, as HQ picks it: the shown product at the line's own link; else the shown
+// product of that name from that store (at the line's link, if it has one); else a page made from the line's own
+// link; else, when the line has no link, a shown product of that name where the order or the product names no store.
+// The line's price and options (from its detail, "Navy, M" or "Color: Navy") go on the page. The order's checkout
+// is not the line's page: a line with neither opens nothing.
+std::optional<Product> lineProduct(const Item &item, const Order &order, const QList<Product> &shown);
 
 // The line a settled order card shows; empty while it waits.
 QString status(State state, const Order &o);

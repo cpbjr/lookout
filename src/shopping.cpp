@@ -505,6 +505,10 @@ Answers answers(const QList<Row> &rows, double now) {
         }
         const qsizetype before = cards.size();
         for (const Row::Call &call : row.calls)
+            if (call.name == ProductsTool)
+                if (const auto p = products(call.args))
+                    out.shown += p->products;
+        for (const Row::Call &call : row.calls)
             if (call.name == OrderTool)
                 if (const auto o = order(call.args))
                     cards.append({call.id, o->id, std::nullopt, row.at});
@@ -530,6 +534,75 @@ Answers answers(const QList<Row> &rows, double now) {
         if (out.orderStates.value(cards.at(index).callId) != State::Waiting)
             settle(ids - keep);
     return out;
+}
+
+namespace {
+QList<Option> lineOptions(const Item &item) {
+    QList<Option> out;
+    int index = 0;
+    for (const QString &raw : item.detail.split(QLatin1Char(','))) {
+        const QString part = raw.trimmed();
+        if (part.isEmpty())
+            continue;
+        if (out.size() == MaxOptions)
+            break;
+        const qsizetype colon = part.indexOf(QLatin1Char(':'));
+        const QString name = colon > 0 ? part.left(colon).trimmed() : QString();
+        const QString value = colon > 0 ? part.mid(colon + 1).trimmed() : QString();
+        if (!name.isEmpty() && !value.isEmpty())
+            out.append({name, value});
+        else
+            out.append({index == 0 ? QStringLiteral("Option") : QStringLiteral("Detail"), part});
+        ++index;
+    }
+    return out;
+}
+
+Product applying(const Item &item, Product product) {
+    if (const QList<Option> options = lineOptions(item); !options.isEmpty())
+        product.options = options;
+    if (item.price)
+        product.price = item.price;
+    if (!item.image.isEmpty() && !product.images.contains(item.image))
+        product.images.prepend(item.image);
+    return product;
+}
+} // namespace
+
+std::optional<Product> lineProduct(const Item &item, const Order &order, const QList<Product> &shown) {
+    if (!item.url.isEmpty())
+        for (auto p = shown.crbegin(); p != shown.crend(); ++p)
+            if (p->url == item.url)
+                return applying(item, *p);
+    const auto norm = [](const QString &text) { return text.trimmed().toLower(); };
+    const QString title = norm(item.title), store = norm(order.store);
+    if (!title.isEmpty()) {
+        for (auto p = shown.crbegin(); p != shown.crend(); ++p)
+            if (norm(p->title) == title && norm(p->store) == store) {
+                Product found = applying(item, *p);
+                if (!item.url.isEmpty())
+                    found.url = item.url;
+                return found;
+            }
+        if (item.url.isEmpty())
+            for (auto p = shown.crbegin(); p != shown.crend(); ++p)
+                if (norm(p->title) == title && (store.isEmpty() || norm(p->store).isEmpty()))
+                    return applying(item, *p);
+    }
+    if (item.url.isEmpty())
+        return std::nullopt;
+    Product made;
+    made.id = productId(item.title, order.store, item.url.toString());
+    made.title = item.title.left(160);
+    made.store = order.store;
+    made.url = item.url;
+    made.price = item.price;
+    made.currency = order.currency;
+    if (!item.image.isEmpty())
+        made.images = {item.image};
+    made.delivery = order.arrives;
+    made.options = lineOptions(item);
+    return made;
 }
 
 QString status(State state, const Order &o) {
@@ -577,35 +650,41 @@ QString host(const QUrl &url) {
 }
 } // namespace
 
+namespace {
+QVariantMap productMap(const Product &p, const Answers &answers) {
+    QVariantList images, why, caution, options, specs, offers;
+    for (const QUrl &image : p.images)
+        images << image.toString(QUrl::FullyEncoded);
+    for (const QString &w : p.why)
+        why << w;
+    for (const QString &c : p.caution)
+        caution << c;
+    for (const Option &o : p.options)
+        options << QVariantMap{{"name", o.name}, {"value", o.value}};
+    for (const Spec &s : p.specs)
+        specs << QVariantMap{{"label", s.label}, {"value", s.value}};
+    for (const Offer &f : p.offers)
+        offers << QVariantMap{{"store", f.store}, {"url", f.url.toString(QUrl::FullyEncoded)}, {"host", host(f.url)},
+                              {"priceText", f.price ? price(*f.price, p.currency, true) : QString()},
+                              {"wasText", f.was ? price(*f.was, p.currency, true) : QString()},
+                              {"stockText", stockText(f.stock)}, {"delivery", f.delivery}};
+    return QVariantMap{
+        {"id", p.id}, {"title", p.title}, {"store", p.store}, {"url", p.url.toString(QUrl::FullyEncoded)}, {"host", host(p.url)},
+        {"priceText", p.price ? price(*p.price, p.currency, true) : QString()},
+        {"wasText", p.was ? price(*p.was, p.currency, true) : QString()},
+        {"ratingText", ratingText(p.rating, p.reviews)}, {"badge", p.badge}, {"brand", p.brand},
+        {"stockText", stockText(p.stock)}, {"buyable", p.buyable()}, {"delivery", p.delivery},
+        {"images", images}, {"image", images.isEmpty() ? QString() : images.first().toString()},
+        {"why", why}, {"caution", caution}, {"options", options}, {"optionsText", optionsText(p)}, {"specs", specs},
+        {"offers", offers}, {"buyMessage", buyMessage(p)}, {"watchStockMessage", watchStockMessage(p)},
+        {"watchPriceMessage", watchPriceMessage(p)}, {"asked", askedText(answers.asked.value(p.id))}};
+}
+} // namespace
+
 QVariantMap productsView(const Products &shown, const QString &callId, const Answers &answers, bool followUpsLive) {
     QVariantList list;
     for (const Product &p : shown.products) {
-        QVariantList images, why, caution, options, specs, offers;
-        for (const QUrl &image : p.images)
-            images << image.toString(QUrl::FullyEncoded);
-        for (const QString &w : p.why)
-            why << w;
-        for (const QString &c : p.caution)
-            caution << c;
-        for (const Option &o : p.options)
-            options << QVariantMap{{"name", o.name}, {"value", o.value}};
-        for (const Spec &s : p.specs)
-            specs << QVariantMap{{"label", s.label}, {"value", s.value}};
-        for (const Offer &f : p.offers)
-            offers << QVariantMap{{"store", f.store}, {"url", f.url.toString(QUrl::FullyEncoded)}, {"host", host(f.url)},
-                                  {"priceText", f.price ? price(*f.price, p.currency, true) : QString()},
-                                  {"wasText", f.was ? price(*f.was, p.currency, true) : QString()},
-                                  {"stockText", stockText(f.stock)}, {"delivery", f.delivery}};
-        list << QVariantMap{
-            {"id", p.id}, {"title", p.title}, {"store", p.store}, {"url", p.url.toString(QUrl::FullyEncoded)}, {"host", host(p.url)},
-            {"priceText", p.price ? price(*p.price, p.currency, true) : QString()},
-            {"wasText", p.was ? price(*p.was, p.currency, true) : QString()},
-            {"ratingText", ratingText(p.rating, p.reviews)}, {"badge", p.badge}, {"brand", p.brand},
-            {"stockText", stockText(p.stock)}, {"buyable", p.buyable()}, {"delivery", p.delivery},
-            {"images", images}, {"image", images.isEmpty() ? QString() : images.first().toString()},
-            {"why", why}, {"caution", caution}, {"options", options}, {"optionsText", optionsText(p)}, {"specs", specs},
-            {"offers", offers}, {"buyMessage", buyMessage(p)}, {"watchStockMessage", watchStockMessage(p)},
-            {"watchPriceMessage", watchPriceMessage(p)}, {"asked", askedText(answers.asked.value(p.id))}};
+        list << productMap(p, answers);
     }
     QVariantList follow;
     if (followUpsLive)
@@ -617,10 +696,14 @@ QVariantMap productsView(const Products &shown, const QString &callId, const Ans
 QVariantMap orderView(const Order &o, const QString &callId, const Answers &answers) {
     const State state = answers.orderStates.value(callId, State::Waiting);
     QVariantList items, charges;
-    for (const Item &i : o.items)
+    for (const Item &i : o.items) {
+        // A settled card's lines open nothing: its order is done, so a page with a fresh Buy would mislead.
+        const auto page = state == State::Waiting ? lineProduct(i, o, answers.shown) : std::nullopt;
         items << QVariantMap{{"title", i.title}, {"detail", i.detail}, {"qty", i.qty},
                              {"priceText", i.price ? price(*i.price * i.qty, o.currency, true) : QString()},
-                             {"image", i.image.toString(QUrl::FullyEncoded)}};
+                             {"image", i.image.toString(QUrl::FullyEncoded)},
+                             {"page", page ? productMap(*page, answers) : QVariant()}};
+    }
     for (const Charge &c : o.charges)
         charges << QVariantMap{{"label", c.label}, {"amountText", price(c.amount, o.currency, true)}};
     const QString service = o.approveService();

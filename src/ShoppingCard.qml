@@ -138,16 +138,33 @@ ColumnLayout {
             Repeater {
                 model: shopping.isOrder ? shopping.card.items : []
                 delegate: RowLayout {
+                    id: orderLine
                     required property var modelData
+                    required property int index
+                    // A line opens its product's page while the card waits for Pay.
+                    readonly property bool opens: !!modelData.page
+                    objectName: shopping.name + "-line-" + index
                     Layout.fillWidth: true
                     spacing: 8
                     Label {
                         Layout.fillWidth: true
                         wrapMode: Text.Wrap
+                        color: orderLine.opens ? theme.accent : theme.foreground
                         text: (modelData.qty > 1 ? modelData.qty + " × " : "") + modelData.title
                               + (modelData.detail.length > 0 ? "\n" + modelData.detail : "")
                     }
                     Label { text: modelData.priceText }
+                    Label {
+                        visible: orderLine.opens
+                        color: theme.colors.muted
+                        text: "›"
+                    }
+                    function openPage() { page.show(modelData.page) }
+                    TapHandler {
+                        enabled: orderLine.opens
+                        cursorShape: Qt.PointingHandCursor
+                        onTapped: orderLine.openPage()
+                    }
                 }
             }
             Rectangle {

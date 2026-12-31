@@ -4989,6 +4989,30 @@ private slots:
         QVERIFY(!shown->products.at(1).buyable());
         QVERIFY(!Shopping::products(QJsonObject{{"products", QJsonArray{QJsonObject{{"title", "x"}}}}}));
 
+        // An order line opens its product's page as HQ picks it.
+        Shopping::Order cart;
+        cart.store = "Example Outfitters";
+        Shopping::Item line;
+        line.title = "trail runner 2 ";
+        line.detail = "Size: 10, Navy";
+        line.price = 120;
+        auto page = Shopping::lineProduct(line, cart, shown->products);
+        QVERIFY(page); // the same name from the same store
+        QCOMPARE(page->id, QString("p-d6dc20a2"));
+        QCOMPARE(*page->price, 120.0);
+        QCOMPARE(page->options.size(), 2);
+        QCOMPARE(page->options.at(0).name, QString("Size"));
+        QCOMPARE(page->options.at(1).name, QString("Detail"));
+        cart.store = "Run Depot";
+        QVERIFY(!Shopping::lineProduct(line, cart, shown->products)); // a name alone never crosses to another store
+        line.url = QUrl("https://example.com/p/trail-runner-2");
+        QCOMPARE(Shopping::lineProduct(line, cart, shown->products)->id, QString("p-d6dc20a2")); // its own link
+        line.url = QUrl("https://rundepot.example/runner");
+        page = Shopping::lineProduct(line, cart, shown->products);
+        QVERIFY(page); // a page made from the line's own link
+        QCOMPARE(page->store, QString("Run Depot"));
+        QCOMPARE(page->url, line.url);
+
         // What the buttons send, word for word as HQ sends it.
         QCOMPARE(Shopping::buyMessage(p), QString("[Hermes HQ shopping p-d6dc20a2: buy]\n"
                                                   "Buy this for me: Trail Runner 2 (Colour: Navy) from Example Outfitters for $129.99.\n"
@@ -5148,6 +5172,20 @@ private slots:
         QVERIFY(buyRow >= 0);
         QCOMPARE(backend.messages()->data(backend.messages()->index(buyRow), MessageModel::MarkdownRole).toString(),
                  QString("Buy: Trail Runner 2 (Colour: Navy)"));
+        {
+            // While the order waits, its line opens the product's page.
+            QString card = findPay()->objectName();
+            card.chop(4);
+            QQuickItem *line = nullptr;
+            QTRY_VERIFY((line = find(card + "-line-0")));
+            QVERIFY(line->property("opens").toBool());
+            QVERIFY(QMetaObject::invokeMethod(line, "openPage"));
+            QTRY_VERIFY(find(card + "-page-buy"));
+            QQuickItem *popupContent = find(card + "-page-buy");
+            QVERIFY(popupContent);
+            QTest::keyClick(window, Qt::Key_Escape);
+            QTRY_VERIFY(!find(card + "-page-buy"));
+        }
         QQuickItem *pay = findPay();
         const QString orderName = pay->objectName().chopped(4);
         QCOMPARE(pay->property("text").toString(), QString("Pay $140.39"));
