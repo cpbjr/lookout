@@ -842,6 +842,9 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     m_screen.setSessionOwner([this](const QString &sessionId, const QString &profile) {
         return !sessionId.isEmpty() && sessionId == m_sessionId && profile == m_profile;
     });
+    m_screen.setSetupRequester([this](const QString &profile, bool resume, std::function<void(const QString &)> done) {
+        requestScreenSetup(profile, resume, std::move(done));
+    });
     connect(&m_screen, &ScreenPage::settingsChanged, this, [this] {
         if (!m_readingSettings)
             writeSettings();
@@ -6582,6 +6585,94 @@ bool Backend::openScreen(const QString &profile) {
 void Backend::closeBrowserWatch() {
     m_browserWatch.close();
     m_screen.close();
+}
+
+void Backend::requestScreenSetup(const QString &profile, bool resume, std::function<void(const QString &)> done) {
+    Q_UNUSED(resume);
+    if (m_client.status() != GatewayClient::Status::Connected) {
+        done(tr("This bot’s gateway is no longer connected."));
+        return;
+    }
+    const QString wanted = profile.isEmpty() ? m_profile : profile;
+    m_screen.close();
+    std::function<void(const QString &)> finish = [this, done](const QString &error) {
+        if (!error.isEmpty() && !m_screen.open())
+            emit notice(Diagnostics::failed(tr("Couldn’t Start Screen Setup: %1").arg(error)));
+        done(error);
+    };
+    if (!openBot(wanted)) {
+        finish(tr("Hermes could not open this bot’s chat. Try again."));
+        return;
+    }
+    auto attempts = std::make_shared<int>(0);
+    auto step = std::make_shared<std::function<void()>>();
+    *step = [this, wanted, finish, attempts, step]() {
+        if (m_client.status() != GatewayClient::Status::Connected) {
+            finish(tr("This bot’s gateway is no longer connected."));
+            return;
+        }
+        if (m_profile != wanted || m_sessionId.isEmpty() || !onBotChat()) {
+            if (++*attempts > 80) {
+                finish(tr("Hermes could not open this bot’s chat. Try again."));
+                return;
+            }
+            QTimer::singleShot(50, this, [step] { (*step)(); });
+            return;
+        }
+        QFile promptFile(QStringLiteral(":/screen/setup-prompt.txt"));
+        QFile bundleFile(QStringLiteral(":/screen/HermesHQScreenSetup.zip"));
+        if (!promptFile.open(QIODevice::ReadOnly) || !bundleFile.open(QIODevice::ReadOnly)) {
+            finish(tr("Hermes could not receive the Mac screen installer. Try again."));
+            return;
+        }
+        const QString promptBase = QString::fromUtf8(promptFile.readAll());
+        const QByteArray bundle = bundleFile.readAll();
+        const QString digest = QString::fromLatin1(QCryptographicHash::hash(bundle, QCryptographicHash::Sha256).toHex());
+        if (bundle.size() != 550200 || digest != QLatin1String("71ff241d0a3e803b8a457a9df5f91c14df48c1f227893d785974837af0c8de09")) {
+            finish(tr("Hermes could not receive the Mac screen installer. Try again."));
+            return;
+        }
+        const QString dataUrl = QStringLiteral("data:application/zip;base64,") + QString::fromLatin1(bundle.toBase64());
+        const QString sessionId = m_sessionId;
+        const QString sessionProfile = m_profile;
+        QJsonObject params{{QStringLiteral("session_id"), sessionId}, {QStringLiteral("profile"), sessionProfile},
+                           {QStringLiteral("name"), QStringLiteral("hermes-hq-screen-setup.zip")},
+                           {QStringLiteral("data_url"), dataUrl}};
+        m_client.call(QStringLiteral("file.attach"), params,
+                      [this, sessionId, sessionProfile, promptBase, digest, finish](const QJsonValue &result, const QJsonObject &error) {
+                          if (m_client.status() != GatewayClient::Status::Connected) {
+                              finish(tr("This bot’s gateway is no longer connected."));
+                              return;
+                          }
+                          if (!error.isEmpty()) {
+                              const QString why = Screen::plain(error.value(QStringLiteral("message")).toString());
+                              finish(why.isEmpty() ? tr("Hermes could not receive the Mac screen installer. Try again.") : why);
+                              return;
+                          }
+                          const QJsonObject answer = result.toObject();
+                          const QString ref = answer.value(QStringLiteral("ref_text")).toString();
+                          if (!answer.value(QStringLiteral("attached")).toBool() || ref.trimmed().isEmpty()) {
+                              const QString why = Screen::plain(answer.value(QStringLiteral("message")).toString());
+                              finish(why.isEmpty() ? tr("Hermes could not receive the Mac screen installer. Try again.") : why);
+                              return;
+                          }
+                          if (m_profile != sessionProfile || m_sessionId != sessionId || !onBotChat()) {
+                              finish(tr("The chat connection changed before setup could start. Try again."));
+                              return;
+                          }
+                          if (!ready()) {
+                              finish(tr("Hermes could not queue the setup request in this chat. Try again."));
+                              return;
+                          }
+                          const QString message = promptBase + QStringLiteral("\n\nInstaller source: ") + ref
+                              + QStringLiteral("\nSHA-256: ") + digest
+                              + QStringLiteral("\nSigned helper inside the bundle: hermes-hq-screen-setup/Hermes HQ Screen.app");
+                          const bool busyNow = m_busy || m_interrupted || !m_queue.isEmpty() || m_steer.active;
+                          deliver(message, false, busyNow, tr("Set up live screen sharing on my Mac and verify it."));
+                          finish(QString());
+                      }, 120000);
+    };
+    (*step)();
 }
 
 bool Backend::openTerminal(const QString &) {

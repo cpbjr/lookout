@@ -3060,6 +3060,20 @@ def rpc(sock, method, params):
                     PENDING_IMAGES.remove(path)
                 STATE['detached'].append(path)
                 return {'detached': True}
+            data_url = params.get('data_url')
+            if method == 'file.attach' and isinstance(data_url, str) and data_url.startswith('data:'):
+                try:
+                    raw = base64.b64decode(data_url.split(',', 1)[1])
+                except Exception:
+                    raise RpcError(5000, 'bad data_url')
+                name = params.get('name') or 'attachment.bin'
+                kept = '/tmp/fixture/' + name
+                FILES[kept] = raw
+                digest = hashlib.sha256(raw).hexdigest()
+                if 'screen' in name:
+                    SCREEN['attach'].append({'name': name, 'bytes': len(raw), 'sha256': digest})
+                return {'attached': True, 'name': name, 'path': kept, 'ref_path': kept,
+                        'ref_text': '@file:`%s`' % kept, 'uploaded': True}
             STATE['attached'].append({'method': method, 'path': path, 'name': params.get('name')})
             if path not in FILES:
                 raise RpcError(4041, f'{path} is not on this gateway')
@@ -3516,8 +3530,11 @@ DISPLAY_NO_ANSWER = object()
 def display_fresh():
     return {'mode': 'linux', 'size': [64, 48], 'colour': [32, 128, 64], 'how': 'fill', 'jpeg': '', 'revision': 1,
             'fail': {}, 'blocker': 'Screen sharing is off on this Mac. Choose Set up with Hermes to enable it',
-            'plugin': 'new', 'health': {'control': True, 'locked': False, 'secure_input': False, 'events': True},
-            'calls': [], 'client': [], 'sockets': [], 'health_hits': {'new': 0, 'legacy': 0}, 'leases': {},
+            'plugin': 'new', 'health': {'control': True, 'locked': False, 'secure_input': False, 'events': True,
+                                        'status': 200, 'delay_ms': 0, 'installed': True, 'ok': True, 'platform': 'darwin',
+                                        'drift': [], 'enabled': True, 'blocker': None, 'helper': True, 'helper_ok': True,
+                                        'tcc_screen': True, 'paused': False, 'capture_error': None},
+            'calls': [], 'client': [], 'sockets': [], 'health_hits': {'new': 0, 'legacy': 0}, 'leases': {}, 'attach': [],
             'viewers': {}, 'tickets': {}, 'streams': [], 'lease_log': []}
 
 
@@ -4079,13 +4096,28 @@ def display_health(route):
         plugin = SCREEN['plugin']
         if plugin == 'none' or (plugin == 'legacy' and route == 'new') or (plugin == 'new' and route == 'legacy'):
             return None
+        h = dict(SCREEN['health'])
+    if int(h.get('delay_ms') or 0):
+        time.sleep(int(h['delay_ms']) / 1000.0)
+    with LOCK:
         SCREEN['health_hits'][route] += 1
-        h = SCREEN['health']
-        return {'ok': True, 'installed': True, 'platform': 'darwin', 'drift': [], 'enabled': True, 'control': h['control'],
-                'profiles': None, 'blocker': None,
-                'helper': {'ok': True, 'running': True, 'tcc': {'screen': True, 'events': h['events']}, 'locked': h['locked'],
-                           'secure_input': h['secure_input'], 'paused': False, 'capture_error': None},
-                'legacy_plugin_loaded': False, 'legacy_app': False}
+    if int(h.get('status', 200)) != 200:
+        return int(h['status']), {'detail': 'health failed'}
+    answer = {'ok': bool(h.get('ok', True)), 'installed': bool(h.get('installed', True)),
+              'platform': h.get('platform', 'darwin'), 'drift': list(h.get('drift') or []),
+              'enabled': bool(h.get('enabled', True)), 'control': bool(h.get('control', True)),
+              'profiles': None, 'blocker': h.get('blocker'),
+              'legacy_plugin_loaded': False, 'legacy_app': False}
+    if h.get('helper', True):
+        answer['helper'] = {'ok': bool(h.get('helper_ok', True)),
+                            'running': bool(h.get('helper_ok', True)),
+                            'tcc': {'screen': bool(h.get('tcc_screen', True)),
+                                    'events': bool(h.get('events', True))},
+                            'locked': bool(h.get('locked', False)),
+                            'secure_input': bool(h.get('secure_input', False)),
+                            'paused': bool(h.get('paused', False)),
+                            'capture_error': h.get('capture_error')}
+    return answer
 
 
 def websocket(connection, key):
@@ -4108,20 +4140,36 @@ def websocket(connection, key):
     try:
         sock.send({'jsonrpc': '2.0', 'method': 'event', 'params': {'type': 'gateway.ready', 'payload': {'heartbeat': True}}})
         while True:
-            first, second = read(2)
-            opcode, length = first & 0x0F, second & 0x7F
-            if length == 126:
-                length = struct.unpack('>H', read(2))[0]
-            elif length == 127:
-                length = struct.unpack('>Q', read(8))[0]
-            mask = read(4) if second & 0x80 else b'\0\0\0\0'
-            data = bytes(b ^ mask[i % 4] for i, b in enumerate(read(length)))
-            if opcode == 8:
-                connection.sendall(b'\x88\x00')
-                return
-            if opcode == 9:
-                connection.sendall(bytes([0x8A, len(data)]) + data)
-                continue
+            fragments = bytearray()
+            msg_opcode = None
+            while True:
+                first, second = read(2)
+                fin = bool(first & 0x80)
+                opcode, length = first & 0x0F, second & 0x7F
+                if length == 126:
+                    length = struct.unpack('>H', read(2))[0]
+                elif length == 127:
+                    length = struct.unpack('>Q', read(8))[0]
+                mask = read(4) if second & 0x80 else b'\0\0\0\0'
+                data = bytes(b ^ mask[i % 4] for i, b in enumerate(read(length)))
+                if opcode == 8:
+                    connection.sendall(b'\x88\x00')
+                    return
+                if opcode == 9:
+                    connection.sendall(bytes([0x8A, len(data)]) + data)
+                    continue
+                if opcode == 10:
+                    continue
+                if opcode in (1, 2):
+                    fragments = bytearray(data)
+                    msg_opcode = opcode
+                elif opcode == 0:
+                    fragments.extend(data)
+                else:
+                    continue
+                if fin:
+                    opcode, data = msg_opcode, bytes(fragments)
+                    break
             try:
                 frame = json.loads(data)
             except ValueError:
@@ -5316,7 +5364,11 @@ def handler(gateway):
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})
                 answer = display_health('new' if 'hermes-hq-screen' in path else 'legacy')
-                return self.reply(200, answer) if answer else self.reply(404, {'detail': 'Not Found'})
+                if answer is None:
+                    return self.reply(404, {'detail': 'Not Found'})
+                if isinstance(answer, tuple):
+                    return self.reply(answer[0], answer[1])
+                return self.reply(200, answer)
             if path == '/__fixture/screen':
                 return self.reply(200, display_answer())
             if path == '/__fake_xai/realtime' and (self.headers.get('Upgrade') or '').lower() == 'websocket':
