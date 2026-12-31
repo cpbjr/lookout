@@ -993,6 +993,12 @@ Needs the Hermes HQ add-on with travel cards on the gateway.
 2. Click Edit, change a word and click Send. The card reads "Sent to the bot to send, with your edits", and the bot sends that text with its own tool.
 3. Ask for another draft and click Don't Send: the card reads Not sent, and nothing goes out.
 
+## O63: Ask cards (Phase 7)
+
+1. Have a bot that reads your messages ask before it answers one for you. The reply shows an ask card with who wrote, their words, the question and a button per choice.
+2. Click a choice without a ready reply: the card reads "You answered: …", and the bot goes on.
+3. When a choice has a ready reply, click it, check the reply, and click Send: the card reads "Reply approved".
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

@@ -55,6 +55,7 @@
 #include "shopping.h"
 #include "travel.h"
 #include "drafts.h"
+#include "asks.h"
 #include "steps.h"
 #include "controlserver.h"
 #include "find.h"
@@ -5031,6 +5032,118 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(second, "clicked"));
         QTRY_VERIFY(find(name + "-book"));
         QCOMPARE(find(name + "-book")->property("text").toString(), QString("Book This Instead"));
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void askCardsFollowHQ() {
+        QCOMPARE(Asks::askId("Start with the pilot group?", "Dana Reyes", "Ready to go live. Start with the pilot group?", {"Yes", "No"}),
+                 QString("a-9cfc6386"));
+        auto a = Asks::parse(QJsonDocument::fromJson(
+            "{\"question\": \"Start with the pilot group?\", \"from\": \"Dana Reyes\", \"quote\": \"Ready to go live. Start with the pilot group?\","
+            " \"app\": \"Slack\", \"choices\": [\"Yes\"], \"then\": \"I'll draft the reply.\", \"attachments\": [\"plan.pdf\", {\"name\": \"x\", \"note\": \"y\"}],"
+            " \"link\": {\"url\": \"https://example.com/m/1\"}}").object());
+        QVERIFY(a);
+        QCOMPARE(a->id, QString("a-9cfc6386")); // one choice is Yes / No
+        QCOMPARE(a->choices, QStringList({"Yes", "No"}));
+        QCOMPARE(a->attachments.size(), 2);
+        QCOMPARE(a->linkTitle, QString("Open in Slack"));
+        QCOMPARE(Asks::choiceMessage(*a, 0), QString("[Hermes HQ ask a-9cfc6386: 1]\nYes.\n(Your question was: \"Start with the pilot group?\" "
+                                                     "Go on as you said: I'll draft the reply.)"));
+        QCOMPARE(Asks::bubbleWords(Asks::choiceMessage(*a, 0)), QString("Yes"));
+        const QString other = Asks::otherMessage(*a, "Only the leads\nfirst.");
+        QCOMPARE(Asks::answer(other)->words, QString("Only the leads\nfirst."));
+        QCOMPARE(Asks::bubbleWords(other), QString("Only the leads\nfirst."));
+        QVERIFY(!Asks::answer("[Hermes HQ ask a-9cfc6386: other send]"));
+        QVERIFY(!Asks::parse(QJsonObject{{"choices", QJsonArray{"a", "b"}}}));
+        QCOMPARE(Asks::parse(QJsonObject{{"question", "Q"}, {"choices", QJsonArray{"A", "B (Recommended)"}}})->recommended, 1);
+        QVERIFY(Asks::parse(QJsonObject{{"question", "Q"}, {"link", QJsonObject{{"url", "http://example.com"}}}})->link.isEmpty());
+
+        // A ready reply: Send answers with the choice and the reply.
+        a = Asks::parse(QJsonObject{{"question", "Start?"}, {"choices", QJsonArray{"Yes", "No"}}, {"replies", QJsonArray{"Yes, pilot first.", ""}},
+                                    {"reply_to", QJsonObject{{"app", "Slack"}, {"to", "Dana Reyes"}, {"subject", "Pilot"}}}});
+        QVERIFY(a->replyTo);
+        QCOMPARE(Asks::reply(*a, 1), QString());
+        const QString sent = Asks::sendMessage(*a, 0, "Yes, pilot first.");
+        QCOMPARE(sent, QString("[Hermes HQ ask %1: 1 send]\nYes. Send this to Dana Reyes (Slack) exactly as written:\nSubject: Pilot\n\nYes, pilot first.").arg(a->id));
+        QCOMPARE(Asks::answer(sent)->kind, Asks::Answer::Sent);
+        QCOMPARE(Asks::answer(sent)->reply, QString("Yes, pilot first."));
+        QCOMPARE(Asks::bubbleWords(sent), QString("Yes · Send the reply"));
+        QCOMPARE(Asks::bubbleWords(Asks::sendMessage(*a, 0, "Sure.")), QString("Yes · Send it with my edits"));
+        QCOMPARE(Asks::status(*a, *Asks::answer(sent)), QString("You answered: Yes · Reply approved"));
+        // A reply list that doesn't match the choices is left out.
+        QVERIFY(!Asks::parse(QJsonObject{{"question", "Q"}, {"app", "Slack"}, {"replies", QJsonArray{"x"}}})->replyTo);
+
+        // States: answered settles the newest card with its id; a later turn of yours, or a later ask, folds the rest.
+        const QJsonObject args{{"question", "Q?"}};
+        const Asks::Row card1{false, "", false, {Asks::Row::Call{"c1", args}}};
+        const Asks::Row card2{false, "", false, {Asks::Row::Call{"c2", args}}};
+        const Asks::Row you{true, "hello", true, {}};
+        const Asks::Row yes{true, Asks::choiceMessage(*Asks::parse(args), 0), false, {}};
+        auto st = Asks::states({card1, card2, yes});
+        QVERIFY(!st.value("c1").answer);
+        QVERIFY(st.value("c1").stale);
+        QCOMPARE(st.value("c2").answer->number, 1);
+        st = Asks::states({card1, you});
+        QVERIFY(st.value("c1").stale);
+        st = Asks::states({card1, yes});
+        QVERIFY(st.value("c1").answer && !st.value("c1").stale);
+    }
+
+    void windowAnswersAnAsk() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                if (!error.toString().contains("Proxy denied"))
+                    warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.post("/__fixture/shopping").value("ask_told").toInt(), 1, 5000);
+        const auto find = [&](const QString &prefix, const QString &suffix = {}) -> QQuickItem * {
+            std::function<QQuickItem *(QQuickItem *)> walk = [&](QQuickItem *at) -> QQuickItem * {
+                if (at->objectName().startsWith(prefix) && at->objectName().endsWith(suffix) && at->isVisible())
+                    return at;
+                for (QQuickItem *child : at->childItems())
+                    if (QQuickItem *found = walk(child))
+                        return found;
+                return nullptr;
+            };
+            return walk(window->contentItem());
+        };
+        QVERIFY(backend.send("Ask before you answer Dana"));
+        QTRY_VERIFY_WITH_TIMEOUT(find("ask-", "-choice-0"), 8000);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 8000);
+        const QString name = find("ask-", "-choice-0")->objectName().chopped(9);
+        QCOMPARE(find(name + "-quote")->property("text").toString(), QString("Ready to go live. Start with the pilot group?"));
+        // Yes has a ready reply: the tap shows it, and Send answers with both.
+        QVERIFY(QMetaObject::invokeMethod(find(name + "-choice-0"), "clicked"));
+        QTRY_VERIFY(find(name + "-send"));
+        QCOMPARE(find(name + "-reply")->property("text").toString(), QString("Yes, pilot group first."));
+        QCOMPARE(gateway.state().value("prompts").toArray().last().toObject().value("text").toString(), QString("Ask before you answer Dana"));
+        QVERIFY(QMetaObject::invokeMethod(find(name + "-send"), "clicked"));
+        QTRY_VERIFY_WITH_TIMEOUT(find(name + "-status"), 8000);
+        QTRY_COMPARE_WITH_TIMEOUT(find(name + "-status")->property("text").toString(), QString("You answered: Yes · Reply approved"), 8000);
+        const QString prompt = gateway.state().value("prompts").toArray().last().toObject().value("text").toString();
+        QVERIFY2(prompt.startsWith("[Hermes HQ ask a-") && prompt.contains(": 1 send]\nYes. Send this to Dana Reyes (Slack) exactly as written:"),
+                 qPrintable(prompt));
+        QVERIFY(prompt.endsWith("\n\nYes, pilot group first."));
+        QVERIFY(!find(name + "-choice-0"));
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 

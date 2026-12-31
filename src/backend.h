@@ -58,6 +58,7 @@
 #include "shopping.h"
 #include "travel.h"
 #include "drafts.h"
+#include "asks.h"
 #include <QDesktopServices>
 #include "tidy.h"
 #include "speech.h"
@@ -144,6 +145,7 @@ private:
     Shopping::Answers shoppingAnswers() const;
     Travel::Answers travelAnswers() const;
     QMap<QString, std::pair<Drafts::State, QString>> draftStates() const;
+    QMap<QString, Asks::CardState> askStates() const;
     QString shoppingMark() const;
     bool orderEcho(int row) const;
     QString m_shoppingMark;
@@ -421,6 +423,8 @@ public:
     Q_INVOKABLE void answerCard(const QString &message);
     // A draft card's Send (with the card's text, edits included) or Don't Send.
     Q_INVOKABLE void answerDraft(const QString &callId, const QString &body, bool send);
+    // An ask card's answer: a choice (index from 0), with its ready reply when send; or index -1, your own words.
+    Q_INVOKABLE void answerAsk(const QString &callId, int index, const QString &words, bool send);
     Q_INVOKABLE void answerOrder(const QString &message, const QString &approveUrl);
     Q_INVOKABLE bool openShoppingLink(const QString &url);
     // Tests: what opens a web page in the person's browser.

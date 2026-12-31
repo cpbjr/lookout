@@ -136,6 +136,8 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const {
                 return words;
             if (const QString words = Drafts::bubbleWords(message.text); !words.isEmpty())
                 return words;
+            if (const QString words = Asks::bubbleWords(message.text); !words.isEmpty())
+                return words;
         }
         return message.kind == QLatin1String("assistant") ? Transcript::prepareMarkdown(message.text) : message.text;
     case PartsRole: {
@@ -149,6 +151,7 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const {
         std::optional<Shopping::Answers> answers;
         std::optional<Travel::Answers> trips;
         std::optional<QMap<QString, std::pair<Drafts::State, QString>>> drafts;
+        std::optional<QMap<QString, Asks::CardState>> asks;
         for (QVariant &part : parts) {
             QVariantMap map = part.toMap();
             if (map.value("kind").toString() != QLatin1String("shopping"))
@@ -157,6 +160,15 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const {
             const QString callId = map.value("callId").toString();
             const QString tool = map.value("tool").toString();
             QVariantMap card;
+            if (tool == Asks::Tool) {
+                if (!asks)
+                    asks = askStates();
+                if (const auto a = Asks::parse(args))
+                    card = Asks::view(*a, callId, asks->value(callId));
+                map.insert("card", card);
+                part = map;
+                continue;
+            }
             if (tool == Drafts::Tool) {
                 if (!drafts)
                     drafts = draftStates();
@@ -244,7 +256,7 @@ QString MessageModel::shoppingMark() const {
             continue;
         }
         for (const QJsonValue &step : m.steps)
-            if (const QString name = step.toObject().value("name").toString(); Shopping::isTool(name) || Travel::isTool(name) || name == Drafts::Tool)
+            if (const QString name = step.toObject().value("name").toString(); Shopping::isTool(name) || Travel::isTool(name) || name == Drafts::Tool || name == Asks::Tool)
                 mark += step.toObject().value("id").toString() + QLatin1Char(m.streaming ? '~' : '.');
     }
     return mark;
@@ -307,11 +319,43 @@ QMap<QString, std::pair<Drafts::State, QString>> MessageModel::draftStates() con
     return Drafts::states(rows);
 }
 
+QMap<QString, Asks::CardState> MessageModel::askStates() const {
+    QList<Asks::Row> rows;
+    rows.reserve(m_messages.size());
+    for (const Message &m : m_messages) {
+        if (m.kind != QLatin1String("user") && m.kind != QLatin1String("assistant"))
+            continue;
+        Asks::Row row;
+        row.user = m.kind == QLatin1String("user");
+        row.text = m.text;
+        row.normalTurn = row.user && !m.text.startsWith(QLatin1String("[Hermes HQ "));
+        if (!row.user)
+            for (const QJsonValue &value : m.steps) {
+                const QJsonObject step = value.toObject();
+                if (step.value("name").toString() == Asks::Tool && step.value("status").toString() != QLatin1String("failed"))
+                    row.calls << Asks::Row::Call{step.value("id").toString(), step.value("args").toObject()};
+            }
+        rows << row;
+    }
+    return Asks::states(rows);
+}
+
 bool MessageModel::orderEcho(int row) const {
     // Pay or Cancel right under its order card, or a draft's answer under its draft: the card's foot is the
     // receipt, so no bubble is drawn.
     if (row <= 0 || row >= m_messages.size() || m_messages.at(row).kind != QLatin1String("user"))
         return false;
+    if (const auto answered = Asks::answer(m_messages.at(row).text)) {
+        if (m_messages.at(row - 1).kind != QLatin1String("assistant"))
+            return false;
+        for (const QJsonValue &value : m_messages.at(row - 1).steps) {
+            const QJsonObject step = value.toObject();
+            if (step.value("name").toString() == Asks::Tool)
+                if (const auto a = Asks::parse(step.value("args").toObject()); a && a->id == answered->id)
+                    return true;
+        }
+        return false;
+    }
     if (const auto answered = Drafts::answer(m_messages.at(row).text)) {
         if (m_messages.at(row - 1).kind != QLatin1String("assistant"))
             return false;
@@ -449,7 +493,7 @@ void MessageModel::setSteps(int row, const QJsonArray &steps) {
     m_messages[row].steps = steps;
     emit dataChanged(index(row), index(row), {PartsRole});
     for (const QJsonValue &step : steps)
-        if (const QString name = step.toObject().value("name").toString(); Shopping::isTool(name) || Travel::isTool(name) || name == Drafts::Tool) {
+        if (const QString name = step.toObject().value("name").toString(); Shopping::isTool(name) || Travel::isTool(name) || name == Drafts::Tool || name == Asks::Tool) {
             refold(); // a new order card replaces an older one
             break;
         }
@@ -4768,13 +4812,31 @@ void Backend::tellAddOnAboutCards() {
         m_cardsTold.insert(gateway);
         for (const auto &[untold, path] : {std::pair{Shopping::cardsUntold(addOn), Shopping::CardsPath},
                                            std::pair{Travel::cardsUntold(addOn), Travel::CardsPath},
-                                           std::pair{Drafts::cardsUntold(addOn), Drafts::CardsPath}})
+                                           std::pair{Drafts::cardsUntold(addOn), Drafts::CardsPath},
+                                           std::pair{Asks::cardsUntold(addOn), Asks::CardsPath}})
             if (untold)
                 m_client.send("PUT", path, {}, {}, [this, gateway](int status, const QByteArray &) {
                     if (status != 200)
                         m_cardsTold.remove(gateway); // asked again next time
                 });
     });
+}
+
+void Backend::answerAsk(const QString &callId, int index, const QString &words, bool send) {
+    for (int row = m_messages.count() - 1; row >= 0; --row)
+        for (const QJsonValue &value : m_messages.at(row).steps) {
+            const QJsonObject step = value.toObject();
+            if (step.value("id").toString() != callId || step.value("name").toString() != Asks::Tool)
+                continue;
+            if (const auto a = Asks::parse(step.value("args").toObject())) {
+                const QString message = index < 0 ? (words.trimmed().isEmpty() ? QString() : Asks::otherMessage(*a, words))
+                                      : send      ? (words.trimmed().isEmpty() ? QString() : Asks::sendMessage(*a, index, words))
+                                                  : Asks::choiceMessage(*a, index);
+                if (!message.isEmpty())
+                    answerCard(message);
+            }
+            return;
+        }
 }
 
 void Backend::answerDraft(const QString &callId, const QString &body, bool send) {

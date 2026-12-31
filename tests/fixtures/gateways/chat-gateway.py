@@ -2010,7 +2010,7 @@ TOOLS = [('call_1', 'terminal', {'command': 'git status', 'timeout': 30}, {'stdo
 DIFF = '┊ review diff\na/src/app.ts → b/src/app.ts\n@@ -1 +1 @@\n-a\n+b'
 
 
-SHOPPING = {'told': 0, 'cards': True, 'travel_told': 0, 'draft_told': 0}
+SHOPPING = {'told': 0, 'cards': True, 'travel_told': 0, 'draft_told': 0, 'ask_told': 0}
 SHOES = [
     {'title': 'Trail Runner 2', 'store': 'Example Outfitters', 'url': 'https://example.com/p/trail-runner-2', 'price': 129.99,
      'was': 159.99, 'rating': 4.6, 'reviews': 1234, 'badge': 'Best value', 'why': ['Light and grippy on wet rock'],
@@ -2182,6 +2182,16 @@ def run_turn(text):
     if 'shop for shoes' in lowered:
         card_turn('show_products', {'note': 'The first fits best.', 'products': SHOES, 'follow_ups': ['Show cheaper ones']},
                   'The Trail Runner 2 is my pick.')
+        return
+    if 'ask before' in lowered:
+        card_turn('ask_to_act', {'app': 'Slack', 'from': 'Dana Reyes', 'where': 'DM', 'quote': 'Ready to go live. Start with the pilot group?',
+                                 'question': 'Start with the pilot group?', 'choices': ['Yes', 'No'], 'recommended': 0,
+                                 'then': "I'll draft the reply. Nothing gets sent.",
+                                 'replies': ['Yes, pilot group first.', ''], 'reply_to': {'app': 'Slack', 'to': 'Dana Reyes'}},
+                  'One question first.')
+        return
+    if text.startswith('[Hermes HQ ask '):
+        reply('Done.')
         return
     if 'draft a note' in lowered:
         card_turn('draft_message', {'app': 'Slack (Acme workspace)', 'to': '#finance', 'body': 'The invoice went out today.',
@@ -4460,11 +4470,12 @@ def handler(gateway):
         def do_PUT(self):
             path = self.path.split('?')[0]
             if path in ('/api/plugins/hermes-hq-push/shopping/cards', '/api/plugins/hermes-hq-push/travel/cards',
-                        '/api/plugins/hermes-hq-push/drafts/cards'):
+                        '/api/plugins/hermes-hq-push/drafts/cards', '/api/plugins/hermes-hq-push/asks/cards'):
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})
                 with LOCK:
-                    SHOPPING['travel_told' if 'travel' in path else 'draft_told' if 'drafts' in path else 'told'] += 1
+                    SHOPPING['travel_told' if 'travel' in path else 'draft_told' if 'drafts' in path
+                             else 'ask_told' if 'asks' in path else 'told'] += 1
                 return self.reply(200, {'ok': True})
             if path == '/api/config':
                 if not self.session():
@@ -5457,7 +5468,8 @@ def handler(gateway):
                 answer = {'pluginVersion': '0.9.25', 'terminal': supported, 'terminalOff': off,
                           'shoppingCards': SHOPPING['cards'], 'shoppingCardsShown': SHOPPING['told'] > 0,
                           'travelCards': True, 'travelCardsShown': SHOPPING['travel_told'] > 0,
-                          'draftCards': True, 'draftCardsShown': SHOPPING['draft_told'] > 0}
+                          'draftCards': True, 'draftCardsShown': SHOPPING['draft_told'] > 0,
+                          'actCards': True, 'actCardsShown': SHOPPING['ask_told'] > 0}
                 with LOCK:
                     if PUSH['installed']:
                         answer.update({'tasks': True, 'task_goals': True})
