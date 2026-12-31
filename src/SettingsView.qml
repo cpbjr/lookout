@@ -267,6 +267,10 @@ Item {
         anchors.fill: parent
         visible: backend.settings.section === "voice"
     }
+    DeviceAccessView {
+        anchors.fill: parent
+        visible: backend.settings.section === "device"
+    }
     StarMapView {
         anchors.fill: parent
         visible: backend.settings.section === "starmap"
@@ -520,6 +524,14 @@ Item {
                     text: qsTr("Voice") + "  ›"
                     enabled: backend.status === "connected"
                     onClicked: backend.settings.open("voice")
+                }
+                Button {
+                    objectName: "settingsDeviceAccess"
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Device Access") + "  ›"
+                    enabled: backend.status === "connected"
+                    onClicked: backend.settings.open("device")
                 }
                 Button {
                     objectName: "settingsImport"

@@ -1359,6 +1359,12 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         emit notice(Diagnostics::failed(title + QStringLiteral(": ") + reason));
     });
     connect(&m_jobs, &JobsPage::openChat, this, [this](const QString &profile, const QString &id) { openChat(profile, id); });
+    // Device Access rings its alarms and tells of a bot's draft as notifications; a draft opens in the mail app.
+    m_deviceAccess.setRinger([this](const QString &title, const QString &body) {
+        if (m_notifier)
+            m_notifier->device(title, title, body);
+    });
+    m_deviceAccess.setOpener([](const QString &url) { QDesktopServices::openUrl(QUrl(url)); });
     connect(&m_briefs, &BriefsPage::openChat, this, [this](const QString &profile, const QString &id) { openChat(profile, id); });
     // Briefs takes the chat's place as Jobs does.
     connect(&m_briefs, &BriefsPage::shownChanged, this, [this] {
@@ -3782,6 +3788,7 @@ void Backend::leaveGateway() {
     m_groups.reset();
     m_jobs.reset();
     m_briefs.reset();
+    m_deviceAccess.reset();
     m_kanban.reset();
     m_tasks.reset();
     m_artifacts.reset();
@@ -4836,12 +4843,13 @@ void Backend::listenFor(const QString &path) {
 
 void Backend::tellAddOnAboutCards() {
     const QString gateway = m_config.name;
-    if (m_cardsTold.contains(gateway))
-        return;
     m_client.get(QStringLiteral("/api/plugins/hermes-hq-push/status"), {}, [this, gateway](int status, const QByteArray &body) {
         if (status != 200 || gateway != m_config.name)
             return;
         const QJsonObject addOn = QJsonDocument::fromJson(body).object();
+        m_deviceAccess.setAddOn(addOn);
+        if (m_cardsTold.contains(gateway))
+            return;
         // Each kind of card the add-on keeps from its bots until an app that draws it says so.
         m_cardsTold.insert(gateway);
         for (const auto &[untold, path] : {std::pair{Shopping::cardsUntold(addOn), Shopping::CardsPath},
@@ -8077,6 +8085,8 @@ QList<Palette::Entry> Backend::paletteEntries() const {
     out.append({"goto", "settings", "messaging", {}, tr("Messaging"), underSettings, QStringLiteral("💬"),
                 {"telegram", "slack", "discord", "whatsapp", "pairing", "platforms"}});
     out.append({"goto", "settings", "diagnostics", {}, tr("Diagnostics"), underSettings, QStringLiteral("🧾"), {"errors", "report", "debug"}});
+    out.append({"goto", "settings", "device", {}, tr("Device Access"), underSettings, QStringLiteral("🖥"),
+                {"music", "alarms", "timers", "photos", "drafts", "share"}});
     out.append({"goto", "settings", "files", {}, tr("Files"), underSettings, QStringLiteral("📁"),
                 {"files", "browse", "folder", "documents"}});
     out.append({"goto", "settings", "review", {}, tr("Review"), underSettings, QStringLiteral("±"),

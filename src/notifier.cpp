@@ -156,6 +156,12 @@ void Notifier::credits(const QString &gateway, const QString &text, bool urgent)
                messageArguments(m_self, tr("Credits"), body, tr("Open"), urgent, false)});
 }
 
+void Notifier::device(const QString &key, const QString &headline, const QString &body) {
+    const QString shown = preview(body);
+    send(QStringLiteral("device:") + key, {messageArguments(m_self, headline, shown, tr("Open"), false),
+                                           messageArguments(m_self, headline, shown, tr("Open"), false, false)});
+}
+
 void Notifier::send(const QString &key, const QList<QStringList> &attempts) {
     m_cleared.remove(key);
     m_pending.insert(key);

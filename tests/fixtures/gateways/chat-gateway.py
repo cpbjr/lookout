@@ -1657,6 +1657,9 @@ def kanban_rest(verb, path, query, body=None, fields=None):
 # each a gateway job record plus "runs": [run rows]) and sets CRON ({"trigger_delay": s, "trigger_status": n}).
 JOBS = {}        # "<profile>|<id>" -> job record (with its runs under "_runs")
 PRS = {'answers': {}, 'off': False, 'asked': 0}
+# Device Access (device_access.py): what each computer shares, the requests waiting for it, and what came back.
+# POST /__fixture/device {"requests": [{op, args, profile}]} queues requests for every device; it answers the state.
+DEVICE = {'shares': {}, 'waiting': [], 'results': {}, 'files': {}, 'seq': 0}
 CRON = {'trigger_delay': 0.05, 'trigger_status': None}
 
 # Job templates for "Start from" (HQ's spec 3x-jobs §6.6): six of the real catalog's entries, so time, enum,
@@ -4470,6 +4473,15 @@ def handler(gateway):
 
         def do_PUT(self):
             path = self.path.split('?')[0]
+            if path.startswith('/api/plugins/hermes-hq-push/device-access/'):
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                device = path.rsplit('/', 1)[1]
+                body = self.body_json()
+                with LOCK:
+                    DEVICE['shares'][device] = {'access': body.get('access', {}), 'name': body.get('name', ''),
+                                                'platform': body.get('platform', '')}
+                return self.reply(200, {'ok': True, 'access': body.get('access', {})})
             if path in ('/api/plugins/hermes-hq-push/shopping/cards', '/api/plugins/hermes-hq-push/travel/cards',
                         '/api/plugins/hermes-hq-push/drafts/cards', '/api/plugins/hermes-hq-push/asks/cards'):
                 if not self.session():
@@ -4591,6 +4603,32 @@ def handler(gateway):
             path = self.path.split('?')[0]
             # The push add-on's pull request status for coding chats (session_pr_status): POST /__fixture/prs seeds
             # {"<profile>/<id>": answer} and "off": true for an add-on without the route (501).
+            if path == '/__fixture/device':
+                with LOCK:
+                    for request in self.body_json().get('requests', []):
+                        DEVICE['seq'] += 1
+                        DEVICE['waiting'].append(dict({'id': '%032x' % DEVICE['seq'], 'args': {}, 'profile': 'default',
+                                                       'created': time.time()}, **request))
+                    return self.reply(200, {'shares': DEVICE['shares'], 'results': DEVICE['results'],
+                                            'files': DEVICE['files'], 'waiting': len(DEVICE['waiting'])})
+            if path.startswith('/api/plugins/hermes-hq-push/device-access/'):
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                parts = path[len('/api/plugins/hermes-hq-push/device-access/'):].split('/')
+                body = self.body_json()
+                with LOCK:
+                    if len(parts) == 2 and parts[1] == 'pending':
+                        handed = [r for r in DEVICE['waiting'] if r['id'] not in DEVICE['results']]
+                        return self.reply(200, {'requests': handed})
+                    if len(parts) == 3 and parts[1] == 'results':
+                        DEVICE['results'][parts[2]] = body
+                        DEVICE['waiting'] = [r for r in DEVICE['waiting'] if r['id'] != parts[2]]
+                        return self.reply(200, {'ok': True})
+                    if len(parts) == 3 and parts[1] == 'files':
+                        DEVICE['files'][parts[2]] = {'type': body.get('type'), 'name': body.get('name'),
+                                                     'bytes': len(base64.b64decode(body.get('data', '')))}
+                        return self.reply(200, {'ok': True})
+                return self.reply(404, {'detail': 'Not Found'})
             if path == '/__fixture/prs':
                 with LOCK:
                     body = self.body_json()
@@ -5489,7 +5527,8 @@ def handler(gateway):
                           'shoppingCards': SHOPPING['cards'], 'shoppingCardsShown': SHOPPING['told'] > 0,
                           'travelCards': True, 'travelCardsShown': SHOPPING['travel_told'] > 0,
                           'draftCards': True, 'draftCardsShown': SHOPPING['draft_told'] > 0,
-                          'actCards': True, 'actCardsShown': SHOPPING['ask_told'] > 0}
+                          'actCards': True, 'actCardsShown': SHOPPING['ask_told'] > 0,
+                          'deviceAccess': True, 'deviceAccessKinds': True}
                 with LOCK:
                     if PUSH['installed']:
                         answer.update({'tasks': True, 'task_goals': True})

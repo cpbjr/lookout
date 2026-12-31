@@ -1023,6 +1023,13 @@ Needs the Hermes HQ add-on with travel cards on the gateway.
 2. Press the arrow keys after clicking a chat: they still move through the list.
 3. Open Jobs and type: nothing lands in the chat's box.
 
+## O68: Device Access from this computer (Phase 7)
+
+1. Open Settings › Device Access on a gateway with the HQ add-on. Every switch is off.
+2. Turn on What's Playing and Play & Pause, play something in a music player, and ask a bot what's playing, then to pause it.
+3. Turn on Set Alarms & Timers and ask a bot for a one-minute timer: a notification comes when it ends.
+4. Turn on Email Drafts and ask a bot to write an email: a notification says it wrote one, and Open in Mail in Settings opens it in your mail app.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

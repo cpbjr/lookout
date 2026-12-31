@@ -57,6 +57,8 @@ public:
                             const QString &outputTail);
     // A credit balance warning from the gateway.
     void credits(const QString &gateway, const QString &text, bool urgent);
+    // Device Access: an alarm or timer going off, or a draft a bot wrote, under its own key.
+    void device(const QString &key, const QString &headline, const QString &body);
 
     void clear(const QString &key);
     // Every notification whose key starts with the prefix, such as all replies.

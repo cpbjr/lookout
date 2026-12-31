@@ -60,6 +60,7 @@
 #include "briefs.h"
 #include "coding.h"
 #include "typetochat.h"
+#include "deviceaccess.h"
 #include "steps.h"
 #include "controlserver.h"
 #include "find.h"
@@ -3229,6 +3230,46 @@ private slots:
         other->forceActiveFocus();
         QTest::keyClick(window, Qt::Key_X, Qt::NoModifier);
         QCOMPARE(box->property("text").toString(), QString("hi"));
+    }
+
+    void windowShowsDeviceAccess() {
+        QSettings().remove("deviceAccess");
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                if (!error.toString().contains("Proxy denied"))
+                    warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.deviceAccess()->supported(), 5000);
+        backend.settings()->open("device");
+        QTRY_VERIFY(item(window->contentItem(), "deviceAccessView")->isVisible());
+        QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Device Access"));
+        auto *music = item(window->contentItem(), "deviceSwitch-music-nowPlaying");
+        QVERIFY(music && !music->property("checked").toBool());
+        QMetaObject::invokeMethod(music, "toggle");
+        QMetaObject::invokeMethod(music, "toggled");
+        QTRY_VERIFY_WITH_TIMEOUT(!gateway.post("/__fixture/device").value("shares").toObject().isEmpty(), 5000);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QSettings().remove("deviceAccess");
     }
 
     void windowShowsBriefs() {
@@ -15352,6 +15393,97 @@ private slots:
         QCOMPARE(Projects::owner(folder, ids)->id, QString("p_site"));
         folder.cwd = "/elsewhere";
         QVERIFY(!Projects::owner(folder, ids));
+    }
+
+    void deviceAccessSharesWhatYouSwitchOn() {
+        QCOMPARE(DeviceAccess::repeatDays("weekdays")->size(), 5);
+        QVERIFY(!DeviceAccess::repeatDays("monthly"));
+        QVERIFY(!DeviceAccess::alarmTime("24:00"));
+        const QDateTime thu(QDate(2026, 12, 31), QTime(9, 0));
+        QCOMPARE(DeviceAccess::nextFire(8, 0, {}, thu), QDateTime(QDate(2027, 1, 1), QTime(8, 0)));
+        QCOMPARE(DeviceAccess::nextFire(7, 30, {"mon"}, thu), QDateTime(QDate(2027, 1, 4), QTime(7, 30)));
+        QCOMPARE(DeviceAccess::mailto({"d", "ann@example.com", "", "Budget", "Can you look at it tonight?", "Hermes", {}}),
+                 QString("mailto:ann@example.com?subject=Budget&body=Can%20you%20look%20at%20it%20tonight%3F"));
+
+        QSettings().remove("deviceAccess");
+        QTemporaryDir pictures;
+        QImage picture(64, 48, QImage::Format_RGB32);
+        picture.fill(Qt::blue);
+        QVERIFY(picture.save(pictures.path() + "/beach.png"));
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        DeviceAccessPage *access = backend.deviceAccess();
+        QStringList rang, opened, played;
+        access->setRinger([&](const QString &title, const QString &body) { rang << title + ": " + body; });
+        access->setOpener([&](const QString &url) { opened << url; });
+        access->setPicturesRoot(pictures.path());
+        access->setMusic({[] { return QJsonObject{{"state", "playing"}, {"item", QJsonObject{{"title", "Blue"}, {"artist", "Joni"}}}}; },
+                          [&](const QString &action) { played << action; return true; }});
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(access->supported(), 5000);
+        // Nothing is shared, and the gateway hears of nothing, until a switch is on.
+        QVERIFY(gateway.post("/__fixture/device").value("shares").toObject().isEmpty());
+        for (const auto &[kind, key] : QList<std::pair<QString, QString>>{{"music", "nowPlaying"}, {"music", "control"}, {"alarms", "set"},
+                                                                          {"photos", "find"}, {"photos", "send"}})
+            access->setSwitch(kind, key, true);
+        const auto sharedNow = [&] {
+            const QJsonObject shares = gateway.post("/__fixture/device").value("shares").toObject();
+            return shares.isEmpty() ? QJsonObject() : shares.value(shares.keys().first()).toObject();
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(sharedNow().value("access").toObject().value("photos").toObject().value("send").toBool(), 5000);
+        const QJsonObject shared = sharedNow();
+        QCOMPARE(shared.value("platform").toString(), QString("linux"));
+        QCOMPARE(shared.value("access").toObject().value("photos").toObject().value("send").toBool(), true);
+        QVERIFY(!shared.value("access").toObject().contains("drafts"));
+
+        gateway.post("/__fixture/device", {{"requests", QJsonArray{
+            QJsonObject{{"op", "music.now"}}, QJsonObject{{"op", "music.control"}, {"args", QJsonObject{{"action", "pause"}}}},
+            QJsonObject{{"op", "alarms.timer"}, {"args", QJsonObject{{"seconds", 60}, {"label", "Tea"}}}},
+            QJsonObject{{"op", "photos.search"}}, QJsonObject{{"op", "drafts.create"}, {"args", QJsonObject{{"kind", "email"},
+                {"to", QJsonArray{"ann@example.com"}}, {"body", "Hi"}}}}, QJsonObject{{"op", "contacts.search"}}}}});
+        access->poll();
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.post("/__fixture/device").value("results").toObject().size(), 6, 5000);
+        const QJsonObject results = gateway.post("/__fixture/device").value("results").toObject();
+        const auto result = [&](int n) { return results.value(QString("%1").arg(n, 32, 16, QChar('0'))).toObject(); };
+        QCOMPARE(result(1).value("result").toObject().value("item").toObject().value("title").toString(), QString("Blue"));
+        QCOMPARE(played, QStringList{"pause"});
+        QVERIFY(result(3).value("result").toObject().value("timer").toObject().value("id").toString().startsWith("t-"));
+        const QJsonArray photos = result(4).value("result").toObject().value("photos").toArray();
+        QCOMPARE(photos.size(), 1);
+        QCOMPARE(photos.first().toObject().value("width").toInt(), 64);
+        QCOMPARE(result(5).value("status").toString(), QString("unavailable")); // Email Drafts is off
+        QCOMPARE(result(6).value("status").toString(), QString("unavailable"));
+
+        // A photo goes up as a file before its answer; a draft waits here and opens in the mail app.
+        access->setSwitch("drafts", "email", true);
+        gateway.post("/__fixture/device", {{"requests", QJsonArray{
+            QJsonObject{{"op", "photos.get"}, {"args", QJsonObject{{"id", photos.first().toObject().value("id")}}}},
+            QJsonObject{{"op", "drafts.create"}, {"args", QJsonObject{{"kind", "email"}, {"to", QJsonArray{"ann@example.com"}},
+                {"subject", "Budget"}, {"body", "Can you look at it tonight?"}}}},
+            QJsonObject{{"op", "drafts.create"}, {"args", QJsonObject{{"kind", "text"}, {"to", QJsonArray{"Ann"}}, {"body", "Hi"}}}}}}});
+        access->poll();
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.post("/__fixture/device").value("results").toObject().size(), 9, 5000);
+        const QJsonObject later = gateway.post("/__fixture/device").value("results").toObject();
+        QCOMPARE(later.value(QString("%1").arg(7, 32, 16, QChar('0'))).toObject().value("status").toString(), QString("done"));
+        QVERIFY(gateway.post("/__fixture/device").value("files").toObject().value(QString("%1").arg(7, 32, 16, QChar('0')))
+                    .toObject().value("bytes").toInt() > 0);
+        QCOMPARE(later.value(QString("%1").arg(8, 32, 16, QChar('0'))).toObject().value("result").toObject().value("draft").toString(),
+                 QString("waiting"));
+        QCOMPARE(later.value(QString("%1").arg(9, 32, 16, QChar('0'))).toObject().value("status").toString(), QString("unavailable"));
+        QCOMPARE(access->draftsView().size(), 1);
+        QVERIFY(rang.last().startsWith("Hermes wrote an email: To ann@example.com"));
+        access->openDraft(access->draftsView().first().toMap().value("id").toString());
+        QVERIFY(opened.first().startsWith("mailto:ann@example.com?subject=Budget"));
+
+        // The timer rings when its time comes, and is gone.
+        QCOMPARE(access->alarmsView().size(), 1);
+        access->setNow([] { return QDateTime::currentDateTime().addSecs(120); });
+        access->ringDue();
+        QVERIFY(rang.last().startsWith("Timer done: Tea"));
+        QVERIFY(access->alarmsView().isEmpty());
+        QSettings().remove("deviceAccess");
     }
 
     void codingChatsSortByStatus() {

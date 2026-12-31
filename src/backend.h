@@ -61,6 +61,7 @@
 #include "asks.h"
 #include "briefs.h"
 #include "coding.h"
+#include "deviceaccess.h"
 #include "transcript.h"
 #include <QDesktopServices>
 #include "tidy.h"
@@ -303,6 +304,7 @@ class Backend : public QObject {
     Q_PROPERTY(GroupRooms *groups READ groups CONSTANT)
     Q_PROPERTY(JobsPage *jobs READ jobs CONSTANT)
     Q_PROPERTY(BriefsPage *briefs READ briefs CONSTANT)
+    Q_PROPERTY(DeviceAccessPage *deviceAccess READ deviceAccess CONSTANT)
     // The selected project's chats by status, when any has a pull request: [{title, count}], Needs You first.
     Q_PROPERTY(QVariantList pipeline READ pipeline NOTIFY pipelineChanged)
     Q_PROPERTY(KanbanPage *kanban READ kanban CONSTANT)
@@ -598,6 +600,7 @@ public:
     GroupRooms *groups() { return &m_groups; }
     JobsPage *jobs() { return &m_jobs; }
     BriefsPage *briefs() { return &m_briefs; }
+    DeviceAccessPage *deviceAccess() { return &m_deviceAccess; }
     QVariantList pipeline() const { return m_pipeline; }
     KanbanPage *kanban() { return &m_kanban; }
     TasksPage *tasks() { return &m_tasks; }
@@ -1117,6 +1120,7 @@ private:
     GroupRooms m_groups{&m_client, &m_botModel};
     JobsPage m_jobs{&m_client};
     BriefsPage m_briefs{&m_client};
+    DeviceAccessPage m_deviceAccess{&m_client};
     KanbanPage m_kanban{&m_client, &m_botModel};
     TasksPage m_tasks{&m_client, &m_botModel};
     TilesPage m_tiles{&m_client, &m_botModel};
