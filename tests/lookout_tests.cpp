@@ -24,6 +24,8 @@
 #include <QTemporaryDir>
 #include <QtTest>
 #include <QTimeZone>
+#include <QCryptographicHash>
+#include <zlib.h>
 
 #include <QEventLoop>
 #include <QNetworkAccessManager>
@@ -51,6 +53,7 @@
 #include "projects.h"
 #include "browserwatch.h"
 #include "terminal.h"
+#include "screen.h"
 #include "presence.h"
 #include "capabilities.h"
 #include "connectapps.h"
@@ -17548,6 +17551,1150 @@ private slots:
         backend.settings()->back();
     }
 
+
+    void screenRulesFollowHQsSpec() {
+        QVERIFY(Screen::isUnavailable(-32601, QString()));
+        QVERIFY(Screen::isUnavailable(5300, QString("Method not found")));
+        QVERIFY(Screen::isUnavailable(5300, QString("UNKNOWN METHOD here")));
+        QVERIFY(!Screen::isUnavailable(5300, QString("viewer_mismatch")));
+        const QString hash = QString::fromLatin1(QCryptographicHash::hash("v_1", QCryptographicHash::Sha256).toHex().left(12));
+        QCOMPARE(Screen::viewerHash("v_1"), hash);
+        QCOMPARE(hash.size(), 12);
+
+        Screen::Lease lease{Screen::Holder::Human, hash, 4};
+        QVERIFY(Screen::holds(lease, "v_1"));
+        QVERIFY(!Screen::holds(lease, "v_2"));
+        QVERIFY(Screen::holdsHash(lease, hash));
+        QVERIFY(!Screen::holdsHash(std::nullopt, hash));
+
+        Screen::Status status;
+        status.supported = true;
+        status.installed = true;
+        status.running = true;
+        status.display = "This Mac";
+        status.geometry = "1920x1080";
+        QCOMPARE(Screen::tone(false, status, "v_1"), Screen::Tone::Live);
+        status.lease = Screen::Lease{Screen::Holder::Human, hash, 4};
+        QCOMPARE(Screen::tone(false, status, "v_1"), Screen::Tone::Human);
+        QCOMPARE(Screen::tone(false, status, "v_2"), Screen::Tone::Other);
+        status.supported = false;
+        QCOMPARE(Screen::tone(false, status, "v_1"), Screen::Tone::Unsupported);
+        status.supported = true;
+        status.installed = false;
+        QCOMPARE(Screen::tone(false, status, "v_1"), Screen::Tone::Missing);
+        status.installed = true;
+        status.running = false;
+        QCOMPARE(Screen::tone(false, status, "v_1"), Screen::Tone::Off);
+        QCOMPARE(Screen::tone(true, status, "v_1"), Screen::Tone::Unavailable);
+        QCOMPARE(Screen::tone(false, std::nullopt, "v_1"), Screen::Tone::Unknown);
+        status.running = true;
+        status.lease.reset();
+
+        auto kind = Screen::kindFor(Screen::Tone::Unsupported, Screen::Kind::Live);
+        QCOMPARE(kind.first, Screen::Kind::Screenshots);
+        QCOMPARE(*kind.second, Screen::Kind::Screenshots);
+        kind = Screen::kindFor(Screen::Tone::Unavailable, Screen::Kind::Unknown);
+        QCOMPARE(kind.first, Screen::Kind::Screenshots);
+        QCOMPARE(*kind.second, Screen::Kind::Screenshots);
+        kind = Screen::kindFor(Screen::Tone::Unknown, Screen::Kind::Screenshots);
+        QCOMPARE(kind.first, Screen::Kind::Screenshots);
+        QVERIFY(!kind.second);
+        kind = Screen::kindFor(Screen::Tone::Live, Screen::Kind::Screenshots);
+        QCOMPARE(kind.first, Screen::Kind::Live);
+        QCOMPARE(*kind.second, Screen::Kind::Live);
+        QCOMPARE(Screen::kindRaw(Screen::Kind::Live), QString("live"));
+        QCOMPARE(Screen::kindRaw(Screen::Kind::Screenshots), QString("screenshots"));
+        QCOMPARE(Screen::kindRaw(Screen::Kind::Unknown), QString("unknown"));
+        QCOMPARE(*Screen::kindFromRaw("live"), Screen::Kind::Live);
+        QCOMPARE(*Screen::kindFromRaw("screenshots"), Screen::Kind::Screenshots);
+        QCOMPARE(*Screen::kindFromRaw("unknown"), Screen::Kind::Unknown);
+        QVERIFY(!Screen::kindFromRaw("other"));
+
+        QCOMPARE(Screen::screenLabel(&status), QString("This Mac · 1920×1080"));
+        status.display = ":7";
+        QCOMPARE(Screen::screenLabel(&status), QString("1920×1080"));
+        status.display = "  DP-1  ";
+        status.geometry = "1280x800";
+        QCOMPARE(Screen::screenLabel(&status), QString("DP-1 · 1280×800"));
+        status.geometry = "nonsense";
+        QCOMPARE(Screen::screenLabel(&status), QString("DP-1 · nonsense"));
+        QCOMPARE(Screen::screenLabel(nullptr), QString());
+        QCOMPARE(Screen::sizeFromGeometry("1920x1080"), std::optional<QSize>(QSize(1920, 1080)));
+        QVERIFY(!Screen::sizeFromGeometry("1920"));
+        QVERIFY(!Screen::sizeFromGeometry("1920x0"));
+        QVERIFY(!Screen::sizeFromGeometry("0x1080"));
+        QVERIFY(!Screen::sizeFromGeometry("x"));
+        QVERIFY(!Screen::sizeFromGeometry("1x2x3"));
+
+        // The display socket URL: the gateway's prefix and scheme kept, display_ticket the only query item.
+        const QUrl url = Screen::displaySocketUrl(QUrl("https://example.test:8443/prefix/"), "/api/display/ws", "a b/c");
+        QCOMPARE(url.scheme(), QString("wss"));
+        QCOMPARE(url.host(), QString("example.test"));
+        QCOMPARE(url.port(), 8443);
+        QCOMPARE(url.path(), QString("/prefix/api/display/ws"));
+        QCOMPARE(url.query(QUrl::FullyEncoded), QString("display_ticket=a%20b%2Fc"));
+        QVERIFY(Screen::displaySocketUrl(QUrl("http://example.test"), "/api/other", "t").isEmpty());
+        QVERIFY(Screen::displaySocketUrl(QUrl("http://example.test"), "/api/display/ws", "").isEmpty());
+        QVERIFY(Screen::displaySocketUrl(QUrl("ftp://example.test"), "/api/display/ws", "t").isEmpty());
+        QVERIFY(Screen::displaySocketUrl(QUrl(), "/api/display/ws", "t").isEmpty());
+
+        QCOMPARE(Screen::plain("Old dispatch screen and Dispatch-Screen and dispatch."), QString("Old Hermes HQ Screen and hermes-hq-screen and Hermes HQ."));
+        QCOMPARE(Screen::sentence("Hello world..."), QString("Hello world."));
+        QCOMPARE(Screen::sentence("Hello world"), QString("Hello world."));
+        QCOMPARE(Screen::messageFor(-2, "timed out"), QString("The gateway took too long to answer."));
+        QCOMPARE(Screen::messageFor(-1, "not connected"), QString("The connection to the gateway was lost."));
+        QCOMPARE(Screen::messageFor(5300, "  "), QString("The gateway refused the request."));
+        QCOMPARE(Screen::messageFor(5300, "dispatch screen busy"), QString("Hermes HQ Screen busy"));
+
+        const QJsonObject profileParams = Screen::profileParams("default");
+        QCOMPARE(profileParams.keys(), QStringList{"profile"});
+        QCOMPARE(Screen::observeParams("default", ""), (QJsonObject{{"profile", "default"}}));
+        QCOMPARE(Screen::observeParams("default", "v1"), (QJsonObject{{"profile", "default"}, {"viewer_id", "v1"}}));
+        QCOMPARE(Screen::acquireParams("default", "v1"), (QJsonObject{{"profile", "default"}, {"viewer_id", "v1"}}));
+        QCOMPARE(Screen::releaseParams("default", "v1", false), (QJsonObject{{"profile", "default"}, {"viewer_id", "v1"}}));
+        QCOMPARE(Screen::releaseParams("default", "v1", true), (QJsonObject{{"profile", "default"}, {"viewer_id", "v1"}, {"force", true}}));
+        QCOMPARE(Screen::releaseParams("default", "", true), (QJsonObject{{"profile", "default"}, {"force", true}}));
+
+        QCOMPARE(Screen::parseLease(QJsonObject{{"holder", "agent"}, {"epoch", 3}})->holder, Screen::Holder::Agent);
+        QCOMPARE(Screen::parseLease(QJsonObject{{"holder", "human"}, {"viewer_hash", "abcdef012345"}, {"epoch", "7"}})->epoch, 7);
+        QVERIFY(!Screen::parseLease(QJsonObject{{"holder", "robot"}}));
+        QVERIFY(!Screen::parseLease(QJsonValue("human")));
+        QVERIFY(!Screen::parseLease(QJsonValue()));
+        QVERIFY(Screen::parseLease(QJsonObject{{"holder", "human"}, {"epoch", 4}})->isOlder(Screen::Lease{Screen::Holder::Human, "", 5}));
+
+        const QJsonObject rawStatus{{"profile", "default"}, {"profile_key", "/fixture/home"}, {"supported", true},
+                                    {"installed", true}, {"running", true}, {"missing", QJsonArray{"a", 3}},
+                                    {"display", "This Mac"}, {"geometry", "1280x800"},
+                                    {"install_command", "install it"}, {"blocker", "old dispatch blocker"},
+                                    {"placement", "gateway"}, {"lease", QJsonObject{{"holder", "human"}, {"viewer_hash", hash}, {"epoch", 2}}}};
+        const auto parsedStatus = Screen::parseStatus(rawStatus);
+        QVERIFY(parsedStatus);
+        QCOMPARE(parsedStatus->profileKey, QString("/fixture/home"));
+        QVERIFY(parsedStatus->supported && parsedStatus->installed && parsedStatus->running);
+        QCOMPARE(parsedStatus->missing, QStringList{"a"});
+        QCOMPARE(parsedStatus->blocker, QString("old Hermes HQ blocker"));
+        QVERIFY(parsedStatus->isMac());
+        QVERIFY(!parsedStatus->isBlocked());
+        QCOMPARE(parsedStatus->lease->epoch, 2);
+        QJsonObject strict = rawStatus;
+        strict.insert("supported", "true");
+        QVERIFY(!Screen::parseStatus(strict)->supported);
+        QVERIFY(!Screen::parseStatus(QJsonValue(3)));
+
+        const QJsonObject observed{{"profile", "default"}, {"profile_key", "/fixture/home"}, {"supported", true},
+                                   {"installed", true}, {"running", true}, {"display", "This Mac"}, {"geometry", "1280x800"},
+                                   {"ticket", "t1"}, {"path", "/api/display/ws"}, {"viewer_id", "v1"}};
+        const auto parsedObserved = Screen::parseObserved(observed);
+        QVERIFY(parsedObserved);
+        QCOMPARE(parsedObserved->ticket, QString("t1"));
+        QCOMPARE(parsedObserved->viewerId, QString("v1"));
+        QJsonObject badObserved = observed;
+        badObserved.remove("ticket");
+        QVERIFY(!Screen::parseObserved(badObserved));
+        badObserved = observed;
+        badObserved.insert("path", "");
+        QVERIFY(!Screen::parseObserved(badObserved));
+
+        const QJsonObject health{{"installed", true}, {"platform", "darwin"}, {"ok", true}, {"drift", QJsonArray{}},
+                                 {"enabled", true}, {"control", true}, {"blocker", QJsonValue()},
+                                 {"helper", QJsonObject{{"ok", true}, {"running", true},
+                                                        {"tcc", QJsonObject{{"screen", true}, {"events", true}}},
+                                                        {"locked", false}, {"secure_input", false}, {"paused", false},
+                                                        {"capture_error", QJsonValue()}}}};
+        const auto mac = Screen::parseMacScreen(health);
+        QVERIFY(mac);
+        QVERIFY(mac->control);
+        QVERIFY(mac->inputReady);
+        QVERIFY(!mac->locked && !mac->secureInput);
+        QVERIFY(!Screen::parseMacScreen(QJsonObject{{"installed", false}}));
+        QVERIFY(!Screen::parseMacScreen(QJsonValue()));
+        auto noEvents = health;
+        noEvents.insert("helper", QJsonObject{{"ok", true}, {"tcc", QJsonObject{{"screen", true}, {"events", false}}}});
+        QVERIFY(Screen::parseMacScreen(noEvents));
+        QVERIFY(!Screen::parseMacScreen(noEvents)->inputReady);
+
+        // The 16 readiness rows, in order.
+        Screen::Status readStatus;
+        readStatus.supported = true;
+        readStatus.installed = true;
+        readStatus.running = true;
+        readStatus.display = "This Mac";
+        readStatus.geometry = "1280x800";
+        QCOMPARE(Screen::readinessMessage(&health, readStatus),
+                 QString("Viewing and control are ready. Open Screen, then press Take Control to use the pointer and keyboard."));
+        auto without = [&](const QString &key) { QJsonObject h = health; h.remove(key); return h; };
+        QCOMPARE(Screen::readinessMessage(nullptr, readStatus), QString("The Mac screen plugin is not loaded in this gateway yet."));
+        QJsonObject h = health; h.insert("installed", false);
+        QCOMPARE(Screen::readinessMessage(&h, readStatus), QString("The Mac screen plugin is not loaded in this gateway yet."));
+        h = health; h.insert("platform", "linux");
+        QCOMPARE(Screen::readinessMessage(&h, readStatus), QString("Live Mac screen sharing needs a Mac gateway."));
+        h = health; h.insert("ok", false);
+        QCOMPARE(Screen::readinessMessage(&h, readStatus), QString("The screen plugin could not verify compatibility with this Hermes version."));
+        h = health; h.insert("drift", QJsonArray{"old"});
+        QCOMPARE(Screen::readinessMessage(&h, readStatus), QString("The screen plugin could not verify compatibility with this Hermes version."));
+        h = without("drift");
+        QCOMPARE(Screen::readinessMessage(&h, readStatus), QString("The screen plugin could not verify compatibility with this Hermes version."));
+        h = health; h.insert("enabled", false);
+        QCOMPARE(Screen::readinessMessage(&h, readStatus), QString("Screen sharing is not enabled on the Mac yet."));
+        h = health; h.insert("blocker", "  plugin blocker  ");
+        QCOMPARE(Screen::readinessMessage(&h, readStatus), QString("plugin blocker"));
+        h = health;
+        Screen::Status blockedStatus = readStatus;
+        blockedStatus.blocker = "status blocker";
+        QCOMPARE(Screen::readinessMessage(&h, blockedStatus), QString("status blocker"));
+        Screen::Status noSupport = readStatus;
+        noSupport.supported = false;
+        QCOMPARE(Screen::readinessMessage(&health, noSupport), QString("This bot does not have access to the Mac’s screen."));
+        Screen::Status notMac = readStatus;
+        notMac.display = ":7";
+        QCOMPARE(Screen::readinessMessage(&health, notMac), QString("This gateway has not finished loading the Mac screen setup."));
+        h = health; h.insert("helper", QJsonObject());
+        QCOMPARE(Screen::readinessMessage(&h, readStatus), QString("The Mac screen helper has not answered yet. Open Screen to start it."));
+        h = health; h.remove("helper");
+        QCOMPARE(Screen::readinessMessage(&h, readStatus), QString("The Mac screen helper has not answered yet. Open Screen to start it."));
+        h = health; h.insert("helper", QJsonObject{{"ok", false}});
+        QCOMPARE(Screen::readinessMessage(&h, readStatus), QString("The Mac screen helper has not reported a healthy status yet."));
+        h = health; h.insert("helper", QJsonObject{{"ok", true}, {"tcc", QJsonObject{{"screen", false}, {"events", true}}}});
+        QCOMPARE(Screen::readinessMessage(&h, readStatus), QString("Allow Screen Recording for Hermes HQ Screen on the Mac."));
+        h = health; h.insert("control", false);
+        QCOMPARE(Screen::readinessMessage(&h, readStatus), QString("Viewing is ready. Finish setup with Hermes to enable pointer, clicks, and typing."));
+        h = health; h.insert("helper", QJsonObject{{"ok", true}, {"tcc", QJsonObject{{"screen", true}, {"events", false}}}});
+        QCOMPARE(Screen::readinessMessage(&h, readStatus), QString("Allow Accessibility for Hermes HQ Screen on the Mac to use control."));
+        h = health; h.insert("helper", QJsonObject{{"ok", true}, {"paused", true}, {"tcc", QJsonObject{{"screen", true}, {"events", true}}}});
+        QCOMPARE(Screen::readinessMessage(&h, readStatus), QString("Resume sharing from Hermes HQ Screen’s menu on the Mac."));
+        h = health; h.insert("helper", QJsonObject{{"ok", true}, {"capture_error", "old dispatch capture failed"}, {"tcc", QJsonObject{{"screen", true}, {"events", true}}}});
+        QCOMPARE(Screen::readinessMessage(&h, readStatus), QString("old Hermes HQ capture failed"));
+        Screen::Status notRunning = readStatus;
+        notRunning.running = false;
+        QCOMPARE(Screen::readinessMessage(&health, notRunning), QString("The Mac screen helper is ready. Open Screen to start sharing."));
+
+        // Holds and reclaim rules.
+        QVERIFY(Screen::shouldReclaim(hash, "newhash", lease, ""));
+        QVERIFY(Screen::shouldReclaim("", "newhash", lease, hash));
+        QVERIFY(!Screen::shouldReclaim(hash, hash, lease, ""));
+        QVERIFY(!Screen::shouldReclaim(hash, "newhash", std::nullopt, hash));
+        Screen::Lease agent{Screen::Holder::Agent, "", 5};
+        QVERIFY(!Screen::shouldReclaim(hash, "newhash", agent, hash));
+        const Screen::SavedHold saved{"v_1", hash, 1000};
+        QVERIFY(Screen::heldBefore(saved, lease, "otherhash"));
+        QVERIFY(!Screen::heldBefore(saved, lease, hash));
+        QVERIFY(!Screen::heldBefore(saved, std::nullopt, "otherhash"));
+        QVERIFY(!Screen::heldBefore(std::nullopt, lease, "otherhash"));
+    }
+
+    void screenKeysAndRfbFollowHQsSpec() {
+        QCOMPARE(Screen::keysymFor(0x41), 0x41u);
+        QCOMPARE(Screen::keysymFor(0xE9), 0xE9u);
+        QCOMPARE(Screen::keysymFor(0x20AC), 0x010020ACu);
+        QCOMPARE(Screen::keysymFor(0x1F44B), 0x0101F44Bu);
+        QCOMPARE(Screen::keysym(Screen::Modifier::Shift), 0xFFE1u);
+        QCOMPARE(Screen::keysym(Screen::Modifier::Ctrl), 0xFFE3u);
+        QCOMPARE(Screen::keysym(Screen::Modifier::Alt), 0xFFE9u);
+        QCOMPARE(Screen::keysym(Screen::Modifier::Meta), 0xFFEBu);
+        QCOMPARE(Screen::keysym(Screen::NamedKey::Backspace), 0xFF08u);
+        QCOMPARE(Screen::keysym(Screen::NamedKey::Enter), 0xFF0Du);
+        QCOMPARE(Screen::keysym(Screen::NamedKey::Escape), 0xFF1Bu);
+        QCOMPARE(Screen::keysym(Screen::NamedKey::Delete), 0xFFFFu);
+        QCOMPARE(Screen::keysym(Screen::NamedKey::Left), 0xFF51u);
+        QCOMPARE(Screen::keysym(Screen::NamedKey::Down), 0xFF54u);
+        QCOMPARE(Screen::keysym(Screen::NamedKey::Home), 0xFF50u);
+        QCOMPARE(Screen::keysym(Screen::NamedKey::End), 0xFF57u);
+        QCOMPARE(Screen::keysym(Screen::NamedKey::PageUp), 0xFF55u);
+        QCOMPARE(Screen::keysym(Screen::NamedKey::PageDown), 0xFF56u);
+        QCOMPARE(Screen::keysym(Screen::NamedKey::F1), 0xFFBEu);
+        QCOMPARE(Screen::keysym(Screen::NamedKey::F12), 0xFFC9u);
+        QCOMPARE(*Screen::namedKeyFromName("pageUp"), Screen::NamedKey::PageUp);
+        QCOMPARE(*Screen::namedKeyFromName("f12"), Screen::NamedKey::F12);
+        QVERIFY(!Screen::namedKeyFromName("f13"));
+
+        QCOMPARE(Screen::keyMessage(0x63, true), QByteArray::fromHex("0401000000000063"));
+        QCOMPARE(Screen::keyMessage(0x63, false), QByteArray::fromHex("0400000000000063"));
+        QCOMPARE(Screen::pointerMessage(5, 0x1234, 0x5678), QByteArray::fromHex("050512345678"));
+        QCOMPARE(Screen::cutTextMessage("Hello"), QByteArray::fromHex("060000000000000548656c6c6f"));
+        QCOMPARE(Screen::setPixelFormatMessage(), QByteArray::fromHex("000000002018000100ff00ff00ff100800000000"));
+        const QByteArray encodings = Screen::setEncodingsMessage();
+        QCOMPARE(encodings.left(4), QByteArray::fromHex("02000008"));
+        QCOMPARE(encodings.size(), 4 + 4 * 8);
+        const QList<qint32> expectedEncodings{7, 1, 0, -25, -254, -224, -223, -308};
+        for (int i = 0; i < expectedEncodings.size(); ++i) {
+            const uchar *p = reinterpret_cast<const uchar *>(encodings.constData() + 4 + 4 * i);
+            QCOMPARE(qint32((quint32(p[0]) << 24) | (quint32(p[1]) << 16) | (quint32(p[2]) << 8) | p[3]), expectedEncodings.at(i));
+        }
+        QCOMPARE(Screen::updateRequestMessage(true, 640, 400), QByteArray::fromHex("03010000000002800190"));
+
+        const QList<QByteArray> chord = Screen::chord(0x63, {Screen::Modifier::Ctrl});
+        QCOMPARE(chord.size(), 4);
+        QCOMPARE(chord.at(0), Screen::keyMessage(0xFFE3, true));
+        QCOMPARE(chord.at(1), Screen::keyMessage(0x63, true));
+        QCOMPARE(chord.at(2), Screen::keyMessage(0x63, false));
+        QCOMPARE(chord.at(3), Screen::keyMessage(0xFFE3, false));
+        const QList<QByteArray> ordered = Screen::chord(0x41, {Screen::Modifier::Meta, Screen::Modifier::Shift, Screen::Modifier::Alt, Screen::Modifier::Ctrl});
+        QCOMPARE(ordered.size(), 10);
+        QCOMPARE(ordered.at(0), Screen::keyMessage(0xFFE1, true));
+        QCOMPARE(ordered.at(1), Screen::keyMessage(0xFFE3, true));
+        QCOMPARE(ordered.at(2), Screen::keyMessage(0xFFE9, true));
+        QCOMPARE(ordered.at(3), Screen::keyMessage(0xFFEB, true));
+        QCOMPARE(ordered.at(4), Screen::keyMessage(0x41, true));
+        QCOMPARE(ordered.at(9), Screen::keyMessage(0xFFE1, false));
+        const QList<QByteArray> typed = Screen::textEvents(QString::fromUtf8("A\n\t\r€"));
+        QCOMPARE(typed.size(), 8);
+        QCOMPARE(typed.at(0), Screen::keyMessage(0x41, true));
+        QCOMPARE(typed.at(2), Screen::keyMessage(0xFF0D, true));
+        QCOMPARE(typed.at(4), Screen::keyMessage(0xFF09, true));
+        QCOMPARE(typed.at(6), Screen::keyMessage(0x010020AC, true));
+        QVERIFY(Screen::latin1(QString::fromUtf8("héllo")));
+        QCOMPARE(*Screen::latin1(QString::fromUtf8("héllo")), QByteArray::fromHex("68e96c6c6f"));
+        QVERIFY(!Screen::latin1(QString::fromUtf8("héllo 👋")));
+        QVERIFY(Screen::latin1(QString(262144, QLatin1Char('a'))));
+        QVERIFY(!Screen::latin1(QString(262145, QLatin1Char('a'))));
+
+        // RFB handshake and decoders, fed a byte at a time as the bridge's frames arrive.
+        auto u16 = [](int v) { return QByteArray::fromHex(QString("%1").arg(v, 4, 16, QLatin1Char('0')).toLatin1()); };
+        auto u32 = [](quint32 v) { return QByteArray::fromHex(QString("%1").arg(v, 8, 16, QLatin1Char('0')).toLatin1()); };
+        auto rect = [&](int x, int y, int w, int h, qint32 enc) {
+            return u16(x) + u16(y) + u16(w) + u16(h) + u32(quint32(enc));
+        };
+        auto update = [&](const QList<QByteArray> &rects) {
+            QByteArray bytes;
+            bytes += char(0);
+            bytes += char(0);
+            bytes += u16(int(rects.size()));
+            for (const QByteArray &r : rects)
+                bytes += r;
+            return bytes;
+        };
+        auto compact = [](int n) {
+            if (n < 128)
+                return QByteArray(1, char(n));
+            if (n < 16384) {
+                QByteArray out(2, '\0');
+                out[0] = char((n & 0x7f) | 0x80);
+                out[1] = char((n >> 7) & 0x7f);
+                return out;
+            }
+            QByteArray out(3, '\0');
+            out[0] = char((n & 0x7f) | 0x80);
+            out[1] = char(((n >> 7) & 0x7f) | 0x80);
+            out[2] = char((n >> 14) & 0xff);
+            return out;
+        };
+        auto handshake = [&](int w, int h, const QString &name = QStringLiteral("This Mac")) {
+            QByteArray bytes = "RFB 003.008\n";
+            bytes += char(1);
+            bytes += char(1);
+            bytes += QByteArray(4, '\0');
+            bytes += u16(w) + u16(h) + QByteArray(16, '\0') + u32(quint32(name.toUtf8().size())) + name.toUtf8();
+            return bytes;
+        };
+        auto feedSlowly = [](Screen::RfbParser &parser, const QByteArray &bytes) {
+            QList<QByteArray> sent;
+            int updates = 0, rects = 0;
+            bool ready = false, resized = false;
+            int width = 0, height = 0;
+            for (int i = 0; i < bytes.size(); ++i) {
+                const auto out = parser.feed(bytes.mid(i, 1));
+                sent += out.send;
+                updates += out.updates;
+                rects += out.rects;
+                ready = ready || out.ready;
+                resized = resized || out.resized;
+                if (out.ready) {
+                    width = out.width;
+                    height = out.height;
+                }
+            }
+            return std::make_tuple(sent, updates, rects, ready, resized, width, height);
+        };
+
+        {
+            Screen::RfbParser parser;
+            const auto handshakeResult = feedSlowly(parser, handshake(4, 3));
+            QVERIFY(std::get<3>(handshakeResult));
+            QCOMPARE(std::get<5>(handshakeResult), 4);
+            QCOMPARE(std::get<6>(handshakeResult), 3);
+            const QList<QByteArray> sent = std::get<0>(handshakeResult);
+            QCOMPARE(sent.size(), 6);
+            QCOMPARE(sent.at(0), QByteArray("RFB 003.008\n"));
+            QCOMPARE(sent.at(1), QByteArray(1, char(1)));
+            QCOMPARE(sent.at(2), QByteArray(1, char(1)));
+            QCOMPARE(sent.at(3), Screen::setPixelFormatMessage());
+            QCOMPARE(sent.at(4), Screen::setEncodingsMessage());
+            QCOMPARE(sent.at(5), Screen::updateRequestMessage(false, 4, 3));
+            QVERIFY(parser.framebuffer());
+            QCOMPARE(parser.framebuffer()->width(), 4);
+            QCOMPARE(parser.framebuffer()->height(), 3);
+
+            // Raw, copied row by row with the alpha set.
+            QByteArray raw(4 * 3 * 4, '\0');
+            for (int i = 0; i < 12; ++i) {
+                raw[i * 4] = char(10);
+                raw[i * 4 + 1] = char(20);
+                raw[i * 4 + 2] = char(30);
+                raw[i * 4 + 3] = char(0);
+            }
+            auto result = feedSlowly(parser, update({rect(0, 0, 4, 3, 0) + raw}));
+            QCOMPARE(std::get<1>(result), 1);
+            QCOMPARE(parser.framebuffer()->probe(), QString("0a141e0a141e0a141e0a141e0a141e"));
+
+            // CopyRect is overlap-safe and copies the source pixels.
+            QByteArray distinct(4 * 4 * 4, '\0');
+            for (int i = 0; i < 16; ++i) {
+                distinct[i * 4] = char(i);
+                distinct[i * 4 + 1] = char(100 + i);
+                distinct[i * 4 + 2] = char(200);
+                distinct[i * 4 + 3] = char(255);
+            }
+            result = feedSlowly(parser, update({rect(0, 0, 4, 3, 0) + distinct.mid(0, 4 * 3 * 4)}));
+            QCOMPARE(std::get<1>(result), 1);
+            const QColor srcColor = parser.framebuffer()->image().pixelColor(2, 1);
+            feedSlowly(parser, update({rect(0, 0, 2, 1, 1) + u16(2) + u16(1)}));
+            QCOMPARE(parser.framebuffer()->image().pixelColor(0, 0), srcColor);
+
+            // Tight Fill and LastRect end their update.
+            result = feedSlowly(parser, update({rect(1, 1, 2, 2, 7) + QByteArray::fromHex("800a141e")}));
+            QCOMPARE(std::get<1>(result), 1);
+            QCOMPARE(parser.framebuffer()->image().pixelColor(1, 1), QColor(10, 20, 30));
+            result = feedSlowly(parser, update({rect(0, 0, 1, 1, -224)}));
+            QCOMPARE(std::get<1>(result), 1);
+
+            // Tight JPEG (an actual JPEG tile).
+            QImage red(4, 4, QImage::Format_RGB32);
+            red.fill(QColor(255, 0, 0));
+            QByteArray jpeg;
+            QBuffer jpegBuffer(&jpeg);
+            QVERIFY(jpegBuffer.open(QIODevice::WriteOnly));
+            QVERIFY(red.save(&jpegBuffer, "JPEG"));
+            jpegBuffer.close();
+            result = feedSlowly(parser, update({rect(0, 0, 4, 3, 7) + QByteArray(1, char(0x90)) + compact(jpeg.size()) + jpeg}));
+            QCOMPARE(std::get<1>(result), 1);
+            const QColor redPixel = parser.framebuffer()->image().pixelColor(1, 1);
+            QVERIFY(redPixel.red() > 180 && redPixel.green() < 70 && redPixel.blue() < 70);
+
+            // Tight Basic, zlib stream 0, uncompressed size >= 12.
+            QByteArray rgb(4 * 3 * 3, '\0');
+            for (int i = 0; i < 12; ++i) {
+                rgb[i * 3] = char(200);
+                rgb[i * 3 + 1] = char(100);
+                rgb[i * 3 + 2] = char(50);
+            }
+            z_stream stream{};
+            QCOMPARE(deflateInit(&stream, Z_DEFAULT_COMPRESSION), Z_OK);
+            QByteArray compressed(int(deflateBound(&stream, uLong(rgb.size()))) + 64, '\0');
+            stream.next_in = reinterpret_cast<Bytef *>(const_cast<char *>(rgb.constData()));
+            stream.avail_in = uInt(rgb.size());
+            stream.next_out = reinterpret_cast<Bytef *>(compressed.data());
+            stream.avail_out = uInt(compressed.size());
+            QCOMPARE(deflate(&stream, Z_SYNC_FLUSH), Z_OK);
+            compressed.resize(compressed.size() - int(stream.avail_out));
+            deflateEnd(&stream);
+            result = feedSlowly(parser, update({rect(0, 0, 4, 3, 7) + QByteArray(1, char(0x00)) + compact(compressed.size()) + compressed}));
+            QCOMPARE(std::get<1>(result), 1);
+            QCOMPARE(parser.framebuffer()->image().pixelColor(2, 2), QColor(200, 100, 50));
+
+            // DesktopSize resize.
+            result = feedSlowly(parser, update({rect(0, 0, 8, 6, -223)}));
+            QVERIFY(std::get<4>(result));
+            QCOMPARE(parser.framebuffer()->width(), 8);
+            QCOMPARE(parser.framebuffer()->height(), 6);
+        }
+
+        auto expectError = [&](const QByteArray &bytes, Screen::RfbError::Kind kind, const QString &logName = {}) {
+            Screen::RfbParser parser;
+            bool threw = false;
+            try {
+                QByteArray all = bytes;
+                for (int i = 0; i < all.size() && !threw; ++i) {
+                    try {
+                        parser.feed(all.mid(i, 1));
+                    } catch (const Screen::RfbError &error) {
+                        threw = true;
+                        QCOMPARE(error.kind, kind);
+                        if (!logName.isEmpty())
+                            QCOMPARE(error.logName(), logName);
+                    }
+                }
+            } catch (const Screen::RfbError &) {
+            }
+            QVERIFY(threw);
+        };
+        auto handshakeForError = [&](int w, int h) {
+            QByteArray bytes = "RFB 003.008\n";
+            bytes += char(1);
+            bytes += char(1);
+            bytes += QByteArray(4, '\0');
+            bytes += u16(w) + u16(h) + QByteArray(16, '\0') + u32(0);
+            return bytes;
+        };
+        auto throwsRfb = [](Screen::RfbParser &parser, const QByteArray &bytes, Screen::RfbError::Kind kind) {
+            bool threw = false;
+            try {
+                for (int i = 0; i < bytes.size() && !threw; ++i)
+                    parser.feed(bytes.mid(i, 1));
+            } catch (const Screen::RfbError &error) {
+                threw = true;
+                QCOMPARE(error.kind, kind);
+            }
+            QVERIFY(threw);
+        };
+        {
+            Screen::RfbParser parser;
+            throwsRfb(parser, QByteArray("RFB 002.000\n"), Screen::RfbError::Kind::BadVersion);
+        }
+        expectError("RFB 003.008\n" + QByteArray(1, char(1)) + QByteArray(1, char(2)), Screen::RfbError::Kind::NoSecurity, "no-security");
+        {
+            Screen::RfbParser parser;
+            throwsRfb(parser, handshakeForError(0, 4), Screen::RfbError::Kind::BadSize);
+        }
+        {
+            Screen::RfbParser parser;
+            throwsRfb(parser, handshakeForError(8193, 4), Screen::RfbError::Kind::BadSize);
+        }
+        {
+            Screen::RfbParser parser;
+            parser.feed(handshakeForError(4, 4));
+            throwsRfb(parser, update({rect(3, 0, 2, 1, 0) + QByteArray(8, '\0')}), Screen::RfbError::Kind::RectOutside);
+        }
+        {
+            Screen::RfbParser parser;
+            parser.feed(handshakeForError(4, 4));
+            throwsRfb(parser, update({rect(0, 0, 1, 1, 99)}), Screen::RfbError::Kind::UnknownEncoding);
+        }
+        {
+            Screen::RfbParser parser;
+            parser.feed(handshakeForError(4, 4));
+            throwsRfb(parser, QByteArray(1, char(9)), Screen::RfbError::Kind::UnknownMessage);
+        }
+        {
+            Screen::RfbParser parser;
+            parser.feed(handshakeForError(4, 4));
+            const QByteArray badJpeg = rect(0, 0, 4, 4, 7) + QByteArray::fromHex("9004") + "abcd";
+            parser.feed(update({badJpeg}));
+            parser.feed(update({badJpeg}));
+            QCOMPARE(parser.failedJpegs(), 2);
+            throwsRfb(parser, update({badJpeg}), Screen::RfbError::Kind::BadJpegs);
+            bool overflow = false;
+            try {
+                parser.feed(QByteArray(1, '\0'));
+            } catch (const Screen::RfbError &error) {
+                overflow = error.kind == Screen::RfbError::Kind::Overflow;
+            }
+            QVERIFY(overflow);
+        }
+        {
+            Screen::RfbParser parser;
+            parser.feed(handshakeForError(4, 4));
+            const QByteArray badZlib = rect(0, 0, 4, 4, 7) + QByteArray::fromHex("0004") + "abcd";
+            throwsRfb(parser, update({badZlib}), Screen::RfbError::Kind::Zlib);
+        }
+        {
+            Screen::RfbParser parser;
+            parser.feed(handshakeForError(4, 4));
+            const QByteArray badFilter = rect(0, 0, 4, 4, 7) + QByteArray::fromHex("4003") + QByteArray(48, '\0');
+            throwsRfb(parser, update({badFilter}), Screen::RfbError::Kind::BadFilter);
+        }
+
+        // Screenshot rules and fallback words.
+        QVERIFY(Screen::isScreenshotTool("computer_use"));
+        QVERIFY(Screen::isScreenshotTool("computer_use_click"));
+        QVERIFY(Screen::isScreenshotTool("browser_click"));
+        QVERIFY(!Screen::isScreenshotTool("terminal"));
+        QCOMPARE(Screen::savedScreenshot("Clicked. Shareable screenshot saved to /Users/x/shot-0007.png"),
+                 QString("/Users/x/shot-0007.png"));
+        QCOMPARE(Screen::savedScreenshot("screenshot path: /tmp/a.jpg"), QString("/tmp/a.jpg"));
+        QCOMPARE(Screen::savedScreenshot("nothing here"), QString());
+        QJsonObject imageUrl{{"url", "data:image/png;base64,AAAA"}};
+        QJsonObject imagePart{{"type", "image_url"}, {"image_url", imageUrl}};
+        QJsonObject meta{{"screenshot_path", "/Users/x/meta.png"}};
+        QJsonObject envelope{{"content", QJsonArray{imagePart}}, {"meta", meta}};
+        QCOMPARE(Screen::multimodalToolImage(envelope), QString("data:image/png;base64,AAAA"));
+        QJsonObject noImage = envelope;
+        noImage.insert("content", QJsonArray{});
+        QCOMPARE(Screen::storedScreenshot(QJsonDocument(noImage).toJson(QJsonDocument::Compact)), QString("/Users/x/meta.png"));
+        QCOMPARE(Screen::storedScreenshot(QJsonObject{{"screenshot_path", "/tmp/own.png"}}), QString("/tmp/own.png"));
+        QCOMPARE(Screen::storedScreenshot(QJsonObject{{"a", "screenshot saved to /keys/a.png"}, {"b", "screenshot path: /keys/b.png"}}),
+                 QString("/keys/a.png"));
+        QCOMPARE(Screen::storedScreenshot(QJsonArray{QJsonValue("nope"), QJsonValue("screenshot saved to /arr/a.webp")}),
+                 QString("/arr/a.webp"));
+        QCOMPARE(Screen::liveSource(envelope, "", ""), QString("data:image/png;base64,AAAA"));
+        QCOMPARE(Screen::liveSource(QJsonValue(), "Done. Shareable screenshot saved to /Users/x/text.png", ""),
+                 QString("/Users/x/text.png"));
+        QCOMPARE(Screen::liveSource(QJsonValue(), "", "screenshot path: /Users/x/sum.png"), QString("/Users/x/sum.png"));
+        QCOMPARE(Screen::shotCaption("computer_use", QJsonObject{{"action", "capture"}}), QString("Looked at the screen"));
+        QCOMPARE(Screen::shotCaption("computer_use", QJsonObject{{"action", "click"}, {"app", "Safari"}}), QString("Clicked in Safari"));
+        QCOMPARE(Screen::shotCaption("computer_use", QJsonObject{{"action", "left_click"}, {"app", "Safari"}}), QString("Clicked in Safari"));
+        QCOMPARE(Screen::shotCaption("computer_use_refresh", "{\"action\":\"scroll\"}"), QString("Scrolled"));
+        QCOMPARE(Screen::shotCaption("computer_use", QJsonObject{{"action", "mystery"}}), QString("Used the computer"));
+        QCOMPARE(Screen::shotCaption("browser_navigate", QJsonObject{{"url", "https://example.test:8443/a?b=1"}}),
+                 QString("Opened example.test:8443"));
+        QCOMPARE(Screen::shotCaption("browser_navigate", QJsonObject{{"url", "https://user:pass@Example.Test/a"}}),
+                 QString("Opened example.test"));
+        QCOMPARE(Screen::shotCaption("browser_navigate", QJsonObject{{"url", "not a url"}}), QString("Opened a page"));
+        QCOMPARE(Screen::shotCaption("browser_vision", QJsonObject()), QString("Looked at the page"));
+        QCOMPARE(Screen::shotCaption("browser_other", QJsonObject()), QString("Used the browser"));
+
+        const double now = 100.0;
+        QJsonObject toolArgs{{"action", "click"}, {"app", "Safari"}};
+        QJsonObject function{{"name", "computer_use"}, {"arguments", QString::fromUtf8(QJsonDocument(toolArgs).toJson(QJsonDocument::Compact))}};
+        QJsonObject call{{"id", "call1"}, {"function", function}};
+        QJsonObject assistantRow{{"role", "assistant"}, {"content", ""}, {"tool_calls", QJsonArray{call}}};
+        QJsonObject toolRow{{"role", "tool"}, {"tool_name", "computer_use"}, {"tool_call_id", "call1"},
+                            {"content", "Clicked. Shareable screenshot saved to /Users/x/shot-0007.png"}, {"timestamp", 100.0}};
+        QJsonObject lastRow{{"role", "assistant"}, {"content", "No shot here."}, {"timestamp", 101.0}};
+        const QJsonArray rows{assistantRow, toolRow, lastRow};
+        const auto shot = Screen::latestShot(rows);
+        QVERIFY(shot);
+        QCOMPARE(shot->value("id").toString(), QString("call1"));
+        QCOMPARE(shot->value("src").toString(), QString("/Users/x/shot-0007.png"));
+        QCOMPARE(shot->value("caption").toString(), QString("Clicked in Safari"));
+        QCOMPARE(shot->value("at").toDouble(), 100.0);
+        QJsonArray withInline = rows;
+        QJsonObject inlineRow{{"role", "tool"}, {"name", "browser_click"},
+                              {"content", QString::fromUtf8(QJsonDocument(envelope).toJson(QJsonDocument::Compact))},
+                              {"tool_call_id", "call2"}, {"timestamp", 102.0},
+                              {"args", QJsonObject{{"url", "https://example.test/x"}}}};
+        withInline.append(inlineRow);
+        const auto inlineShot = Screen::latestShot(withInline);
+        QVERIFY(inlineShot);
+        QCOMPARE(inlineShot->value("id").toString(), QString("call2"));
+        QCOMPARE(inlineShot->value("src").toString(), QString("data:image/png;base64,AAAA"));
+        QCOMPARE(inlineShot->value("caption").toString(), QString("Clicked in the browser"));
+        QVERIFY(inlineShot->value("at").toDouble() == 102.0);
+        QVERIFY(!Screen::latestShot(QJsonArray{}));
+        QVERIFY(!Screen::latestShot(QJsonArray{QJsonObject{{"role", "tool"}, {"tool_name", "terminal"}, {"content", "screenshot saved to /x/a.png"}}}));
+        QVERIFY(!Screen::latestShot(QJsonArray{QJsonObject{{"role", "user"}, {"tool_name", "computer_use"}, {"content", "screenshot saved to /x/a.png"}}}));
+
+        QCOMPARE(Screen::shotAge(100.0, 105.0), QString("just now"));
+        QCOMPARE(Screen::shotAge(100.0, 95.0), QString("just now"));
+        QCOMPARE(Screen::shotAge(100.0, 112.0), QString("12 s ago"));
+        QCOMPARE(Screen::shotAge(100.0, 280.0), QString("3 min ago"));
+        QCOMPARE(Screen::shotAge(100.0, 100.0 + 7200.0), QString("2 h ago"));
+        QVERIFY(!Screen::shotAge(100.0, 100.0 + 200000.0).isEmpty());
+        QCOMPARE(Screen::hostKind({}), 0);
+        QCOMPARE(Screen::hostKind({"/Users/x/a.png"}), 1);
+        QCOMPARE(Screen::hostKind({"C:\\Users\\x\\a.png"}), 2);
+        QCOMPARE(Screen::hostKind({"https://example.test/a.png", "/home/x/a.png"}), 0);
+        QCOMPARE(Screen::hostKind({"/Volumes/disk/a.png"}), 1);
+        QCOMPARE(Screen::fallbackHeading(0, "unsupported", "Hermes", 1, ""),
+                 QString("Screen sharing isn’t set up on the computer running Hermes"));
+        QCOMPARE(Screen::fallbackHeading(0, "unsupported", "Hermes", 2, ""),
+                 QString("Live screen sharing isn’t available on the computer running Hermes"));
+        QCOMPARE(Screen::fallbackHeading(1, "blocked", "Hermes", 1, "x"), QString("Screen sharing needs attention"));
+        QCOMPARE(Screen::fallbackHeading(2, "unavailable", "Hermes", 1, ""), QString("Screen needs a newer Hermes"));
+        QCOMPARE(Screen::fallbackDetail(0, "unsupported", "Hermes", 1, ""),
+                 QString("Instead, Hermes’s latest screenshot shows here and updates while the bot works."));
+        QCOMPARE(Screen::fallbackDetail(1, "blocked", "Hermes", 1, "Old dispatch screen blocker."),
+                 QString("Old Hermes HQ Screen blocker. Meanwhile, Hermes’s latest screenshot shows here."));
+        QCOMPARE(Screen::fallbackDetail(2, "unavailable", "Hermes", 1, ""),
+                 QString("Update Hermes on the computer running Hermes to watch live. Meanwhile, Hermes’s latest screenshot shows here."));
+        QCOMPARE(Screen::encodedPathSegment("shots_default_0001"), QString("shots_default_0001"));
+        QCOMPARE(Screen::encodedPathSegment("a b/c?d#e"), QString("a%20b%2Fc%3Fd%23e"));
+        QCOMPARE(Screen::encodedPathSegment(QString::fromUtf8("é")), QString("%C3%A9"));
+    }
+
+
+    void screenShowsLiveFrameAndTakesControl() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QVERIFY(backend.watchScreen("default"));
+        ScreenPage *page = backend.screen();
+        QVERIFY(page->open());
+        QTRY_COMPARE_WITH_TIMEOUT(page->phase(), QString("live"), 10000);
+        QCOMPARE(page->botName(), QString("Hermes"));
+        QCOMPARE(page->screenLabel(), QString("This Mac · 640×400"));
+        QCOMPARE(page->caption(), QString("Hermes is in control"));
+        QVERIFY(page->isMac());
+        QVERIFY(page->hasFrame());
+        QVERIFY(page->frameCount() >= 1);
+        QCOMPARE(page->frameImage().size(), QSize(640, 400));
+        QCOMPARE(page->pageWidth(), 640);
+        QCOMPARE(page->pageHeight(), 400);
+
+        auto ledger = [&] { return gateway.post("/__fixture/screen"); };
+        QJsonObject seen = ledger();
+        QCOMPARE(seen.value("unknown_params").toArray().size(), 0);
+        QCOMPARE(seen.value("forbidden_calls").toInt(), 0);
+        QCOMPARE(seen.value("dropped_inputs").toInt(), 0);
+        QCOMPARE(seen.value("observes").toArray().size(), 1);
+        QCOMPARE(seen.value("observes").toArray().at(0).toObject().value("profile").toString(), QString("default"));
+        const QString viewerId = seen.value("observes").toArray().at(0).toObject().value("viewer_id").toString();
+        QVERIFY(!viewerId.isEmpty());
+        const QString viewerHash = Screen::viewerHash(viewerId);
+        const QJsonArray encodings = seen.value("set_encodings").toArray();
+        const QList<int> expectedEncodings{7, 1, 0, -25, -254, -224, -223, -308};
+        QCOMPARE(encodings.size(), expectedEncodings.size());
+        for (int i = 0; i < expectedEncodings.size(); ++i)
+            QCOMPARE(encodings.at(i).toInt(), expectedEncodings.at(i));
+        QCOMPARE(seen.value("pixel_format").toString(), QString("000000002018000100ff00ff00ff100800000000"));
+        QVERIFY(seen.value("client_messages").toObject().value("0").toInt() >= 1);
+        QVERIFY(seen.value("client_messages").toObject().value("2").toInt() >= 1);
+        QVERIFY(seen.value("client_messages").toObject().value("3").toInt() >= 1);
+        QVERIFY(seen.value("max_outstanding_requests").toInt() <= 1);
+        const QJsonArray sockets = seen.value("sockets").toArray();
+        QVERIFY(!sockets.isEmpty());
+        QVERIFY(sockets.last().toObject().value("close_code").isNull());
+
+        // Watching sends no input.
+        page->pointer(1, 100, 100);
+        page->typeText("x");
+        QTest::qWait(100);
+        QCOMPARE(ledger().value("inputs").toArray().size(), 0);
+        QCOMPARE(ledger().value("dropped_inputs").toInt(), 0);
+
+        // Take Control acquires the lease with this viewer's hash, and input reaches the gateway.
+        page->takeControl();
+        QTRY_VERIFY_WITH_TIMEOUT(page->holding(), 5000);
+        QCOMPARE(page->caption(), QString("You are in control"));
+        seen = ledger();
+        QCOMPARE(seen.value("lease").toObject().value("holder").toString(), QString("human"));
+        QCOMPARE(seen.value("lease").toObject().value("viewer_hash").toString(), viewerHash);
+        page->pointer(1, 100, 50);
+        page->pointer(0, 100, 50);
+        page->sendChord(0x63, {Screen::Modifier::Ctrl});
+        page->typeText(QString::fromUtf8("Hi é€"));
+        page->sendNamed("escape");
+        auto inputsReady = [&] {
+            const QJsonArray inputs = ledger().value("inputs").toArray();
+            bool ctrlC = false, euro = false, esc = false, pointer = false;
+            for (int i = 0; i < inputs.size(); ++i) {
+                const QJsonObject in = inputs.at(i).toObject();
+                if (in.value("kind").toString() == "pointer" && in.value("mask").toInt() == 1
+                    && in.value("x").toInt() == 100 && in.value("y").toInt() == 50)
+                    pointer = true;
+                if (in.value("kind").toString() == "key" && in.value("keysym").toInt() == 0x010020AC && in.value("down").toBool())
+                    euro = true;
+                if (in.value("kind").toString() == "key" && in.value("keysym").toInt() == 0xFF1B && in.value("down").toBool())
+                    esc = true;
+                if (i + 3 < inputs.size()) {
+                    const auto one = [&](int at) { return inputs.at(at).toObject(); };
+                    ctrlC = ctrlC || (in.value("kind").toString() == "key" && in.value("keysym").toInt() == 0xFFE3 && in.value("down").toBool()
+                                      && one(i + 1).value("keysym").toInt() == 0x63 && one(i + 1).value("down").toBool()
+                                      && one(i + 2).value("keysym").toInt() == 0x63 && !one(i + 2).value("down").toBool()
+                                      && one(i + 3).value("keysym").toInt() == 0xFFE3 && !one(i + 3).value("down").toBool());
+                }
+            }
+            return pointer && ctrlC && euro && esc;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(inputsReady(), 5000);
+        const QJsonArray typedInputs = ledger().value("inputs").toArray();
+        QList<int> typedKeys;
+        for (const QJsonValue &v : typedInputs) {
+            const QJsonObject in = v.toObject();
+            if (in.value("kind").toString() == "key" && in.value("down").toBool() && in.value("keysym").toInt() != 0xFFE3)
+                typedKeys << in.value("keysym").toInt();
+        }
+        // Ctrl+c, then H i space é €, then Escape.
+        QCOMPARE(typedKeys, (QList<int>{0x63, 0x48, 0x69, 0x20, 0xE9, 0x010020AC, 0xFF1B}));
+
+        // Sticky Ctrl then Tab sends the chord and clears the modifier.
+        page->toggleModifier("ctrl");
+        QVERIFY(page->ctrlArmed());
+        const int beforeTab = ledger().value("inputs").toArray().size();
+        page->sendNamed("tab");
+        QVERIFY(!page->ctrlArmed());
+        QTRY_VERIFY_WITH_TIMEOUT(ledger().value("inputs").toArray().size() >= beforeTab + 4, 5000);
+        const QJsonArray tabInputs = ledger().value("inputs").toArray();
+        const int tabAt = tabInputs.size() - 4;
+        QCOMPARE(tabInputs.at(tabAt).toObject().value("keysym").toInt(), 0xFFE3);
+        QCOMPARE(tabInputs.at(tabAt + 1).toObject().value("keysym").toInt(), 0xFF09);
+        QCOMPARE(tabInputs.at(tabAt + 1).toObject().value("down").toBool(), true);
+        QCOMPARE(tabInputs.at(tabAt + 3).toObject().value("keysym").toInt(), 0xFFE3);
+
+        // Paste on a Mac host: Latin-1 goes as ClientCutText then Cmd+V; beyond Latin-1 is typed.
+        QGuiApplication::clipboard()->setText("Hello");
+        const int pasteBefore = ledger().value("inputs").toArray().size();
+        QVERIFY(page->paste());
+        QTRY_VERIFY_WITH_TIMEOUT(ledger().value("inputs").toArray().size() >= pasteBefore + 5, 5000);
+        auto ledgerInputs = ledger().value("inputs").toArray();
+        QJsonObject cut;
+        QList<int> pasteKeys;
+        for (int i = pasteBefore; i < ledgerInputs.size(); ++i) {
+            const QJsonObject in = ledgerInputs.at(i).toObject();
+            if (in.value("kind").toString() == "cut")
+                cut = in;
+            if (in.value("kind").toString() == "key")
+                pasteKeys << in.value("keysym").toInt();
+        }
+        QCOMPARE(cut.value("length").toInt(), 5);
+        QCOMPARE(cut.value("text").toString(), QString("Hello"));
+        QCOMPARE(pasteKeys, (QList<int>{0xFFEB, 0x76, 0x76, 0xFFEB}));
+        QGuiApplication::clipboard()->setText(QString::fromUtf8("héllo 👋"));
+        const int emojiBefore = ledger().value("inputs").toArray().size();
+        QVERIFY(page->paste());
+        auto emojiTyped = [&] {
+            bool emoji = false, cut2 = false;
+            const QJsonArray inputs = ledger().value("inputs").toArray();
+            for (int i = emojiBefore; i < inputs.size(); ++i) {
+                const QJsonObject in = inputs.at(i).toObject();
+                if (in.value("kind").toString() == "key" && in.value("keysym").toInt() == 0x0101F44B && in.value("down").toBool())
+                    emoji = true;
+                if (in.value("kind").toString() == "cut")
+                    cut2 = true;
+            }
+            return emoji && !cut2;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(emojiTyped(), 5000);
+        // Empty clipboard is a notice, not a send.
+        QGuiApplication::clipboard()->setText("");
+        QVERIFY(!page->paste());
+        QTRY_COMPARE_WITH_TIMEOUT(page->notice(), QString("There’s no text to paste."), 1000);
+
+        // Give Back returns the bot to control and silences input.
+        page->giveBack();
+        QTRY_VERIFY_WITH_TIMEOUT(!page->holding(), 5000);
+        QCOMPARE(page->caption(), QString("Hermes is in control"));
+        QTRY_COMPARE_WITH_TIMEOUT(ledger().value("lease").toObject().value("holder").toString(), QString("agent"), 5000);
+        const int afterGive = ledger().value("inputs").toArray().size();
+        page->pointer(1, 10, 10);
+        page->typeText("nope");
+        QTest::qWait(150);
+        QCOMPARE(ledger().value("inputs").toArray().size(), afterGive);
+        QCOMPARE(ledger().value("dropped_inputs").toInt(), 0);
+
+        // Another viewer takes control: the note appears, End Their Control frees it.
+        gateway.post("/__fixture/screen", {{"other_takes", true}});
+        QTRY_VERIFY_WITH_TIMEOUT(page->otherHolds(), 5000);
+        QCOMPARE(page->caption(), QString("Another viewer is in control"));
+        bool otherNote = false;
+        for (const QVariant &note : page->notes())
+            otherNote = otherNote || note.toMap().value("text").toString().contains("End Their Control");
+        QVERIFY(otherNote);
+        page->forceHandBack();
+        QTRY_VERIFY_WITH_TIMEOUT(!page->otherHolds(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(ledger().value("lease").toObject().value("holder").toString(), QString("agent"), 5000);
+
+        // A bot tool taking the lease clears our hold.
+        page->takeControl();
+        QTRY_VERIFY_WITH_TIMEOUT(page->holding(), 5000);
+        gateway.post("/__fixture/screen", {{"agent_takes", true}});
+        QTRY_VERIFY_WITH_TIMEOUT(!page->holding(), 5000);
+        QCOMPARE(page->caption(), QString("Hermes is in control"));
+
+        // Leaving while holding closes the display socket with 1000, handing the lease back.
+        page->takeControl();
+        QTRY_VERIFY_WITH_TIMEOUT(page->holding(), 5000);
+        backend.closeScreen();
+        QVERIFY(!page->open());
+        auto leftClean = [&] {
+            const QJsonObject now = ledger();
+            const QJsonArray list = now.value("sockets").toArray();
+            return now.value("open_sockets").toInt() == 0 && !list.isEmpty()
+                   && list.last().toObject().value("close_code").toInt() == 1000;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(leftClean(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(ledger().value("lease").toObject().value("holder").toString(), QString("agent"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!page->saved().value("default").toObject().value("holds").toObject().contains("default"), 5000);
+
+        // Reopening has no "You were in control" badge afterwards.
+        QVERIFY(backend.watchScreen("default"));
+        QTRY_COMPARE_WITH_TIMEOUT(page->phase(), QString("live"), 10000);
+        QVERIFY(!page->heldBefore());
+        QVERIFY(!page->holding());
+        backend.closeScreen();
+    }
+
+    void screenReclaimsHoldAndRecoversStream() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.client()->setRetryDelays(50, 100);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        gateway.post("/__fixture/screen", {{"mode", "linux"}, {"stream", QJsonObject{{"encoding", "raw"}, {"size", QJsonArray{160, 100}}}}});
+        QVERIFY(backend.watchScreen("default"));
+        ScreenPage *page = backend.screen();
+        QTRY_COMPARE_WITH_TIMEOUT(page->phase(), QString("live"), 10000);
+        QCOMPARE(page->screenLabel(), QString("160×100"));
+        QVERIFY(!page->isMac());
+        QCOMPARE(page->frameImage().size(), QSize(160, 100));
+        QCOMPARE(page->frameImage().pixelColor(5, 2), QColor(32, 44, 66));
+        QCOMPARE(page->frameImage().pixelColor(5, 90), QColor(160, 190, 215));
+
+        auto ledger = [&] { return gateway.post("/__fixture/screen"); };
+        // Resize mid-stream.
+        gateway.post("/__fixture/screen", {{"stream", QJsonObject{{"size", QJsonArray{200, 120}}}}});
+        QTRY_COMPARE_WITH_TIMEOUT(page->pageWidth(), 200, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(page->pageHeight(), 120, 5000);
+        QCOMPARE(page->frameImage().size(), QSize(200, 120));
+        QTRY_COMPARE_WITH_TIMEOUT(page->frameImage().pixelColor(5, 2), QColor(32, 44, 66), 5000);
+        // Tight Basic decodes losslessly too.
+        page->closePage();
+        gateway.post("/__fixture/screen", {{"stream", QJsonObject{{"encoding", "tight-basic"}, {"size", QJsonArray{160, 100}}}}});
+        QVERIFY(backend.watchScreen("default"));
+        QTRY_COMPARE_WITH_TIMEOUT(page->phase(), QString("live"), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(page->frameImage().size(), QSize(160, 100), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(page->frameImage().pixelColor(5, 2), QColor(32, 44, 66), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(page->frameImage().pixelColor(5, 90), QColor(160, 190, 215), 5000);
+
+        // Take control, then drop the gateway connection: the new viewer id reclaims the lease.
+        page->takeControl();
+        QTRY_VERIFY_WITH_TIMEOUT(page->holding(), 5000);
+        const QString oldViewer = ledger().value("observes").toArray().last().toObject().value("viewer_id").toString();
+        const QString oldHash = Screen::viewerHash(oldViewer);
+        gateway.post("/__fixture/screen", {{"drop_ws", true}});
+        QTRY_VERIFY_WITH_TIMEOUT(ledger().value("observes").toArray().size() >= 3, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(page->phase() == "live" && page->holding(), 10000);
+        const QJsonObject afterDrop = ledger();
+        const QJsonObject newestObserve = afterDrop.value("observes").toArray().last().toObject();
+        const QString newViewer = newestObserve.value("viewer_id").toString();
+        const QString newHash = Screen::viewerHash(newViewer);
+        QVERIFY(newViewer != oldViewer);
+        QVERIFY(newestObserve.value("reused").toBool() == false);
+        QCOMPARE(afterDrop.value("lease").toObject().value("holder").toString(), QString("human"));
+        QCOMPARE(afterDrop.value("lease").toObject().value("viewer_hash").toString(), newHash);
+        QVERIFY(newHash != oldHash);
+        bool acquiredNew = false, agentBetween = false;
+        for (const QJsonValue &item : afterDrop.value("lease_log").toArray()) {
+            const QJsonObject entry = item.toObject();
+            if (entry.value("kind").toString() == "acquire" && entry.value("viewer_id").toString() == newViewer)
+                acquiredNew = true;
+            if (acquiredNew && entry.value("kind").toString() == "release")
+                agentBetween = true;
+        }
+        QVERIFY(acquiredNew);
+        QVERIFY(!agentBetween);
+
+        // A stream drop re-attaches once; another within 10 s shows Screen Stopped; Reconnect works.
+        const int socketsBefore = ledger().value("sockets").toArray().size();
+        gateway.post("/__fixture/screen", {{"stream", QJsonObject{{"drop", true}}}});
+        QTRY_VERIFY_WITH_TIMEOUT(ledger().value("sockets").toArray().size() > socketsBefore, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(page->phase() == "live", 10000);
+        QVERIFY(page->holding());
+        gateway.post("/__fixture/screen", {{"stream", QJsonObject{{"drop", true}}}});
+        QTRY_COMPARE_WITH_TIMEOUT(page->phase(), QString("ended"), 5000);
+        QCOMPARE(page->connectionTitle(), QString("Screen Stopped"));
+        page->reconnect();
+        QTRY_VERIFY_WITH_TIMEOUT(page->phase() == "live", 10000);
+
+        // Ticket refusal: observe again once, then Screen Stopped; clearing it lets Reconnect work.
+        gateway.post("/__fixture/screen", {{"tickets", QJsonObject{{"reject", true}}}});
+        const int observesBefore = ledger().value("observes").toArray().size();
+        page->reconnect();
+        QTRY_COMPARE_WITH_TIMEOUT(page->phase(), QString("ended"), 10000);
+        QCOMPARE(page->connectionTitle(), QString("Screen Stopped"));
+        QCOMPARE(ledger().value("observes").toArray().size() - observesBefore, 2);
+        gateway.post("/__fixture/screen", {{"tickets", QJsonObject{{"reject", false}}}});
+        page->reconnect();
+        QTRY_VERIFY_WITH_TIMEOUT(page->phase() == "live", 10000);
+
+        // Closing while holding with the stream down releases with force.
+        page->takeControl();
+        QTRY_VERIFY_WITH_TIMEOUT(page->holding(), 5000);
+        gateway.post("/__fixture/screen", {{"stream", QJsonObject{{"drop", true}}}});
+        QTRY_VERIFY_WITH_TIMEOUT(!page->holding() || page->phase() == "ended" || page->phase() == "attaching", 1000);
+        backend.closeScreen();
+        QVERIFY(!page->open());
+        QTRY_COMPARE_WITH_TIMEOUT(ledger().value("lease").toObject().value("holder").toString(), QString("agent"), 8000);
+    }
+
+    void screenFallsBackToLatestScreenshots() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/screen", {{"mode", "unsupported"}, {"host", "mac"}, {"shots", QJsonObject{{"seed", 3}}}});
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QVERIFY(backend.watchScreen("default"));
+        ScreenPage *page = backend.screen();
+        QTRY_COMPARE_WITH_TIMEOUT(page->phase(), QString("fallback"), 10000);
+        QCOMPARE(page->fallbackReason(), QString("unsupported"));
+        QCOMPARE(page->fallbackHeadingText(), QString("Screen sharing isn’t set up on the computer running Hermes"));
+        QCOMPARE(page->fallbackDetailText(), QString("Instead, Hermes’s latest screenshot shows here and updates while the bot works."));
+        QTRY_VERIFY_WITH_TIMEOUT(page->fallbackShowsPicture(), 10000);
+        QCOMPARE(page->fallbackState(), QString("shown"));
+        QCOMPARE(page->fallbackPictureWidth(), 320);
+        QCOMPARE(page->fallbackPictureHeight(), 200);
+        QVERIFY(page->fallbackCaption().startsWith("Clicked in Safari · "));
+        QVERIFY(page->fallbackPictureSource().startsWith("image://screen/fallback/"));
+        QCOMPARE(page->fallbackEmpty(), QString());
+        auto ledger = [&] { return gateway.post("/__fixture/screen"); };
+        QTRY_VERIFY_WITH_TIMEOUT(ledger().value("sessions_polls").toInt() >= 1, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(ledger().value("messages_fetches").toInt() >= 1, 5000);
+        QVERIFY(ledger().value("fs_list_hits").toInt() == 0);
+        const int polls = ledger().value("sessions_polls").toInt();
+        const int fetches = ledger().value("messages_fetches").toInt();
+        QTRY_VERIFY_WITH_TIMEOUT(ledger().value("sessions_polls").toInt() > polls, 5000);
+        QVERIFY(ledger().value("messages_fetches").toInt() <= fetches + 1); // unchanged session: no new fetch
+
+        // New stored screenshot updates when the session moves, with the 8-row fetch after the first find.
+        gateway.post("/__fixture/screen", {{"shots", QJsonObject{{"stored", 1}}}});
+        QTRY_VERIFY_WITH_TIMEOUT(page->fallbackCaption().startsWith("Looked at the screen · "), 8000);
+        // Live tool events show a working caption, then the new picture.
+        gateway.post("/__fixture/screen", {{"shots", QJsonObject{{"live", QJsonObject{{"tool", "computer_use"}, {"action", "click"}, {"app", "Safari"}}}}}});
+        QTRY_COMPARE_WITH_TIMEOUT(page->fallbackCaption(), QString("Clicked in Safari…"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(page->fallbackCaption().startsWith("Clicked in Safari · "), 8000);
+
+        // Host header for a blocked gateway: one period after the blocker, and the Windows card note.
+        page->closePage();
+        gateway.post("/__fixture/screen", {{"mode", "blocked"}, {"host", "windows"},
+                                            {"blocker", "Screen sharing is off on this Mac. Choose Set up with Hermes to enable it"},
+                                            {"shots", QJsonObject{{"seed", 2}}}});
+        QVERIFY(backend.watchScreen("default"));
+        QTRY_COMPARE_WITH_TIMEOUT(page->phase(), QString("fallback"), 10000);
+        QCOMPARE(page->fallbackReason(), QString("blocked"));
+        QCOMPARE(page->fallbackHeadingText(), QString("Screen sharing needs attention"));
+        QCOMPARE(page->fallbackDetailText(),
+                 QString("Screen sharing is off on this Mac. Choose Set up with Hermes to enable it. Meanwhile, Hermes’s latest screenshot shows here."));
+        QTRY_VERIFY_WITH_TIMEOUT(page->setupWindows(), 5000);
+        QVERIFY(!page->setupButtonsShown());
+        QVERIFY(page->setupPointsShown() == false);
+
+        // Expired screenshot is reported as expired, and an unknown older-Hermes route falls back.
+        page->closePage();
+        gateway.post("/__fixture/screen", {{"mode", "unavailable"}, {"host", "mac"}, {"shots", QJsonObject{{"expire", "latest"}}}});
+        QVERIFY(backend.watchScreen("default"));
+        QTRY_COMPARE_WITH_TIMEOUT(page->phase(), QString("fallback"), 10000);
+        QCOMPARE(page->fallbackReason(), QString("unavailable"));
+        QCOMPARE(page->fallbackHeadingText(), QString("Screen needs a newer Hermes"));
+        QCOMPARE(page->fallbackDetailText(),
+                 QString("Update Hermes on the computer running Hermes to watch live. Meanwhile, Hermes’s latest screenshot shows here."));
+        QTRY_COMPARE_WITH_TIMEOUT(page->fallbackState(), QString("expired"), 10000);
+        QCOMPARE(page->fallbackEmpty(), QString("This screenshot has expired: the gateway keeps only its 20 most recent screenshots."));
+        backend.closeScreen();
+    }
+
+    void screenSetupCardsAndHealth() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/screen", {{"mode", "blocked"}, {"host", "mac"}, {"shots", QJsonObject{{"seed", 2}}}});
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QVERIFY(backend.watchScreen("default"));
+        ScreenPage *page = backend.screen();
+        QTRY_COMPARE_WITH_TIMEOUT(page->phase(), QString("fallback"), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(page->fallbackShowsPicture(), 10000);
+        QCOMPARE(page->setupHeading(), QString("Set Up Viewing and Control"));
+        QCOMPARE(page->setupPrimary(), QString("Set up with Hermes"));
+        QCOMPARE(page->setupCheck(), QString("Check Setup"));
+        QVERIFY(page->setupButtonsShown());
+        QVERIFY(!page->setupWindows());
+        QVERIFY(!page->setupUpdateShown());
+        page->checkSetup();
+        QTRY_COMPARE_WITH_TIMEOUT(page->setupMessage(),
+                                  QString("Screen sharing is off on this Mac. Choose Set up with Hermes to enable it"), 5000);
+        QCOMPARE(page->setupError(), QString());
+
+        // Health route memory: current works; legacy answers after a 404 on the current route.
+        auto ledger = [&] { return gateway.post("/__fixture/screen"); };
+        QTRY_VERIFY_WITH_TIMEOUT(ledger().value("health_hits").toObject().value("new").toInt() >= 1, 5000);
+        gateway.post("/__fixture/screen", {{"health", QJsonObject{{"plugin", "legacy"}}}});
+        page->checkSetup();
+        QTRY_VERIFY_WITH_TIMEOUT(ledger().value("health_hits").toObject().value("legacy").toInt() >= 1, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!page->setupChecking(), 5000);
+        const int newHits = ledger().value("health_hits").toObject().value("new").toInt();
+        page->checkSetup();
+        QTRY_VERIFY_WITH_TIMEOUT(ledger().value("health_hits").toObject().value("legacy").toInt() >= 2, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!page->setupChecking(), 5000);
+        QCOMPARE(ledger().value("health_hits").toObject().value("new").toInt(), newHits);
+        gateway.post("/__fixture/screen", {{"health", QJsonObject{{"plugin", "none"}, {"health_now", true}}}});
+        page->checkSetup();
+        QTRY_COMPARE_WITH_TIMEOUT(page->setupMessage(), QString("The Mac screen plugin is not loaded in this gateway yet."), 5000);
+
+        // Health notes on a live Mac: control false disables Take Control and offers the control-only card.
+        page->closePage();
+        gateway.post("/__fixture/screen", {{"mode", "mac"}, {"health", QJsonObject{{"plugin", "new"}, {"control", false}}}});
+        QVERIFY(backend.watchScreen("default"));
+        QTRY_COMPARE_WITH_TIMEOUT(page->phase(), QString("live"), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!page->canTake(), 5000);
+        QVERIFY(page->enableControlRow());
+        QVERIFY(page->notes().size() >= 2);
+        QVERIFY(page->enableControlRow());
+        page->openControlSetup();
+        QVERIFY(page->controlSetupOpen());
+        QCOMPARE(page->setupHeading(), QString("Enable Screen Control"));
+        QCOMPARE(page->setupPrimary(), QString("Enable control with Hermes"));
+        page->closeControlSetup();
+        QVERIFY(!page->controlSetupOpen());
+
+        // Locked and secure-input notes appear on the health poll or a status event.
+        gateway.post("/__fixture/screen", {{"health", QJsonObject{{"plugin", "new"}, {"control", true}, {"locked", true}, {"secure_input", true}}}, {"health_now", true}});
+        auto healthNotes = [&] {
+            bool locked = false, secure = false;
+            for (const QVariant &note : page->notes()) {
+                locked = locked || note.toMap().value("text").toString().contains("The Mac is locked");
+                secure = secure || note.toMap().value("text").toString().contains("A password field has focus");
+            }
+            return locked && secure;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(healthNotes(), 8000);
+        QVERIFY(page->canTake());
+        gateway.post("/__fixture/screen", {{"health", QJsonObject{{"plugin", "none"}}}, {"health_now", true}});
+        QTRY_VERIFY_WITH_TIMEOUT(!page->canTake(), 5000);
+        QVERIFY(page->enableControlRow());
+
+        // A failing lease call shows the gateway's words in the error line; Dismiss clears it.
+        gateway.post("/__fixture/screen", {{"mode", "linux"}, {"health", QJsonObject{{"plugin", "new"}}}});
+        page->closePage();
+        QVERIFY(backend.watchScreen("default"));
+        QTRY_COMPARE_WITH_TIMEOUT(page->phase(), QString("live"), 10000);
+        gateway.post("/__fixture/screen", {{"fail", QJsonObject{{"display.lease.acquire", "Lease store is busy"}}}});
+        page->takeControl();
+        QTRY_COMPARE_WITH_TIMEOUT(page->errorLine(), QString("Lease store is busy"), 5000);
+        QVERIFY(!page->holding());
+        page->dismissError();
+        QCOMPARE(page->errorLine(), QString());
+        gateway.post("/__fixture/screen", {{"fail", QJsonObject{}}});
+        page->takeControl();
+        QTRY_VERIFY_WITH_TIMEOUT(page->holding(), 5000);
+        QCOMPARE(page->errorLine(), QString());
+
+        // Check setup: a health 500 is an error line, not a readiness sentence.
+        gateway.post("/__fixture/screen", {{"mode", "blocked"}, {"host", "mac"}});
+        page->closePage();
+        QVERIFY(backend.watchScreen("default"));
+        QTRY_COMPARE_WITH_TIMEOUT(page->phase(), QString("fallback"), 10000);
+        gateway.post("/__fixture/screen", {{"health", QJsonObject{{"status", 500}, {"plugin", "legacy"}}}});
+        page->checkSetup();
+        QTRY_COMPARE_WITH_TIMEOUT(page->setupError(), QString("The gateway didn’t answer."), 5000);
+        gateway.post("/__fixture/screen", {{"health", QJsonObject{{"status", 200}, {"plugin", "new"}, {"platform", "darwin"}, {"ok", true}, {"drift", QJsonArray{}}, {"enabled", true}, {"control", true}, {"helper", true}, {"helper_ok", true}, {"tcc_screen", true}, {"tcc_events", true}, {"locked", false}, {"secure_input", false}, {"paused", false}, {"capture_error", QJsonValue()}}}});
+        page->checkSetup();
+        QTRY_VERIFY_WITH_TIMEOUT(page->setupError().isEmpty() && !page->setupMessage().isEmpty(), 5000);
+        backend.closeScreen();
+    }
+
+    void screenSetupRequestAttachesInstallerAndQueuesPrompt() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/screen", {{"mode", "unsupported"}, {"host", "mac"}});
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QVERIFY(backend.watchScreen("default"));
+        ScreenPage *page = backend.screen();
+        QTRY_COMPARE_WITH_TIMEOUT(page->phase(), QString("fallback"), 10000);
+        page->requestSetup();
+        QTRY_VERIFY_WITH_TIMEOUT(!page->open(), 5000); // the Screen closes while the request goes to the bot's chat
+        auto attachDone = [&] {
+            const QJsonObject ledger = gateway.post("/__fixture/screen");
+            return ledger.value("attach").toArray().size() == 1 && !ledger.value("prompts").toArray().isEmpty();
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(attachDone(), 10000);
+        const QJsonObject ledger = gateway.post("/__fixture/screen");
+        const QJsonObject attach = ledger.value("attach").toArray().at(0).toObject();
+        QCOMPARE(attach.value("name").toString(), QString("hermes-hq-screen-setup.zip"));
+        QCOMPARE(attach.value("bytes").toInt(), 550200);
+        QCOMPARE(attach.value("sha256").toString(), QString("71ff241d0a3e803b8a457a9df5f91c14df48c1f227893d785974837af0c8de09"));
+        const QJsonObject prompt = ledger.value("prompts").toArray().last().toObject();
+        QVERIFY(prompt.value("text").toString().startsWith("Set up live Mac screen sharing for me in Hermes HQ on the computer running Hermes for this chat."));
+        QVERIFY(prompt.value("text").toString().contains("Installer source: @file:"));
+        QVERIFY(prompt.value("text").toString().contains("/tmp/fixture/hermes-hq-screen-setup.zip"));
+        QVERIFY(prompt.value("text").toString().contains("SHA-256: 71ff241d0a3e803b8a457a9df5f91c14df48c1f227893d785974837af0c8de09"));
+        QVERIFY(prompt.value("text").toString().contains("Signed helper inside the bundle: hermes-hq-screen-setup/Hermes HQ Screen.app"));
+        bool shownTitle = false;
+        for (int i = 0; i < backend.messages()->count(); ++i)
+            shownTitle = shownTitle || backend.messages()->at(i).text == QString("Set up live screen sharing on my Mac and verify it.");
+        QVERIFY(shownTitle);
+
+        // Reopening after a successful request shows Continue with Hermes.
+        QVERIFY(backend.watchScreen("default"));
+        QTRY_COMPARE_WITH_TIMEOUT(page->phase(), QString("fallback"), 10000);
+        QCOMPARE(page->setupPrimary(), QString("Continue with Hermes"));
+        backend.closeScreen();
+    }
+
     void windowShowsTerminal() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
@@ -17639,6 +18786,88 @@ private slots:
         QMetaObject::invokeMethod(item(window->contentItem(), "terminalBack"), "clicked");
         QTRY_VERIFY_WITH_TIMEOUT(!view->isVisible(), 5000);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void windowShowsScreen() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.addImageProvider("screen", new ScreenPageProvider(backend.screen()));
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto *botRow = item(window->contentItem(), "botRow-0");
+        QVERIFY(botRow);
+        auto *botMenu = window->findChild<QObject *>("botMenu");
+        QVERIFY(botMenu && QMetaObject::invokeMethod(botMenu, "show", Q_ARG(QVariant, QVariant::fromValue<QObject *>(botRow->parentItem())),
+                                                     Q_ARG(QVariant, 5), Q_ARG(QVariant, 5)));
+        QTRY_VERIFY(botMenu->property("opened").toBool());
+        auto *screenItem = botMenu->findChild<QQuickItem *>("botScreen");
+        QVERIFY(screenItem);
+        QCOMPARE(screenItem->property("text").toString(), QString("View Screen"));
+        QVERIFY(QMetaObject::invokeMethod(screenItem, "triggered"));
+        QMetaObject::invokeMethod(botMenu, "close");
+        auto *view = item(window->contentItem(), "screenView");
+        QVERIFY(view);
+        QTRY_VERIFY_WITH_TIMEOUT(view->isVisible(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.screen()->phase(), QString("live"), 10000);
+        QCOMPARE(item(window->contentItem(), "screenTitle")->property("text").toString(), QString("Hermes’s Screen"));
+        QCOMPARE(item(window->contentItem(), "screenSubtitle")->property("text").toString(), QString("This Mac · 640×400"));
+        QVERIFY(item(window->contentItem(), "screenCanvas")->isVisible());
+        QCOMPARE(item(window->contentItem(), "screenCaption")->property("text").toString(), QString("Hermes is in control"));
+        QVERIFY(item(window->contentItem(), "screenTake")->isVisible());
+        QVERIFY(!item(window->contentItem(), "screenGive")->isVisible());
+        QMetaObject::invokeMethod(item(window->contentItem(), "screenTake"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(item(window->contentItem(), "screenCaption")->property("text").toString(),
+                                  QString("You are in control"), 5000);
+        QTRY_VERIFY(item(window->contentItem(), "screenGive")->isVisible());
+        QVERIFY(item(window->contentItem(), "screenKeyEsc")->isVisible());
+        QMetaObject::invokeMethod(item(window->contentItem(), "screenKeyEsc"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            for (const QJsonValue &value : gateway.post("/__fixture/screen").value("inputs").toArray())
+                if (value.toObject().value("kind").toString() == "key" && value.toObject().value("keysym").toInt() == 0xff1b)
+                    return true;
+            return false;
+        }(), 5000);
+        QMetaObject::invokeMethod(item(window->contentItem(), "screenGive"), "clicked");
+        QTRY_COMPARE_WITH_TIMEOUT(item(window->contentItem(), "screenCaption")->property("text").toString(),
+                                  QString("Hermes is in control"), 5000);
+
+        // A blocked Mac falls back to screenshots with the setup card in the window.
+        QMetaObject::invokeMethod(item(window->contentItem(), "screenBack"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(!view->isVisible(), 5000);
+        QCOMPARE(backend.screenMenuTitle("default"), QString("Watch Screen"));
+        gateway.post("/__fixture/screen", {{"mode", "blocked"}, {"host", "mac"}, {"shots", QJsonObject{{"seed", 2}}}});
+        QVERIFY(backend.watchScreen("default"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.screen()->phase(), QString("fallback"), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "screenshotsView")->isVisible(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "screenshotsPicture") != nullptr && backend.screen()->fallbackShowsPicture(), 10000);
+        QCOMPARE(item(window->contentItem(), "screenshotsHeading")->property("text").toString(), QString("Screen sharing needs attention"));
+        QCOMPARE(backend.screen()->setupHeading(), QString("Set Up Viewing and Control"));
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "screenSetupPrimary")->isVisible(), 5000);
+        QCOMPARE(item(window->contentItem(), "screenSetupPrimary")->property("text").toString(), QString("Set up with Hermes"));
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        backend.closeScreen();
         QCoreApplication::removeTranslator(&translator);
     }
 };

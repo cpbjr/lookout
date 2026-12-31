@@ -194,6 +194,990 @@ WATCH_JPEG_B64 = ('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLD
 # Terminal (HQ's spec docs/spec/terminal.md): the hermes-hq-push terminal socket and status, POST /__fixture/terminal.
 TERMINAL = {'addon': 'ready', 'supported': True, 'off': False, 'blocked': False, 'full': False, 'echo': True,
             'dials': 0, 'calls': [], 'sockets': [], 'sessions': {}}
+# Bot Screen (HQ's spec 3x-screen.md): display.* RPCs, the RFB display socket, Mac screen health and
+# latest screenshots, POST /__fixture/screen. Invented values only; loopback only.
+_SCREEN_BANDS = [(32, 44, 66), (44, 62, 92), (56, 88, 120), (72, 110, 140),
+                 (90, 130, 160), (110, 150, 180), (132, 170, 200), (160, 190, 215)]
+_SCREEN_FRAME_CACHE = {}
+_SCREEN_RGB_CACHE = {}
+_SCREEN_PNG_CACHE = {}
+SCREEN_SHOTS_ID = 'screen_shots'
+SCREEN_DEFAULTS = {
+    'mode': 'mac', 'starts_as': 'mac', 'blocker': 'Screen sharing is off on this Mac. Choose Set up with Hermes to enable it',
+    'status_delay_ms': 0, 'rpc_delay_ms': 0,
+    'fail': {},
+    'health': {'plugin': 'new', 'installed': True, 'ok': True, 'platform': 'darwin', 'drift': [], 'enabled': True, 'control': True,
+               'blocker': None, 'helper': True, 'helper_ok': True, 'tcc_screen': True, 'tcc_events': True,
+               'locked': False, 'secure_input': False, 'paused': False, 'capture_error': None, 'status': 200, 'delay_ms': 0},
+    'stream': {'encoding': 'tight-jpeg', 'size': [640, 400], 'chunk': 65536, 'stall_after': 0, 'drop': False,
+               'close_code': 0},
+    'tickets': {'ttl_s': 30, 'reject': False},
+    'host': 'mac',
+    'lease': {'holder': 'agent', 'viewer_hash': None, 'since': time.time(), 'epoch': 1, 'reason': ''},
+    'viewers': {}, 'tickets_map': {}, 'lease_log': [],
+    'status_calls': 0, 'observes': [], 'unknown_params': [], 'forbidden_calls': 0,
+    'sockets': [], 'open_sockets': [], 'max_open_sockets': 0,
+    'client_messages': {}, 'set_encodings': [], 'pixel_format': None,
+    'inputs': [], 'dropped_inputs': 0,
+    'health_hits': {'new': 0, 'legacy': 0},
+    'fs_list_hits': 0, 'sessions_polls': 0, 'messages_fetches': 0,
+    'attach': [], 'conn_seq': 0, 'seq': 0,
+    'other_takes': None, 'agent_takes': False,
+    'max_outstanding_requests': 0, 'busy': False, 'finish_setup_after_ms': 0,
+}
+SCREEN = copy.deepcopy(SCREEN_DEFAULTS)
+_SCREEN_LOCK = threading.RLock()
+
+
+class ScreenNoAnswer(Exception):
+    pass
+
+
+def screen_home_key(profile='default'):
+    return '/fixture/home' if profile == 'default' else '/fixture/home/profiles/' + profile
+
+
+def screen_size():
+    size = SCREEN['stream'].get('size') or [640, 400]
+    return max(16, int(size[0])), max(16, int(size[1]))
+
+
+def screen_host_root():
+    host = SCREEN.get('host', 'mac')
+    if host == 'windows':
+        return 'C:/Users/hermes/.hermes/screenshots'
+    if host == 'linux':
+        return '/home/hermes/.hermes/screenshots'
+    return '/Users/hermes/.hermes/screenshots'
+
+
+def screen_base_bgrx(w, h):
+    key = (w, h)
+    if key in _SCREEN_FRAME_CACHE:
+        return _SCREEN_FRAME_CACHE[key]
+    bands = _SCREEN_BANDS
+    bgrx = bytearray(w * h * 4)
+    for y in range(h):
+        band = bands[min(len(bands) - 1, y * len(bands) // max(1, h))]
+        row = bytes((band[2], band[1], band[0], 255)) * w
+        bgrx[y * w * 4:(y + 1) * w * 4] = row
+    # A couple of grid lines so the picture is less flat.
+    for x in range(0, w, max(32, w // 16)):
+        color = bytes((60, 60, 70, 255)) * h
+        for y in range(h):
+            at = (y * w + x) * 4
+            bgrx[at:at + 4] = color[y * 4:y * 4 + 4]
+    data = bytes(bgrx)
+    _SCREEN_FRAME_CACHE[key] = data
+    return data
+
+
+def screen_base_rgb(w, h):
+    key = (w, h)
+    if key in _SCREEN_RGB_CACHE:
+        return _SCREEN_RGB_CACHE[key]
+    bgrx = screen_base_bgrx(w, h)
+    rgb = bytearray(w * h * 3)
+    for i in range(w * h):
+        rgb[i * 3] = bgrx[i * 4 + 2]
+        rgb[i * 3 + 1] = bgrx[i * 4 + 1]
+        rgb[i * 3 + 2] = bgrx[i * 4]
+    data = bytes(rgb)
+    _SCREEN_RGB_CACHE[key] = data
+    return data
+
+
+def screen_probe(w, h):
+    bgrx = screen_base_bgrx(w, h)
+    out = ''
+    for fx, fy in ((0.25, 0.25), (0.75, 0.25), (0.5, 0.5), (0.25, 0.75), (0.75, 0.75)):
+        x, y = int(w * fx), int(h * fy)
+        at = (y * w + x) * 4
+        out += '%02x%02x%02x' % (bgrx[at], bgrx[at + 1], bgrx[at + 2])
+    return out
+
+
+def screen_png(seed=0):
+    key = seed
+    if key in _SCREEN_PNG_CACHE:
+        return _SCREEN_PNG_CACHE[key]
+    w, h = 320, 200
+    raw = bytearray()
+    for y in range(h):
+        raw.append(0)
+        for x in range(w):
+            r = (x * 255 // w + seed * 37) % 256
+            g = (y * 255 // h + seed * 53) % 256
+            b = ((x + y) * 255 // (w + h) + seed * 71) % 256
+            raw.extend((r, g, b))
+
+    def chunk(kind, data):
+        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data) & 0xffffffff)
+
+    data = (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0))
+            + chunk(b'IDAT', zlib.compress(bytes(raw), 6)) + chunk(b'IEND', b''))
+    _SCREEN_PNG_CACHE[key] = data
+    return data
+
+
+import zlib  # noqa: E402  (used by Tight Basic and PNG frames)
+
+
+def screen_png_b64(seed=0):
+    return base64.b64encode(screen_png(seed)).decode()
+
+
+def screen_tight_compact(length):
+    if length < 128:
+        return bytes([length])
+    if length < 16384:
+        return bytes([(length & 0x7f) | 0x80, (length >> 7) & 0x7f])
+    return bytes([(length & 0x7f) | 0x80, ((length >> 7) & 0x7f) | 0x80, (length >> 14) & 0xff])
+
+
+def screen_lease_copy():
+    return copy.deepcopy(SCREEN['lease'])
+
+
+def screen_status(profile='default'):
+    if SCREEN['mode'] == 'unavailable':
+        raise RpcError(-32601, 'Method not found')
+    mode = SCREEN['mode']
+    w, h = screen_size()
+    status = {'profile': profile, 'profile_key': screen_home_key(profile), 'supported': False, 'installed': False, 'running': False,
+              'missing': [], 'pid': 4242 if mode in ('mac', 'linux', 'off', 'blocked') else None,
+              'display': None, 'socket': None, 'geometry': None, 'install_command': None, 'browser': None,
+              'blocker': None, 'placement': 'gateway', 'image_switch': None, 'lease': screen_lease_copy()}
+    if mode in ('mac', 'linux', 'off', 'blocked'):
+        status.update({'supported': True, 'installed': True, 'running': mode in ('mac', 'linux'),
+                       'display': 'This Mac' if mode == 'mac' else ':7',
+                       'geometry': '%dx%d' % (w, h)})
+    if mode == 'blocked':
+        status['blocker'] = plain_screen_text(SCREEN.get('blocker') or '')
+    if mode == 'not-installed':
+        status.update({'supported': True, 'installed': False, 'running': False,
+                       'missing': ['hermes-hq-screen'],
+                       'install_command': 'hermes plugins install hermes-hq-screen'})
+    if mode == 'off':
+        status['display'] = 'This Mac'
+    return status
+
+
+def plain_screen_text(text):
+    import re as _re
+    text = _re.sub(r'dispatch[ \u00a0]screen', 'Hermes HQ Screen', text, flags=_re.I)
+    text = _re.sub(r'dispatch-screen', 'hermes-hq-screen', text, flags=_re.I)
+    return text.strip()
+
+
+def screen_emit_event(kind, payload):
+    broadcast({'jsonrpc': '2.0', 'method': 'event',
+               'params': {'type': kind, 'session_id': SESSION, 'payload': payload}})
+
+
+def screen_emit_lease(profile='default'):
+    screen_emit_event('display.lease', {'profile_key': screen_home_key(profile), 'lease': screen_lease_copy()})
+
+
+def screen_emit_status(profile='default'):
+    try:
+        status = screen_status(profile)
+    except RpcError:
+        return
+    screen_emit_event('display.status', status)
+
+
+def screen_close_sockets_for_hash(viewer_hash, code=4000, reason='control-taken', except_sock=None):
+    with _SCREEN_LOCK:
+        live = [sock for sock in SCREEN['open_sockets'] if sock is not except_sock
+                and viewer_hash and sock.viewer_hash == viewer_hash]
+    for sock in live:
+        try:
+            sock.close_server(code, reason)
+        except OSError:
+            pass
+
+
+def screen_rpc(sock, method, params):
+    allowed = {
+        'display.status': {'profile'}, 'display.start': {'profile'}, 'display.observe': {'profile', 'viewer_id'},
+        'display.lease.acquire': {'profile', 'viewer_id'},
+        'display.lease.release': {'profile', 'viewer_id', 'force'},
+    }
+    with _SCREEN_LOCK:
+        mode = SCREEN['mode']
+        if method in ('display.stop', 'display.thumbnail', 'display.install', 'display.switchSandboxImage'):
+            SCREEN['forbidden_calls'] += 1
+            return {'ok': True}
+        if mode == 'unavailable':
+            raise RpcError(-32601, 'Method not found')
+        extra = set(params) - allowed.get(method, set())
+        if extra:
+            SCREEN['unknown_params'].append({'method': method, 'params': sorted(extra)})
+            raise RpcError(4000, 'unknown params')
+        failure = SCREEN['fail'].get(method)
+        if failure:
+            raise RpcError(5300, str(failure))
+        delay = SCREEN.get('rpc_delay_ms', 0) + (SCREEN.get('status_delay_ms', 0) if method == 'display.status' else 0)
+    if delay:
+        time.sleep(delay / 1000.0)
+    if method == 'display.status':
+        with _SCREEN_LOCK:
+            SCREEN['status_calls'] += 1
+            mode = SCREEN['mode']
+            if mode == 'no-answer':
+                raise ScreenNoAnswer()
+            return screen_status(params.get('profile') or 'default')
+    if method == 'display.start':
+        with _SCREEN_LOCK:
+            mode = SCREEN['mode']
+            if mode == 'not-installed':
+                raise RpcError(5300, 'Bot Desktop packages are missing')
+            if mode == 'off':
+                SCREEN['mode'] = SCREEN.get('starts_as') or 'mac'
+            elif mode == 'blocked':
+                SCREEN['mode'] = 'mac'
+            status = screen_status(params.get('profile') or 'default')
+        screen_emit_status(params.get('profile') or 'default')
+        return status
+    if method == 'display.observe':
+        profile = params.get('profile') or 'default'
+        with _SCREEN_LOCK:
+            mode = SCREEN['mode']
+            if mode not in ('mac', 'linux'):
+                raise RpcError(5300, "this profile's Bot Desktop is not running; call display.start first")
+            prior = params.get('viewer_id')
+            reused = None
+            if isinstance(prior, str) and prior:
+                entry = SCREEN['viewers'].get(prior)
+                if entry and entry['ws'] == sock.ws_id:
+                    reused = prior
+            if reused:
+                vid = reused
+            else:
+                SCREEN['seq'] += 1
+                vid = 'v_%d_%s' % (SCREEN['seq'], secrets.token_hex(4))
+            vhash = hashlib.sha256(vid.encode()).hexdigest()[:12]
+            SCREEN['viewers'][vid] = {'ws': sock.ws_id, 'hash': vhash}
+            ticket = secrets.token_hex(12)
+            SCREEN['tickets_map'][ticket] = {'viewer_id': vid, 'used': False,
+                                              'expires': time.time() + float(SCREEN['tickets']['ttl_s'])}
+            SCREEN['observes'].append({'profile': profile, 'viewer_id': vid, 'reused': bool(reused),
+                                       'ws': sock.ws_id})
+            status = screen_status(profile)
+            status.update({'ticket': ticket, 'path': '/api/display/ws', 'viewer_id': vid})
+            return status
+    if method == 'display.lease.acquire':
+        profile = params.get('profile') or 'default'
+        vid = params.get('viewer_id')
+        if not isinstance(vid, str) or not vid:
+            raise RpcError(5300, 'viewer_id required')
+        with _SCREEN_LOCK:
+            entry = SCREEN['viewers'].get(vid)
+            if not entry or entry['ws'] != sock.ws_id:
+                raise RpcError(5300, 'viewer_id was not minted for this connection; call display.observe first')
+            old = screen_lease_copy()
+            new_hash = entry['hash']
+            lease = {'holder': 'human', 'viewer_id': None, 'viewer_hash': new_hash, 'since': time.time(),
+                     'epoch': int(old.get('epoch') or 0) + 1, 'reason': ''}
+            SCREEN['lease'] = lease
+            SCREEN['lease_log'].append({'kind': 'acquire', 'viewer_id': vid, 'epoch': lease['epoch']})
+            evict_hash = old.get('viewer_hash') if old.get('holder') == 'human' else None
+            if evict_hash == new_hash:
+                evict_hash = None
+        if evict_hash:
+            screen_close_sockets_for_hash(evict_hash, 4000, 'control-taken')
+        screen_emit_lease(profile)
+        return {'lease': screen_lease_copy()}
+    if method == 'display.lease.release':
+        profile = params.get('profile') or 'default'
+        vid = params.get('viewer_id')
+        force = params.get('force') is True
+        with _SCREEN_LOCK:
+            lease = SCREEN['lease']
+            if isinstance(vid, str) and vid:
+                entry = SCREEN['viewers'].get(vid)
+                if not force and (not entry or entry['ws'] != sock.ws_id):
+                    raise RpcError(5300, 'viewer_mismatch', {'code': 'viewer_mismatch'})
+                target_hash = entry['hash'] if entry else hashlib.sha256(vid.encode()).hexdigest()[:12]
+                if lease.get('holder') == 'human' and lease.get('viewer_hash') == target_hash:
+                    SCREEN['lease'] = {'holder': 'agent', 'viewer_id': None, 'viewer_hash': None, 'since': time.time(),
+                                       'epoch': int(lease.get('epoch') or 0) + 1, 'reason': ''}
+                    SCREEN['lease_log'].append({'kind': 'release', 'viewer_id': vid,
+                                                'epoch': SCREEN['lease']['epoch'], 'force': force})
+                elif not force and lease.get('holder') == 'human':
+                    raise RpcError(5300, 'viewer_mismatch', {'code': 'viewer_mismatch'})
+            else:
+                if lease.get('holder') == 'human':
+                    if not force:
+                        raise RpcError(5300, 'viewer_mismatch', {'code': 'viewer_mismatch'})
+                    SCREEN['lease'] = {'holder': 'agent', 'viewer_id': None, 'viewer_hash': None, 'since': time.time(),
+                                       'epoch': int(lease.get('epoch') or 0) + 1, 'reason': ''}
+                    SCREEN['lease_log'].append({'kind': 'release', 'viewer_id': None,
+                                                'epoch': SCREEN['lease']['epoch'], 'force': True})
+            result = screen_lease_copy()
+        screen_emit_lease(profile)
+        return {'lease': result}
+    raise LookupError(method)
+
+
+class ScreenSocket:
+    def __init__(self, connection, viewer_id):
+        self.connection = connection
+        self.viewer_id = viewer_id
+        entry = SCREEN['viewers'].get(viewer_id) or {}
+        self.viewer_hash = entry.get('hash') or hashlib.sha256(viewer_id.encode()).hexdigest()[:12]
+        self.lock = threading.Lock()
+        self.closed = False
+        self.rbuf = bytearray()
+        self.opened_at = time.time()
+        self.closed_at = None
+        self.close_code = None
+        self.frames_sent = 0
+        self.bytes_sent = 0
+        self.updates = 0
+        self.last_size = None
+        self.zstream = None
+        self.mask = 0
+        self.pointer = (0, 0)
+        self.outstanding = 0
+        with _SCREEN_LOCK:
+            SCREEN['sockets'].append(self)
+            SCREEN['open_sockets'].append(self)
+            SCREEN['max_open_sockets'] = max(SCREEN['max_open_sockets'], len(SCREEN['open_sockets']))
+
+    def _frame(self, opcode, payload):
+        n = len(payload)
+        if n < 126:
+            head = bytes([0x80 | opcode, n])
+        elif n < 65536:
+            head = bytes([0x80 | opcode, 126]) + struct.pack('>H', n)
+        else:
+            head = bytes([0x80 | opcode, 127]) + struct.pack('>Q', n)
+        with self.lock:
+            if self.closed:
+                return False
+            self.connection.sendall(head + payload)
+            self.bytes_sent += n
+            return True
+
+    def send_binary(self, data):
+        self._frame(2, bytes(data))
+
+    def send_binary_chunks(self, data, chunk):
+        chunk = max(1, int(chunk or 65536))
+        for at in range(0, len(data), chunk):
+            self.send_binary(data[at:at + chunk])
+
+    def close_server(self, code, reason=''):
+        payload = struct.pack('>H', code) + reason.encode()[:120]
+        with self.lock:
+            if self.closed:
+                return
+            try:
+                n = len(payload)
+                head = bytes([0x88, n]) if n < 126 else (bytes([0x88, 126]) + struct.pack('>H', n))
+                self.connection.sendall(head + payload)
+            except OSError:
+                pass
+            self.closed = True
+
+    def drop_connection(self):
+        with self.lock:
+            self.closed = True
+            try:
+                self.connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                self.connection.close()
+            except OSError:
+                pass
+
+    def read_ws(self):
+        def read(count):
+            data = b''
+            while len(data) < count:
+                chunk = self.connection.recv(count - len(data))
+                if not chunk:
+                    raise ConnectionError
+                data += chunk
+            return data
+        first, second = read(2)
+        opcode, length = first & 0x0F, second & 0x7F
+        if length == 126:
+            length = struct.unpack('>H', read(2))[0]
+        elif length == 127:
+            length = struct.unpack('>Q', read(8))[0]
+        mask = read(4) if second & 0x80 else b'\0\0\0\0'
+        payload = bytes(b ^ mask[i % 4] for i, b in enumerate(read(length)))
+        return opcode, payload
+
+    def recv_rfb(self, count):
+        while len(self.rbuf) < count:
+            opcode, payload = self.read_ws()
+            if opcode == 8:
+                if len(payload) >= 2:
+                    self.close_code = struct.unpack('>H', payload[:2])[0]
+                try:
+                    self._frame(8, payload[:2])
+                except OSError:
+                    pass
+                raise ConnectionError
+            if opcode == 9:
+                self._frame(10, payload)
+                continue
+            if opcode == 10:
+                continue
+            if opcode == 1:
+                self.close_server(1003, 'protocol')
+                raise ConnectionError
+            if opcode != 2:
+                continue
+            self.rbuf.extend(payload)
+        data = bytes(self.rbuf[:count])
+        del self.rbuf[:count]
+        return data
+
+    def send_rfb(self, data):
+        self.send_binary(data)
+
+
+def screen_record_client_message(kind):
+    with _SCREEN_LOCK:
+        key = str(kind)
+        SCREEN['client_messages'][key] = SCREEN['client_messages'].get(key, 0) + 1
+
+
+def screen_send_update(sock):
+    with _SCREEN_LOCK:
+        stream = dict(SCREEN['stream'])
+        stall = int(stream.get('stall_after') or 0)
+        if stall and sock.frames_sent >= stall:
+            return
+    w, h = screen_size()
+    enc = stream.get('encoding') or 'tight-jpeg'
+    if sock.last_size is not None and sock.last_size != (w, h):
+        rect = struct.pack('>HHHH', 0, 0, w, h) + struct.pack('>i', -223)
+        payload = struct.pack('>BBH', 0, 0, 1) + rect
+        sock.send_rfb(payload)
+        sock.frames_sent += 1
+        sock.updates += 1
+        sock.last_size = (w, h)
+        return
+    sock.last_size = (w, h)
+    bgrx = screen_base_bgrx(w, h)
+    rects = []
+    if enc == 'mixed':
+        enc = ['tight-fill', 'tight-basic', 'raw', 'copyrect'][sock.updates % 4]
+    if enc == 'copyrect' and sock.updates == 0:
+        enc = 'raw'
+    if enc == 'raw':
+        rects.append(struct.pack('>HHHHi', 0, 0, w, h, 0) + bgrx)
+    elif enc == 'tight-fill':
+        for i, (r, g, b) in enumerate(_SCREEN_BANDS):
+            y0, y1 = i * h // len(_SCREEN_BANDS), (i + 1) * h // len(_SCREEN_BANDS)
+            if y1 <= y0:
+                continue
+            header = struct.pack('>HHHHi', 0, y0, w, y1 - y0, 7)
+            rects.append(header + bytes([0x80, r, g, b]))
+        # A little counter tile, off the sample points.
+        marker = bytes([0x80, (sock.updates * 37) % 256, 90, 140])
+        rects.append(struct.pack('>HHHHi', 0, 0, 8, 8, 7) + marker)
+    elif enc == 'tight-basic':
+        control = bytes([0x00])
+        data = screen_base_rgb(w, h)
+        if sock.zstream is None:
+            sock.zstream = zlib.compressobj()
+        compressed = sock.zstream.compress(data) + sock.zstream.flush(zlib.Z_SYNC_FLUSH)
+        header = struct.pack('>HHHHi', 0, 0, w, h, 7)
+        rects.append(header + control + screen_tight_compact(len(compressed)) + compressed)
+    elif enc == 'tight-jpeg':
+        jpeg = base64.b64decode(WATCH_JPEG_B64)
+        header = struct.pack('>HHHHi', 0, 0, w, h, 7)
+        rects.append(header + bytes([0x90]) + screen_tight_compact(len(jpeg)) + jpeg)
+    elif enc == 'copyrect':
+        cw, ch = min(64, w), min(64, h)
+        rects.append(struct.pack('>HHHHi', 0, 0, cw, ch, 1) + struct.pack('>HH', 0, 0))
+    else:
+        rects.append(struct.pack('>HHHHi', 0, 0, w, h, 0) + bgrx)
+    payload = struct.pack('>BBH', 0, 0, len(rects)) + b''.join(rects)
+    sock.send_binary_chunks(payload, stream.get('chunk') or 65536)
+    sock.frames_sent += 1
+    sock.updates += 1
+
+
+def screen_websocket(connection, key, viewer_id, initial_size):
+    accept = auth.base64.b64encode(auth.hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
+    connection.sendall(('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+                        f'Sec-WebSocket-Accept: {accept}\r\n\r\n').encode())
+    sock = ScreenSocket(connection, viewer_id)
+    w, h = initial_size
+    try:
+        sock.send_rfb(b'RFB 003.008\n')
+        version = sock.recv_rfb(12)
+        if not version.startswith(b'RFB '):
+            sock.close_server(1003, 'protocol')
+            return
+        sock.send_rfb(b'\x01\x01')
+        kind = sock.recv_rfb(1)
+        if kind != b'\x01':
+            sock.close_server(1003, 'protocol')
+            return
+        sock.send_rfb(b'\x00\x00\x00\x00')
+        sock.recv_rfb(1)
+        pixel_format = struct.pack('>BBBBHHHBBB3x', 32, 24, 0, 1, 255, 255, 255, 16, 8, 0)
+        name = ('This Mac' if SCREEN['mode'] == 'mac' else ':7').encode()
+        sock.send_rfb(struct.pack('>HH', w, h) + pixel_format + struct.pack('>I', len(name)) + name)
+        sock.last_size = None
+    except (ConnectionError, OSError):
+        pass
+    try:
+        while not sock.closed:
+            try:
+                opcode, payload = sock.read_ws()
+            except ConnectionError:
+                break
+            if opcode == 8:
+                if len(payload) >= 2:
+                    code = struct.unpack('>H', payload[:2])[0]
+                    sock.close_code = code
+                    if code in (1000, 1001):
+                        with _SCREEN_LOCK:
+                            lease = SCREEN['lease']
+                            if lease.get('holder') == 'human' and lease.get('viewer_hash') == sock.viewer_hash:
+                                SCREEN['lease'] = {'holder': 'agent', 'viewer_id': None, 'viewer_hash': None,
+                                                   'since': time.time(), 'epoch': int(lease.get('epoch') or 0) + 1,
+                                                   'reason': ''}
+                                SCREEN['lease_log'].append({'kind': 'release-close', 'epoch': SCREEN['lease']['epoch']})
+                                released = True
+                            else:
+                                released = False
+                        if released:
+                            screen_emit_lease()
+                try:
+                    sock._frame(8, payload[:2])
+                except OSError:
+                    pass
+                break
+            if opcode == 9:
+                try:
+                    sock._frame(10, payload)
+                except OSError:
+                    break
+                continue
+            if opcode == 10:
+                continue
+            if opcode == 1:
+                sock.close_server(1003, 'protocol')
+                break
+            if opcode != 2:
+                continue
+            sock.rbuf.extend(payload)
+            while not sock.closed:
+                if len(sock.rbuf) < 1:
+                    break
+                kind = sock.rbuf[0]
+                if kind == 0:
+                    if len(sock.rbuf) < 20:
+                        break
+                    data = bytes(sock.rbuf[:20]); del sock.rbuf[:20]
+                    screen_record_client_message(0)
+                    with _SCREEN_LOCK:
+                        SCREEN['pixel_format'] = data.hex()
+                elif kind == 2:
+                    if len(sock.rbuf) < 4:
+                        break
+                    count = struct.unpack('>H', sock.rbuf[2:4])[0]
+                    total = 4 + 4 * count
+                    if len(sock.rbuf) < total:
+                        break
+                    data = bytes(sock.rbuf[:total]); del sock.rbuf[:total]
+                    screen_record_client_message(2)
+                    encodings = list(struct.unpack('>%di' % count, data[4:]))
+                    with _SCREEN_LOCK:
+                        SCREEN['set_encodings'] = encodings
+                elif kind == 3:
+                    if len(sock.rbuf) < 10:
+                        break
+                    data = bytes(sock.rbuf[:10]); del sock.rbuf[:10]
+                    screen_record_client_message(3)
+                    with _SCREEN_LOCK:
+                        sock.outstanding += 1
+                        SCREEN['max_outstanding_requests'] = max(SCREEN['max_outstanding_requests'], sock.outstanding)
+                    try:
+                        screen_send_update(sock)
+                    except OSError:
+                        break
+                    finally:
+                        with _SCREEN_LOCK:
+                            sock.outstanding = max(0, sock.outstanding - 1)
+                elif kind == 4:
+                    if len(sock.rbuf) < 8:
+                        break
+                    data = bytes(sock.rbuf[:8]); del sock.rbuf[:8]
+                    screen_record_client_message(4)
+                    with _SCREEN_LOCK:
+                        holding = SCREEN['lease'].get('holder') == 'human' and SCREEN['lease'].get('viewer_hash') == sock.viewer_hash
+                    if not holding:
+                        with _SCREEN_LOCK:
+                            SCREEN['dropped_inputs'] += 1
+                    else:
+                        down = bool(data[1])
+                        keysym = struct.unpack('>I', data[4:8])[0]
+                        with _SCREEN_LOCK:
+                            SCREEN['inputs'].append({'t': time.time(), 'kind': 'key', 'keysym': keysym, 'down': down})
+                elif kind == 5:
+                    if len(sock.rbuf) < 6:
+                        break
+                    data = bytes(sock.rbuf[:6]); del sock.rbuf[:6]
+                    screen_record_client_message(5)
+                    mask = data[1]
+                    x, y = struct.unpack('>HH', data[2:6])
+                    with _SCREEN_LOCK:
+                        holding = SCREEN['lease'].get('holder') == 'human' and SCREEN['lease'].get('viewer_hash') == sock.viewer_hash
+                    if not holding:
+                        with _SCREEN_LOCK:
+                            SCREEN['dropped_inputs'] += 1
+                    else:
+                        sock.mask = mask & 7
+                        sock.pointer = (x, y)
+                        with _SCREEN_LOCK:
+                            SCREEN['inputs'].append({'t': time.time(), 'kind': 'pointer', 'mask': mask, 'x': x, 'y': y})
+                elif kind == 6:
+                    if len(sock.rbuf) < 8:
+                        break
+                    length = struct.unpack('>I', sock.rbuf[4:8])[0]
+                    if length > 262144:
+                        sock.close_server(1003, 'protocol')
+                        break
+                    if len(sock.rbuf) < 8 + length:
+                        break
+                    data = bytes(sock.rbuf[:8 + length]); del sock.rbuf[:8 + length]
+                    screen_record_client_message(6)
+                    text = data[8:].decode('latin-1', 'replace')
+                    with _SCREEN_LOCK:
+                        holding = SCREEN['lease'].get('holder') == 'human' and SCREEN['lease'].get('viewer_hash') == sock.viewer_hash
+                    if not holding:
+                        with _SCREEN_LOCK:
+                            SCREEN['dropped_inputs'] += 1
+                    else:
+                        with _SCREEN_LOCK:
+                            SCREEN['inputs'].append({'t': time.time(), 'kind': 'cut', 'length': length, 'text': text})
+                else:
+                    sock.close_server(1003, 'protocol')
+                    break
+    except (ConnectionError, OSError):
+        pass
+    finally:
+        with _SCREEN_LOCK:
+            sock.closed_at = time.time()
+            sock.closed = True
+            if sock in SCREEN['open_sockets']:
+                SCREEN['open_sockets'].remove(sock)
+
+
+def screen_ledger():
+    with _SCREEN_LOCK:
+        sockets = [{'opened_at': s.opened_at, 'closed_at': s.closed_at, 'close_code': s.close_code,
+                    'frames_sent': s.frames_sent, 'bytes_sent': s.bytes_sent, 'updates': s.updates,
+                    'viewer_hash': s.viewer_hash} for s in SCREEN['sockets']]
+        health = {}
+        for kind, count in SCREEN['health_hits'].items():
+            health[kind] = count
+        return {
+            'mode': SCREEN['mode'], 'lease': screen_lease_copy(), 'lease_log': copy.deepcopy(SCREEN['lease_log']),
+            'status_calls': SCREEN['status_calls'], 'observes': copy.deepcopy(SCREEN['observes']),
+            'unknown_params': copy.deepcopy(SCREEN['unknown_params']),
+            'forbidden_calls': SCREEN['forbidden_calls'], 'sockets': sockets,
+            'open_sockets': len(SCREEN['open_sockets']), 'max_open_sockets': SCREEN['max_open_sockets'],
+            'client_messages': copy.deepcopy(SCREEN['client_messages']),
+            'set_encodings': list(SCREEN['set_encodings']), 'pixel_format': SCREEN['pixel_format'],
+            'inputs': copy.deepcopy(SCREEN['inputs']), 'dropped_inputs': SCREEN['dropped_inputs'],
+            'health_hits': health, 'fs_list_hits': SCREEN['fs_list_hits'],
+            'sessions_polls': SCREEN['sessions_polls'], 'messages_fetches': SCREEN['messages_fetches'],
+            'attach': copy.deepcopy(SCREEN['attach']), 'prompts': copy.deepcopy(STATE.get('prompts') or []),
+            'viewers': sorted(SCREEN['viewers']), 'health': copy.deepcopy(SCREEN['health']),
+            'max_outstanding_requests': SCREEN['max_outstanding_requests'],
+        }
+
+
+def screen_seed_shots(n):
+    with _SCREEN_LOCK:
+        chat = CHATS.get(SCREEN_SHOTS_ID)
+        if n <= 0:
+            if chat is not None:
+                old = [row.get('content') for row in chat.get('history', [])]
+                for row in chat.get('history', []):
+                    path = screen_saved_path(row.get('content'))
+                    if path:
+                        FILES.pop(path, None)
+                CHATS.pop(SCREEN_SHOTS_ID, None)
+            return
+        root = screen_host_root()
+        if chat is None:
+            seed_chat(SCREEN_SHOTS_ID, {'profile': 'default', 'title': 'Screen Shots', 'hidden': False,
+                                        'started': time.time() - 3600, 'cwd': root})
+            chat = CHATS[SCREEN_SHOTS_ID]
+        chat['cwd'] = root
+        chat['history'] = []
+        now = time.time()
+        for i in range(n):
+            path = root + '/shot-%04d.png' % (i + 1)
+            FILES[path] = screen_png(i)
+            ROW_SEQ[0] += 1
+            chat['history'].append({
+                'id': ROW_SEQ[0], 'session_id': SCREEN_SHOTS_ID, 'role': 'tool',
+                'tool_name': 'computer_use', 'tool_call_id': 'call_%d' % (i + 1),
+                'timestamp': now - (n - i) * 30,
+                'content': 'Clicked in Safari. Shareable screenshot saved to ' + path,
+                'args': {'action': 'click', 'app': 'Safari'}})
+        chat['last_active'] = now
+
+
+def screen_saved_path(text):
+    import re as _re
+    if not isinstance(text, str):
+        return ''
+    m = _re.search(r'screenshot (?:saved to|path:)\s*(\S+\.(?:png|jpe?g|webp))', text, _re.I)
+    return m.group(1) if m else ''
+
+
+def screen_append_stored_shot():
+    root = screen_host_root()
+    path = root + '/shot-%04d.png' % (len(SCREEN.get('stored_seq', [])) + 10)
+    with _SCREEN_LOCK:
+        seq = SCREEN.setdefault('stored_seq', 0) + 1
+        SCREEN['stored_seq'] = seq
+        path = root + '/shot-%04d.png' % (100 + seq)
+        FILES[path] = screen_png(100 + seq)
+        chat = CHATS.get(SCREEN_SHOTS_ID)
+        if chat is None:
+            seed_chat(SCREEN_SHOTS_ID, {'profile': 'default', 'title': 'Screen Shots', 'hidden': False,
+                                        'started': time.time() - 3600, 'cwd': root})
+            chat = CHATS[SCREEN_SHOTS_ID]
+        ROW_SEQ[0] += 1
+        now = time.time()
+        chat['history'].append({
+            'id': ROW_SEQ[0], 'session_id': SCREEN_SHOTS_ID, 'role': 'tool',
+            'tool_name': 'computer_use', 'tool_call_id': 'call_stored_%d' % seq,
+            'timestamp': now, 'content': 'Looked at the screen. Shareable screenshot saved to ' + path,
+            'args': {'action': 'capture'}})
+        chat['last_active'] = now
+
+
+def screen_live_shot(tool='computer_use', action='click', app='Safari'):
+    args = {'action': action}
+    if app:
+        args['app'] = app
+    payload = {'name': tool, 'tool_id': 'call_live', 'profile': 'default', 'args': args}
+    screen_emit_event('tool.start', payload)
+    def complete():
+        result = {'content': [{'type': 'image_url', 'image_url': {
+            'url': 'data:image/png;base64,' + screen_png_b64(42)}}]}
+        screen_emit_event('tool.complete', dict(payload, result=result))
+    threading.Timer(0.4, complete).start()
+
+
+def screen_health_answer(route_name):
+    with _SCREEN_LOCK:
+        health = dict(SCREEN['health'])
+        plugin = health.get('plugin', 'new')
+    if route_name == 'new':
+        if plugin not in ('new', 'both'):
+            return None
+    else:
+        if plugin not in ('legacy', 'both'):
+            return None
+    if int(health.get('delay_ms', 0) or 0):
+        time.sleep(int(health['delay_ms']) / 1000.0)
+    with _SCREEN_LOCK:
+        SCREEN['health_hits'][route_name] += 1
+    if int(health.get('status', 200)) != 200:
+        return int(health['status']), {'detail': 'health failed'}
+    answer = {'ok': bool(health.get('ok', True)), 'installed': bool(health.get('installed', True)),
+              'platform': health.get('platform', 'darwin'), 'drift': list(health.get('drift') or []),
+              'enabled': bool(health.get('enabled', True)), 'control': bool(health.get('control', True)),
+              'profiles': None, 'blocker': health.get('blocker'),
+              'legacy_plugin_loaded': False, 'legacy_app': False}
+    if health.get('helper', True):
+        answer['helper'] = {
+            'ok': bool(health.get('helper_ok', True)), 'running': bool(health.get('helper_ok', True)),
+            'tcc': {'screen': bool(health.get('tcc_screen', True)), 'events': bool(health.get('tcc_events', True))},
+            'locked': bool(health.get('locked', False)), 'secure_input': bool(health.get('secure_input', False)),
+            'paused': bool(health.get('paused', False)), 'capture_error': health.get('capture_error')}
+    return 200, answer
+
+
+def screen_other_takes(evict_all=False):
+    with _SCREEN_LOCK:
+        old = screen_lease_copy()
+        lease = {'holder': 'human', 'viewer_id': None, 'viewer_hash': 'ffffffffffff', 'since': time.time(),
+                 'epoch': int(old.get('epoch') or 0) + 1, 'reason': 'another viewer'}
+        SCREEN['lease'] = lease
+        SCREEN['lease_log'].append({'kind': 'other-takes', 'epoch': lease['epoch']})
+        evict = old.get('viewer_hash') if old.get('holder') == 'human' else None
+        if evict_all:
+            live = list(SCREEN['open_sockets'])
+        elif evict and evict != 'ffffffffffff':
+            live = [sock for sock in SCREEN['open_sockets'] if sock.viewer_hash == evict]
+        else:
+            live = []
+    for sock in live:
+        try:
+            sock.close_server(4000, 'control-taken')
+        except OSError:
+            pass
+    screen_emit_lease()
+
+
+def screen_others(count, every_ms):
+    def run():
+        for i in range(count):
+            if i:
+                time.sleep(max(0.05, every_ms / 1000.0))
+                deadline = time.time() + 5
+                while time.time() < deadline:
+                    with _SCREEN_LOCK:
+                        if SCREEN['open_sockets']:
+                            break
+                    time.sleep(0.05)
+            screen_other_takes(evict_all=count > 1)
+    threading.Thread(target=run, daemon=True).start()
+
+
+def screen_fixture(body):
+    global SCREEN
+    if not isinstance(body, dict):
+        return None
+    actions = []
+    known = {'reset', 'mode', 'starts_as', 'blocker', 'fail', 'health', 'health_now', 'stream', 'tickets', 'other_takes',
+             'every_ms', 'agent_takes', 'drop_ws', 'shots', 'host', 'status_delay_ms', 'rpc_delay_ms', 'busy',
+             'finish_setup_after_ms'}
+    unknown = [key for key in body if key not in known]
+    if unknown:
+        return 400, {'error': 'unknown keys', 'known': sorted(known)}
+    with _SCREEN_LOCK:
+        if body.pop('reset', False):
+            fresh = copy.deepcopy(SCREEN_DEFAULTS)
+            SCREEN.clear()
+            SCREEN.update(fresh)
+            STATE['prompts'] = []
+        if 'mode' in body:
+            SCREEN['mode'] = str(body['mode'])
+            actions.append(('status', None))
+        if 'blocker' in body:
+            SCREEN['blocker'] = str(body.get('blocker') or '')
+        if 'status_delay_ms' in body:
+            SCREEN['status_delay_ms'] = int(body.get('status_delay_ms') or 0)
+        if 'rpc_delay_ms' in body:
+            SCREEN['rpc_delay_ms'] = int(body.get('rpc_delay_ms') or 0)
+        if 'starts_as' in body:
+            SCREEN['starts_as'] = str(body.get('starts_as') or 'mac')
+        if 'finish_setup_after_ms' in body:
+            SCREEN['finish_setup_after_ms'] = int(body.get('finish_setup_after_ms') or 0)
+        if 'busy' in body:
+            SCREEN['busy'] = bool(body.get('busy'))
+        if 'fail' in body:
+            if body['fail'] is None:
+                SCREEN['fail'] = {}
+            else:
+                SCREEN['fail'] = dict(body['fail'])
+        if 'health' in body:
+            incoming = dict(body['health'] or {})
+            for key, value in incoming.items():
+                SCREEN['health'][key] = value
+        if body.get('health_now'):
+            actions.append(('status', None))
+        if 'stream' in body:
+            SCREEN['stream'].update(copy.deepcopy(body['stream'] or {}))
+            if 'size' in body['stream']:
+                size = body['stream']['size']
+                if isinstance(size, list) and len(size) == 2:
+                    SCREEN['stream']['size'] = [int(size[0]), int(size[1])]
+            if body['stream'].get('drop') if isinstance(body['stream'], dict) else False:
+                actions.append(('drop', None))
+            if isinstance(body['stream'], dict) and body['stream'].get('close_code'):
+                actions.append(('close_code', int(body['stream']['close_code'])))
+        if 'tickets' in body:
+            SCREEN['tickets'].update(body['tickets'] or {})
+            if body['tickets'] and body['tickets'].get('reject'):
+                with _SCREEN_LOCK:
+                    for ticket in SCREEN['tickets_map'].values():
+                        ticket['used'] = True
+        if 'host' in body:
+            SCREEN['host'] = str(body['host'])
+        if body.get('other_takes'):
+            actions.append(('other', body.get('other_takes'), body.get('every_ms', 800)))
+        if body.get('agent_takes'):
+            actions.append(('agent', None))
+        if body.get('drop_ws'):
+            actions.append(('drop_ws', None))
+        if 'shots' in body:
+            shots = dict(body['shots'] or {})
+            if 'seed' in shots:
+                screen_seed_shots(int(shots['seed']))
+            if 'stored' in shots:
+                for _ in range(int(shots['stored'])):
+                    screen_append_stored_shot()
+            if 'live' in shots:
+                live = dict(shots['live'] or {})
+                screen_live_shot(live.get('tool', 'computer_use'), live.get('action', 'click'), live.get('app', 'Safari'))
+            if 'expire' in shots:
+                expire = shots['expire']
+                chat = CHATS.get(SCREEN_SHOTS_ID)
+                if chat:
+                    if expire == 'latest':
+                        paths = [screen_saved_path(row.get('content')) for row in reversed(chat.get('history', []))]
+                        path = next((p for p in paths if p), '')
+                        if path:
+                            FILES.pop(path, None)
+                    elif isinstance(expire, list):
+                        for name in expire:
+                            for file_path in list(FILES):
+                                if file_path.endswith('/' + str(name)):
+                                    FILES.pop(file_path, None)
+    for item in actions:
+        kind = item[0]
+        arg = item[1] if len(item) > 1 else None
+        if kind == 'status':
+            screen_emit_status()
+        elif kind == 'other':
+            count = 1 if arg is True else int(arg or 1)
+            every_ms = float(item[2] if len(item) > 2 else 800)
+            if count > 1:
+                screen_others(count, every_ms)
+            else:
+                screen_other_takes(evict_all=False)
+        elif kind == 'agent':
+            with _SCREEN_LOCK:
+                old = screen_lease_copy()
+                SCREEN['lease'] = {'holder': 'agent', 'viewer_id': None, 'viewer_hash': None, 'since': time.time(),
+                                   'epoch': int(old.get('epoch') or 0) + 1, 'reason': ''}
+            screen_emit_lease()
+        elif kind == 'drop':
+            with _SCREEN_LOCK:
+                live = list(SCREEN['open_sockets'])
+            for sock in live:
+                sock.drop_connection()
+        elif kind == 'close_code':
+            with _SCREEN_LOCK:
+                live = list(SCREEN['open_sockets'])
+            for sock in live:
+                sock.close_server(arg, 'fixture-close')
+        elif kind == 'drop_ws':
+            live = list(SOCKETS)
+            for sock in live:
+                try:
+                    sock.connection.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                try:
+                    sock.connection.close()
+                except OSError:
+                    pass
+    return 200, screen_ledger()
+
 # Each bot's capabilities, by profile (POST /__fixture/capabilities): {"skills": [...], "toolsets": [...],
 # "servers": [...] (with "status"), "plugins": [...]}, and "refuse": {name: [status, detail]} to refuse a write.
 CAPS = {}
@@ -1024,6 +2008,7 @@ class Socket:
         self.connection = connection
         self.lock = threading.Lock()
         self.advertised = False
+        self.ws_id = None
 
     def send(self, payload):
         body = json.dumps(payload).encode()
@@ -1962,6 +2947,8 @@ def run_turn(text):
 
 
 def rpc(sock, method, params):
+    if method.startswith('display.'):
+        return screen_rpc(sock, method, params)
     if method.startswith('groups.'):
         return groups_rpc(method, params)
     if method == 'client.capabilities':
@@ -2435,6 +3422,22 @@ def rpc(sock, method, params):
             settle_ask(entry, {'answers': dict(entry.locks)}, 'clarify.lock')
         return {'status': 'ok', 'remaining': remaining}
     if method == 'prompt.submit':
+        with _SCREEN_LOCK:
+            finish_setup = SCREEN.get('finish_setup_after_ms', 0)
+            if finish_setup and isinstance(params.get('text'), str) and params['text'].startswith('Set up live Mac screen sharing'):
+                SCREEN['finish_setup_after_ms'] = 0
+
+                def finish_screen_setup():
+                    with _SCREEN_LOCK:
+                        if SCREEN['mode'] != 'mac':
+                            SCREEN['mode'] = 'mac'
+                            changed = True
+                        else:
+                            changed = False
+                    if changed:
+                        screen_emit_status()
+
+                threading.Timer(finish_setup / 1000.0, finish_screen_setup).start()
         if not isinstance(params.get('text'), str) or not params.get('session_id'):
             raise ValueError('prompt.submit needs session_id and text')
         # A canonical owner refuses an admission that doesn't name itself, before anything else.
@@ -2812,6 +3815,29 @@ def rpc(sock, method, params):
                     PENDING_IMAGES.remove(path)
                 STATE['detached'].append(path)
                 return {'detached': True}
+            data_url = params.get('data_url')
+            with _SCREEN_LOCK:
+                attach_fail = SCREEN['fail'].get(method) if method == 'file.attach' else None
+                attach_delay = SCREEN.get('rpc_delay_ms', 0) if method == 'file.attach' else 0
+            if attach_delay:
+                time.sleep(attach_delay / 1000.0)
+            if attach_fail:
+                raise RpcError(5300, str(attach_fail))
+            if method == 'file.attach' and isinstance(data_url, str) and data_url.startswith('data:'):
+                import base64 as _b64, hashlib as _hash
+                try:
+                    raw = _b64.b64decode(data_url.split(',', 1)[1])
+                except Exception:
+                    raise RpcError(5000, 'bad data_url')
+                name = params.get('name') or 'attachment.bin'
+                kept = '/tmp/fixture/' + name
+                FILES[kept] = raw
+                digest = _hash.sha256(raw).hexdigest()
+                with _SCREEN_LOCK:
+                    if 'screen' in name:
+                        SCREEN['attach'].append({'name': name, 'bytes': len(raw), 'sha256': digest})
+                return {'attached': True, 'name': name, 'path': kept, 'ref_path': kept,
+                        'ref_text': '@file:`%s`' % kept, 'uploaded': True}
             STATE['attached'].append({'method': method, 'path': path, 'name': params.get('name')})
             if path not in FILES:
                 raise RpcError(4041, f'{path} is not on this gateway')
@@ -3261,6 +4287,9 @@ def websocket(connection, key):
                         f'Sec-WebSocket-Accept: {accept}\r\n\r\n').encode())
     sock = Socket(connection)
     with LOCK:
+        with _SCREEN_LOCK:
+            SCREEN['conn_seq'] += 1
+            sock.ws_id = SCREEN['conn_seq']
         SOCKETS.append(sock)
 
     def read(count):
@@ -3275,20 +4304,36 @@ def websocket(connection, key):
     try:
         sock.send({'jsonrpc': '2.0', 'method': 'event', 'params': {'type': 'gateway.ready', 'payload': {'heartbeat': True}}})
         while True:
-            first, second = read(2)
-            opcode, length = first & 0x0F, second & 0x7F
-            if length == 126:
-                length = struct.unpack('>H', read(2))[0]
-            elif length == 127:
-                length = struct.unpack('>Q', read(8))[0]
-            mask = read(4) if second & 0x80 else b'\0\0\0\0'
-            data = bytes(b ^ mask[i % 4] for i, b in enumerate(read(length)))
-            if opcode == 8:
-                connection.sendall(b'\x88\x00')
-                return
-            if opcode == 9:
-                connection.sendall(bytes([0x8A, len(data)]) + data)
-                continue
+            fragments = bytearray()
+            msg_opcode = None
+            while True:
+                first, second = read(2)
+                fin = bool(first & 0x80)
+                opcode, length = first & 0x0F, second & 0x7F
+                if length == 126:
+                    length = struct.unpack('>H', read(2))[0]
+                elif length == 127:
+                    length = struct.unpack('>Q', read(8))[0]
+                mask = read(4) if second & 0x80 else b'\0\0\0\0'
+                data = bytes(b ^ mask[i % 4] for i, b in enumerate(read(length)))
+                if opcode == 8:
+                    connection.sendall(b'\x88\x00')
+                    return
+                if opcode == 9:
+                    connection.sendall(bytes([0x8A, len(data)]) + data)
+                    continue
+                if opcode == 10:
+                    continue
+                if opcode in (1, 2):
+                    fragments = bytearray(data)
+                    msg_opcode = opcode
+                elif opcode == 0:
+                    fragments.extend(data)
+                else:
+                    continue
+                if fin:
+                    opcode, data = msg_opcode, bytes(fragments)
+                    break
             try:
                 frame = json.loads(data)
             except ValueError:
@@ -3322,6 +4367,8 @@ def websocket(connection, key):
             answer = {'jsonrpc': '2.0', 'id': frame['id']}
             try:
                 answer['result'] = rpc(sock, frame['method'], frame.get('params') or {})
+            except ScreenNoAnswer:
+                continue
             except LookupError:
                 answer['error'] = {'code': -32601, 'message': 'not in this fake gateway'}
             except RpcError as error:
@@ -4297,6 +5344,9 @@ def handler(gateway):
                         return self.reply(409, {'detail': 'exists'})
                     FILES[target] = fields['file'][1]
                 return self.reply(200, {'ok': True, 'path': target, 'size': len(fields['file'][1])})
+            if path == '/__fixture/screen':
+                status, answer = screen_fixture(self.body_json())
+                return self.reply(status, answer)
             if path == '/__fixture/terminal':
                 return self.reply(200, terminal_fixture(self.body_json()))
             if path == '/__fixture/redirect':
@@ -4329,6 +5379,63 @@ def handler(gateway):
 
         def do_GET(self):
             path = self.path.split('?')[0]
+            if path in ('/api/plugins/hermes-hq-screen/health', '/api/plugins/dispatch-screen/health'):
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                route_name = 'new' if 'hermes-hq-screen' in path else 'legacy'
+                answer = screen_health_answer(route_name)
+                if answer is None:
+                    return self.reply(404, {'detail': 'Not Found'})
+                return self.reply(answer[0], answer[1])
+            if path == '/api/display/ws' and (self.headers.get('Upgrade') or '').lower() == 'websocket':
+                raw_query = urlsplit(self.path).query
+                pairs = parse_qs(raw_query, keep_blank_values=True)
+                ticket = (pairs.get('display_ticket') or [''])[0]
+                ok = (len(pairs) == 1 and 'display_ticket' in pairs and bool(ticket))
+                skeleton = {'width': screen_size()[0], 'height': screen_size()[1], 'name': 'This Mac'}
+                if not ok:
+                    key = self.headers['Sec-WebSocket-Key']
+                    accept = auth.base64.b64encode(auth.hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
+                    self.connection.sendall(('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+                                             f'Sec-WebSocket-Accept: {accept}\r\n\r\n').encode())
+                    try:
+                        payload = struct.pack('>H', 4403)
+                        self.connection.sendall(bytes([0x88, len(payload)]) + payload)
+                    except OSError:
+                        pass
+                    self.close_connection = True
+                    return
+                with _SCREEN_LOCK:
+                    ticket_entry = SCREEN['tickets_map'].get(ticket)
+                    mode = SCREEN['mode']
+                    reject = bool(SCREEN['tickets'].get('reject'))
+                    expired = not ticket_entry or ticket_entry['used'] or ticket_entry['expires'] < time.time() or reject
+                    viewer_id = None
+                    if not expired:
+                        ticket_entry['used'] = True
+                        viewer_id = ticket_entry['viewer_id']
+                if expired or mode not in ('mac', 'linux'):
+                    key = self.headers['Sec-WebSocket-Key']
+                    accept = auth.base64.b64encode(auth.hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
+                    self.connection.sendall(('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+                                             f'Sec-WebSocket-Accept: {accept}\r\n\r\n').encode())
+                    try:
+                        code = 4401 if expired else 4001
+                        payload = struct.pack('>H', code)
+                        self.connection.sendall(bytes([0x88, len(payload)]) + payload)
+                    except OSError:
+                        pass
+                    self.close_connection = True
+                    return
+                screen_websocket(self.connection, self.headers['Sec-WebSocket-Key'], viewer_id, (skeleton['width'], skeleton['height']))
+                self.close_connection = True
+                return
+            if path == '/__fixture/screen':
+                return self.reply(200, screen_ledger())
+            if path == '/__fixture/screen/expect':
+                w, h = screen_size()
+                return self.reply(200, {'size': [w, h], 'probe': screen_probe(w, h),
+                                        'encoding': SCREEN['stream'].get('encoding')})
             if path == '/api/plugins/hermes-hq-push/terminal' and (self.headers.get('Upgrade') or '').lower() == 'websocket':
                 query = {k: v[-1] for k, v in parse_qs(urlsplit(self.path).query).items()}
                 if not self.session() and 'ticket' not in query:
@@ -4651,6 +5758,9 @@ def handler(gateway):
                 query = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
                 archived = query.get('archived') or 'exclude'
                 least = int(query.get('min_messages') or 0)
+                if query.get('limit') == '3' and query.get('min_messages') == '1' and query.get('order') == 'recent':
+                    with _SCREEN_LOCK:
+                        SCREEN['sessions_polls'] += 1
                 with LOCK:
                     rows = [chat_row(stored) for stored, chat in CHATS.items() if not chat['hidden']
                             and (archived == 'include' or (archived == 'only') == chat['archived'])
@@ -4766,6 +5876,9 @@ def handler(gateway):
                         rows = kept[offset:offset + limit]
                 with LOCK:
                     STATE['history_reads'] += 1
+                    with _SCREEN_LOCK:
+                        if query.get('limit', ['500'])[0] in ('8', '40') and order == 'latest':
+                            SCREEN['messages_fetches'] += 1
                     if order == 'oldest':   # the Artifacts page reads transcripts this way
                         STATE['oldest_reads'].append({'session': wanted, 'offset': offset, 'limit': limit})
                 return self.reply(200, {'session_id': wanted, 'profile': query.get('profile', ['default'])[0],

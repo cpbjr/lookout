@@ -45,6 +45,7 @@
 #include "diagnostics.h"
 #include "headprovider.h"
 #include "mediaprovider.h"
+#include "screen.h"
 #include "controlserver.h"
 #include "nous.h"
 #include "notifier.h"
@@ -610,6 +611,7 @@ int main(int argc, char *argv[]) {
             engine->addImageProvider(QStringLiteral("gateway"), new MediaProvider(&backend));
             engine->addImageProvider(QStringLiteral("head"), new HeadProvider);
             engine->addImageProvider(QStringLiteral("browserwatch"), new BrowserWatchProvider(backend.browserWatch()));
+            engine->addImageProvider(QStringLiteral("screen"), new ScreenPageProvider(backend.screen()));
             engine->load(QUrl("qrc:/Main.qml"));
         }
         if (QQuickWindow *w = window()) {

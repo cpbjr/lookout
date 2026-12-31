@@ -36,6 +36,7 @@
 #include "delegation.h"
 #include "passwords.h"
 #include "presence.h"
+#include "screen.h"
 #include "terminal.h"
 #include "messaging.h"
 #include "palette.h"
@@ -246,6 +247,7 @@ class Backend : public QObject {
     Q_PROPERTY(BrowserPage *browser READ browser CONSTANT)
     Q_PROPERTY(BrowserWatchPage *browserWatch READ browserWatch CONSTANT)
     Q_PROPERTY(TerminalPage *terminal READ terminal CONSTANT)
+    Q_PROPERTY(ScreenPage *screen READ screen CONSTANT)
     Q_PROPERTY(SettingsPage *settings READ settings CONSTANT)
     // "0.22.3", from GET /api/status; empty until read.
     Q_PROPERTY(QString hermesVersion READ hermesVersion NOTIFY versionChanged)
@@ -453,6 +455,10 @@ public:
     Q_INVOKABLE void closeBrowserWatch();
     // A bot's menu › Terminal… (or Settings › Terminal): a shell on the gateway's computer.
     Q_INVOKABLE bool openTerminal(const QString &profile);
+    // A bot's menu › View Screen / Watch Screen / Latest Screenshots: its computer through the display socket.
+    Q_INVOKABLE bool watchScreen(const QString &profile);
+    Q_INVOKABLE void closeScreen();
+    Q_INVOKABLE QString screenMenuTitle(const QString &profile);
     Q_INVOKABLE bool openBotChat();
     // A bot's own chat: the one it has, or a new one made for it (hidden from Sessions, as HQ makes it).
     Q_INVOKABLE bool openBot(const QString &profile);
@@ -480,6 +486,7 @@ public:
     BrowserPage *browser() { return &m_browser; }
     BrowserWatchPage *browserWatch() { return &m_browserWatch; }
     TerminalPage *terminal() { return &m_terminal; }
+    ScreenPage *screen() { return &m_screen; }
     SettingsPage *settings() { return &m_settings; }
     QString hermesVersion() const { return m_hermesVersion; }
     DiagnosticsPage *diagnostics() { return &m_diagnostics; }
@@ -694,6 +701,7 @@ private:
     void unsealSteer();
     void readSettings();
     void writeSettings();
+    void requestScreenSetup(const QString &profile, bool resume, std::function<void(const QString &error)> done);
     // Records the chat that's open on this gateway, or forgets it for the bot's own chat.
     void rememberChat();
     void settleStopped();
@@ -927,6 +935,7 @@ private:
     BrowserPage m_browser;
     BrowserWatchPage m_browserWatch;
     TerminalPage m_terminal;
+    ScreenPage m_screen;
     SettingsPage m_settings;
     QString m_hermesVersion;
     DiagnosticsPage m_diagnostics;

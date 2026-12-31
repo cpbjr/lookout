@@ -563,6 +563,12 @@ Rectangle {
                 popup(from, x, y)
             }
             MenuItem {
+                objectName: "botScreen"
+                text: backend.screenMenuTitle(botMenu.profile)
+                enabled: backend.status === "connected"
+                onTriggered: backend.watchScreen(botMenu.profile)
+            }
+            MenuItem {
                 objectName: "botWatchBrowser"
                 text: qsTr("Watch Browser…")
                 enabled: backend.status === "connected"

@@ -296,6 +296,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     // A group chat, Jobs, Kanban and Artifacts each take the place of the chat; one shows at a time.
     connect(&m_groups, &GroupRooms::openChanged, this, [this] {
         if (!m_groups.openKey().isEmpty()) {
+            m_screen.close();
             m_jobs.hide();
             m_kanban.hide();
             m_artifacts.hide();
@@ -306,6 +307,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     connect(&m_jobs, &JobsPage::shownChanged, this, [this] {
         if (m_jobs.shown()) {
             m_browserWatch.close();
+    m_screen.close();
             m_groups.close();
             m_kanban.hide();
             m_artifacts.hide();
@@ -316,6 +318,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     connect(&m_kanban, &KanbanPage::shownChanged, this, [this] {
         if (m_kanban.shown()) {
             m_browserWatch.close();
+    m_screen.close();
             m_groups.close();
             m_jobs.hide();
             m_artifacts.hide();
@@ -326,6 +329,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     connect(&m_artifacts, &ArtifactsPage::shownChanged, this, [this] {
         if (m_artifacts.shown()) {
             m_browserWatch.close();
+    m_screen.close();
             m_groups.close();
             m_jobs.hide();
             m_kanban.hide();
@@ -336,6 +340,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     connect(&m_capabilities, &CapabilitiesPage::shownChanged, this, [this] {
         if (m_capabilities.shown()) {
             m_browserWatch.close();
+    m_screen.close();
             m_groups.close();
             m_jobs.hide();
             m_kanban.hide();
@@ -363,6 +368,15 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         if (!m_readingSettings)
             writeSettings();
     });
+    m_screen.setClient(&m_client);
+    m_screen.setSavedCallback([this] {
+        if (!m_readingSettings)
+            writeSettings();
+    });
+    m_screen.setEventOwner([this](const QString &sessionId) { return presenceOwner(sessionId); });
+    m_screen.setSetupRequester([this](const QString &profile, bool resume, std::function<void(const QString &)> done) {
+        requestScreenSetup(profile, resume, std::move(done));
+    });
     m_presence.setClient(&m_client);
     connect(&m_presence, &PresencePage::changed, this, &Backend::applyPresence);
     connect(&m_botModel, &QAbstractItemModel::modelReset, this, &Backend::applyPresence);
@@ -387,6 +401,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     connect(&m_settings, &SettingsPage::shownChanged, this, [this] {
         if (m_settings.shown()) {
             m_browserWatch.close();
+    m_screen.close();
             m_groups.close();
             m_jobs.hide();
             m_kanban.hide();
@@ -469,6 +484,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     });
     StarMap::registerTypes();
     Terminal::registerTypes();
+    Screen::registerTypes();
     connect(&m_messaging, &MessagingPage::notice, this, &Backend::notice);
     // The slash menu reads commands for the chat's session, or its bot before the chat has one.
     m_slash.setClient(&m_client);
@@ -669,6 +685,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_presence.connectionClosed();
             m_browserWatch.connectionClosed();
             m_terminal.connectionClosed();
+            m_screen.connectionClosed();
             // Whatever turn was running or ending went with the socket, and so did a held message.
             forgetTurn();
             m_historyRead = false; // read again once back, since the chat may have moved on meanwhile
@@ -769,6 +786,7 @@ void Backend::start(const GatewayConfig &config) {
         m_connectApps.setScope(config.name);
         m_terminal.setComputerName(config.name);
         m_terminal.setGateway(config.name);
+        m_screen.setGateway(config.name);
         m_missing = QStringLiteral("no-password");
         // Even without a password, the chat that was here last time is worth showing.
         paintCache();
@@ -795,6 +813,7 @@ void Backend::start(const GatewayConfig &config, const QString &secret) {
     m_connectApps.setScope(config.name);
     m_terminal.setComputerName(config.name);
     m_terminal.setGateway(config.name);
+    m_screen.setGateway(config.name);
     m_missing.clear();
     // Before the socket: the last transcript is what the window has to show if this takes a while.
     paintCache();
@@ -992,6 +1011,7 @@ void Backend::onReady() {
     m_presence.connectionReady();
     m_browserWatch.connectionReady();
     m_terminal.connectionReady();
+    m_screen.connectionReady();
     m_client.call(QStringLiteral("profiles.list"), {}, [this](const QJsonValue &result, const QJsonObject &error) {
         if (!error.isEmpty())
             return;
@@ -1978,6 +1998,9 @@ int Backend::sealReply() {
 }
 
 void Backend::onEvent(const QString &type, const QString &sessionId, const QJsonObject &payload) {
+    if (type == QLatin1String("display.status") || type == QLatin1String("display.lease")
+        || type == QLatin1String("tool.start") || type == QLatin1String("tool.complete"))
+        m_screen.handleEvent(type, sessionId, payload);
     if (type == QLatin1String("notification.show")) {
         onNotificationShow(payload);
         return;
@@ -2954,6 +2977,7 @@ void Backend::leaveGateway() {
     m_presence.reset();
     m_browserWatch.reset();
     m_terminal.reset();
+    m_screen.reset();
     m_botModel.setPresence({}, {});
     m_groups.reset();
     m_jobs.reset();
@@ -3494,6 +3518,7 @@ void Backend::readSettings() {
     m_connectApps.setSaved(settings.value("connect_apps").toObject());
     m_browser.setSaved(settings.value("browser_previews").toObject());
     m_terminal.setSaved(settings.value("terminal").toObject());
+    m_screen.setSaved(settings.value("screen").toObject());
     const QString starMode = settings.value("starmap_mode").toString();
     if (starMode == QLatin1String("map") || starMode == QLatin1String("list"))
         m_starMap.setMode(starMode);
@@ -3577,6 +3602,11 @@ void Backend::writeSettings() {
         settings.remove("terminal");
     else
         settings.insert("terminal", terminal);
+    const QJsonObject screenState = m_screen.saved();
+    if (screenState.isEmpty())
+        settings.remove("screen");
+    else
+        settings.insert("screen", screenState);
     settings.insert("group_by_project", m_groupByProject);
     settings.insert("starmap_mode", m_starMap.mode());
     QDir().mkpath(QFileInfo(m_settingsPath).absolutePath());
@@ -5237,6 +5267,7 @@ bool Backend::openChat(const QString &profile, const QString &id) {
     if (m_client.status() != GatewayClient::Status::Connected || id.trimmed().isEmpty())
         return false;
     m_browserWatch.close();
+    m_screen.close();
     m_groups.close();
     m_jobs.hide();
     m_kanban.hide();
@@ -5290,6 +5321,7 @@ bool Backend::openChatFiles(const QString &profile, const QString &id, const QSt
     if (m_client.status() != GatewayClient::Status::Connected || id.trimmed().isEmpty())
         return false;
     m_browserWatch.close();
+    m_screen.close();
     const QString wantedProfile = profile.isEmpty() ? QStringLiteral("default") : profile;
     const Sessions::Row *hit = nullptr;
     const auto findIn = [&](const QList<Sessions::Row> &rows) {
@@ -5342,6 +5374,7 @@ bool Backend::watchBrowser(const QString &profile) {
     m_artifacts.hide();
     m_capabilities.hide();
     m_settings.hide();
+    m_screen.close();
     const Presence::BrowserRow *newest = nullptr;
     const QList<Presence::BrowserRow> rows = m_presence.rows();
     for (const Presence::BrowserRow &row : rows)
@@ -5363,8 +5396,121 @@ bool Backend::openTerminal(const QString &) {
     m_artifacts.hide();
     m_capabilities.hide();
     m_browserWatch.close();
+    m_screen.close();
     m_settings.open(QStringLiteral("terminal"));
     return true;
+}
+
+bool Backend::watchScreen(const QString &profile) {
+    if (m_client.status() != GatewayClient::Status::Connected)
+        return false;
+    const QString wanted = profile.isEmpty() ? m_profile : profile;
+    const BotModel::Bot *bot = m_botModel.find(wanted);
+    const QString name = bot ? bot->name : m_botNames.value(wanted, wanted);
+    m_groups.close();
+    m_jobs.hide();
+    m_kanban.hide();
+    m_artifacts.hide();
+    m_capabilities.hide();
+    m_settings.hide();
+    m_browserWatch.close();
+    return m_screen.openFor(wanted, name);
+}
+
+void Backend::closeScreen() {
+    m_screen.close();
+}
+
+QString Backend::screenMenuTitle(const QString &profile) {
+    return m_screen.menuTitleFor(profile.isEmpty() ? m_profile : profile);
+}
+
+void Backend::requestScreenSetup(const QString &profile, bool resume, std::function<void(const QString &)> done) {
+    Q_UNUSED(resume);
+    if (m_client.status() != GatewayClient::Status::Connected) {
+        done(tr("This bot’s gateway is no longer connected."));
+        return;
+    }
+    const QString wanted = profile.isEmpty() ? m_profile : profile;
+    m_screen.close();
+    std::function<void(const QString &)> finish = [this, done](const QString &error) {
+        if (!error.isEmpty() && !m_screen.open())
+            emit notice(Diagnostics::failed(tr("Couldn’t Start Screen Setup: %1").arg(error)));
+        done(error);
+    };
+    if (!openBot(wanted)) {
+        finish(tr("Hermes could not open this bot’s chat. Try again."));
+        return;
+    }
+    auto attempts = std::make_shared<int>(0);
+    auto step = std::make_shared<std::function<void()>>();
+    *step = [this, wanted, finish, attempts, step]() {
+        if (m_client.status() != GatewayClient::Status::Connected) {
+            finish(tr("This bot’s gateway is no longer connected."));
+            return;
+        }
+        if (m_profile != wanted || m_sessionId.isEmpty() || !onBotChat()) {
+            if (++*attempts > 80) {
+                finish(tr("Hermes could not open this bot’s chat. Try again."));
+                return;
+            }
+            QTimer::singleShot(50, this, [step] { (*step)(); });
+            return;
+        }
+        QFile promptFile(QStringLiteral(":/screen/setup-prompt.txt"));
+        QFile bundleFile(QStringLiteral(":/screen/HermesHQScreenSetup.zip"));
+        if (!promptFile.open(QIODevice::ReadOnly) || !bundleFile.open(QIODevice::ReadOnly)) {
+            finish(tr("Hermes could not receive the Mac screen installer. Try again."));
+            return;
+        }
+        const QString promptBase = QString::fromUtf8(promptFile.readAll());
+        const QByteArray bundle = bundleFile.readAll();
+        const QString digest = QString::fromLatin1(QCryptographicHash::hash(bundle, QCryptographicHash::Sha256).toHex());
+        if (bundle.size() != 550200 || digest != QLatin1String("71ff241d0a3e803b8a457a9df5f91c14df48c1f227893d785974837af0c8de09")) {
+            finish(tr("Hermes could not receive the Mac screen installer. Try again."));
+            return;
+        }
+        const QString dataUrl = QStringLiteral("data:application/zip;base64,") + QString::fromLatin1(bundle.toBase64());
+        const QString sessionId = m_sessionId;
+        const QString sessionProfile = m_profile;
+        QJsonObject params{{QStringLiteral("session_id"), sessionId}, {QStringLiteral("profile"), sessionProfile},
+                           {QStringLiteral("name"), QStringLiteral("hermes-hq-screen-setup.zip")},
+                           {QStringLiteral("data_url"), dataUrl}};
+        m_client.call(QStringLiteral("file.attach"), params,
+                       [this, sessionId, sessionProfile, promptBase, digest, finish](const QJsonValue &result, const QJsonObject &error) {
+                           if (m_client.status() != GatewayClient::Status::Connected) {
+                               finish(tr("This bot’s gateway is no longer connected."));
+                               return;
+                           }
+                           if (!error.isEmpty()) {
+                               const QString why = Screen::plain(error.value(QStringLiteral("message")).toString());
+                               finish(why.isEmpty() ? tr("Hermes could not receive the Mac screen installer. Try again.") : why);
+                               return;
+                           }
+                           const QJsonObject answer = result.toObject();
+                           const QString ref = answer.value(QStringLiteral("ref_text")).toString();
+                           if (!answer.value(QStringLiteral("attached")).toBool() || ref.trimmed().isEmpty()) {
+                               const QString why = Screen::plain(answer.value(QStringLiteral("message")).toString());
+                               finish(why.isEmpty() ? tr("Hermes could not receive the Mac screen installer. Try again.") : why);
+                               return;
+                           }
+                           if (m_profile != sessionProfile || m_sessionId != sessionId || !onBotChat()) {
+                               finish(tr("The chat connection changed before setup could start. Try again."));
+                               return;
+                           }
+                           if (!ready()) {
+                               finish(tr("Hermes could not queue the setup request in this chat. Try again."));
+                               return;
+                           }
+                           const QString message = promptBase + QStringLiteral("\n\nInstaller source: ") + ref
+                               + QStringLiteral("\nSHA-256: ") + digest
+                               + QStringLiteral("\nSigned helper inside the bundle: hermes-hq-screen-setup/Hermes HQ Screen.app");
+                           const bool busyNow = m_busy || m_interrupted || !m_queue.isEmpty() || m_steer.active;
+                           deliver(message, false, busyNow, tr("Set up live screen sharing on my Mac and verify it."));
+                           finish(QString());
+                       }, 120000);
+    };
+    (*step)();
 }
 
 bool Backend::openBotChat() {
@@ -5416,6 +5562,7 @@ bool Backend::startChat(const QString &bot, const QString &cwd) {
     if (m_client.status() != GatewayClient::Status::Connected)
         return false;
     m_browserWatch.close();
+    m_screen.close();
     m_groups.close();
     m_jobs.hide();
     m_kanban.hide();
@@ -5891,6 +6038,7 @@ bool Backend::openBot(const QString &profile) {
     if (!bot || m_client.status() != GatewayClient::Status::Connected)
         return false;
     m_browserWatch.close();
+    m_screen.close();
     m_groups.close();
     m_jobs.hide();
     m_kanban.hide();
