@@ -54,6 +54,7 @@
 #include "talk.h"
 #include "grok.h"
 #include "livetalk.h"
+#include "voicerecord.h"
 #include "memo.h"
 #include "projects.h"
 #include "sessions.h"
@@ -119,6 +120,8 @@ public:
     void reset(const QList<Message> &messages);
     const Message &at(int row) const { return m_messages.at(row); }
     const QList<Message> &all() const { return m_messages; }
+    // A row as a voice chat's record sees it when it folds its heard turns (VoiceRecord::foldedRows).
+    static VoiceRecord::Row foldRow(const Message &message);
     int rowOfKey(int key) const;
     void setRowId(int row, qint64 rowId);
     void setReactions(int row, const QJsonArray &reactions);
@@ -133,6 +136,8 @@ private:
     Message keyed(Message message);
     QList<Message> m_messages;
     bool m_showReasoning = true;
+    QSet<int> m_folded; // rows a voice chat's record folds into its line
+    void refold();
     int m_nextKey = 1;
 };
 

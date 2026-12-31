@@ -3,6 +3,7 @@
 #pragma once
 
 #include <QList>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 
@@ -24,19 +25,46 @@ struct Turn {
 inline const QString MarkLead = QStringLiteral("[Voice chat transcript");
 constexpr int MaxChars = 24000;
 
+// A delegated turn's stable content tag (HQ's VoiceChatRecord.foldTag): "u:" or "a:" and the FNV-1a hash of its
+// normalized words, the same on every device and after a chat's rows are renumbered.
+QString foldTag(bool user, const QString &text);
+// A turn of the call that was heard, folded into the record's line: its prompt's tags, then its replies'.
+struct FoldedTurn {
+    QStringList users, assistants;
+    QString token() const { return (users + assistants).join(QLatin1Char('+')); }
+    static std::optional<FoldedTurn> parse(const QString &token);
+};
+// A reply whose pictures, code, tables or links stay in view, so its turn isn't folded.
+bool hasDeliverable(const QString &text);
+
 // One more piece of the live transcript: the same speaker's pieces make one turn.
 void add(QList<Turn> &turns, bool user, const QString &text);
 // The message a finished conversation sends, or nothing when the person said nothing worth keeping (silence, or only
 // the word that ended it).
-std::optional<QString> message(const QList<Turn> &turns, double seconds, const std::optional<QStringList> &stopPhrases);
+// folded: the heard turns' tokens; none (or a record cut for length) says [folded: none].
+std::optional<QString> message(const QList<Turn> &turns, double seconds, const std::optional<QStringList> &stopPhrases,
+                               const QStringList &folded = {});
 
 struct Found {
     QString length; // "4:12", when the first line has it
     QString words;  // "You: …" and "Voice: …", a blank line between turns
+    bool explicitFolds = false;     // the note says [folded: …], none included
+    QList<FoldedTurn> foldedTurns;
     QString title() const;
 };
 std::optional<Found> parse(const QString &text);
 // The bot's way of saying nothing: NO_REPLY, [SILENT] and the like, the whole reply.
 bool isSilence(const QString &text);
+
+// The chat's rows the records fold into their lines: each record's turns, matched newest first among the 200 rows
+// before it by their tags (HQ's foldedIndices, for records that name their turns).
+struct Row {
+    bool user = false;      // the person's message (not a memo, a record or anything else)
+    bool assistant = false; // the bot's reply
+    QString text;           // the person's words, or the reply's final words (after its last tool)
+    bool settled = true;    // not streaming, no tapbacks
+    bool record = false;
+};
+QSet<int> foldedRows(const QList<Row> &rows);
 
 } // namespace VoiceRecord

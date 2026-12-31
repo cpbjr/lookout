@@ -525,6 +525,8 @@ void GrokVoice::play(const QByteArray &pcm) {
 }
 
 void GrokVoice::flush() {
+    if (m_speaking)
+        emit cutOff();
     m_queuedMs = 0;
     if (m_echo)
         m_echo->flush();

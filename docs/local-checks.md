@@ -942,7 +942,7 @@ With HQ's push add-on 0.9.26 or later on your bot's Hermes, and an xAI login (Su
 2. Click Talk. The bar says Starting…, then Listening. Ask something the bot has to look up, such as "what's on my calendar today?". Your words show in the chat as your message, the bar says Thinking…, and when the bot's reply lands, Grok says it in its own voice.
 3. Talk over Grok while it speaks: it stops at once and listens. On the speakers, let Grok finish a long answer without talking: it shouldn't cut itself off, which would mean it heard its own voice.
 4. Click Mute and talk: nothing happens. Click Mute again and ask something else: it answers.
-5. Say "stop" on its own: the conversation ends, and the bar says Voice chat ended with its length. A moment later the chat shows one Voice Chat line with the same length. Click it: it opens on what you and Grok said. The bot's answer to it shows nothing.
+5. Say "stop" on its own: the conversation ends, and the bar says Voice chat ended with its length. A moment later the chat shows one Voice Chat line with the same length, and your spoken request and its reply above it fold into that line. Click it: it opens on what you and Grok said. The bot's answer to it shows nothing.
 6. On the computer running Hermes, sign out of xAI (or remove the key), then click Talk again: a line says Grok Live isn't available and why, and Talk runs with the standard voice.
 
 ## O57: GPT-Live (Phase 6)

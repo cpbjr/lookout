@@ -40,6 +40,7 @@ signals:
     void said(const QString &text);              // the voice's words
     void askAgent(const QString &id, const QString &request); // request empty: the person's words since the last one
     void speakingChanged(bool speaking);
+    void cutOff(); // the voice was stopped before it finished: what it was saying wasn't all heard
     void level(double level);
     void problem(const QString &message);
 };

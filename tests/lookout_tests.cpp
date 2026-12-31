@@ -4402,6 +4402,42 @@ private slots:
             QVERIFY2(VoiceRecord::isSilence(quiet), quiet);
         QVERIFY(!VoiceRecord::isSilence("No reply came from Dana."));
         QVERIFY(!VoiceRecord::isSilence("[SILENT"));
+        // HQ's content tags: the same words make the same tag on every device.
+        QCOMPARE(VoiceRecord::foldTag(true, "What’s on my  calendar today?"), QString("u:536a65d8"));
+        QCOMPARE(VoiceRecord::foldTag(false, "Lunch is at noon."), QString("a:138a6ea0"));
+        QVERIFY(VoiceRecord::foldTag(true, "?!").isEmpty());
+        QVERIFY(VoiceRecord::hasDeliverable("See https://example.com"));
+        QVERIFY(VoiceRecord::hasDeliverable("| a | b |\n|---|---|\n| 1 | 2 |"));
+        QVERIFY(!VoiceRecord::hasDeliverable("Lunch is at noon."));
+        // The heard turns ride the record, and fold those rows, newest first, but never a typed message after the call.
+        const QString token = "u:536a65d8+a:138a6ea0";
+        const QString withTurns = *VoiceRecord::message(turns, 252, std::nullopt, {token});
+        QVERIFY(withTurns.contains("[folded: u:536a65d8+a:138a6ea0] Do not act"));
+        const auto parsed = VoiceRecord::parse(withTurns);
+        QVERIFY(parsed->explicitFolds);
+        QCOMPARE(parsed->foldedTurns.size(), 1);
+        QCOMPARE(parsed->foldedTurns.at(0).token(), token);
+        const auto row = [](bool user, const QString &text) {
+            VoiceRecord::Row r;
+            r.user = user;
+            r.assistant = !user;
+            r.text = text;
+            return r;
+        };
+        VoiceRecord::Row recordRow;
+        recordRow.record = true;
+        recordRow.text = withTurns;
+        QList<VoiceRecord::Row> rows{row(true, "What's on my calendar today?"), row(false, "Lunch is at noon."),
+                                     row(true, "What's on my calendar today?"), row(false, "Lunch is at noon."), recordRow};
+        QCOMPARE(VoiceRecord::foldedRows(rows), (QSet<int>{2, 3}));
+        rows[3].settled = false; // a reply still streaming, or with tapbacks, stays
+        QVERIFY(!VoiceRecord::foldedRows(rows).contains(2));
+        rows[3].settled = true;
+        rows[3].text = "Something else.";
+        QCOMPARE(VoiceRecord::foldedRows(rows), (QSet<int>{0, 1}));
+        recordRow.text = *VoiceRecord::message(turns, 252, std::nullopt);
+        rows[4] = recordRow;
+        QVERIFY(VoiceRecord::foldedRows(rows).isEmpty()); // [folded: none]
         // In the queue it's one line, and it's never typed into a running reply.
         QueueModel queue;
         queue.add(*message);
@@ -4503,12 +4539,25 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("prompts").toArray().size(), 3, 8000);
         const QString record = gateway.state().value("prompts").toArray().at(2).toObject().value("text").toString();
         QVERIFY2(record.startsWith("[Voice chat transcript · 0:0"), qPrintable(record));
-        QVERIFY(record.contains("[folded: none] Do not act on this message"));
+        // The turn the voice said to the end folds into the line, by HQ's content tags.
+        const QString asked = gateway.state().value("prompts").toArray().at(1).toObject().value("text").toString();
+        QVERIFY2(record.contains(QString("[folded: %1+a:").arg(VoiceRecord::foldTag(true, asked))), qPrintable(record));
         QVERIFY(record.contains("\nUser: What's on my calendar today?\nVoice assistant: Let me look."));
         QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && backend.messages()->data(backend.messages()->index(backend.messages()->count() - 1),
                                                                              MessageModel::QuietRole).toBool(), 8000);
         const QModelIndex recordRow = backend.messages()->index(backend.messages()->count() - 2);
         const QVariantMap card = backend.messages()->data(recordRow, MessageModel::VoiceChatRole).toMap();
+        // The call's prompt and its reply are drawn in the line, not above it; the earlier typed message stays.
+        auto *messages = backend.messages();
+        const auto quiet = [messages](int row) { return messages->data(messages->index(row), MessageModel::QuietRole).toBool(); };
+        int promptRow = -1;
+        for (int r = 0; r < messages->count(); ++r)
+            if (messages->data(messages->index(r), MessageModel::TextRole).toString() == asked)
+                promptRow = r;
+        QVERIFY(promptRow > 0);
+        QTRY_VERIFY(quiet(promptRow) && quiet(promptRow + 1));
+        QVERIFY(!quiet(0) && !quiet(1));
+        QVERIFY(!quiet(recordRow.row()));
         QVERIFY(card.value("title").toString().startsWith("Voice Chat · 0:0"));
         QVERIFY(card.value("words").toString().startsWith("You: What's on my calendar today?\n\nVoice: Let me look."));
 

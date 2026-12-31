@@ -51,6 +51,8 @@ void LiveTalk::begin(const QString &engine, const std::function<void(LiveVoice *
     m_utterance.clear();
     m_heard.clear();
     m_record.clear();
+    m_heardTurns.clear();
+    m_awaitingHeard = m_awaitingStarted = false;
     m_level = 0;
     m_voice = m_factory(engine, this);
     m_clock.start();
@@ -94,6 +96,7 @@ void LiveTalk::begin(const QString &engine, const std::function<void(LiveVoice *
             return;
         }
         m_call = callId;
+        m_asked = asked;
         m_replied = false;
         m_pendingTool.clear();
         m_submitted.start();
@@ -103,8 +106,16 @@ void LiveTalk::begin(const QString &engine, const std::function<void(LiveVoice *
     });
     connect(m_voice, &LiveVoice::speakingChanged, this, [this](bool speaking) {
         m_speaking = speaking;
+        // An answer said to the end was heard: its turn folds into the call's Voice Chat line.
+        if (m_awaitingHeard && speaking)
+            m_awaitingStarted = true;
+        else if (m_awaitingHeard && m_awaitingStarted && m_call.isEmpty()) {
+            m_heardTurns << m_awaiting;
+            m_awaitingHeard = m_awaitingStarted = false;
+        }
         touch();
     });
+    connect(m_voice, &LiveVoice::cutOff, this, [this] { m_awaitingHeard = m_awaitingStarted = false; });
     connect(m_voice, &LiveVoice::level, this, [this](double level) { m_level = level; });
     open(m_voice);
     emit changed();
@@ -123,7 +134,10 @@ void LiveTalk::stopVoice() {
 }
 
 void LiveTalk::flushRecord() {
-    if (const auto message = VoiceRecord::message(m_record, elapsedSeconds(), m_config.stopPhrases))
+    const QStringList folded = m_hooks.foldTokens && !m_heardTurns.isEmpty() ? m_hooks.foldTokens(m_heardTurns) : QStringList();
+    m_heardTurns.clear();
+    m_awaitingHeard = false;
+    if (const auto message = VoiceRecord::message(m_record, elapsedSeconds(), m_config.stopPhrases, folded))
         emit recorded(*message);
     m_record.clear();
 }
@@ -238,6 +252,11 @@ void LiveTalk::partial(int key, const QString &speech) {
     if (piece.isEmpty())
         return;
     m_replied = true;
+    if (!m_awaitingHeard || m_awaiting.second != key) {
+        m_awaiting = {m_asked, key};
+        m_awaitingHeard = true;
+        m_awaitingStarted = false;
+    }
     m_voice->answer(m_call, piece);
 }
 
@@ -255,12 +274,20 @@ void LiveTalk::reply(int key, const QString &speech) {
         return;
     }
     if (!m_call.isEmpty()) {
+        m_awaiting = {m_asked, key};
+        m_awaitingHeard = true;
+        m_awaitingStarted = m_awaitingStarted && streamed; // a streamed answer may already be playing
         // What streamed already went; the rest goes now.
         const QString rest = streamed ? (speech.startsWith(sent) ? speech.mid(sent.size()) : speech.mid(sent.size())).trimmed() : speech;
         m_replied = true;
         if (!rest.isEmpty() || !streamed)
             m_voice->answer(m_call, rest);
         m_call.clear();
+        // A streamed answer the voice has already said to the end was heard.
+        if (streamed && rest.isEmpty() && m_awaitingStarted && !m_speaking) {
+            m_heardTurns << m_awaiting;
+            m_awaitingHeard = m_awaitingStarted = false;
+        }
     } else {
         m_voice->answer({}, speech); // news the person didn't ask for this moment
     }

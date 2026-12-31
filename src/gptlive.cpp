@@ -475,6 +475,9 @@ void GptVoice::event(const QString &raw) {
         emit askAgent(e.id, QString());
         return;
     case K::BargeIn:
+        if (m_echo)
+            m_echo->flush();
+        emit cutOff();
         return;
     case K::Error:
         if (!m_ready)
@@ -537,6 +540,7 @@ void GptVoice::interrupt() {
     send(Gpt::instructions(QString::fromUtf8(Gpt::StopTalking)));
     if (m_echo)
         m_echo->flush();
+    emit cutOff();
     if (m_speaking) {
         m_speaking = false;
         emit speakingChanged(false);

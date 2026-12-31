@@ -22,6 +22,8 @@ public:
     struct Hooks {
         std::function<bool(const QString &text, const QString &context)> submit; // a turn in the chat
         std::function<void()> stopTurn;
+        // The heard turns' fold tokens, from each one's prompt and the key of its reply (VoiceRecord::FoldedTurn).
+        std::function<QStringList(const QList<std::pair<QString, int>> &heard)> foldTokens;
     };
     explicit LiveTalk(QObject *parent = nullptr);
     void setVoiceFactory(VoiceFactory factory) { m_factory = std::move(factory); }
@@ -85,6 +87,11 @@ private:
     QElapsedTimer m_noteAt;    // when a progress note last went
     int m_noteFirstMs = 20000;
     int m_noteEveryMs = 45000;
+    QString m_asked;                          // the running delegation's prompt, as the chat shows it
+    std::pair<QString, int> m_awaiting;       // the turn whose answer is being said
+    bool m_awaitingHeard = false;
+    bool m_awaitingStarted = false;
+    QList<std::pair<QString, int>> m_heardTurns; // turns whose answers were said to the end
     int m_streamKey = 0;   // the reply whose sentences have gone out while it streamed
     QString m_streamSent;  // what of it went
     QString m_utterance;

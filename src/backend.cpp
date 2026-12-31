@@ -112,7 +112,9 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const {
         return QVariantMap{{"title", record->title()}, {"words", record->words}};
     }
     case QuietRole: {
-        // The bot's NO_REPLY to a voice chat's transcript draws nothing.
+        // A heard turn of a voice chat draws in its record's line, and the bot's NO_REPLY to the record draws nothing.
+        if (m_folded.contains(index.row()))
+            return true;
         if (message.kind != QLatin1String("assistant") || message.streaming || !VoiceRecord::isSilence(message.text))
             return false;
         for (int i = index.row() - 1; i >= 0; --i) {
@@ -153,13 +155,61 @@ MessageModel::Message MessageModel::keyed(Message message) {
     return message;
 }
 
+VoiceRecord::Row MessageModel::foldRow(const Message &message) {
+    VoiceRecord::Row row;
+    row.settled = !message.streaming && message.reactions.isEmpty();
+    if (message.kind == QLatin1String("user")) {
+        row.record = message.text.startsWith(VoiceRecord::MarkLead);
+        row.user = !row.record && !Memo::parse(message.text);
+        row.text = message.text;
+    } else if (message.kind == QLatin1String("assistant")) {
+        row.assistant = true;
+        // The reply's final words: what came after its last tool, as HQ tags it.
+        qsizetype from = 0;
+        for (const QJsonValue &step : message.steps)
+            if (step.toObject().value("type").toString() == QLatin1String("tool"))
+                from = std::max<qsizetype>(from, step.toObject().value("at").toInteger());
+        QString text = message.text.mid(from).trimmed();
+        if (text.isEmpty())
+            text = message.text.trimmed();
+        row.text = VoiceRecord::isSilence(text) ? QString() : text;
+    }
+    return row;
+}
+
+void MessageModel::refold() {
+    QSet<int> folded;
+    bool records = false;
+    for (const Message &m : std::as_const(m_messages))
+        if (m.kind == QLatin1String("user") && m.text.startsWith(VoiceRecord::MarkLead)) {
+            records = true;
+            break;
+        }
+    if (records) {
+        QList<VoiceRecord::Row> rows;
+        rows.reserve(m_messages.size());
+        for (const Message &m : std::as_const(m_messages))
+            rows << foldRow(m);
+        folded = VoiceRecord::foldedRows(rows);
+    }
+    if (folded == m_folded)
+        return;
+    const QSet<int> changed = (folded - m_folded) + (m_folded - folded);
+    m_folded = folded;
+    for (int row : changed)
+        if (row < m_messages.size())
+            emit dataChanged(index(row), index(row), {QuietRole});
+}
+
 void MessageModel::reset(const QList<Message> &messages) {
     beginResetModel();
     m_messages.clear();
     for (const Message &message : messages)
         m_messages.append(keyed(message));
+    m_folded.clear();
     endResetModel();
     emit countChanged();
+    refold();
 }
 
 void MessageModel::append(const Message &message) {
@@ -167,6 +217,8 @@ void MessageModel::append(const Message &message) {
     m_messages.append(keyed(message));
     endInsertRows();
     emit countChanged();
+    if (message.kind == QLatin1String("user") && message.text.startsWith(VoiceRecord::MarkLead))
+        refold();
 }
 
 int MessageModel::rowOfKey(int key) const {
@@ -188,6 +240,7 @@ void MessageModel::setReactions(int row, const QJsonArray &reactions) {
         return;
     m_messages[row].reactions = reactions;
     emit dataChanged(index(row), index(row), {ReactionsRole});
+    refold();
 }
 
 void MessageModel::setSide(int row, const QString &body, bool open) {
@@ -203,8 +256,10 @@ void MessageModel::truncate(int row) {
         return;
     beginRemoveRows({}, row, int(m_messages.size()) - 1);
     m_messages.resize(row);
+    m_folded.clear();
     endRemoveRows();
     emit countChanged();
+    refold();
 }
 
 int MessageModel::streamingRow() const {
@@ -217,9 +272,12 @@ int MessageModel::streamingRow() const {
 void MessageModel::update(int row, const QString &text, bool streaming) {
     if (row < 0 || row >= m_messages.size())
         return;
+    const bool settled = m_messages.at(row).streaming && !streaming;
     m_messages[row].text = text;
     m_messages[row].streaming = streaming;
     emit dataChanged(index(row), index(row), {TextRole, StreamingRole, MarkdownRole, PartsRole, MemoRole, VoiceChatRole, QuietRole});
+    if (settled || text.startsWith(VoiceRecord::MarkLead))
+        refold();
 }
 
 void MessageModel::setSteps(int row, const QJsonArray &steps) {
@@ -242,16 +300,20 @@ void MessageModel::remove(int row) {
         return;
     beginRemoveRows({}, row, row);
     m_messages.removeAt(row);
+    m_folded.clear();
     endRemoveRows();
     emit countChanged();
+    refold();
 }
 
 void MessageModel::insert(int row, const Message &message) {
     row = qBound(0, row, int(m_messages.size()));
     beginInsertRows({}, row, row);
     m_messages.insert(row, keyed(message));
+    m_folded.clear();
     endInsertRows();
     emit countChanged();
+    refold();
 }
 
 // ApprovalModel
@@ -577,6 +639,35 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             return ok;
         },
         [this] { stop(); },
+        [this](const QList<std::pair<QString, int>> &heard) {
+            // Each heard turn's tags, from the chat's own rows: its prompt and the replies under it.
+            QStringList tokens;
+            for (const auto &[asked, key] : heard) {
+                const int replyRow = m_messages.rowOfKey(key);
+                if (replyRow < 0 || VoiceRecord::hasDeliverable(m_messages.at(replyRow).text))
+                    continue;
+                int userRow = replyRow - 1;
+                while (userRow >= 0 && m_messages.at(userRow).kind != QLatin1String("user"))
+                    --userRow;
+                if (userRow < 0)
+                    continue;
+                VoiceRecord::FoldedTurn turn;
+                if (const QString tag = VoiceRecord::foldTag(true, m_messages.at(userRow).text); !tag.isEmpty())
+                    turn.users << tag;
+                bool keep = !turn.users.isEmpty();
+                for (int r = userRow + 1; r < m_messages.count() && m_messages.at(r).kind != QLatin1String("user"); ++r) {
+                    if (m_messages.at(r).kind != QLatin1String("assistant"))
+                        continue;
+                    keep = keep && !VoiceRecord::hasDeliverable(m_messages.at(r).text);
+                    if (const QString tag = VoiceRecord::foldTag(false, MessageModel::foldRow(m_messages.at(r)).text); !tag.isEmpty())
+                        turn.assistants << tag;
+                }
+                Q_UNUSED(asked);
+                if (keep)
+                    tokens << turn.token();
+            }
+            return tokens;
+        },
     });
     connect(&m_live, &LiveTalk::recorded, this, [this](const QString &message) {
         // Kept with the chat it was said in, queued behind whatever runs there; a chat that went away keeps nothing.
