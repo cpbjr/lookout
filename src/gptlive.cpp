@@ -348,6 +348,7 @@ void GptVoice::open(Exchange exchange, bool seeded) {
     m_ready = m_closing = m_offered = m_personSpoke = false;
     auto peer = std::make_shared<Peer>();
     m_peer = peer;
+    m_echo = std::make_unique<EchoCanceller>(48000);
     int error = 0;
     peer->encoder = opus_encoder_create(48000, 1, OPUS_APPLICATION_VOIP, &error);
     peer->decoder = opus_decoder_create(48000, 1, &error);
@@ -534,6 +535,8 @@ void GptVoice::sendNow() { send(Gpt::instructions(QString::fromUtf8(Gpt::Respond
 
 void GptVoice::interrupt() {
     send(Gpt::instructions(QString::fromUtf8(Gpt::StopTalking)));
+    if (m_echo)
+        m_echo->flush();
     if (m_speaking) {
         m_speaking = false;
         emit speakingChanged(false);
@@ -543,7 +546,7 @@ void GptVoice::interrupt() {
 void GptVoice::feedMicrophone(const QByteArray &pcm) {
     if (m_muted || !m_ready || !m_peer || !m_peer->encoder)
         return;
-    m_mic.append(pcm);
+    m_mic.append(m_echo ? m_echo->capture(pcm) : pcm);
     double sum = 0;
     const auto *s = reinterpret_cast<const qint16 *>(pcm.constData());
     const qsizetype n = pcm.size() / 2;
@@ -583,6 +586,8 @@ void GptVoice::heardAudio(const QByteArray &packet) {
         return;
     if (!m_silent && d->out)
         d->out->write(reinterpret_cast<const char *>(pcm), samples * 2);
+    if (m_echo)
+        m_echo->played(QByteArray(reinterpret_cast<const char *>(pcm), samples * 2));
     double sum = 0;
     for (int i = 0; i < samples; ++i)
         sum += (pcm[i] / 32768.0) * (pcm[i] / 32768.0);

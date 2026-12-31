@@ -27,12 +27,13 @@ jobs:
         # Lookout isn't in omarchy-pkgs, so its needs are listed here: Qt 6 with
         # WebSockets and Wayland, libsecret for the keyring, gnome-keyring for
         # the keyring test, python for the fake Hermes gateways, KDE's
-        # syntax highlighting for code in replies, and libdatachannel and
-        # opus for GPT-Live's WebRTC call.
+        # syntax highlighting for code in replies, libdatachannel and opus
+        # for GPT-Live's WebRTC call, and speexdsp for the live voices' echo
+        # cancellation.
         run: >
           pacman -S --noconfirm --needed base-devel cmake ninja dbus tzdata
           qt6-base qt6-declarative qt6-websockets qt6-svg qt6-wayland qt6-multimedia qt6-multimedia-ffmpeg
-          libsecret gnome-keyring python syntax-highlighting libdatachannel opus
+          libsecret gnome-keyring python syntax-highlighting libdatachannel opus speexdsp
 
       - name: Set up a user and a locale like a desktop's
         # Root can read any file, so tests about unreadable ones need an ordinary user, with a second group for tests that change a file's group; and the container generates no locale.

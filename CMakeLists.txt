@@ -18,6 +18,8 @@ find_package(ZLIB REQUIRED)
 # GPT-Live talks to OpenAI over WebRTC (Arch's libdatachannel), with the voice in Opus (Arch's opus).
 find_package(LibDataChannel REQUIRED)
 pkg_check_modules(OPUS REQUIRED IMPORTED_TARGET opus)
+# The live voices' echo cancellation (Arch's speexdsp).
+pkg_check_modules(SPEEXDSP REQUIRED IMPORTED_TARGET speexdsp)
 
 # Everything but main.cpp, shared by the app and the tests, so each source
 # compiles once and a new file in src/ needs no line here.
@@ -27,7 +29,7 @@ add_library(lookout_core STATIC ${lookout_sources})
 target_include_directories(lookout_core PUBLIC src)
 target_link_libraries(lookout_core PUBLIC
   Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus Qt6::WebSockets Qt6::Svg Qt6::Multimedia
-  PkgConfig::LIBSECRET ZLIB::ZLIB LibDataChannel::LibDataChannel PkgConfig::OPUS)
+  PkgConfig::LIBSECRET ZLIB::ZLIB LibDataChannel::LibDataChannel PkgConfig::OPUS PkgConfig::SPEEXDSP)
 target_compile_options(lookout_core PUBLIC -Wall -Wextra)
 
 # Highlighted code in replies, with KDE's syntax highlighting (Arch's syntax-highlighting package).

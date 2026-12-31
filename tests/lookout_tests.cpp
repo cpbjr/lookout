@@ -48,6 +48,7 @@
 #include "attachments.h"
 #include "backend.h"
 #include "gptlive.h"
+#include "echo.h"
 #include "steps.h"
 #include "controlserver.h"
 #include "find.h"
@@ -4036,6 +4037,62 @@ private slots:
         QCOMPARE(gateway.state().value("config_puts").toArray().last().toObject(),
                  (QJsonObject{{"tts", QJsonObject{{"edge", QJsonObject{{"voice", "en-GB-SoniaNeural"}}}}}}));
         QCOMPARE(find(voice->speech(), "tts.edge.voice").value("value").toString(), QString("en-GB-SoniaNeural"));
+    }
+
+    void echoIsTakenOutOfTheMicrophone() {
+        // The voice plays 20 ms at a time; the microphone hears it 15 ms after the speaker does, at 60%, and nothing else.
+        const int rate = 24000, frame = rate / 50;
+        double clock = 0;
+        EchoCanceller echo(rate);
+        echo.setClock([&] { return clock; });
+        echo.setOutputDelay(40);
+        QRandomGenerator noise(7);
+        QVector<qint16> voice(rate * 6);
+        for (qint16 &v : voice)
+            v = qint16(int(noise.bounded(12000)) - 6000);
+        const int lag = (40 + 15) * rate / 1000;
+        double in = 0, out = 0;
+        for (int k = 0; k < 250; ++k) {
+            echo.played(QByteArray(reinterpret_cast<const char *>(voice.constData() + k * frame), frame * 2));
+            clock += 20;
+            QVector<qint16> mic(frame);
+            for (int i = 0; i < frame; ++i) {
+                const int at = k * frame + i - lag;
+                mic[i] = at >= 0 ? qint16(voice[at] * 0.6) : 0;
+            }
+            const QByteArray clean = echo.capture(QByteArray(reinterpret_cast<const char *>(mic.constData()), frame * 2));
+            QCOMPARE(clean.size(), frame * 2);
+            if (k >= 200) { // once it has followed the echo for 4 s
+                const auto *c = reinterpret_cast<const qint16 *>(clean.constData());
+                for (int i = 0; i < frame; ++i) {
+                    in += double(mic[i]) * mic[i];
+                    out += double(c[i]) * c[i];
+                }
+            }
+        }
+        QVERIFY2(out < in * 0.1, qPrintable(QString("echo left: %1%").arg(100 * out / in, 0, 'f', 1)));
+        // The person talking over the voice still comes through.
+        double person = 0, kept = 0;
+        for (int k = 250; k < 290; ++k) {
+            echo.played(QByteArray(reinterpret_cast<const char *>(voice.constData() + k * frame), frame * 2));
+            clock += 20;
+            QVector<qint16> talk(frame), mic(frame);
+            for (int i = 0; i < frame; ++i) {
+                talk[i] = qint16(4000 * std::sin(2 * M_PI * 300 * (k * frame + i) / double(rate)));
+                mic[i] = qint16(voice[k * frame + i - lag] * 0.6 + talk[i]);
+            }
+            const QByteArray clean = echo.capture(QByteArray(reinterpret_cast<const char *>(mic.constData()), frame * 2));
+            const auto *c = reinterpret_cast<const qint16 *>(clean.constData());
+            if (k >= 260)
+                for (int i = 0; i < frame; ++i) {
+                    person += double(talk[i]) * talk[i];
+                    kept += double(c[i]) * c[i];
+                }
+        }
+        QVERIFY2(kept > person * 0.3, qPrintable(QString("person kept: %1%").arg(100 * kept / person, 0, 'f', 1)));
+        // Pieces short of a frame wait for the rest.
+        QVERIFY(echo.capture(QByteArray(100, '\0')).isEmpty());
+        QCOMPARE(echo.capture(QByteArray(frame * 2 - 100, '\0')).size(), frame * 2);
     }
 
     void gptLiveFollowsHQsWire() {

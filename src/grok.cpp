@@ -389,6 +389,7 @@ GrokVoice::~GrokVoice() {
 void GrokVoice::open(const Grok::Session &session, const QJsonArray &seed) {
     m_session = session;
     m_seed = seed;
+    m_echo = std::make_unique<EchoCanceller>(Grok::SampleRate);
     m_closing = false;
     m_calls = {};
     m_socket = new QWebSocket(QString(), QWebSocketProtocol::VersionLatest, this);
@@ -490,7 +491,7 @@ bool GrokVoice::speaking() const {
 void GrokVoice::feedMicrophone(const QByteArray &pcm) {
     if (m_muted || !m_calls.ready)
         return; // none while muted, none before xAI confirmed the setup
-    m_mic.append(pcm);
+    m_mic.append(m_echo ? m_echo->capture(pcm) : pcm);
     if (!pcm.isEmpty()) {
         const double lvl = std::min(1.0, std::sqrt([&] {
             double sum = 0;
@@ -514,6 +515,8 @@ void GrokVoice::play(const QByteArray &pcm) {
     m_queuedMs = std::max(m_queuedMs, double(m_playClock.elapsed())) + ms;
     if (!m_silent && d->out)
         d->out->write(pcm);
+    if (m_echo)
+        m_echo->played(pcm);
     if (!m_speaking) {
         m_speaking = true;
         emit speakingChanged(true);
@@ -523,6 +526,8 @@ void GrokVoice::play(const QByteArray &pcm) {
 
 void GrokVoice::flush() {
     m_queuedMs = 0;
+    if (m_echo)
+        m_echo->flush();
     if (d->sink) {
         d->sink->reset();
         d->out = d->sink->start();

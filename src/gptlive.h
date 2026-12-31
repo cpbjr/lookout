@@ -2,6 +2,7 @@
 // Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
 #pragma once
 
+#include "echo.h"
 #include "livevoice.h"
 
 #include <QByteArray>
@@ -111,6 +112,7 @@ private:
     bool m_silent = false;
     bool m_speaking = false;
     bool m_personSpoke = false;
+    std::unique_ptr<EchoCanceller> m_echo; // the voice taken out of the microphone
     QByteArray m_mic;
     QTimer m_gather;    // the offer goes when gathering is done, or 1.5 s in (0.3 s after the first candidate)
     QTimer m_openWait;  // session.started within 20 s of the answer

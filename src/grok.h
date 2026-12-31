@@ -13,6 +13,9 @@
 #include <QTimer>
 #include <QUrl>
 
+#include <memory>
+
+#include "echo.h"
 #include "livevoice.h"
 
 #include <functional>
@@ -147,6 +150,7 @@ private:
     bool m_silent = false;
     bool m_closing = false;
     bool m_speaking = false;
+    std::unique_ptr<EchoCanceller> m_echo; // the voice taken out of the microphone
     QByteArray m_mic;    // microphone pieces waiting for ~100 ms
     QTimer m_openWait;   // session.created within 15 s
     QTimer m_setupWait;  // session.updated within 5 s of the setup
