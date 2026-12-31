@@ -295,6 +295,44 @@ void SessionModel::set(const QList<Sessions::Row> &rows, const QHash<QString, QS
         dated = capped;
     }
     std::stable_sort(archived.begin(), archived.end(), newest);
+    if (m_chatOrder) {
+        // Manual lays each group's chats out in your order, a group at a time, so the date headings stay in time order
+        // and a chat stays in its project (HQ's SessionManualOrder).
+        const auto groupKey = [&](const Sessions::Row &row) {
+            return row.more ? QStringLiteral("\n") + row.moreGroup
+                 : !groupOf.isEmpty() ? groupOf.value(chatKey(row), QObject::tr("Home"))
+                 : flat ? QString() : Sessions::groupOf(row.lastActive, now);
+        };
+        const auto arrange = [&](const QList<Sessions::Row> &list, bool grouped) {
+            QList<Sessions::Row> out;
+            for (qsizetype start = 0; start < list.size();) {
+                qsizetype end = start + 1;
+                if (grouped)
+                    while (end < list.size() && !list.at(end).more && groupKey(list.at(end)) == groupKey(list.at(start)))
+                        ++end;
+                else
+                    end = list.size();
+                if (list.at(start).more) {
+                    out.append(list.at(start));
+                    start = end;
+                    continue;
+                }
+                QStringList keys;
+                QHash<QString, Sessions::Row> byKey;
+                for (qsizetype i = start; i < end; ++i) {
+                    keys << orderKey(list.at(i));
+                    byKey.insert(keys.last(), list.at(i));
+                }
+                for (const QString &key : BotOrder::ordered(keys, *m_chatOrder))
+                    out.append(byKey.value(key));
+                start = end;
+            }
+            return out;
+        };
+        pinned = arrange(pinned, false);
+        dated = arrange(dated, true);
+        archived = arrange(archived, false);
+    }
     m_rows = pinned + dated + archived + hits;
     m_sections.clear();
     for (const Sessions::Row &row : std::as_const(m_rows))
@@ -307,6 +345,56 @@ void SessionModel::set(const QList<Sessions::Row> &rows, const QHash<QString, QS
                                  : Sessions::groupOf(row.lastActive, now));
     endResetModel();
     emit countChanged();
+}
+
+QStringList SessionModel::drawnOrder() const {
+    QStringList out;
+    for (const Sessions::Row &row : m_rows)
+        if (!row.more && !row.hit)
+            out << orderKey(row);
+    return out;
+}
+
+QVariantList SessionModel::rowMoves(const QString &profile, const QString &id) const {
+    QVariantList out;
+    if (!m_chatOrder)
+        return out;
+    for (qsizetype i = 0; i < m_rows.size(); ++i) {
+        const Sessions::Row &row = m_rows.at(i);
+        if (row.more || row.hit || row.id != id || row.profile != profile)
+            continue;
+        const auto sameGroup = [&](qsizetype j) {
+            return j >= 0 && j < m_rows.size() && !m_rows.at(j).more && !m_rows.at(j).hit && m_sections.value(j) == m_sections.value(i);
+        };
+        if (sameGroup(i - 1))
+            out << -1;
+        if (sameGroup(i + 1))
+            out << 1;
+        break;
+    }
+    return out;
+}
+
+void SessionModel::moveRow(const QString &profile, const QString &id, int delta) {
+    if (!m_chatOrder || !rowMoves(profile, id).contains(delta))
+        return;
+    qsizetype at = -1;
+    for (qsizetype i = 0; i < m_rows.size() && at < 0; ++i)
+        if (!m_rows.at(i).more && m_rows.at(i).id == id && m_rows.at(i).profile == profile)
+            at = i;
+    qsizetype start = at, end = at + 1;
+    while (start > 0 && !m_rows.at(start - 1).more && !m_rows.at(start - 1).hit && m_sections.value(start - 1) == m_sections.value(at))
+        --start;
+    while (end < m_rows.size() && !m_rows.at(end).more && !m_rows.at(end).hit && m_sections.value(end) == m_sections.value(at))
+        ++end;
+    QStringList group;
+    for (qsizetype i = start; i < end; ++i)
+        group << orderKey(m_rows.at(i));
+    group.move(at - start, at - start + delta);
+    QStringList order = BotOrder::placed(group, *m_chatOrder);
+    if (order.size() > 1000)
+        order = order.mid(order.size() - 1000);
+    emit chatOrderMoved(order);
 }
 
 void SessionModel::setCurrent(const QString &current) {

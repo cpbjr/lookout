@@ -1042,6 +1042,12 @@ Needs the Hermes HQ add-on with travel cards on the gateway.
 2. Quit and reopen Lookout: the stripe is still there. With HQ signed in to the same gateway elsewhere, the chat shows teal there within a minute.
 3. Choose Color › No Color: the stripe goes.
 
+## O71: Chats in your own order (Phase 7)
+
+1. Right-click a chat and choose Sort Chats By › Manual. Right-click the second chat of a day and choose Move Up: it moves above the first and stays there when the other chat gets a new message.
+2. Quit and reopen Lookout: the order is the same. With HQ signed in to the same gateway elsewhere, its list shows Sort By Manual in the same order within a minute.
+3. Choose Sort Chats By › Recent Activity: the newest chat is on top again.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

@@ -1165,6 +1165,7 @@ Rectangle {
                     if (row.more)
                         return
                     rowMenu.row = row
+                    rowMenu.moves = backend.sessions.rowMoves(profile, sessionId)
                     moveMenu.targets = backend.projects.targets(profile, sessionId)
                     rowMenu.popup(row, x, y)
                 }
@@ -1259,6 +1260,7 @@ Rectangle {
                 id: rowMenu
                 objectName: "sessionMenu"
                 property var row: null
+                property var moves: []
                 property bool renameNext: false
                 onClosed: {
                     if (!renameNext)
@@ -1285,6 +1287,39 @@ Rectangle {
                     objectName: "sessionUnread"
                     text: rowMenu.row && rowMenu.row.unread ? qsTr("Mark as read") : qsTr("Mark as unread")
                     onTriggered: backend.setSessionUnread(rowMenu.row.profile, rowMenu.row.sessionId, !rowMenu.row.unread)
+                }
+                // Sort Chats By › Manual: a chat's place in its group.
+                MenuItem {
+                    objectName: "sessionMoveUp"
+                    text: qsTr("Move Up")
+                    height: visible ? implicitHeight : 0
+                    visible: rowMenu.moves.indexOf(-1) >= 0
+                    onTriggered: backend.sessions.moveRow(rowMenu.row.profile, rowMenu.row.sessionId, -1)
+                }
+                MenuItem {
+                    objectName: "sessionMoveDown"
+                    text: qsTr("Move Down")
+                    height: visible ? implicitHeight : 0
+                    visible: rowMenu.moves.indexOf(1) >= 0
+                    onTriggered: backend.sessions.moveRow(rowMenu.row.profile, rowMenu.row.sessionId, 1)
+                }
+                Menu {
+                    objectName: "sessionSortMenu"
+                    title: qsTr("Sort Chats By")
+                    MenuItem {
+                        objectName: "sessionSortRecent"
+                        text: qsTr("Recent Activity")
+                        checkable: true
+                        checked: !backend.chatsManual
+                        onTriggered: backend.chatsManual = false
+                    }
+                    MenuItem {
+                        objectName: "sessionSortManual"
+                        text: qsTr("Manual")
+                        checkable: true
+                        checked: backend.chatsManual
+                        onTriggered: backend.chatsManual = true
+                    }
                 }
                 Menu {
                     id: colorMenu

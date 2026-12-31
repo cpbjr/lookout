@@ -358,6 +358,8 @@ class Backend : public QObject {
     Q_PROPERTY(bool showArchived READ showArchived WRITE setShowArchived NOTIFY sessionsChanged)
     // Every chat, grouped under its project (Home last) instead of by date.
     Q_PROPERTY(bool groupByProject READ groupByProject WRITE setGroupByProject NOTIFY sessionsChanged)
+    // Sort Chats By › Manual: the chats in your own order (HQ's chatOrder), else Recent Activity.
+    Q_PROPERTY(bool chatsManual READ chatsManual WRITE setChatsManual NOTIFY sessionsChanged)
     // Only this bot's chats on the Chats side, or every bot's when empty.
     Q_PROPERTY(QString sessionBotFilter READ sessionBotFilter WRITE setSessionBotFilter NOTIFY sessionsChanged)
     // The chat in the window: its name, unless it's the bot's own chat.
@@ -690,6 +692,8 @@ public:
     bool showArchived() const { return m_showArchived; }
     void setShowArchived(bool show);
     bool groupByProject() const { return m_groupByProject; }
+    bool chatsManual() const;
+    void setChatsManual(bool manual);
     void setGroupByProject(bool group);
     QString sessionBotFilter() const { return m_sessionBotFilter; }
     void setSessionBotFilter(const QString &profile);
@@ -1232,6 +1236,10 @@ private:
     QJsonObject m_botOrders;
     // Chat colours, per gateway: {name: {key: swatch}} (settings.json "chat_colors"), keyed as HQ keys them.
     QJsonObject m_chatColors;
+    // Sort By › Manual, per gateway: {name: {manual, order}} (settings.json "chat_orders").
+    QJsonObject m_chatOrders;
+    QStringList chatOrder() const;
+    void keepChatOrder(bool manual, const QStringList &order);
     QJsonObject chatColors() const { return m_chatColors.value(m_config.name).toObject(); }
     void setChatColors(const QJsonObject &colors);
     bool m_adoptingBots = false;

@@ -2252,6 +2252,61 @@ private slots:
         QCOMPARE(gateway.state().value("created").toArray().size(), 1);
     }
 
+    void chatsKeepYourOwnOrderAsHQ() {
+        const QDateTime now = QDateTime::currentDateTime();
+        const auto row = [&](const char *id, int minutesAgo) {
+            Sessions::Row r;
+            r.id = id;
+            r.profile = "default";
+            r.title = id;
+            r.lastActive = double(now.addSecs(-60 * minutesAgo).toSecsSinceEpoch());
+            return r;
+        };
+        const QList<Sessions::Row> rows{row("a", 1), row("b", 2), row("c", 3)};
+        const auto order = [](const SessionModel &model) {
+            QStringList out;
+            for (const Sessions::Row &r : model.rows())
+                out << r.id;
+            return out;
+        };
+        SessionModel model;
+        QSignalSpy moved(&model, &SessionModel::chatOrderMoved);
+        model.set(rows, {}, {}, now);
+        QCOMPARE(order(model), (QStringList{"a", "b", "c"}));
+        QVERIFY(model.rowMoves("default", "b").isEmpty()); // Recent Activity: nothing to move
+        model.setChatOrder(model.drawnOrder());
+        model.set(rows, {}, {}, now);
+        QCOMPARE(model.rowMoves("default", "a"), (QVariantList{1}));
+        model.moveRow("default", "c", -1);
+        QCOMPARE(moved.count(), 1);
+        const QStringList saved = moved.first().first().toStringList();
+        QCOMPARE(saved, (QStringList{"default\x1f" "a", "default\x1f" "c", "default\x1f" "b"}));
+        model.setChatOrder(saved);
+        model.set(QList<Sessions::Row>{row("n", 0)} + rows, {}, {}, now);
+        QCOMPARE(order(model), (QStringList{"n", "a", "c", "b"})); // a newer chat it doesn't name goes on top
+
+        // Through the gateway: HQ's Manual and order come in, and a move here goes back up.
+        QTemporaryDir dir;
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/sync", {{"meta", QJsonObject{{"hermes-hq-sync.sessions", QJsonObject{{"v", 1}, {"at", 1000}, {"by", "iPhone"},
+            {"data", QJsonObject{{"sortBy", "manual"}, {"chatOrder", QJsonArray{"default\x1f" "x", "default\x1f" "y"}}}}}}}}});
+        Backend backend;
+        backend.setSettingsPath(dir.path() + "/settings.json");
+        backend.gatewaySync()->setDelay(50);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.chatsManual(), 5000);
+        const auto data = [&] {
+            return gateway.post("/__fixture/sync").value("meta").toObject().value("hermes-hq-sync.sessions").toObject().value("data").toObject();
+        };
+        backend.setChatsManual(false);
+        QTRY_COMPARE_WITH_TIMEOUT(data().value("sortBy").toString(), QString("updated"), 5000);
+        QCOMPARE(data().value("chatOrder").toArray().first().toString(), QString("default\x1f" "x")); // kept for later
+        backend.setChatsManual(true);
+        QTRY_COMPARE_WITH_TIMEOUT(data().value("sortBy").toString(), QString("manual"), 5000);
+    }
+
     void botsKeepYourOwnOrdersAsHQ() {
         // HQ's own rules (PinOrder, BotRowOrder).
         QCOMPARE(BotOrder::nextPins({"x", "a", "b"}, {"a", "b"}, {"b", "a"}), (QStringList{"x", "b", "a"})); // x out of view keeps its place

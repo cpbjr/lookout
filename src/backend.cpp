@@ -1015,6 +1015,14 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
                     else if (remote.isEmpty() || remote == u"project")
                         doc.insert("groupBy", QStringLiteral("date"));
                     doc.insert("colors", chatColors());
+                    if (const QStringList order = chatOrder(); !order.isEmpty() || doc.contains("chatOrder"))
+                        doc.insert("chatOrder", QJsonArray::fromStringList(order));
+                    // HQ's Sort By: Manual is HQ's "manual"; HQ's other sorts read here as Recent Activity.
+                    const QString sort = m_sessionsSynced.value("sortBy").toString();
+                    if (chatsManual())
+                        doc.insert("sortBy", QStringLiteral("manual"));
+                    else if (sort.isEmpty() || sort == u"manual")
+                        doc.insert("sortBy", QStringLiteral("updated"));
                     return QJsonValue(doc);
                 },
                 [this](const QJsonValue &data, GatewaySync::Merge merge, const QJsonValue &) {
@@ -1036,10 +1044,23 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
                     }
                     if (merge != GatewaySync::Merge::Rebase || !remoteColors.isEmpty())
                         setChatColors(colors);
+                    if (merge != GatewaySync::Merge::Rebase) {
+                        // The gateway's order first, then this computer's chats it doesn't name.
+                        QStringList order;
+                        for (const QJsonValue &v : m_sessionsSynced.value("chatOrder").toArray())
+                            if (v.isString() && !order.contains(v.toString()))
+                                order << v.toString();
+                        for (const QString &key : chatOrder())
+                            if (!order.contains(key))
+                                order << key;
+                        const QString sort = m_sessionsSynced.value("sortBy").toString();
+                        keepChatOrder(sort.isEmpty() ? chatsManual() : sort == u"manual", order);
+                    }
                     m_adoptingSessions = false;
                 },
                 [this](const QJsonValue &) {
-                    return !m_projects.hasSyncedChoices() && !m_groupByProject && chatColors().isEmpty()
+                    return !m_projects.hasSyncedChoices() && !m_groupByProject && chatColors().isEmpty() && !chatsManual()
+                        && chatOrder().isEmpty()
                         && m_sessionsSynced.isEmpty();
                 }});
     connect(&m_projects, &ProjectList::settingsChanged, this, [this] {
@@ -1057,6 +1078,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
                 [](const QJsonValue &v) {
                     return v.toObject().value("pinOrder").toArray().isEmpty() && !v.toObject().value("rowOrder").isArray();
                 }});
+    connect(&m_sessionModel, &SessionModel::chatOrderMoved, this, [this](const QStringList &order) { keepChatOrder(true, order); });
     connect(&m_botModel, &BotModel::ordersChanged, this, [this] {
         keepBotOrders();
         if (!m_adoptingBots)
@@ -4394,6 +4416,7 @@ void Backend::readSettings() {
     m_projects.setSaved(settings.value("projects").toObject());
     m_botOrders = settings.value("bot_orders").toObject();
     m_chatColors = settings.value("chat_colors").toObject();
+    m_chatOrders = settings.value("chat_orders").toObject();
     applyBotOrders();
     m_providersPage.setSaved(settings.value("providers").toObject());
     m_tiles.setSaved(settings.value("tiles").toObject());
@@ -4459,6 +4482,44 @@ void Backend::rememberChat() {
         m_rememberedChats.insert(m_config.name, {m_profile, chat});
     }
     writeSettings();
+}
+
+bool Backend::chatsManual() const { return m_chatOrders.value(m_config.name).toObject().value("manual").toBool(); }
+
+QStringList Backend::chatOrder() const {
+    QStringList out;
+    for (const QJsonValue &v : m_chatOrders.value(m_config.name).toObject().value("order").toArray())
+        out << v.toString();
+    return out;
+}
+
+void Backend::keepChatOrder(bool manual, const QStringList &order) {
+    if (m_config.name.isEmpty())
+        return;
+    QJsonObject saved;
+    if (manual)
+        saved.insert("manual", true);
+    if (!order.isEmpty())
+        saved.insert("order", QJsonArray::fromStringList(order.mid(qMax<qsizetype>(0, order.size() - 1000))));
+    if (saved == m_chatOrders.value(m_config.name).toObject())
+        return;
+    if (saved.isEmpty())
+        m_chatOrders.remove(m_config.name);
+    else
+        m_chatOrders.insert(m_config.name, saved);
+    if (!m_readingSettings)
+        writeSettings();
+    showSessions();
+    emit sessionsChanged();
+    if (!m_adoptingSessions)
+        m_sync.changed(QStringLiteral("sessions"));
+}
+
+void Backend::setChatsManual(bool manual) {
+    if (manual == chatsManual())
+        return;
+    // Manual keeps every chat where it is now; Recent Activity keeps your order for when you come back to it.
+    keepChatOrder(manual, manual ? m_sessionModel.drawnOrder() : chatOrder());
 }
 
 void Backend::setChatColors(const QJsonObject &colors) {
@@ -4595,6 +4656,10 @@ void Backend::writeSettings() {
         settings.remove("tiles");
     else
         settings.insert("tiles", tiles);
+    if (m_chatOrders.isEmpty())
+        settings.remove("chat_orders");
+    else
+        settings.insert("chat_orders", m_chatOrders);
     if (m_chatColors.isEmpty())
         settings.remove("chat_colors");
     else
@@ -6773,6 +6838,7 @@ void Backend::paintSessions() {
             groupOrder = {Coding::title(Coding::Bucket::NeedsYou), Coding::title(Coding::Bucket::Ready),
                           Coding::title(Coding::Bucket::Active), Coding::title(Coding::Bucket::Done)};
         }
+        m_sessionModel.setChatOrder(chatsManual() ? std::optional<QStringList>(chatOrder()) : std::nullopt);
         m_sessionModel.set(listed, m_botNames, current, QDateTime::currentDateTime(), groupOf, groupOrder, flat,
                            m_expandedGroups, m_groupByProject && selected.isEmpty() ? 5 : 0);
         return;

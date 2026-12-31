@@ -100,14 +100,26 @@ public:
              const QHash<QString, QString> &groupOf = {}, const QStringList &groupOrder = {}, bool flat = false,
              const QSet<QString> &expandedGroups = {}, int groupLimit = 0);
     const QList<Sessions::Row> &rows() const { return m_rows; }
+    // Sort By › Manual (HQ's chatOrder, "profile\x1Fid" keys, top first): each group draws its chats in that order;
+    // nullopt is Recent Activity. Takes effect at the next set().
+    void setChatOrder(const std::optional<QStringList> &order) { m_chatOrder = order; }
+    static QString orderKey(const Sessions::Row &row) { return row.profile + QChar(0x1F) + row.id; }
+    // Every chat on the list as drawn, for Manual to start from.
+    QStringList drawnOrder() const;
+    // Move Up (-1) and Move Down (+1) within a chat's group, under Manual, each only with a neighbour there.
+    Q_INVOKABLE QVariantList rowMoves(const QString &profile, const QString &id) const;
+    Q_INVOKABLE void moveRow(const QString &profile, const QString &id, int delta);
     void setCurrent(const QString &current);
     // Its dot off, in place, so the list doesn't move under the pointer.
     void markRead(const QString &profile, const QString &id);
 
 signals:
+    // A move under Manual: the new order, for the backend to keep and draw.
+    void chatOrderMoved(const QStringList &order);
     void countChanged();
 
 private:
+    std::optional<QStringList> m_chatOrder;
     QList<Sessions::Row> m_rows;
     QStringList m_sections;
     QHash<QString, QString> m_botNames;
