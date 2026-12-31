@@ -1150,6 +1150,8 @@ private:
     // request id; a gateway without the fence takes the plain write, and a conflict reads again once.
     void sessionWrite(const QByteArray &method, const QString &profile, const QString &id, const QJsonObject &fields,
                       std::function<void(bool ok, const QString &error)> done, bool again = false);
+    // Sets up live screen sharing on a Mac: opens the bot's chat, attaches the bundled installer and queues the prompt.
+    void requestScreenSetup(const QString &profile, bool resume, std::function<void(const QString &)> done);
     SessionModel m_sessionModel;
     bool m_sessionsLoading = false;
     QString m_sessionsError;
