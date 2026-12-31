@@ -43,6 +43,7 @@
 #include "secretstore.h"
 #include "steps.h"
 #include "transcript.h"
+#include "cron.h"
 
 namespace {
 // The newest messages kept for a chat: enough to fill a window in HQ's sizing (spec 03, §7.2.1).
@@ -617,6 +618,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     connect(&m_groups, &GroupRooms::openChanged, this, [this] {
         if (!m_groups.openKey().isEmpty()) {
             m_jobs.hide();
+            m_briefs.hide();
             m_kanban.hide();
             m_tasks.hide();
             m_tiles.hide();
@@ -646,6 +648,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_screen.close();
             m_groups.close();
             m_jobs.hide();
+            m_briefs.hide();
             m_artifacts.hide();
             m_capabilities.hide();
             m_settings.hide();
@@ -657,6 +660,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_screen.close();
             m_groups.close();
             m_jobs.hide();
+            m_briefs.hide();
             m_kanban.hide();
             m_tasks.hide();
             m_artifacts.hide();
@@ -1010,6 +1014,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_screen.close();
             m_groups.close();
             m_jobs.hide();
+            m_briefs.hide();
             m_kanban.hide();
             m_artifacts.hide();
             m_capabilities.hide();
@@ -1026,6 +1031,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_screen.close();
             m_groups.close();
             m_jobs.hide();
+            m_briefs.hide();
             m_kanban.hide();
             m_tasks.hide();
             m_tiles.hide();
@@ -1039,6 +1045,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_screen.close();
             m_groups.close();
             m_jobs.hide();
+            m_briefs.hide();
             m_kanban.hide();
             m_tasks.hide();
             m_tiles.hide();
@@ -1093,6 +1100,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_screen.close();
             m_groups.close();
             m_jobs.hide();
+            m_briefs.hide();
             m_kanban.hide();
             m_tasks.hide();
             m_tiles.hide();
@@ -1351,6 +1359,22 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         emit notice(Diagnostics::failed(title + QStringLiteral(": ") + reason));
     });
     connect(&m_jobs, &JobsPage::openChat, this, [this](const QString &profile, const QString &id) { openChat(profile, id); });
+    connect(&m_briefs, &BriefsPage::openChat, this, [this](const QString &profile, const QString &id) { openChat(profile, id); });
+    // Briefs takes the chat's place as Jobs does.
+    connect(&m_briefs, &BriefsPage::shownChanged, this, [this] {
+        if (m_briefs.shown()) {
+            m_browserWatch.close();
+            m_screen.close();
+            m_groups.close();
+            m_jobs.hide();
+            m_kanban.hide();
+            m_tasks.hide();
+            m_tiles.hide();
+            m_artifacts.hide();
+            m_capabilities.hide();
+            m_settings.hide();
+        }
+    });
     connect(&m_jobs, &JobsPage::openInboxChat, this, [this](const QString &profile, const QString &id, const QString &title, bool running) {
         if (openChat(profile, id)) {
             m_inboxLockId = id;
@@ -1863,8 +1887,7 @@ void Backend::readHistory() {
             m_rows = page.value("messages").toArray();
             QList<MessageModel::Message> messages;
             for (const Transcript::Entry &entry : Transcript::fromRows(m_rows))
-                messages.append(MessageModel::Message{entry.kind, entry.text, false, entry.steps, entry.rowId, 0, entry.reactions,
-                                                      entry.attachments});
+                messages.append(messageFrom(entry));
             m_messages.reset(messages);
             m_historyEntries = int(messages.size());
             m_liveRows = 0;
@@ -1943,9 +1966,7 @@ void Backend::loadOlder() {
                     m_messages.setSteps(0, seam.steps);
             }
             for (int i = added - 1; i >= 0; --i)
-                m_messages.insert(0, MessageModel::Message{entries.at(i).kind, entries.at(i).text, false, entries.at(i).steps,
-                                                           entries.at(i).rowId, 0, entries.at(i).reactions,
-                                                           entries.at(i).attachments});
+                m_messages.insert(0, messageFrom(entries.at(i)));
             m_historyEntries = int(entries.size());
             m_rows = all;
         }
@@ -2483,6 +2504,18 @@ void Backend::runSideSlash(const QString &name, const QString &kind, const QStri
 
 QString Backend::sideChatKey() const {
     return m_profile + u'\n' + (m_storedId.isEmpty() ? m_sessionId : m_storedId);
+}
+
+MessageModel::Message Backend::messageFrom(const Transcript::Entry &entry) const {
+    if (entry.kind != QLatin1String("cron"))
+        return MessageModel::Message{entry.kind, entry.text, false, entry.steps, entry.rowId, 0, entry.reactions, entry.attachments};
+    // A scheduled job's run: its bot is the one the job is named after, else this chat's.
+    QString bot = Cron::botFor(entry.job, m_botNames);
+    if (bot.isEmpty())
+        bot = m_botName;
+    MessageModel::Message message{QStringLiteral("cron"), Cron::title(entry.job, bot, entry.text), false, {}, entry.rowId};
+    message.sideBody = entry.text;
+    return message;
 }
 
 void Backend::appendSideResult(const SideResult &result) {
@@ -3748,6 +3781,7 @@ void Backend::leaveGateway() {
     m_botModel.setPresence({}, {});
     m_groups.reset();
     m_jobs.reset();
+    m_briefs.reset();
     m_kanban.reset();
     m_tasks.reset();
     m_artifacts.reset();
@@ -6608,6 +6642,7 @@ bool Backend::openChat(const QString &profile, const QString &id) {
     m_screen.close();
     m_groups.close();
     m_jobs.hide();
+    m_briefs.hide();
     m_kanban.hide();
     m_tasks.hide();
     m_tiles.hide();
@@ -6711,6 +6746,7 @@ bool Backend::watchBrowser(const QString &profile) {
     const QString name = bot ? bot->name : wanted;
     m_groups.close();
     m_jobs.hide();
+    m_briefs.hide();
     m_kanban.hide();
     m_tasks.hide();
     m_tiles.hide();
@@ -6732,6 +6768,7 @@ bool Backend::openScreen(const QString &profile) {
     const BotModel::Bot *bot = m_botModel.find(wanted);
     m_groups.close();
     m_jobs.hide();
+    m_briefs.hide();
     m_kanban.hide();
     m_tasks.hide();
     m_tiles.hide();
@@ -6840,6 +6877,7 @@ bool Backend::openTerminal(const QString &) {
         return false;
     m_groups.close();
     m_jobs.hide();
+    m_briefs.hide();
     m_kanban.hide();
     m_artifacts.hide();
     m_capabilities.hide();
@@ -6901,6 +6939,7 @@ bool Backend::startChat(const QString &bot, const QString &cwd) {
     m_screen.close();
     m_groups.close();
     m_jobs.hide();
+    m_briefs.hide();
     m_kanban.hide();
     m_tasks.hide();
     m_tiles.hide();
@@ -7379,6 +7418,7 @@ bool Backend::openBot(const QString &profile) {
     m_screen.close();
     m_groups.close();
     m_jobs.hide();
+    m_briefs.hide();
     m_kanban.hide();
     m_tasks.hide();
     m_tiles.hide();
@@ -7932,6 +7972,7 @@ QList<Palette::Entry> Backend::paletteEntries() const {
     const bool connected = status() == QLatin1String("connected");
     // Go To: the places in the sidebar and the pages under Settings, with the web's words for them.
     out.append({"goto", "page", "jobs", {}, tr("Jobs"), {}, QStringLiteral("🕑"), {"cron", "schedule", "scheduled", "tasks"}});
+    out.append({"goto", "page", "briefs", {}, tr("Briefs"), {}, QStringLiteral("📰"), {"cron", "digest", "scheduled", "updates"}});
     out.append({"goto", "page", "tiles", {}, tr("Tiles"), {}, QStringLiteral("▣"), {"pins", "pinned", "dashboard", "widgets"}});
     if (m_tasks.available())
         out.append({"goto", "page", "tasks", {}, tr("Tasks"), {}, QStringLiteral("✓"), {"todo", "to-do", "goals", "today", "reminders"}});

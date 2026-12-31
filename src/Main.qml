@@ -580,6 +580,8 @@ ApplicationWindow {
     readonly property bool roomOpen: backend.groups.openKey.length > 0
     // So is the Jobs page.
     readonly property bool jobsOpen: backend.jobs.shown
+    // And Briefs.
+    readonly property bool briefsOpen: backend.briefs.shown
     // And the Kanban board.
     readonly property bool kanbanOpen: backend.kanban.shown
     // And Tasks.
@@ -594,7 +596,7 @@ ApplicationWindow {
     readonly property bool settingsOpen: backend.settings.shown
     // Watch Browser: a bot's live browser in the main pane.
     readonly property bool watchOpen: backend.browserWatch.open || backend.screen.open
-    readonly property bool pageOpen: jobsOpen || kanbanOpen || tasksOpen || tilesOpen || artifactsOpen || capabilitiesOpen || settingsOpen
+    readonly property bool pageOpen: jobsOpen || briefsOpen || kanbanOpen || tasksOpen || tilesOpen || artifactsOpen || capabilitiesOpen || settingsOpen
     readonly property bool sidebarOver: width < 760
     function toggleSidebar() { sidebarOpen = !sidebarOpen }
     Connections {
@@ -699,7 +701,7 @@ ApplicationWindow {
                 }
                 Label {
                     objectName: "botName"
-                    text: win.settingsOpen ? ({"diagnostics": qsTr("Diagnostics"), "status": qsTr("Status & Maintenance"), "usage": qsTr("Usage"), "spawn": qsTr("Spawn Tree"), "profiles": qsTr("Bot Profiles"), "providers": qsTr("Providers"), "subagents": qsTr("Subagents"), "passwords": qsTr("Passwords"), "webhooks": qsTr("Webhooks"), "messaging": qsTr("Messaging"), "voice": qsTr("Voice"), "starmap": qsTr("Star Map"), "import": qsTr("Import Sessions"), "files": qsTr("Files"), "review": backend.settings.fromChat ? qsTr("Changes") : qsTr("Review"), "terminal": qsTr("Terminal")}[backend.settings.section] || qsTr("Settings")) : win.watchOpen ? (backend.screen.open ? backend.screen.title : qsTr("Watch Browser")) : win.capabilitiesOpen ? (backend.capabilities.tab === "connect" ? backend.connectApps.pageTitle : qsTr("Capabilities")) : win.artifactsOpen ? qsTr("Artifacts") : win.kanbanOpen ? qsTr("Kanban") : win.tasksOpen ? qsTr("Tasks") : win.tilesOpen ? qsTr("Tiles") : win.jobsOpen ? (backend.jobs.inboxShown ? qsTr("Inbox") : qsTr("Jobs")) : win.roomOpen ? backend.groups.openName : backend.botName.length > 0 ? backend.botName : "Lookout"
+                    text: win.settingsOpen ? ({"diagnostics": qsTr("Diagnostics"), "status": qsTr("Status & Maintenance"), "usage": qsTr("Usage"), "spawn": qsTr("Spawn Tree"), "profiles": qsTr("Bot Profiles"), "providers": qsTr("Providers"), "subagents": qsTr("Subagents"), "passwords": qsTr("Passwords"), "webhooks": qsTr("Webhooks"), "messaging": qsTr("Messaging"), "voice": qsTr("Voice"), "starmap": qsTr("Star Map"), "import": qsTr("Import Sessions"), "files": qsTr("Files"), "review": backend.settings.fromChat ? qsTr("Changes") : qsTr("Review"), "terminal": qsTr("Terminal")}[backend.settings.section] || qsTr("Settings")) : win.watchOpen ? (backend.screen.open ? backend.screen.title : qsTr("Watch Browser")) : win.capabilitiesOpen ? (backend.capabilities.tab === "connect" ? backend.connectApps.pageTitle : qsTr("Capabilities")) : win.artifactsOpen ? qsTr("Artifacts") : win.kanbanOpen ? qsTr("Kanban") : win.tasksOpen ? qsTr("Tasks") : win.tilesOpen ? qsTr("Tiles") : win.jobsOpen ? (backend.jobs.inboxShown ? qsTr("Inbox") : qsTr("Jobs")) : win.briefsOpen ? qsTr("Briefs") : win.roomOpen ? backend.groups.openName : backend.botName.length > 0 ? backend.botName : "Lookout"
                     font.pixelSize: 20
                     font.bold: true
                 }
@@ -1026,7 +1028,7 @@ ApplicationWindow {
                         required property bool quiet
                         visible: !quiet
                         // A /btw or /bg result: one line that opens on its answer.
-                        readonly property bool sideResult: kind === "btw" || kind === "background"
+                        readonly property bool sideResult: kind === "btw" || kind === "background" || kind === "cron"
                         property bool sideToggled: false
                         property bool sideToggledValue: false
                         readonly property bool sideExpanded: sideToggled ? sideToggledValue : sideOpen
@@ -1156,7 +1158,7 @@ ApplicationWindow {
                                     contentItem: RowLayout {
                                         spacing: 6
                                         Label {
-                                            text: row.kind === "btw" ? "💬" : "⏳"
+                                            text: row.kind === "btw" ? "💬" : row.kind === "cron" ? "🕒" : "⏳"
                                             color: theme.colors.muted
                                         }
                                         Label {
@@ -1633,6 +1635,11 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 visible: win.jobsOpen
+            }
+            BriefsView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                visible: win.briefsOpen
             }
             KanbanView {
                 Layout.fillWidth: true

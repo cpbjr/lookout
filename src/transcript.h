@@ -20,6 +20,8 @@ struct Entry {
     QJsonArray reactions = {};
     // A user row's photos and files, from its @image: and @file: lines: [{kind, name, path}].
     QJsonArray attachments = {};
+    // "cron": a scheduled job's run (cron.h), its words in text; the job's name here.
+    QString job = {};
 };
 
 // The stored rows of a chat (GET /api/sessions/{id}/messages) as the chat shows them, folded as HQ

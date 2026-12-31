@@ -999,6 +999,18 @@ Needs the Hermes HQ add-on with travel cards on the gateway.
 2. Click a choice without a ready reply: the card reads "You answered: …", and the bot goes on.
 3. When a choice has a ready reply, click it, check the reply, and click Send: the card reads "Reply approved".
 
+## O64: Scheduled runs in the chat (Phase 7)
+
+1. Open a chat that a scheduled job writes into. Each run reads as one line with a clock, such as "Inbox watch: 1 new inbound email", with no bracketed wrapper.
+2. Click the line: the whole report opens under it.
+3. A job that asks you questions shows them as the bot's own message.
+
+## O65: Briefs (Phase 7)
+
+1. Click Briefs in the sidebar. Each scheduled job that has run shows with its latest reports, newest first.
+2. After a job runs again, click Refresh: the job shows a count, and the new report has a coloured edge.
+3. Click Open Chat on a report: its run opens as a chat, and the count goes down.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

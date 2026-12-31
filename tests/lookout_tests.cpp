@@ -56,6 +56,8 @@
 #include "travel.h"
 #include "drafts.h"
 #include "asks.h"
+#include "cron.h"
+#include "briefs.h"
 #include "steps.h"
 #include "controlserver.h"
 #include "find.h"
@@ -1375,6 +1377,110 @@ private slots:
         QVERIFY(fixed.at(0).toMap().value("piece").toInt() > 0);
         QVERIFY(backend.find("npm test").isEmpty());
         QVERIFY(backend.find(" ").isEmpty());
+    }
+
+    void briefsGroupWhatJobsReported() {
+        QVERIFY(Briefs::quietPeers("Inbox: nothing new today.", "Inbox:  Nothing new today"));
+        QVERIFY(!Briefs::quietPeers("Inbox: nothing new.", "Three new mails from Dana about the invoice, the pilot and Friday."));
+        const QList<Briefs::Row> rows = Briefs::collapse({Briefs::Entry{"a", "J", "New: 3 mails"}, Briefs::Entry{"b", "J", "All quiet."},
+                                                          Briefs::Entry{"c", "J", "All quiet"}, Briefs::Entry{"d", "J", "all quiet."}});
+        QCOMPARE(rows.size(), 2);
+        QCOMPARE(rows.at(1).entries.size(), 3);
+        QCOMPARE(Briefs::reportFromRows(QJsonArray{QJsonObject{{"id", 1}, {"role", "user"}, {"content", "Run the inbox watch"}},
+                                                   QJsonObject{{"id", 2}, {"role", "assistant"}, {"content", "2 new mails."}},
+                                                   QJsonObject{{"id", 3}, {"role", "assistant"}, {"content", "[SILENT]"}}}),
+                 QString("2 new mails."));
+
+        QSettings().remove("briefs");
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const auto run = [](const QString &id, int at) {
+            return QJsonObject{{"id", id}, {"source", "cron"}, {"title", "Inbox watch"}, {"preview", "[Cron delivery: inbox-watch]\npreview"},
+                               {"started_at", at}, {"last_active", at}, {"message_count", 2}};
+        };
+        const auto chat = [](const QString &words) {
+            return QJsonObject{{"messages", QJsonArray{QJsonObject{{"role", "user"}, {"content", "Check the inbox"}},
+                                                       QJsonObject{{"role", "assistant"}, {"content", words}}}}};
+        };
+        gateway.post("/__fixture/chats", {{"run1", chat("Nothing new.")}, {"run2", chat("Nothing new")}, {"run3", chat("3 new mails from Dana.")}});
+        const QJsonObject job{{"id", "j1"}, {"name", "inbox-watch"}, {"prompt", "Check"}, {"enabled", true}, {"state", "scheduled"},
+                              {"schedule", QJsonObject{{"kind", "cron"}, {"expr", "0 * * * *"}}}, {"deliver", "local"},
+                              {"profile", "default"}, {"last_run_at", "2026-12-31T09:00:00Z"}};
+        QJsonObject withRuns = job;
+        withRuns.insert("runs", QJsonArray{run("run2", 1798707600), run("run1", 1798704000)});
+        gateway.post("/__fixture/jobs", {{"jobs", QJsonArray{withRuns}}});
+        Backend backend;
+        BriefsPage *briefs = backend.briefs();
+        QSignalSpy opened(briefs, &BriefsPage::openChat);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        briefs->show();
+        QTRY_VERIFY_WITH_TIMEOUT(!briefs->loading() && briefs->groups().size() == 1, 5000);
+        // The first look takes what has run as read; the two quiet runs fold into one line.
+        QCOMPARE(briefs->unread(), 0);
+        QVariantMap group = briefs->groups().first().toMap();
+        QCOMPARE(group.value("job").toString(), QString("Inbox watch"));
+        QCOMPARE(group.value("rows").toList().size(), 1);
+        QCOMPARE(group.value("rows").toList().first().toMap().value("summary").toString(), QString("Inbox watch · 2 runs · quiet"));
+        QVERIFY(group.value("rows").toList().first().toMap().value("entries").toList().first().toMap().value("full").toBool());
+
+        // A new run reads as unread, with its whole report, until it is opened.
+        withRuns.insert("runs", QJsonArray{run("run3", 1798711200), run("run2", 1798707600), run("run1", 1798704000)});
+        gateway.post("/__fixture/jobs", {{"jobs", QJsonArray{withRuns}}});
+        briefs->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(briefs->unread(), 1, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!briefs->loading(), 5000);
+        group = briefs->groups().first().toMap();
+        QCOMPARE(group.value("unread").toInt(), 1);
+        const QVariantMap newest = group.value("rows").toList().first().toMap().value("entry").toMap();
+        QVERIFY(newest.value("body").toString().contains("3 new mails from Dana."));
+        briefs->openRun(newest.value("id").toString());
+        QCOMPARE(briefs->unread(), 0);
+        QCOMPARE(opened.size(), 1);
+        QCOMPARE(opened.first().at(1).toString(), QString("run3"));
+        QVERIFY(!backend.jobs()->shown());
+        QSettings().remove("briefs");
+    }
+
+    void cronRunsFoldAsHQDoes() {
+        // The three wrappers, the job id and rule under one, and the footer the gateway adds.
+        auto d = Cron::parse("[Cron delivery: Morning brief]\n(job_id: abc)\n---\nAll quiet.\n\nTo stop or manage this job, send me a new message.");
+        QVERIFY(d);
+        QCOMPARE(d->job, QString("Morning brief"));
+        QCOMPARE(d->body, QString("All quiet."));
+        QCOMPARE(Cron::parse("Cronjob Response: inbox-watch\n1 new")->job, QString("inbox-watch"));
+        QCOMPARE(Cron::parse("  [Cronjob \"Scout digest\" output at 9:00]\nHi")->job, QString("Scout digest"));
+        QVERIFY(!Cron::parse("Morning brief: All quiet."));
+        QCOMPARE(Cron::humanJobTitle("morning-seo-api-triage"), QString("Morning SEO API triage"));
+        QCOMPARE(Cron::jobName("northwind-inbox-watch", "Northwind"), QString("Inbox watch"));
+        QCOMPARE(Cron::jobName("Scout", "Scout"), QString("Scout"));
+        QCOMPARE(Cron::withoutJobLead("Inbox watch: 1 new inbound email", "inbox-watch"), QString("1 new inbound email"));
+        QCOMPARE(Cron::title("inbox-watch", "Hermes", "Inbox watch: **1 new** [mail](https://example.com)\n\n- from Dana"),
+                 QString("Inbox watch: 1 new mail from Dana"));
+        const QHash<QString, QString> roster{{"default", "Hermes"}, {"scout", "Scout"}, {"scout-pro", "Scout Pro"}};
+        QCOMPARE(Cron::botFor("Scout Pro morning brief", roster), QString("Scout Pro"));
+        QCOMPARE(Cron::botFor("Scoutmaster", roster), QString());
+        QVERIFY(Cron::asksQuestions("Morning context questions", "Where are you today?"));
+        QVERIFY(Cron::asksQuestions("Check-in", "1. Busy today?\n2. Any calls?"));
+        QVERIFY(!Cron::asksQuestions("Check-in", "Read https://example.com/?a=1"));
+        QVERIFY(Cron::replyRepeats("Where are you today?", "Where are you working today?"));
+
+        // In the chat: a run is one line, a silent run nothing, a run that asks you questions the bot's bubble.
+        const QJsonArray history{
+            QJsonObject{{"id", 1}, {"role", "user"}, {"content", "[Cron delivery: inbox-watch]\nInbox watch: 1 new inbound email"}},
+            QJsonObject{{"id", 2}, {"role", "assistant"}, {"content", "[Cron delivery: tidy]\n[SILENT]"}},
+            QJsonObject{{"id", 3}, {"role", "user"}, {"content", "[Cron delivery: Morning questions]\nWhere are you today?"}},
+            QJsonObject{{"id", 4}, {"role", "user"}, {"content", "[Cron delivery: Evening questions]\nAll done?"}},
+            QJsonObject{{"id", 5}, {"role", "assistant"}, {"content", "Are you all done for today?"}}};
+        const QList<Transcript::Entry> entries = Transcript::fromRows(history);
+        QCOMPARE(entries.size(), 4);
+        QCOMPARE(entries.at(0).kind, QString("cron"));
+        QCOMPARE(entries.at(0).job, QString("inbox-watch"));
+        QCOMPARE(entries.at(0).text, QString("Inbox watch: 1 new inbound email"));
+        QCOMPARE(entries.at(1).kind, QString("assistant"));
+        QCOMPARE(entries.at(1).text, QString("Where are you today?"));
+        QCOMPARE(entries.at(2).kind, QString("cron")); // the reply right after asks again
+        QCOMPARE(entries.at(3).text, QString("Are you all done for today?"));
     }
 
     void tapbacksGoToTheGatewayAndComeBackWithTheHistory() {
@@ -3069,6 +3175,51 @@ private slots:
         QVERIFY(jobs->inboxItems().isEmpty());
         QCOMPARE(jobs->inboxUnread(), 0);
         QVERIFY(jobs->inboxError().isEmpty());
+    }
+
+    void windowShowsBriefs() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        QSettings().remove("briefs");
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/chats", {{"brief1", QJsonObject{{"messages", QJsonArray{
+            QJsonObject{{"role", "user"}, {"content", "Check"}}, QJsonObject{{"role", "assistant"}, {"content", "**2** new mails."}}}}}}});
+        gateway.post("/__fixture/jobs", {{"jobs", QJsonArray{QJsonObject{
+            {"id", "jb"}, {"name", "inbox-watch"}, {"prompt", "Check"}, {"enabled", true}, {"state", "scheduled"},
+            {"schedule", QJsonObject{{"kind", "cron"}, {"expr", "0 * * * *"}}}, {"deliver", "local"}, {"profile", "default"},
+            {"last_run_at", "2026-12-31T09:00:00Z"},
+            {"runs", QJsonArray{QJsonObject{{"id", "brief1"}, {"source", "cron"}, {"preview", "2 new"}, {"started_at", 1798707600}}}}}}}});
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                if (!error.toString().contains("Proxy denied"))
+                    warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QMetaObject::invokeMethod(item(window->contentItem(), "briefsPlace"), "clicked");
+        QTRY_VERIFY(item(window->contentItem(), "briefsView")->isVisible());
+        QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Briefs"));
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "brief-0-0-0"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.briefs()->loading(), 5000);
+        QMetaObject::invokeMethod(item(window->contentItem(), "brief-0-0-0-open"), "clicked");
+        QTRY_VERIFY(!item(window->contentItem(), "briefsView")->isVisible());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QSettings().remove("briefs");
     }
 
     void windowShowsCronInbox() {

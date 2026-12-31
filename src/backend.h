@@ -59,6 +59,8 @@
 #include "travel.h"
 #include "drafts.h"
 #include "asks.h"
+#include "briefs.h"
+#include "transcript.h"
 #include <QDesktopServices>
 #include "tidy.h"
 #include "speech.h"
@@ -94,7 +96,7 @@ public:
     enum Role { KindRole = Qt::UserRole + 1, TextRole, StreamingRole, MarkdownRole, PartsRole, KeyRole, RowIdRole, ReactionsRole,
                 AttachmentsRole, SideBodyRole, SideOpenRole, SideMarkdownRole, MemoRole, VoiceChatRole, QuietRole };
     struct Message {
-        QString kind; // "user", "assistant", "notice", "error", "slash", "btw" or "background"
+        QString kind; // "user", "assistant", "notice", "error", "slash", "btw", "background" or "cron"
         QString text;
         bool streaming = false;
         QJsonArray steps = {}; // an assistant turn's tool calls and thoughts (steps.h)
@@ -299,6 +301,7 @@ class Backend : public QObject {
     Q_PROPERTY(QObject *bots READ bots CONSTANT)
     Q_PROPERTY(GroupRooms *groups READ groups CONSTANT)
     Q_PROPERTY(JobsPage *jobs READ jobs CONSTANT)
+    Q_PROPERTY(BriefsPage *briefs READ briefs CONSTANT)
     Q_PROPERTY(KanbanPage *kanban READ kanban CONSTANT)
     Q_PROPERTY(TasksPage *tasks READ tasks CONSTANT)
     Q_PROPERTY(TilesPage *tiles READ tiles CONSTANT)
@@ -591,6 +594,7 @@ public:
     BotModel *bots() { return &m_botModel; }
     GroupRooms *groups() { return &m_groups; }
     JobsPage *jobs() { return &m_jobs; }
+    BriefsPage *briefs() { return &m_briefs; }
     KanbanPage *kanban() { return &m_kanban; }
     TasksPage *tasks() { return &m_tasks; }
     TilesPage *tiles() { return &m_tiles; }
@@ -1107,6 +1111,7 @@ private:
     BotModel m_botModel;
     GroupRooms m_groups{&m_client, &m_botModel};
     JobsPage m_jobs{&m_client};
+    BriefsPage m_briefs{&m_client};
     KanbanPage m_kanban{&m_client, &m_botModel};
     TasksPage m_tasks{&m_client, &m_botModel};
     TilesPage m_tiles{&m_client, &m_botModel};
@@ -1227,6 +1232,7 @@ private:
     };
     QHash<QString, QList<SideResult>> m_sideResults; // results for a chat not open now
     QString sideChatKey() const;
+    MessageModel::Message messageFrom(const Transcript::Entry &entry) const;
     void onSideComplete(const QString &type, const QJsonObject &payload);
     void appendSideResult(const SideResult &result);
     QString m_resumeWords; // /resume <words> waiting for the session list

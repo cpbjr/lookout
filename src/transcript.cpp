@@ -2,6 +2,8 @@
 // Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
 #include "transcript.h"
 
+#include "cron.h"
+
 #include "attachments.h"
 #include "steps.h"
 
@@ -399,6 +401,26 @@ QList<Entry> fromRows(const QJsonArray &rows) {
                }))
             continue;
         shown.append(entry);
+    }
+    // A scheduled job's run, mirrored into the chat: one line that opens on the report, the bot's own bubble when it
+    // asks you questions the reply right after doesn't ask again, and nothing when the run was silent.
+    for (int i = 0; i < shown.size(); ++i) {
+        Entry &entry = shown[i];
+        if ((entry.kind != QLatin1String("user") && entry.kind != QLatin1String("assistant")) || !entry.steps.isEmpty())
+            continue;
+        const auto delivery = Cron::parse(entry.text);
+        if (!delivery)
+            continue;
+        if (delivery->body == Cron::SilentBody || delivery->body.isEmpty()) {
+            shown.removeAt(i--);
+            continue;
+        }
+        const QString next = i + 1 < shown.size() && shown.at(i + 1).kind == QLatin1String("assistant") ? shown.at(i + 1).text : QString();
+        entry.kind = Cron::asksQuestions(delivery->job, delivery->body) && !Cron::replyRepeats(delivery->body, next)
+                         ? QStringLiteral("assistant") : QStringLiteral("cron");
+        entry.text = delivery->body;
+        entry.job = delivery->job;
+        entry.attachments = {};
     }
     return shown;
 }

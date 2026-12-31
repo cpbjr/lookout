@@ -152,6 +152,21 @@ Rectangle {
                 list.opened()
             }
         }
+        // Briefs: what the scheduled jobs reported, with the runs not yet opened counted.
+        ItemDelegate {
+            objectName: "briefsPlace"
+            Layout.fillWidth: true
+            highlighted: backend.briefs.shown
+            enabled: backend.status === "connected" || backend.briefs.groups.length > 0
+            topPadding: 6
+            bottomPadding: 6
+            text: "📰  " + qsTr("Briefs") + (backend.briefs.unread > 0 ? "  ·  " + backend.briefs.unread : "")
+            onClicked: {
+                const list = pane
+                backend.briefs.show()
+                list.opened()
+            }
+        }
         // Tasks and Goals, when the gateway has HQ's push add-on.
         ItemDelegate {
             objectName: "tasksPlace"
