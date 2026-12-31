@@ -605,6 +605,8 @@ std::optional<Product> lineProduct(const Item &item, const Order &order, const Q
     return made;
 }
 
+QString approveLabel(const QString &service) { return Words::tr("Approve in %1").arg(service); }
+
 QString status(State state, const Order &o) {
     switch (state) {
     case State::Waiting: return {};
@@ -716,7 +718,7 @@ QVariantMap orderView(const Order &o, const QString &callId, const Answers &answ
             {"waiting", state == State::Waiting}, {"statusText", status(state, o)},
             {"state", state == State::Waiting ? "waiting" : state == State::Approved ? "approved" : state == State::Cancelled ? "cancelled"
                       : state == State::Expired ? "expired" : "replaced"},
-            {"payLabel", service.isEmpty() ? Words::tr("Pay %1").arg(total) : Words::tr("Approve in %1").arg(service)},
+            {"payLabel", service.isEmpty() ? Words::tr("Pay %1").arg(total) : approveLabel(service)},
             {"payMessage", payMessage(o)}, {"cancelMessage", cancelMessage(o)}};
 }
 

@@ -5087,6 +5087,18 @@ private slots:
         QCOMPARE(int(a.orderStates.value("c2")), int(Shopping::State::Expired));
         a = Shopping::answers({shop, buy, old}, 1000 + 3600);
         QCOMPARE(int(a.orderStates.value("c2")), int(Shopping::State::Waiting));
+        // A Link approval address in a reply reads as what it does; others, links and code are left as written.
+        QCOMPARE(Transcript::prepareMarkdown("Tap https://app.link.com/activity/approve/abc123."),
+                 QString("Tap [Approve in Link](https://app.link.com/activity/approve/abc123)."));
+        QCOMPARE(Transcript::prepareMarkdown("Or <https://app.link.com/activity/approve/abc123>"),
+                 QString("Or [Approve in Link](https://app.link.com/activity/approve/abc123)"));
+        QCOMPARE(Transcript::prepareMarkdown("[here](https://app.link.com/activity/approve/abc123)"),
+                 QString("[here](https://app.link.com/activity/approve/abc123)"));
+        QCOMPARE(Transcript::prepareMarkdown("`https://app.link.com/activity/approve/abc123`"),
+                 QString("`https://app.link.com/activity/approve/abc123`"));
+        QCOMPARE(Transcript::prepareMarkdown("https://app.link.com/activity/approve/a/../b"),
+                 QString("https://app.link.com/activity/approve/a/../b"));
+        QCOMPARE(Transcript::prepareMarkdown("See https://example.com/x"), QString("See https://example.com/x"));
         QCOMPARE(Shopping::status(Shopping::State::Expired, *Shopping::order(orderArgs)), QString("Expired. Ask for a fresh total."));
         QVERIFY(Shopping::cardsUntold(QJsonObject{{"shoppingCards", true}}));
         QVERIFY(!Shopping::cardsUntold(QJsonObject{{"shoppingCards", true}, {"shoppingCardsShown", true}}));

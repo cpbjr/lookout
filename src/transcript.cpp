@@ -1,6 +1,7 @@
 // Lookout: HQ for Hermes agents, as a native Omarchy app.
 // Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
 #include "transcript.h"
+#include "shopping.h"
 
 #include "cron.h"
 
@@ -430,6 +431,41 @@ QList<Entry> fromRows(const QJsonArray &rows) {
     return shown;
 }
 
+namespace {
+// A Link approval address, bare or as `<https://…>`, reads as what it does ("Approve in Link"), as in HQ; the link
+// still opens it. Addresses already written as a link's target, and those inside `code`, are left alone.
+QString approvalWords(const QString &line) {
+    if (!line.contains(QLatin1String("https://")))
+        return line;
+    static const QRegularExpression address(QStringLiteral("(?<![\\(\\[\\w])<?https://[^\\s<>()\\[\\]`]+>?"));
+    QString out;
+    qsizetype at = 0;
+    QRegularExpressionMatchIterator it = address.globalMatch(line);
+    while (it.hasNext()) {
+        const QRegularExpressionMatch m = it.next();
+        if (line.left(m.capturedStart()).count(QLatin1Char('`')) % 2 == 1)
+            continue; // inside inline code
+        QString found = m.captured();
+        const bool angled = found.startsWith(QLatin1Char('<'));
+        if (angled != found.endsWith(QLatin1Char('>')))
+            continue;
+        if (angled)
+            found = found.mid(1, found.size() - 2);
+        qsizetype length = found.size();
+        while (length > 0 && QStringLiteral(".,;:!?").contains(found.at(length - 1)))
+            --length;
+        const QString url = found.left(length);
+        if (url.size() > 2048 || Shopping::approvalService(QUrl(url, QUrl::StrictMode)) != QLatin1String("Link"))
+            continue;
+        out += line.mid(at, m.capturedStart() - at);
+        out += QStringLiteral("[%1](%2)").arg(Shopping::approveLabel(QStringLiteral("Link")), url);
+        out += found.mid(length);
+        at = m.capturedEnd();
+    }
+    return at == 0 ? line : out + line.mid(at);
+}
+} // namespace
+
 QString prepareMarkdown(const QString &text) {
     static const QRegularExpression thinking(
         QStringLiteral("^[ \\t]*<(think|thinking|reasoning|thought|reasoning_scratchpad|scratchpad|analysis)>"),
@@ -487,7 +523,7 @@ QString prepareMarkdown(const QString &text) {
             continue;
         }
         if (!inFence)
-            line = inlineMath(line);
+            line = approvalWords(inlineMath(line));
         // A single newline in prose is a line break, as in HQ. Markdown's own hard break makes Qt start a
         // new block, which draws as a paragraph, so the next line joins this one after a Unicode line
         // separator instead: Qt breaks the line there and the paragraph stays one.

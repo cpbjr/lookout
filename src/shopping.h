@@ -41,6 +41,8 @@ bool cardsUntold(const QJsonObject &status);
 bool publicHttps(const QUrl &url);
 // A payment service's page where the person approves a payment: "Link" or "PayPal", or empty.
 QString approvalService(const QUrl &url);
+// "Approve in Link": what an approval page's button or link reads.
+QString approveLabel(const QString &service);
 
 enum class Stock { In, Out, Preorder, Backorder };
 
