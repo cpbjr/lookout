@@ -3,6 +3,7 @@
 #include "livewords.h"
 
 #include "gatewayclient.h"
+#include "speech.h"
 
 #include <QAudioDevice>
 #include <QAudioFormat>
@@ -107,7 +108,7 @@ void QtLiveWordsMic::stop() {
 
 // ---- The socket
 
-GatewayWords::GatewayWords(QObject *parent) : QObject(parent) {
+GatewayWords::GatewayWords(QObject *parent) : WordsListener(parent) {
     m_openWait.setSingleShot(true);
     m_openWait.setInterval(5000);
     connect(&m_openWait, &QTimer::timeout, this, [this] {
@@ -292,6 +293,154 @@ void GatewayWords::finish(const QString &words) {
     const QString key = m_key;
     // Only the gateway's final text is the take's words; what was shown while recording never is.
     const QString final = m_failed ? QString() : words;
+    cancel();
+    emit done(key, final);
+}
+
+LocalWords::LocalWords(QObject *parent) : WordsListener(parent) {
+    m_settleWait.setSingleShot(true);
+    m_settleWait.setInterval(15000); // HQ's LiveWords.settleLimit, for a 14 s window on a slow computer
+    connect(&m_settleWait, &QTimer::timeout, this, [this] { finish({}); });
+}
+
+void LocalWords::setModel(SpeechModel *model) {
+    m_model = model;
+}
+
+void LocalWords::start(const QString &, const QString &key) {
+    cancel();
+    if (!m_model || !m_model->ready() || !m_factory)
+        return;
+    m_key = key;
+    m_audio.clear();
+    m_from = m_heardTo = 0;
+    m_settledParts.clear();
+    m_pending.clear();
+    m_busy = m_stopping = m_failed = false;
+    const int generation = ++m_generation;
+    m_mic = m_factory(this);
+    connect(m_mic, &LiveWordsMic::pcm, this, [this, generation](const QByteArray &samples) {
+        if (generation != m_generation || m_stopping)
+            return;
+        m_audio += Speech::floats(samples);
+        hearMore();
+    });
+    connect(m_mic, &LiveWordsMic::failed, this, [this, generation] {
+        if (generation != m_generation)
+            return;
+        m_failed = true; // no microphone here: the gateway transcribes the recording
+        m_pending.clear();
+        show();
+    });
+    m_mic->start();
+    show();
+}
+
+void LocalWords::hearMore() {
+    if (m_busy || m_failed || m_key.isEmpty())
+        return;
+    const qsizetype unsettled = m_audio.size() - m_from;
+    const bool grew = m_audio.size() - m_heardTo >= Speech::Rate / 2;
+    if (!m_stopping && (!grew || unsettled <= 0))
+        return;
+    if (m_stopping && unsettled <= 0) {
+        finish(m_settledParts.join(QLatin1Char(' ')));
+        return;
+    }
+    QVector<float> sound = m_audio.mid(m_from);
+    qsizetype upTo = m_audio.size();
+    bool settles = m_stopping;
+    if (sound.size() > Speech::WindowSamples) {
+        sound.resize(Speech::WindowSamples);
+        const qsizetype at = Speech::cut(sound);
+        sound.resize(at);
+        upTo = m_from + at;
+        settles = true;
+    }
+    m_busy = true;
+    const int generation = m_generation;
+    m_model->hear(sound, this, [this, generation, upTo, settles](const QString &words, bool ok) {
+        heard(generation, upTo, settles, words, ok);
+    });
+}
+
+void LocalWords::heard(int generation, qsizetype upTo, bool settles, const QString &words, bool ok) {
+    if (generation != m_generation)
+        return;
+    m_busy = false;
+    if (!ok) {
+        m_failed = true;
+        m_pending.clear();
+        show();
+        if (m_stopping)
+            finish({});
+        return;
+    }
+    if (settles) {
+        if (!words.isEmpty())
+            m_settledParts << words;
+        m_from = upTo;
+        m_pending.clear();
+    } else {
+        m_pending = words;
+    }
+    m_heardTo = upTo;
+    show();
+    hearMore();
+}
+
+void LocalWords::show() {
+    QString settled = m_settledParts.join(QLatin1Char(' '));
+    QString pending = m_pending;
+    if (m_tidy) {
+        settled = m_tidy(settled);
+        pending = m_tidy(pending);
+    }
+    m_shownSettled = settled;
+    m_shownPending = pending;
+    emit changed();
+}
+
+void LocalWords::stop() {
+    if (m_key.isEmpty() || m_stopping)
+        return;
+    m_stopping = true;
+    if (m_mic)
+        m_mic->stop();
+    if (m_failed) {
+        finish({});
+        return;
+    }
+    m_settleWait.start();
+    hearMore();
+}
+
+void LocalWords::cancel() {
+    ++m_generation;
+    m_settleWait.stop();
+    if (m_mic) {
+        m_mic->stop();
+        m_mic->deleteLater();
+    }
+    m_mic = nullptr;
+    const bool was = !m_key.isEmpty();
+    m_key.clear();
+    m_audio.clear();
+    m_settledParts.clear();
+    m_pending.clear();
+    m_busy = m_stopping = m_failed = false;
+    m_shownSettled.clear();
+    m_shownPending.clear();
+    if (was)
+        emit changed();
+}
+
+void LocalWords::finish(const QString &words) {
+    if (m_key.isEmpty())
+        return;
+    const QString key = m_key;
+    // The model's words for the whole take; empty when it failed, so the gateway hears the recording.
+    const QString final = m_failed ? QString() : words.simplified();
     cancel();
     emit done(key, final);
 }

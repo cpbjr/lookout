@@ -35,6 +35,7 @@
 #include <QEventLoop>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
+#include <QMutex>
 #include <QProcess>
 #include <QTcpServer>
 #include <QUrl>
@@ -50,6 +51,7 @@
 #include "gptlive.h"
 #include "echo.h"
 #include "tidy.h"
+#include "speech.h"
 #include "steps.h"
 #include "controlserver.h"
 #include "find.h"
@@ -561,6 +563,57 @@ public:
     }
 };
 
+
+
+// A stand-in for the speech model: each half second of sound is one more word of a script, so a test knows what
+// a recording says. It says how much it heard each time, and can be told to fail.
+struct FakeHearing {
+    QMutex lock;
+    QList<qsizetype> heard;
+    bool fail = false;
+    QStringList script{"Call", "Dana", "about", "the", "roof", "before", "the", "rain", "comes", "back"};
+};
+class FakeRecognizer : public Speech::Recognizer {
+public:
+    explicit FakeRecognizer(std::shared_ptr<FakeHearing> hearing) : m_hearing(std::move(hearing)) {}
+    QString hear(const QVector<float> &samples, bool *ok) override {
+        QMutexLocker locker(&m_hearing->lock);
+        m_hearing->heard << samples.size();
+        *ok = !m_hearing->fail;
+        if (!*ok)
+            return {};
+        QStringList words;
+        for (qsizetype i = 0; i < (samples.size() + Speech::Rate / 2 - 1) / (Speech::Rate / 2); ++i)
+            words << m_hearing->script.at(i % m_hearing->script.size());
+        return words.join(' ');
+    }
+private:
+    std::shared_ptr<FakeHearing> m_hearing;
+};
+
+// Two archives laid out like sherpa-onnx's, served from files, with their SHA-256s.
+static QList<Speech::Source> fakeSpeechSources(const QString &dir) {
+    QDir().mkpath(dir + "/src/rt-1/lib");
+    QDir().mkpath(dir + "/src/rt-1/bin");
+    QDir().mkpath(dir + "/src/m-1");
+    for (const QString &file : {QString("/src/rt-1/lib/libsherpa-onnx-c-api.so"), QString("/src/rt-1/bin/sherpa-onnx"), QString("/src/m-1/tokens.txt")}) {
+        QFile f(dir + file);
+        f.open(QIODevice::WriteOnly);
+        f.write(QByteArray(4096, 'x'));
+    }
+    QList<Speech::Source> sources;
+    for (const auto &[name, inside, keep] : {std::tuple<QString, QString, QStringList>{"runtime", "rt-1", {"lib"}},
+                                             std::tuple<QString, QString, QStringList>{"model", "m-1", {}}}) {
+        const QString archive = dir + "/" + name + ".tar.bz2";
+        QProcess::execute("tar", {"-cjf", archive, "-C", dir + "/src", inside});
+        QFile f(archive);
+        f.open(QIODevice::ReadOnly);
+        const QByteArray bytes = f.readAll();
+        sources << Speech::Source{name, QUrl::fromLocalFile(archive), QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex(),
+                                  bytes.size(), inside, keep};
+    }
+    return sources;
+}
 
 // The day heading for something that many seconds old: "Today", or "Yesterday" for a run just after midnight.
 static QString dayHeading(double secondsAgo) {
@@ -4648,6 +4701,221 @@ private slots:
         // The choice is kept for this computer.
         backend.setVoiceEngine("standard");
         QCOMPARE(backend.voiceEngine(), QString("standard"));
+    }
+
+    void speechModelHearsOnThisComputer() {
+        // A take is cut at its quietest 0.2 s, between 6 s in and 2 s from its end.
+        QVector<float> loud(14 * Speech::Rate, 0.5f);
+        for (int i = 9 * Speech::Rate; i < 9 * Speech::Rate + 4000; ++i)
+            loud[i] = 0.0f;
+        const qsizetype at = Speech::cut(loud);
+        QVERIFY2(at > 9 * Speech::Rate && at < 9 * Speech::Rate + 4000, qPrintable(QString::number(at)));
+        QCOMPARE(Speech::cut(QVector<float>(5 * Speech::Rate)), qsizetype(5 * Speech::Rate));
+        QByteArray pcm;
+        for (qint16 v : {qint16(0), qint16(16384), qint16(-32768)})
+            pcm.append(reinterpret_cast<const char *>(&v), 2);
+        QCOMPARE(Speech::floats(pcm), (QVector<float>{0.0f, 0.5f, -1.0f}));
+        QCOMPARE(Speech::wavSamples(Talk::QtCapture::wav(pcm)), (QVector<float>{0.0f, 0.5f, -1.0f}));
+        QVERIFY(Speech::wavSamples(Talk::QtCapture::wav(pcm, 48000)).isEmpty());
+        // What's downloaded: sherpa-onnx's library and Parakeet TDT 0.6B v2, each pinned by its SHA-256.
+        const QList<Speech::Source> real = Speech::sources();
+        QCOMPARE(real.size(), 2);
+        QVERIFY(real.at(0).url.toString().startsWith("https://github.com/k2-fsa/sherpa-onnx/releases/download/"));
+        QVERIFY(real.at(1).url.toString().endsWith("parakeet-tdt-0.6b-v2-int8.tar.bz2"));
+        QCOMPARE(real.at(1).sha256.size(), 64);
+
+        // The download: both archives, checked and unpacked, then the model loads.
+        QTemporaryDir dir;
+        auto hearing = std::make_shared<FakeHearing>();
+        SpeechModel model;
+        model.setRunsHere(true);
+        model.setRoot(dir.path() + "/speech");
+        model.setSources(fakeSpeechSources(dir.path() + "/served"));
+        QString loadedFrom;
+        model.setRecognizerFactory([&](const QString &root, QString *why) -> std::unique_ptr<Speech::Recognizer> {
+            if (!QFile::exists(root + "/runtime/lib/libsherpa-onnx-c-api.so") || QFile::exists(root + "/runtime/bin")
+                || !QFile::exists(root + "/model/tokens.txt")) {
+                *why = "files missing";
+                return nullptr;
+            }
+            loadedFrom = root;
+            return std::make_unique<FakeRecognizer>(hearing);
+        });
+        model.prepare();
+        QCOMPARE(model.state(), QString("absent"));
+        QSignalSpy changed(&model, &SpeechModel::changed);
+        model.download();
+        QCOMPARE(model.state(), QString("downloading"));
+        QTRY_COMPARE_WITH_TIMEOUT(model.state(), QString("ready"), 10000);
+        QCOMPARE(loadedFrom, dir.path() + "/speech");
+        QVERIFY(model.downloaded());
+        QVERIFY(!QFile::exists(dir.path() + "/speech/runtime.download"));
+
+        // Hearing any length: cut at pauses into windows of 14 s at most.
+        bool got = false;
+        QString words;
+        model.hear(QVector<float>(30 * Speech::Rate, 0.3f), this, [&](const QString &w, bool ok) { got = ok; words = w; });
+        QTRY_VERIFY(got);
+        {
+            QMutexLocker locker(&hearing->lock);
+            QVERIFY(hearing->heard.size() >= 3);
+            qsizetype total = 0;
+            for (qsizetype n : hearing->heard) {
+                QVERIFY(n <= Speech::WindowSamples);
+                total += n;
+            }
+            QCOMPARE(total, qsizetype(30 * Speech::Rate));
+            hearing->heard.clear();
+        }
+        QVERIFY(words.startsWith("Call Dana about"));
+
+        // A model already downloaded loads at start.
+        {
+            SpeechModel again;
+            again.setRunsHere(true);
+            again.setRoot(dir.path() + "/speech");
+            again.setRecognizerFactory([&](const QString &, QString *) { return std::make_unique<FakeRecognizer>(hearing); });
+            again.prepare();
+            QTRY_COMPARE(again.state(), QString("ready"));
+        }
+
+        // Remove deletes the download.
+        model.remove();
+        QCOMPARE(model.state(), QString("absent"));
+        QTRY_VERIFY(!QFileInfo::exists(dir.path() + "/speech"));
+        got = true;
+        bool failed = false;
+        model.hear(QVector<float>(Speech::Rate), this, [&](const QString &, bool ok) { failed = !ok; });
+        QTRY_VERIFY(failed);
+
+        // A download that doesn't match is thrown away.
+        QList<Speech::Source> wrong = fakeSpeechSources(dir.path() + "/served2");
+        wrong[1].sha256 = QByteArray(64, '0');
+        model.setSources(wrong);
+        model.download();
+        QTRY_COMPARE_WITH_TIMEOUT(model.state(), QString("failed"), 10000);
+        QVERIFY(model.reason().contains("didn't match"));
+        QVERIFY(!QFileInfo::exists(dir.path() + "/speech"));
+        // Where it can't run, it isn't offered.
+        SpeechModel elsewhere;
+        elsewhere.setRunsHere(false);
+        elsewhere.prepare();
+        QCOMPARE(elsewhere.state(), QString("unavailable"));
+        elsewhere.download();
+        QCOMPARE(elsewhere.state(), QString("unavailable"));
+
+        // The real library and model, where a test machine has them (LOOKOUT_SPEECH_ROOT, with runtime/ and model/).
+        const QString realRoot = qEnvironmentVariable("LOOKOUT_SPEECH_ROOT");
+        if (!realRoot.isEmpty()) {
+            QString why;
+            auto recognizer = Speech::sherpa(realRoot, &why);
+            QVERIFY2(recognizer, qPrintable(why));
+            QFile wav(realRoot + "/model/test_wavs/0.wav");
+            QVERIFY(wav.open(QIODevice::ReadOnly));
+            bool ok = false;
+            const QString heard = recognizer->hear(Speech::wavSamples(wav.readAll()), &ok);
+            QVERIFY(ok);
+            QVERIFY2(heard.contains("old portrait"), qPrintable(heard));
+        }
+    }
+
+    void wordsFromThisComputer() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/voice_config", {{"stt", QJsonObject{{"provider", "openai"}, {"streaming", true}}}});
+        QTemporaryDir dir;
+        auto hearing = std::make_shared<FakeHearing>();
+        Backend backend;
+        FakeMemoEngine engine;
+        backend.setMemoEngine(&engine);
+        backend.setDictationEngine(&engine);
+        backend.setMemoDirectory(dir.path() + "/memos");
+        backend.setSettingsPath(dir.path() + "/settings.json");
+        SpeechModel *model = backend.speechModel();
+        model->setRunsHere(true);
+        model->setRoot(dir.path() + "/speech");
+        model->setSources(fakeSpeechSources(dir.path() + "/served"));
+        model->setRecognizerFactory([&](const QString &, QString *) { return std::make_unique<FakeRecognizer>(hearing); });
+        QPointer<FakeLiveMic> mic, gatewayMic;
+        backend.localWords()->setMicFactory([&](QObject *parent) {
+            mic = new FakeLiveMic(parent);
+            return mic.data();
+        });
+        backend.liveWords()->setMicFactory([&](QObject *parent) {
+            gatewayMic = new FakeLiveMic(parent);
+            return gatewayMic.data();
+        });
+        backend.liveWords()->setWaits(2000, 2000);
+        QSignalSpy dictated(&backend, &Backend::dictated);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.liveWordsOffered(), 5000);
+        QCOMPARE(backend.wordsSource(), QString("computer"));
+        QVERIFY(!backend.wordsHere()); // not downloaded yet: the gateway hears
+
+        // Settings › Voice downloads it when the person chooses.
+        model->download();
+        QTRY_COMPARE_WITH_TIMEOUT(model->state(), QString("ready"), 10000);
+        QVERIFY(backend.wordsHere());
+
+        // Dictate: the words show as they're said, from this computer, and the gateway hears nothing.
+        const int calls = gateway.post("/__fixture/stt").value("calls").toArray().size();
+        const int opens = gateway.post("/__fixture/live_stt").value("opens").toInt();
+        backend.dictate();
+        QTRY_COMPARE(backend.dictation()->phase(), QString("recording"));
+        QTRY_VERIFY(mic && mic->on);
+        QCOMPARE(backend.property("liveWords").value<QObject *>(), static_cast<QObject *>(backend.localWords()));
+        mic->speak(12); // 1.2 s
+        QTRY_COMPARE_WITH_TIMEOUT(backend.localWords()->pending(), QString("Call Dana about"), 5000);
+        backend.dictation()->done();
+        QTRY_COMPARE_WITH_TIMEOUT(dictated.count(), 1, 5000);
+        QCOMPARE(dictated.at(0).at(0).toString(), QString("Call Dana about"));
+        QCOMPARE(gateway.post("/__fixture/stt").value("calls").toArray().size(), calls);
+        QCOMPARE(gateway.post("/__fixture/live_stt").value("opens").toInt(), opens);
+
+        // A long take settles at a pause past 14 s, and its words are the memo's transcript.
+        backend.memo()->open();
+        QTRY_COMPARE(backend.memo()->phase(), QString("locked"));
+        QTRY_VERIFY(mic && mic->on);
+        mic->speak(160); // 16 s
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.localWords()->settled().isEmpty(), 8000);
+        backend.memo()->send();
+        QTRY_VERIFY_WITH_TIMEOUT(gateway.state().value("prompts").toArray().size() > 0, 8000);
+        const QString prompt = gateway.state().value("prompts").toArray().last().toObject().value("text").toString();
+        QVERIFY2(prompt.contains("Call Dana about the roof before the rain comes back"), qPrintable(prompt));
+        QCOMPARE(gateway.post("/__fixture/stt").value("calls").toArray().size(), calls);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 8000);
+
+        // A model error gives the take no words, so the gateway transcribes the recording.
+        {
+            QMutexLocker locker(&hearing->lock);
+            hearing->fail = true;
+        }
+        backend.dictate();
+        QTRY_COMPARE(backend.dictation()->phase(), QString("recording"));
+        QTRY_VERIFY(mic && mic->on);
+        mic->speak(6);
+        QTest::qWait(300);
+        backend.dictation()->done();
+        QTRY_COMPARE_WITH_TIMEOUT(dictated.count(), 2, 5000);
+        QCOMPARE(dictated.at(1).at(0).toString(), QString("Pick up milk on the way home."));
+        QCOMPARE(gateway.post("/__fixture/stt").value("calls").toArray().size(), calls + 1);
+        {
+            QMutexLocker locker(&hearing->lock);
+            hearing->fail = false;
+        }
+
+        // Words From Hermes: the gateway hears, and the choice is kept.
+        backend.setWordsSource("hermes");
+        QVERIFY(!backend.wordsHere());
+        backend.dictate();
+        QTRY_COMPARE(backend.dictation()->phase(), QString("recording"));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.post("/__fixture/live_stt").value("opens").toInt(), opens + 1, 5000);
+        QCOMPARE(backend.property("liveWords").value<QObject *>(), static_cast<QObject *>(backend.liveWords()));
+        backend.dictation()->cancel();
+        Backend again;
+        again.setSettingsPath(dir.path() + "/settings.json");
+        QCOMPARE(again.wordsSource(), QString("hermes"));
     }
 
     void liveWordsComeFromTheGateway() {
@@ -17480,6 +17748,12 @@ private slots:
         QCOMPARE(engineBox->property("currentIndex").toInt(), 1);
         QTRY_VERIFY_WITH_TIMEOUT(item(voiceView, "voiceEngineNote")->property("text").toString().startsWith("GPT-Live isn’t available on this gateway"), 5000);
         backend.setVoiceEngine("standard");
+        // Words From and the speech model: offered for download, never downloaded unasked.
+        QVERIFY(item(voiceView, "wordsFrom")->isVisible());
+        QCOMPARE(backend.speechModel()->state() == "ready" || backend.speechModel()->state() == "unavailable"
+                     ? QString("Download") : item(voiceView, "speechModelAction")->property("text").toString().left(8),
+                 QString("Download"));
+        QVERIFY(backend.speechModel()->state() != "downloading");
         // Word Fixes: add one here, and it's listed.
         QCOMPARE(item(voiceView, "wordFixesCount")->property("text").toString(), QString("0"));
         QMetaObject::invokeMethod(item(voiceView, "wordFixAdd"), "clicked");

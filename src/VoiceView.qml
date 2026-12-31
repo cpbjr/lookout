@@ -177,10 +177,82 @@ Item {
                 objectName: "voiceLiveWords"
                 label: qsTr("Words as You Speak")
                 note: !backend.liveWordsOn ? qsTr("Off: your gateway turns your speech into text after you stop.")
+                      : backend.wordsHere ? qsTr("This computer writes your words as you record a memo, dictate or talk.")
                       : backend.liveWordsOffered ? qsTr("Your gateway writes your words as you record a memo or dictate. If it can’t, or in Talk, your speech is transcribed when you stop.")
                       : qsTr("Live Transcription is off on your gateway, or its provider runs on its computer, so your speech is transcribed when you stop. Turn it on in Speech to Text.")
                 on: backend.liveWordsOn
                 onToggled: (on) => backend.liveWordsOn = on
+            }
+            // Words From (HQ's hq.voice.liveWordsSource): this computer's speech model, or the gateway.
+            RowLayout {
+                visible: backend.liveWordsOn
+                Layout.fillWidth: true
+                spacing: 16
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Words From")
+                }
+                ComboBox {
+                    objectName: "wordsFrom"
+                    readonly property var sources: ["computer", "hermes"]
+                    model: [qsTr("This Computer"), qsTr("Hermes")]
+                    currentIndex: Math.max(0, sources.indexOf(backend.wordsSource))
+                    onActivated: (index) => backend.wordsSource = sources[index]
+                }
+            }
+            // The speech model (HQ's More Accurate Words): Parakeet, downloaded only when the person chooses.
+            ColumnLayout {
+                id: speech
+                objectName: "speechModel"
+                visible: backend.liveWordsOn && backend.wordsSource === "computer"
+                Layout.fillWidth: true
+                spacing: 4
+                readonly property var model: backend.speechModel
+                readonly property string state: model.state
+                readonly property string size: qsTr("%1 MB").arg(Math.round(model.downloadSize / 1000000))
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 16
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Speech Model")
+                    }
+                    Label {
+                        objectName: "speechModelState"
+                        color: theme.colors.muted
+                        text: speech.state === "downloading" ? qsTr("Downloading… %1%").arg(Math.floor(speech.model.progress * 100))
+                              : speech.state === "preparing" ? qsTr("Getting ready…")
+                              : speech.state === "ready" ? qsTr("Parakeet, English")
+                              : ""
+                    }
+                    Button {
+                        objectName: "speechModelAction"
+                        visible: speech.state !== "unavailable" && speech.state !== "preparing"
+                        text: speech.state === "downloading" ? qsTr("Cancel")
+                              : speech.state === "ready" ? qsTr("Remove")
+                              : speech.state === "failed" ? qsTr("Try Again")
+                              : qsTr("Download (%1)").arg(speech.size)
+                        onClicked: {
+                            if (speech.state === "downloading")
+                                speech.model.cancelDownload()
+                            else if (speech.state === "ready")
+                                speech.model.remove()
+                            else
+                                speech.model.download()
+                        }
+                    }
+                }
+                Label {
+                    objectName: "speechModelNote"
+                    Layout.fillWidth: true
+                    color: speech.state === "failed" ? theme.colors.red : theme.colors.muted
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                    text: speech.state === "unavailable" || speech.state === "failed" ? speech.model.reason
+                          : speech.state === "ready" && !backend.wordsHere ? qsTr("Parakeet hears English only, so your gateway hears your words.")
+                          : speech.state === "ready" ? qsTr("Parakeet hears your memos, dictation and Talk on this computer.")
+                          : qsTr("Parakeet, the English model HQ uses, hears your words on this computer with fewer wrong words than most gateways. It’s a %1 download, kept until you remove it. Until then, your gateway hears your words.").arg(speech.size)
+                }
             }
             // Word Fixes (HQ's spec 3x-live-words §5): words written in place of what was heard, kept on this computer.
             ColumnLayout {

@@ -522,27 +522,43 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     // Live Words: the gateway writes a memo's or a dictation's words as they're said.
     m_words.setClient(&m_client);
     m_words.setTidy([this](const QString &words) { return tidied(words); });
+    // This computer's speech model, when it's downloaded and Words From is this computer.
+    m_local.setModel(&m_speech);
+    m_local.setMicFactory([](QObject *parent) -> LiveWordsMic * { return new QtLiveWordsMic(parent); });
+    m_local.setTidy([this](const QString &words) { return tidied(words); });
+    connect(&m_speech, &SpeechModel::changed, this, [this] { emit voiceConfigChanged(); });
+    m_speech.prepare();
     connect(&m_memo, &MemoRecorder::takeBegins, this, [this](const QString &path) { listenFor(path); });
     connect(&m_memo, &MemoRecorder::takeEnds, this, [this](const QString &path, bool cancelled) {
-        if (m_words.key() != path)
+        if (m_listener->key() != path)
             return;
         if (cancelled) {
-            m_words.cancel();
+            m_listener->cancel();
             m_heard.remove(path);
         } else {
-            m_words.stop();
+            m_listener->stop();
         }
     });
     connect(&m_dictation, &Dictation::changed, this, [this] {
-        const QString key = m_words.key();
+        const QString key = m_listener->key();
         if (key.isEmpty() || !key.contains(QLatin1String("dictation-")))
             return;
         if (m_dictation.phase() == QLatin1String("transcribing"))
-            m_words.stop();
+            m_listener->stop();
         else if (m_dictation.phase() == QLatin1String("idle") && m_heard.contains(key) && m_heard.value(key).waiting.isEmpty()) {
-            m_words.cancel(); // thrown away
+            m_listener->cancel(); // thrown away
             m_heard.remove(key);
         }
+    });
+    connect(&m_local, &WordsListener::done, this, [this](const QString &key, const QString &words) {
+        if (!m_heard.contains(key))
+            return;
+        Heard &heard = m_heard[key];
+        heard.done = true;
+        heard.words = words;
+        const auto waiting = std::exchange(heard.waiting, {});
+        for (const auto &then : waiting)
+            then(words);
     });
     connect(&m_words, &GatewayWords::done, this, [this](const QString &key, const QString &words) {
         if (!m_heard.contains(key))
@@ -565,24 +581,23 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
                 done({}, tr("Lookout can't read the recording."), {});
                 return;
             }
-            QUrlQuery query;
-            query.addQueryItem(QStringLiteral("profile"), m_profile);
-            m_client.post(QStringLiteral("/api/audio/transcribe"), query,
-                          QJsonObject{{"data_url", QStringLiteral("data:audio/wav;base64,") + QString::fromLatin1(f.readAll().toBase64())},
-                                      {"mime_type", QStringLiteral("audio/wav")}},
-                          [this, done](int status, const QByteArray &body) {
-                const QJsonObject answer = QJsonDocument::fromJson(body).object();
-                if (status == 0) {
-                    done({}, tr("The computer running Hermes isn't reachable right now."), {});
+            // This computer's model hears the take when Words From is this computer; if it fails, the gateway does.
+            if (m_liveWordsOn && wordsHere()) {
+                const QByteArray wav = f.readAll();
+                const QVector<float> samples = Speech::wavSamples(wav);
+                if (!samples.isEmpty()) {
+                    m_speech.hear(samples, this, [this, wav, done](const QString &words, bool ok) {
+                        if (ok) {
+                            done(tidied(words), {}, {});
+                            return;
+                        }
+                        transcribeTalkTake(wav, done);
+                    });
                     return;
                 }
-                if (status != 200 || answer.value("ok") == QJsonValue(false)) {
-                    const QString why = answer.value("detail").toString();
-                    done({}, why.isEmpty() ? tr("HTTP %1").arg(status) : why, tr("HTTP %1").arg(status));
-                    return;
-                }
-                done(tidied(answer.value("transcript").toString()), {}, {});
-            });
+                f.seek(0);
+            }
+            transcribeTalkTake(f.readAll(), done);
         },
         [this](const QString &text, bool interrupted) {
             m_talkInterrupted = interrupted;
@@ -4063,6 +4078,7 @@ void Backend::readSettings() {
         m_gatewayAutoTts = voice.value("gateway_auto_tts").toBool();
         m_voiceInstall = voice.value("install").toString();
         m_liveWordsOn = voice.value("live_words").toBool(true);
+        m_wordsSource = voice.value("words_from").toString() == QLatin1String("hermes") ? QStringLiteral("hermes") : QStringLiteral("computer");
         m_wordFixes.clear();
         for (const QJsonValue &fix : voice.value("word_fixes").toArray()) {
             const QString heard = fix.toObject().value("heard").toString(), meant = fix.toObject().value("meant").toString();
@@ -4160,6 +4176,8 @@ void Backend::writeSettings() {
         voice.insert("install", m_voiceInstall);
     if (!m_liveWordsOn)
         voice.insert("live_words", false);
+    if (m_wordsSource == QLatin1String("hermes"))
+        voice.insert("words_from", QStringLiteral("hermes"));
     if (!m_wordFixes.isEmpty()) {
         QJsonArray fixes;
         for (const Tidy::WordFix &fix : std::as_const(m_wordFixes))
@@ -4545,8 +4563,10 @@ void Backend::setLiveWordsOn(bool on) {
     if (on == m_liveWordsOn)
         return;
     m_liveWordsOn = on;
-    if (!on)
+    if (!on) {
         m_words.cancel();
+        m_local.cancel();
+    }
     writeSettings();
     emit voiceConfigChanged();
 }
@@ -4554,8 +4574,54 @@ void Backend::setLiveWordsOn(bool on) {
 void Backend::listenFor(const QString &path) {
     if (!canListen() || path.isEmpty() || m_client.status() != GatewayClient::Status::Connected)
         return;
+    WordsListener *listener = wordsHere() ? static_cast<WordsListener *>(&m_local) : &m_words;
+    if (listener != m_listener) {
+        m_listener->cancel();
+        m_listener = listener;
+        emit liveWordsChanged();
+    }
     m_heard.insert(path, Heard{});
-    m_words.start(m_profile, path);
+    m_listener->start(m_profile, path);
+}
+
+bool Backend::wordsHere() const {
+    // HQ: with Hermes chosen, the words never come from this device. Parakeet v2 hears English only.
+    return m_wordsSource != QLatin1String("hermes") && m_speech.ready() && englishHere();
+}
+
+bool Backend::englishHere() {
+    const QLocale::Language language = QLocale::system().language();
+    return language == QLocale::English || language == QLocale::C;
+}
+
+void Backend::transcribeTalkTake(const QByteArray &wav, std::function<void(const QString &, const QString &, const QString &)> done) {
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("profile"), m_profile);
+    m_client.post(QStringLiteral("/api/audio/transcribe"), query,
+                  QJsonObject{{"data_url", QStringLiteral("data:audio/wav;base64,") + QString::fromLatin1(wav.toBase64())},
+                              {"mime_type", QStringLiteral("audio/wav")}},
+                  [this, done](int status, const QByteArray &body) {
+        const QJsonObject answer = QJsonDocument::fromJson(body).object();
+        if (status == 0) {
+            done({}, tr("The computer running Hermes isn't reachable right now."), {});
+            return;
+        }
+        if (status != 200 || answer.value("ok") == QJsonValue(false)) {
+            const QString why = answer.value("detail").toString();
+            done({}, why.isEmpty() ? tr("HTTP %1").arg(status) : why, tr("HTTP %1").arg(status));
+            return;
+        }
+        done(tidied(answer.value("transcript").toString()), {}, {});
+    });
+}
+
+void Backend::setWordsSource(const QString &source) {
+    const QString s = source == QLatin1String("hermes") ? source : QStringLiteral("computer");
+    if (s == m_wordsSource)
+        return;
+    m_wordsSource = s;
+    writeSettings();
+    emit voiceConfigChanged();
 }
 
 void Backend::whenHeard(const QString &path, std::function<void(const QString &)> then) {

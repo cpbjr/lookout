@@ -961,6 +961,14 @@ With a Hermes gateway that has GPT-Live (an OpenAI key on it; HQ's spec names He
 2. In Settings › Voice, under Word Fixes, click Add Word Fix…, type a word your gateway keeps getting wrong under Heard as and how it should read under Write it as, and Save. Dictate a sentence with that word: it's written your way.
 3. Click Remove beside the fix: it's gone, and the count reads 0.
 
+## O59: Speech model on this computer (Phase 6)
+
+1. In Settings › Voice, with Words as You Speak on and Words From set to This Computer, click Download beside Speech Model. The percent climbs, then it reads "Getting ready…" and "Parakeet, English". It's about 530 MB.
+2. Press Ctrl+Shift+S and say a sentence with a hard word in it. The words appear as you speak, and the field gets them when you stop.
+3. Record a voice memo of 20 seconds or more. Its words keep up, and the memo's transcript matches what you said.
+4. Set Words From to Hermes and dictate again: your gateway writes the words, as before.
+5. Back on This Computer, click Remove: the model is gone, and the gateway hears your words.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

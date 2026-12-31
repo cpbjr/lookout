@@ -55,3 +55,15 @@ in tests/lookout_tests.cpp. They carry this license:
   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
   SOFTWARE.
+
+-------------------------------------------------------------------------------
+sherpa-onnx's C API header (Apache License 2.0)
+-------------------------------------------------------------------------------
+
+third_party/sherpa-onnx/c-api.h is copied unchanged from sherpa-onnx v2.0.4
+(https://github.com/k2-fsa/sherpa-onnx), Copyright (c) 2023 Xiaomi
+Corporation, licensed under the Apache License, Version 2.0
+(https://www.apache.org/licenses/LICENSE-2.0). Lookout reads it to call the
+sherpa-onnx library that Settings › Voice downloads; the library and the
+Parakeet model are not part of Lookout and are downloaded only when the person
+chooses to. Parakeet TDT 0.6B v2 is NVIDIA's, under CC BY 4.0.

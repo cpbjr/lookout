@@ -56,6 +56,7 @@
 #include "livetalk.h"
 #include "voicerecord.h"
 #include "tidy.h"
+#include "speech.h"
 #include "memo.h"
 #include "projects.h"
 #include "sessions.h"
@@ -235,7 +236,14 @@ class Backend : public QObject {
     // Talk with <bot> (spec 3x-talk, §4–6): the conversation bar and its cards.
     Q_PROPERTY(QObject *talk READ talk CONSTANT)
     // Live Words (spec 3x-live-words, §2.3): the words as they're said, from the gateway's live speech to text.
-    Q_PROPERTY(QObject *liveWords READ liveWords CONSTANT)
+    // The listener writing the words of the take in progress: this computer's speech model, or the gateway.
+    Q_PROPERTY(QObject *liveWords READ shownWords NOTIFY liveWordsChanged)
+    // Words From (HQ's hq.voice.liveWordsSource): "computer" (the speech model, once downloaded) or "hermes".
+    Q_PROPERTY(QString wordsSource READ wordsSource WRITE setWordsSource NOTIFY voiceConfigChanged)
+    // The speech model on this computer (HQ's More Accurate Words): its download and state.
+    Q_PROPERTY(QObject *speechModel READ speechModelObject CONSTANT)
+    // Whether this computer's model hears the words now: Words From is this computer and the model is ready.
+    Q_PROPERTY(bool wordsHere READ wordsHere NOTIFY voiceConfigChanged)
     // Words as You Speak: on unless turned off here; it works where the gateway offers live transcription.
     Q_PROPERTY(bool liveWordsOn READ liveWordsOn WRITE setLiveWordsOn NOTIFY voiceConfigChanged)
     Q_PROPERTY(bool liveWordsOffered READ liveWordsOffered NOTIFY voiceConfigChanged)
@@ -442,6 +450,14 @@ public:
     Dictation *dictation() { return &m_dictation; }
     TalkDock *talk() { return &m_talk; }
     GatewayWords *liveWords() { return &m_words; }
+    LocalWords *localWords() { return &m_local; }
+    SpeechModel *speechModel() { return &m_speech; }
+    QObject *speechModelObject() { return &m_speech; }
+    QObject *shownWords() { return m_listener; }
+    QString wordsSource() const { return m_wordsSource; }
+    void setWordsSource(const QString &source);
+    bool wordsHere() const;
+    static bool englishHere();
     bool liveWordsOn() const { return m_liveWordsOn; }
     void setLiveWordsOn(bool on);
     QVariantList wordFixes() const;
@@ -749,6 +765,7 @@ signals:
     void notice(const QString &text);
     void readRepliesAloudChanged();
     void wordFixesChanged();
+    void liveWordsChanged();
     // Dictated words, for the message field where the cursor is.
     void dictated(const QString &text);
     void voiceConfigChanged();
@@ -905,6 +922,10 @@ private:
     Dictation m_dictation;
     TalkDock m_talk;
     GatewayWords m_words;
+    SpeechModel m_speech;
+    LocalWords m_local;
+    WordsListener *m_listener = &m_words;
+    QString m_wordsSource = QStringLiteral("computer");
     bool m_liveWordsOn = true;
     bool m_wordsOffered = false;
     // What Live Words heard for a take, by its file: done, and the words (empty: transcribe the file).
@@ -915,13 +936,14 @@ private:
     };
     QHash<QString, Heard> m_heard;
     std::function<void(const QString &, std::function<void(const QString &, const QString &)>)> m_transcribeDictation;
-    bool canListen() const { return m_liveWordsOn && m_wordsOffered && !m_words.refusedRecently(); }
+    bool canListen() const { return m_liveWordsOn && (wordsHere() || (m_wordsOffered && !m_words.refusedRecently())); }
     void listenFor(const QString &path);
     // Calls `then` with the take's heard words (empty when there are none), at once or when the stream ends.
     void whenHeard(const QString &path, std::function<void(const QString &)> then);
     bool m_talkInterrupted = false; // the next prompt follows a barge-in
     QJsonObject m_talkExtra;
-    QList<Tidy::WordFix> m_wordFixes;        // rides the next prompt: a spoken request's surface and voice_context
+    QList<Tidy::WordFix> m_wordFixes;
+    void transcribeTalkTake(const QByteArray &wav, std::function<void(const QString &, const QString &, const QString &)> done);        // rides the next prompt: a spoken request's surface and voice_context
     LiveTalk m_live;
     QString m_voiceEngine;
     QString m_gatewayVoiceMode = QStringLiteral("standard");
