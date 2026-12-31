@@ -2252,6 +2252,42 @@ private slots:
         QCOMPARE(gateway.state().value("created").toArray().size(), 1);
     }
 
+    void settingsFollowYouInHQsSettingsDocument() {
+        // HQ's settings document: each shared setting with when it was set; the newer copy of each wins, and HQ's
+        // other settings go back as they came.
+        QTemporaryDir dir;
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double later = double(QDateTime::currentMSecsSinceEpoch()) + 60000;
+        gateway.post("/__fixture/sync", {{"meta", QJsonObject{{"hermes-hq-sync.settings", QJsonObject{{"v", 1}, {"at", 1000}, {"by", "iPhone"},
+            {"data", QJsonObject{{"hqn.sendWhileBusy", QJsonObject{{"at", later}, {"v", QJsonObject{{"s", "queue"}}}}},
+                                 {"hq.voice.memoSpeed", QJsonObject{{"at", later}, {"v", QJsonObject{{"n", 1.5}}}}},
+                                 {"hqn.appearance", QJsonObject{{"at", later}, {"v", QJsonObject{{"s", "dark"}}}}}}}}}}}});
+        Backend backend;
+        backend.setSettingsPath(dir.path() + "/settings.json");
+        backend.gatewaySync()->setDelay(50);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.sendMode(), QString("queue"), 5000);
+        QCOMPARE(backend.memoPlayer()->speed(), 1.5);
+        // Read Replies Aloud turned on here goes up, newer, with the phone's settings as they were.
+        backend.setReadRepliesAloud(true);
+        const auto data = [&] {
+            return gateway.post("/__fixture/sync").value("meta").toObject().value("hermes-hq-sync.settings").toObject().value("data").toObject();
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(data().value("hq.voice.readRepliesAloud").toObject().value("v").toObject().value("b").toBool(), 5000);
+        QCOMPARE(data().value("hqn.appearance").toObject().value("v").toObject().value("s").toString(), QString("dark"));
+        QCOMPARE(data().value("hqn.sendWhileBusy").toObject().value("v").toObject().value("s").toString(), QString("queue"));
+        QVERIFY(data().value("hq.voice.readRepliesAloud").toObject().value("at").toDouble() > 1);
+        // An older copy from elsewhere doesn't undo it.
+        QJsonObject phone = data();
+        phone.insert("hq.voice.readRepliesAloud", QJsonObject{{"at", 5}, {"v", QJsonObject{{"b", false}}}});
+        gateway.post("/__fixture/sync", {{"meta", QJsonObject{{"hermes-hq-sync.settings", QJsonObject{{"v", 1}, {"at", 9e12}, {"by", "iPhone"}, {"data", phone}}}}}});
+        backend.gatewaySync()->pullNow();
+        QTest::qWait(300);
+        QVERIFY(backend.readRepliesAloud());
+    }
+
     void chatsKeepYourOwnOrderAsHQ() {
         const QDateTime now = QDateTime::currentDateTime();
         const auto row = [&](const char *id, int minutesAgo) {

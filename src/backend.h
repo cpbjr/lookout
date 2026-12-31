@@ -1238,6 +1238,17 @@ private:
     QJsonObject m_chatColors;
     // Sort By › Manual, per gateway: {name: {manual, order}} (settings.json "chat_orders").
     QJsonObject m_chatOrders;
+    // HQ's "settings" document: each setting HQ shares that Lookout has too, with when it was last set (ms), so the
+    // newer of each wins. What Lookout doesn't have goes back as it came. Stamps per gateway (settings.json
+    // "settings_stamps").
+    QJsonObject m_settingsSynced;
+    QJsonObject m_settingsStamps;
+    QJsonObject m_settingsSeen; // each shared setting's value as last seen here
+    bool m_adoptingSettings = false;
+    QJsonObject sharedSettings() const;   // {HQ key: {"b"|"n"|"s": value}} for those set away from their default
+    void noteSharedSettings();            // stamps what changed and tells the sync
+    QJsonObject settingsDocument() const;
+    void adoptSettings(const QJsonObject &doc);
     QStringList chatOrder() const;
     void keepChatOrder(bool manual, const QStringList &order);
     QJsonObject chatColors() const { return m_chatColors.value(m_config.name).toObject(); }

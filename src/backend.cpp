@@ -1067,6 +1067,16 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         if (!m_adoptingSessions)
             m_sync.changed(QStringLiteral("sessions"));
     });
+    // HQ's "settings" document: Send While Replying, Read Replies Aloud, Live Words and the memo speed.
+    m_sync.add({QStringLiteral("settings"), [this] { return QJsonValue(settingsDocument()); },
+                [this](const QJsonValue &data, GatewaySync::Merge, const QJsonValue &) { adoptSettings(data.toObject()); },
+                [this](const QJsonValue &v) {
+                    // Nothing changed here since settings synced: the gateway's copy sets the starting point.
+                    for (const QJsonValue &entry : v.toObject())
+                        if (entry.toObject().value("at").toDouble() > 1)
+                            return false;
+                    return true;
+                }});
     // The Bots list's tile order and Sort By › Manual's rows, in HQ's "bots" document.
     m_sync.add({QStringLiteral("bots"), [this] { return QJsonValue(m_botModel.syncDocument()); },
                 [this](const QJsonValue &data, GatewaySync::Merge merge, const QJsonValue &) {
@@ -4417,6 +4427,7 @@ void Backend::readSettings() {
     m_botOrders = settings.value("bot_orders").toObject();
     m_chatColors = settings.value("chat_colors").toObject();
     m_chatOrders = settings.value("chat_orders").toObject();
+    m_settingsStamps = settings.value("settings_stamps").toObject();
     applyBotOrders();
     m_providersPage.setSaved(settings.value("providers").toObject());
     m_tiles.setSaved(settings.value("tiles").toObject());
@@ -4481,6 +4492,93 @@ void Backend::rememberChat() {
     } else {
         m_rememberedChats.insert(m_config.name, {m_profile, chat});
     }
+    writeSettings();
+}
+
+QJsonObject Backend::sharedSettings() const {
+    // HQ's keys (SyncedSettingKeys) for what Lookout has, each only when set away from HQ's default.
+    QJsonObject out;
+    if (m_sendMode != QLatin1String("auto"))
+        out.insert("hqn.sendWhileBusy", QJsonObject{{"s", m_sendMode}});
+    if (m_readReplies)
+        out.insert("hq.voice.readRepliesAloud", QJsonObject{{"b", true}});
+    if (!m_liveWordsOn)
+        out.insert("hq.voice.liveWords", QJsonObject{{"b", false}});
+    if (m_memoPlayer.speed() != 1.0)
+        out.insert("hq.voice.memoSpeed", QJsonObject{{"n", m_memoPlayer.speed()}});
+    return out;
+}
+
+void Backend::noteSharedSettings() {
+    if (m_config.name.isEmpty() || m_adoptingSettings)
+        return;
+    const QJsonObject now = sharedSettings();
+    QJsonObject stamps = m_settingsStamps.value(m_config.name).toObject();
+    bool changed = false;
+    const double clock = double(QDateTime::currentMSecsSinceEpoch());
+    QStringList keys = now.keys() + m_settingsSeen.keys();
+    keys.removeDuplicates();
+    for (const QString &key : std::as_const(keys))
+        if (now.value(key) != m_settingsSeen.value(key)) {
+            stamps.insert(key, std::max(clock, stamps.value(key).toDouble() + 1));
+            changed = true;
+        }
+    m_settingsSeen = now;
+    if (!changed)
+        return;
+    m_settingsStamps.insert(m_config.name, stamps);
+    m_sync.changed(QStringLiteral("settings"));
+}
+
+QJsonObject Backend::settingsDocument() const {
+    QJsonObject doc = m_settingsSynced;
+    const QJsonObject stamps = m_settingsStamps.value(m_config.name).toObject();
+    const QJsonObject now = sharedSettings();
+    for (const QString &key : {QStringLiteral("hqn.sendWhileBusy"), QStringLiteral("hq.voice.readRepliesAloud"),
+                               QStringLiteral("hq.voice.liveWords"), QStringLiteral("hq.voice.memoSpeed")}) {
+        // A setting never changed here and still at its default is HQ's to say.
+        double at = stamps.value(key).toDouble();
+        if (at <= 0 && !now.contains(key))
+            continue;
+        if (at <= 0)
+            at = 1; // set before settings synced: the oldest time there is, so the gateway's copy wins a tie
+        doc.insert(key, QJsonObject{{"at", at}, {"v", now.contains(key) ? now.value(key) : QJsonValue(QJsonValue::Null)}});
+    }
+    return doc;
+}
+
+void Backend::adoptSettings(const QJsonObject &doc) {
+    m_settingsSynced = doc;
+    QJsonObject stamps = m_settingsStamps.value(m_config.name).toObject();
+    const QJsonObject here = sharedSettings();
+    m_adoptingSettings = true;
+    for (auto it = doc.begin(); it != doc.end(); ++it) {
+        const QJsonObject entry = it.value().toObject();
+        const double at = entry.value("at").toDouble();
+        double mine = stamps.value(it.key()).toDouble();
+        if (mine <= 0 && here.contains(it.key()))
+            mine = 1;
+        if (at <= mine)
+            continue; // this computer's copy is as new
+        const QJsonObject v = entry.value("v").toObject();
+        const QString &key = it.key();
+        if (key == u"hqn.sendWhileBusy")
+            setSendMode(v.value("s").toString(QStringLiteral("auto")));
+        else if (key == u"hq.voice.readRepliesAloud")
+            setReadRepliesAloud(v.value("b").toBool(false));
+        else if (key == u"hq.voice.liveWords")
+            setLiveWordsOn(v.value("b").toBool(true));
+        else if (key == u"hq.voice.memoSpeed") {
+            const double speed = v.value("n").toDouble(1);
+            m_memoPlayer.setSpeed(speed == 1.5 || speed == 2 ? speed : 1);
+        } else
+            continue;
+        stamps.insert(key, at);
+    }
+    m_adoptingSettings = false;
+    m_settingsSeen = sharedSettings();
+    if (!m_config.name.isEmpty())
+        m_settingsStamps.insert(m_config.name, stamps);
     writeSettings();
 }
 
@@ -4584,6 +4682,8 @@ void Backend::keepBotOrders() {
 }
 
 void Backend::writeSettings() {
+    if (!m_readingSettings)
+        noteSharedSettings(); // a shared setting changed: stamped, and on its way to the gateway
     if (m_settingsPath.isEmpty())
         return;
     QJsonObject settings;
@@ -4656,6 +4756,10 @@ void Backend::writeSettings() {
         settings.remove("tiles");
     else
         settings.insert("tiles", tiles);
+    if (m_settingsStamps.isEmpty())
+        settings.remove("settings_stamps");
+    else
+        settings.insert("settings_stamps", m_settingsStamps);
     if (m_chatOrders.isEmpty())
         settings.remove("chat_orders");
     else
