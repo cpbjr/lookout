@@ -867,6 +867,7 @@ With HQ on a Mac or phone signed in to the same gateway (or a second Lookout on 
 3. Unpin a tile in HQ: it goes from Lookout too. Unpin one in Lookout while HQ is closed, then open HQ: it stays gone.
 4. In Lookout's Settings › Providers, turn a provider off and rename another. HQ's Providers shows the same. HQ's own model names and hidden models are still there.
 5. Remove a file in Lookout's Artifacts: it is gone from HQ's Artifacts too.
+6. Star a model in Lookout. HQ shows it under Favorites within a minute; star another on HQ and Lookout shows it too. Unstar one on each side: both lose it, and neither star comes back.
 
 ## O49: Bot Screen (Phase 5)
 

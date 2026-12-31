@@ -61,6 +61,82 @@ QString cacheFile(const QString &directory, const QString &gateway, const QStrin
         name = QStringLiteral("gateway");
     return directory + QLatin1Char('/') + name + QStringLiteral(".json");
 }
+
+// HQ's key for favourite models in its "settings" document: the account id is HQ's placeholder, the same on every
+// device signed in to this gateway.
+const QString FavoriteModelsKey = QStringLiteral("hermes.desktop.favorite-models|{account}");
+
+QStringList decodeFavoriteModels(const QJsonValue &value) {
+    if (!value.isObject())
+        return {};
+    const QString encoded = value.toObject().value("d").toString();
+    if (encoded.isEmpty())
+        return {};
+    const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromBase64(encoded.toLatin1()));
+    if (!doc.isArray())
+        return {};
+    QStringList out;
+    for (const QJsonValue &item : doc.array())
+        if (item.isString() && !item.toString().isEmpty() && !out.contains(item.toString()))
+            out.append(item.toString());
+    return out;
+}
+
+QJsonObject encodeFavoriteModels(const QStringList &keys) {
+    const QByteArray json = QJsonDocument(QJsonArray::fromStringList(keys)).toJson(QJsonDocument::Compact);
+    return QJsonObject{{QStringLiteral("d"), QString::fromLatin1(json.toBase64())}};
+}
+
+// HQ's UiPreferencesMerge.unionList and rebaseList, which SettingsSync uses for favourite models.
+QStringList unionList(const QStringList &primary, const QStringList &secondary) {
+    QStringList out;
+    for (const QStringList &list : {primary, secondary})
+        for (const QString &item : list)
+            if (!item.isEmpty() && !out.contains(item))
+                out.append(item);
+    return out;
+}
+
+QStringList rebaseList(const QStringList &base, const QStringList &theirs, const QStringList &mine) {
+    const QSet<QString> baseSet(base.cbegin(), base.cend());
+    const QSet<QString> theirsSet(theirs.cbegin(), theirs.cend());
+    const QSet<QString> mineSet(mine.cbegin(), mine.cend());
+    const auto reordered = [&](const QStringList &list) {
+        QStringList projected, baseProjected;
+        const QSet<QString> listSet(list.cbegin(), list.cend());
+        for (const QString &item : list)
+            if (baseSet.contains(item))
+                projected << item;
+        for (const QString &item : base)
+            if (listSet.contains(item))
+                baseProjected << item;
+        return projected != baseProjected;
+    };
+    const bool swap = reordered(theirs) && !reordered(mine);
+    const QStringList &first = swap ? theirs : mine;
+    const QStringList &second = swap ? mine : theirs;
+    QStringList removed;
+    for (const QString &item : base)
+        if (!theirsSet.contains(item) || !mineSet.contains(item))
+            removed << item;
+    QStringList out;
+    QSet<QString> seen;
+    for (const QString &item : first)
+        if (!removed.contains(item) && !seen.contains(item)) {
+            out << item;
+            seen.insert(item);
+        }
+    for (const QString &item : second)
+        if (!seen.contains(item) && !baseSet.contains(item)) {
+            out << item;
+            seen.insert(item);
+        }
+    return out;
+}
+
+QJsonValue nullIfUndefined(const QJsonValue &value) {
+    return value.isUndefined() ? QJsonValue(QJsonValue::Null) : value;
+}
 } // namespace
 
 // MessageModel
@@ -1067,14 +1143,21 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         if (!m_adoptingSessions)
             m_sync.changed(QStringLiteral("sessions"));
     });
-    // HQ's "settings" document: Send While Replying, Read Replies Aloud, Live Words and the memo speed.
+    // HQ's "settings" document: Send While Replying, Read Replies Aloud, Live Words, the memo speed and favourite models.
     m_sync.add({QStringLiteral("settings"), [this] { return QJsonValue(settingsDocument()); },
-                [this](const QJsonValue &data, GatewaySync::Merge, const QJsonValue &) { adoptSettings(data.toObject()); },
+                [this](const QJsonValue &data, GatewaySync::Merge merge, const QJsonValue &base) {
+                    adoptSettings(data.toObject(), base.toObject(), merge);
+                },
                 [this](const QJsonValue &v) {
                     // Nothing changed here since settings synced: the gateway's copy sets the starting point.
-                    for (const QJsonValue &entry : v.toObject())
-                        if (entry.toObject().value("at").toDouble() > 1)
+                    // A setting made before sync (stamped 1) still has something to share.
+                    for (const QJsonValue &entry : v.toObject()) {
+                        const QJsonObject row = entry.toObject();
+                        if (row.value("at").toDouble() > 1)
                             return false;
+                        if (row.value("at").toDouble() == 1 && !row.value("v").isNull())
+                            return false;
+                    }
                     return true;
                 }});
     // The Bots list's tile order and Sort By › Manual's rows, in HQ's "bots" document.
@@ -4476,6 +4559,7 @@ void Backend::readSettings() {
         if (pair.size() == 2 && !pair.at(1).toString().isEmpty())
             m_rememberedChats.insert(it.key(), {pair.at(0).toString(), pair.at(1).toString()});
     }
+    m_settingsSeen = sharedSettings();
 }
 
 // A restart should come back to the chat you left, not to the bot's own chat. Real HQ keeps that on the
@@ -4506,6 +4590,8 @@ QJsonObject Backend::sharedSettings() const {
         out.insert("hq.voice.liveWords", QJsonObject{{"b", false}});
     if (m_memoPlayer.speed() != 1.0)
         out.insert("hq.voice.memoSpeed", QJsonObject{{"n", m_memoPlayer.speed()}});
+    if (!m_favorites.isEmpty())
+        out.insert(FavoriteModelsKey, encodeFavoriteModels(m_favorites));
     return out;
 }
 
@@ -4535,7 +4621,7 @@ QJsonObject Backend::settingsDocument() const {
     const QJsonObject stamps = m_settingsStamps.value(m_config.name).toObject();
     const QJsonObject now = sharedSettings();
     for (const QString &key : {QStringLiteral("hqn.sendWhileBusy"), QStringLiteral("hq.voice.readRepliesAloud"),
-                               QStringLiteral("hq.voice.liveWords"), QStringLiteral("hq.voice.memoSpeed")}) {
+                               QStringLiteral("hq.voice.liveWords"), QStringLiteral("hq.voice.memoSpeed"), FavoriteModelsKey}) {
         // A setting never changed here and still at its default is HQ's to say.
         double at = stamps.value(key).toDouble();
         if (at <= 0 && !now.contains(key))
@@ -4547,21 +4633,93 @@ QJsonObject Backend::settingsDocument() const {
     return doc;
 }
 
-void Backend::adoptSettings(const QJsonObject &doc) {
+void Backend::adoptSettings(const QJsonObject &doc, const QJsonObject &base, GatewaySync::Merge merge) {
     m_settingsSynced = doc;
     QJsonObject stamps = m_settingsStamps.value(m_config.name).toObject();
     const QJsonObject here = sharedSettings();
+    const bool hasBase = merge != GatewaySync::Merge::FirstContact;
     m_adoptingSettings = true;
+    bool favoritesChanged = false;
     for (auto it = doc.begin(); it != doc.end(); ++it) {
+        const QString &key = it.key();
+        const bool favorite = key == FavoriteModelsKey;
+        if (!favorite && key != u"hqn.sendWhileBusy" && key != u"hq.voice.readRepliesAloud"
+            && key != u"hq.voice.liveWords" && key != u"hq.voice.memoSpeed")
+            continue;
         const QJsonObject entry = it.value().toObject();
         const double at = entry.value("at").toDouble();
-        double mine = stamps.value(it.key()).toDouble();
-        if (mine <= 0 && here.contains(it.key()))
-            mine = 1;
-        if (at <= mine)
+        const QJsonValue remoteVal = nullIfUndefined(entry.value("v"));
+        const QJsonValue localVal = nullIfUndefined(here.contains(key) ? here.value(key) : QJsonValue());
+        const QJsonValue baseVal = hasBase ? nullIfUndefined(base.value(key).toObject().value("v")) : QJsonValue(QJsonValue::Null);
+        double localAt = stamps.value(key).toDouble();
+        if (localAt <= 0 && here.contains(key))
+            localAt = 1;
+        const double clock = double(QDateTime::currentMSecsSinceEpoch());
+        if (favorite) {
+            QJsonValue chosen;
+            double stamp = 0;
+            bool take = false;
+            if (merge == GatewaySync::Merge::Replace) {
+                take = at > localAt || (localAt <= 1 && at >= localAt);
+                if (take) {
+                    chosen = remoteVal;
+                    stamp = at;
+                }
+            } else if (merge == GatewaySync::Merge::FirstContact) {
+                if (localVal.isNull()) {
+                    if (!remoteVal.isNull()) {
+                        chosen = remoteVal;
+                        stamp = at;
+                        take = true;
+                    }
+                } else if (remoteVal.isNull()) {
+                    chosen = localVal;
+                    stamp = std::max({clock, at + 1, localAt});
+                    take = true;
+                } else if (localVal == remoteVal) {
+                    chosen = remoteVal;
+                    stamp = std::max(at, localAt);
+                    take = true;
+                } else {
+                    const QStringList merged = unionList(decodeFavoriteModels(localVal), decodeFavoriteModels(remoteVal));
+                    chosen = merged.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(encodeFavoriteModels(merged));
+                    stamp = chosen == remoteVal ? std::max(at, localAt) : std::max({clock, at + 1, localAt + 1});
+                    take = true;
+                }
+            } else { // Rebase
+                const bool localChanged = localVal != baseVal;
+                const bool remoteChanged = remoteVal != baseVal;
+                if (!localChanged && remoteChanged) {
+                    chosen = remoteVal;
+                    stamp = std::max(at, localAt);
+                    take = true;
+                } else if (localChanged && !remoteChanged) {
+                    chosen = localVal;
+                    stamp = std::max({clock, at + 1, localAt});
+                    take = true;
+                } else if (localChanged && remoteChanged) {
+                    const QStringList merged = rebaseList(decodeFavoriteModels(baseVal), decodeFavoriteModels(remoteVal),
+                                                          decodeFavoriteModels(localVal));
+                    chosen = merged.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(encodeFavoriteModels(merged));
+                    stamp = std::max({clock, at + 1, localAt + 1});
+                    take = true;
+                }
+            }
+            if (!take)
+                continue;
+            stamps.insert(key, stamp);
+            if (chosen == localVal)
+                continue;
+            const QStringList next = chosen.isNull() ? QStringList() : decodeFavoriteModels(chosen);
+            if (next != m_favorites) {
+                m_favorites = next;
+                favoritesChanged = true;
+            }
+            continue;
+        }
+        if (!(at > localAt || (localAt <= 1 && at >= localAt)))
             continue; // this computer's copy is as new
-        const QJsonObject v = entry.value("v").toObject();
-        const QString &key = it.key();
+        const QJsonObject v = remoteVal.toObject();
         if (key == u"hqn.sendWhileBusy")
             setSendMode(v.value("s").toString(QStringLiteral("auto")));
         else if (key == u"hq.voice.readRepliesAloud")
@@ -4571,14 +4729,15 @@ void Backend::adoptSettings(const QJsonObject &doc) {
         else if (key == u"hq.voice.memoSpeed") {
             const double speed = v.value("n").toDouble(1);
             m_memoPlayer.setSpeed(speed == 1.5 || speed == 2 ? speed : 1);
-        } else
-            continue;
+        }
         stamps.insert(key, at);
     }
     m_adoptingSettings = false;
     m_settingsSeen = sharedSettings();
     if (!m_config.name.isEmpty())
         m_settingsStamps.insert(m_config.name, stamps);
+    if (favoritesChanged)
+        emit favoriteModelsChanged();
     writeSettings();
 }
 

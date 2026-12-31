@@ -1245,10 +1245,10 @@ private:
     QJsonObject m_settingsStamps;
     QJsonObject m_settingsSeen; // each shared setting's value as last seen here
     bool m_adoptingSettings = false;
-    QJsonObject sharedSettings() const;   // {HQ key: {"b"|"n"|"s": value}} for those set away from their default
+    QJsonObject sharedSettings() const;   // {HQ key: {"b"|"n"|"s"|"d": value}} for those set away from their default
     void noteSharedSettings();            // stamps what changed and tells the sync
     QJsonObject settingsDocument() const;
-    void adoptSettings(const QJsonObject &doc);
+    void adoptSettings(const QJsonObject &doc, const QJsonObject &base, GatewaySync::Merge merge);
     QStringList chatOrder() const;
     void keepChatOrder(bool manual, const QStringList &order);
     QJsonObject chatColors() const { return m_chatColors.value(m_config.name).toObject(); }
