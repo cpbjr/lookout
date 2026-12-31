@@ -1005,14 +1005,28 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
                     m_providersPage.adoptSynced(data.toObject(), int(merge), base.toObject());
                 }});
     // The projects' choices, in HQ's "sessions" document: what HQ keeps there besides goes back as it came.
-    m_sync.add({QStringLiteral("sessions"), [this] { return QJsonValue(m_projects.syncDocument(m_sessionsSynced)); },
+    // HQ's Group By: Lookout draws By Date and By Project; HQ's By Bot and By Status read here as By Date and are
+    // left as they were in the document until you choose By Project.
+    m_sync.add({QStringLiteral("sessions"), [this] {
+                    QJsonObject doc = m_projects.syncDocument(m_sessionsSynced);
+                    const QString remote = m_sessionsSynced.value("groupBy").toString();
+                    if (m_groupByProject)
+                        doc.insert("groupBy", QStringLiteral("project"));
+                    else if (remote.isEmpty() || remote == u"project")
+                        doc.insert("groupBy", QStringLiteral("date"));
+                    return QJsonValue(doc);
+                },
                 [this](const QJsonValue &data, GatewaySync::Merge merge, const QJsonValue &) {
                     m_sessionsSynced = data.toObject();
                     m_adoptingSessions = true;
                     m_projects.adoptSynced(m_sessionsSynced, int(merge));
+                    if (merge != GatewaySync::Merge::Rebase && m_sessionsSynced.value("groupBy").isString())
+                        setGroupByProject(m_sessionsSynced.value("groupBy").toString() == u"project");
                     m_adoptingSessions = false;
                 },
-                [this](const QJsonValue &) { return !m_projects.hasSyncedChoices() && m_sessionsSynced.isEmpty(); }});
+                [this](const QJsonValue &) {
+                    return !m_projects.hasSyncedChoices() && !m_groupByProject && m_sessionsSynced.isEmpty();
+                }});
     connect(&m_projects, &ProjectList::settingsChanged, this, [this] {
         if (!m_adoptingSessions)
             m_sync.changed(QStringLiteral("sessions"));
@@ -7176,6 +7190,8 @@ void Backend::setGroupByProject(bool group) {
     m_groupByProject = group;
     if (!group)
         m_expandedGroups.clear();
+    if (!m_adoptingSessions)
+        m_sync.changed(QStringLiteral("sessions"));
     writeSettings();
     showSessions();
     emit sessionsChanged();

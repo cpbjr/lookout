@@ -17237,6 +17237,14 @@ private slots:
         // By Date here leaves HQ's own first sort, Needs Me First, as the phone had it.
         projects->setSort(site, "date");
         QTRY_VERIFY_WITH_TIMEOUT(!data().value("projectSorts").toObject().contains(site), 5000);
+        // Group By follows too: By Project here is HQ's "project", and the phone's choice comes back.
+        backend.setGroupByProject(true);
+        QTRY_COMPARE_WITH_TIMEOUT(data().value("groupBy").toString(), QString("project"), 5000);
+        QJsonObject phone = data();
+        phone.insert("groupBy", "date");
+        gateway.post("/__fixture/sync", {{"meta", QJsonObject{{"hermes-hq-sync.sessions", envelope(9e12, "iPhone", phone)}}}});
+        backend.gatewaySync()->pullNow();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.groupByProject(), 5000);
     }
 
     void pinsProvidersAndRemovalsFollowYouBetweenDevices() {
