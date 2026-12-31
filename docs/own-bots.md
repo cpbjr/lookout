@@ -1,0 +1,49 @@
+# Bots on this computer
+
+HQ 2 can run Bots itself, with no Hermes or OpenClaw installed (`v2/docs/hq-host.md`, `v2/electron/hqHost/`). Lookout
+does the same its own way. In the interface say **Run Bots on this computer**; never "host", "harness" or "engine".
+
+## Shape
+
+```
+Lookout ── GatewayClient (REST + /api/ws JSON-RPC, as for any gateway) ──┐
+                                                                         ▼
+                lookout-host  (127.0.0.1 only, its own token, started by Lookout)
+                                   │
+            store (SQLite, 0600) · runs · approvals · questions · jobs
+                                   │
+     drivers: model loop (API keys, Ollama, a custom address) · Codex · Claude Code
+```
+
+HQ 2's host answers part of the OpenClaw protocol, because HQ 2 speaks it. Lookout speaks Hermes, so `lookout-host`
+answers the part of Hermes' gateway that Lookout uses. Every page that works with a Hermes gateway then works with
+Bots on this computer, and the host saves as one more gateway, **This computer**, in the gateway list.
+
+- **One program**, `lookout-host`, in the same package. Lookout starts it the first time you choose Run Bots on this
+  computer, and `lookout setup` adds it to the systemd user session beside Lookout's own service, so jobs run with
+  Lookout closed.
+- **Only this computer.** It listens on 127.0.0.1, on a port it picks, and takes a token from
+  `~/.local/share/lookout/host/token` (0600). The port and token never leave the computer; a phone or another computer
+  can't reach it.
+- **Data** lives in `~/.local/share/lookout/host/`: `host.db` (SQLite through Qt SQL, WAL, 0600, `user_version`
+  migrated once per step, an older file copied first) and API keys in the keyring, never in the database.
+- **Folders:** each Bot works in `~/Lookout/Bots/<bot>` unless you pick another.
+
+## What a Bot can do
+
+As in HQ 2: read and write files in its folder, run commands, search the web and fetch pages. Each step that changes
+something, runs a command or leaves the folder asks first, with Lookout's own approval card; Allow for this chat covers
+the same command in the same folder, never a program. Full access (no asking) is a per-Bot choice made in Lookout's
+Bot settings, never from a message. Requests expire after 30 minutes, and silence is never a yes.
+
+## Order of work
+
+1. **The host and plain chat** with an API key: Anthropic, OpenAI, OpenRouter, or any OpenAI-compatible address,
+   which covers Ollama on this computer. Streamed replies, Stop, history, several Bots, chats listed and renamed.
+   Setup in Lookout: Run Bots on this computer, pick a model, paste a key or point at Ollama.
+2. **Tools with approvals:** files in the Bot's folder, commands, web search and fetch.
+3. **Codex and Claude Code** on this computer as Bots, through their own app-server and CLI, signed in as you already
+   are there.
+4. **Jobs** (schedules), notes and skills, projects, and editing or going back in a chat.
+
+Each step is its own piece on main, with tests against a fake model server, as the rest of Lookout is tested.
