@@ -1011,6 +1011,12 @@ Needs the Hermes HQ add-on with travel cards on the gateway.
 2. After a job runs again, click Refresh: the job shows a count, and the new report has a coloured edge.
 3. Click Open Chat on a report: its run opens as a chat, and the count goes down.
 
+## O66: Coding chats (Phase 7)
+
+1. On a gateway with the push add-on, open a project whose chats opened pull requests. Each such chat's row shows "#N" with ✓, ✗ or … for its checks.
+2. Above the project's chats, the counts read Needs You, Ready for Review, Active and Done.
+3. Choose Sort › By Status in the project's menu: the chats sit under those headings, Needs You first.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

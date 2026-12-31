@@ -284,7 +284,8 @@ bool ProjectList::keepChats(const QString &key) const {
 }
 
 QString ProjectList::sort(const QString &key) const {
-    return m_prefs.value(key).sort == QLatin1String("newest") ? QStringLiteral("newest") : QStringLiteral("date");
+    const QString sort = m_prefs.value(key).sort;
+    return sort == QLatin1String("newest") || sort == QLatin1String("status") ? sort : QStringLiteral("date");
 }
 
 QString ProjectList::defaultBot(const QString &key) const {
@@ -314,7 +315,7 @@ void ProjectList::setKeepChats(const QString &key, bool on) {
 void ProjectList::setSort(const QString &key, const QString &sort) {
     if (key.isEmpty() || key == Projects::HomeKey)
         return;
-    const QString chosen = sort == QLatin1String("newest") ? QStringLiteral("newest") : QStringLiteral("date");
+    const QString chosen = sort == QLatin1String("newest") || sort == QLatin1String("status") ? sort : QStringLiteral("date");
     Projects::Prefs p = m_prefs.value(key);
     if (p.sort == chosen)
         return;

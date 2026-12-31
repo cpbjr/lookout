@@ -6468,7 +6468,56 @@ void Backend::showSessions() {
         m_projects.setRows(m_sessionRows + m_archivedRows);
         m_projects.load(profiles);
     }
+    askPullRequests();
     paintSessions();
+}
+
+Coding::ChatState Backend::chatState(const Sessions::Row &row) const {
+    Coding::ChatState chat;
+    chat.unread = row.unread;
+    chat.archived = row.archived;
+    chat.working = m_busy && row.id == m_storedId && row.profile == m_profile;
+    return chat;
+}
+
+void Backend::askPullRequests() {
+    // A chat that works in a folder may have code changes; the add-on says where they stand, at most once a minute.
+    if (m_prUnsupported || status() != QLatin1String("connected"))
+        return;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (m_prAskedAt > 0 && now - m_prAskedAt < 60000)
+        return;
+    QJsonArray sessions;
+    for (const Sessions::Row &row : std::as_const(m_sessionRows))
+        if (!row.cwd.trimmed().isEmpty() && sessions.size() < Coding::MaxBatch)
+            sessions.append(QJsonObject{{"profile", row.profile.isEmpty() ? QStringLiteral("default") : row.profile}, {"id", row.id}});
+    if (sessions.isEmpty())
+        return;
+    m_prAskedAt = now;
+    m_client.post(Coding::StatusPath, {}, QJsonObject{{"sessions", sessions}},
+                  [this](int status, const QByteArray &body) {
+        if (status == 404 || status == 501) {
+            m_prUnsupported = true;
+            return;
+        }
+        if (status != 200)
+            return;
+        bool changed = false;
+        for (const QJsonValue &value : QJsonDocument::fromJson(body).object().value("sessions").toArray()) {
+            const QJsonObject o = value.toObject();
+            const auto pr = Coding::fromJson(o);
+            const QString key = o.value("profile").toString() + u'\n' + o.value("id").toString();
+            if (!pr)
+                continue;
+            const auto old = m_pullRequests.constFind(key);
+            if (old == m_pullRequests.cend() || Coding::mark(*old) != Coding::mark(*pr) || Coding::words(*old) != Coding::words(*pr)) {
+                m_pullRequests.insert(key, *pr);
+                changed = true;
+            }
+        }
+        if (changed)
+            paintSessions();
+    });
 }
 
 void Backend::paintSessions() {
@@ -6484,6 +6533,34 @@ void Backend::paintSessions() {
         for (Sessions::Row &row : listed)
             if (m_projects.isProjectPinned(selected, row.profile, row.id))
                 row.pinned = true;
+    // Each coding chat's pull request, and a project's chats by status.
+    QHash<QString, Coding::Bucket> buckets;
+    bool anyPr = false;
+    for (Sessions::Row &row : listed) {
+        const QString key = (row.profile.isEmpty() ? QStringLiteral("default") : row.profile) + u'\n' + row.id;
+        std::optional<Coding::PR> pr;
+        if (const auto found = m_pullRequests.constFind(key); found != m_pullRequests.cend()) {
+            pr = *found;
+            row.pr = Coding::mark(*found);
+            row.prWords = Coding::words(*found);
+            anyPr = anyPr || !row.pr.isEmpty();
+        }
+        if (!selected.isEmpty() && !row.hit && !row.more)
+            buckets.insert(row.profile + u'\n' + row.id, Coding::bucket(chatState(row), pr));
+    }
+    QVariantList pipeline;
+    if (!selected.isEmpty() && selected != Projects::HomeKey && anyPr) {
+        for (const Coding::Bucket b : {Coding::Bucket::NeedsYou, Coding::Bucket::Ready, Coding::Bucket::Active, Coding::Bucket::Done}) {
+            int count = 0;
+            for (const Coding::Bucket at : std::as_const(buckets))
+                count += at == b ? 1 : 0;
+            pipeline << QVariantMap{{"title", Coding::title(b)}, {"count", count}};
+        }
+    }
+    if (pipeline != m_pipeline) {
+        m_pipeline = pipeline;
+        emit pipelineChanged();
+    }
     if (m_sessionQuery.isEmpty()) {
         QHash<QString, QString> groupOf;
         QStringList groupOrder;
@@ -6537,6 +6614,12 @@ void Backend::paintSessions() {
             }
         } else if (selected != Projects::HomeKey && m_projects.sort(selected) == QLatin1String("newest")) {
             flat = true;
+        } else if (selected != Projects::HomeKey && m_projects.sort(selected) == QLatin1String("status")) {
+            // By Status: Needs You, Ready for Review, Active and Done, as HQ's project page sorts them.
+            for (auto it = buckets.cbegin(); it != buckets.cend(); ++it)
+                groupOf.insert(it.key(), Coding::title(it.value()));
+            groupOrder = {Coding::title(Coding::Bucket::NeedsYou), Coding::title(Coding::Bucket::Ready),
+                          Coding::title(Coding::Bucket::Active), Coding::title(Coding::Bucket::Done)};
         }
         m_sessionModel.set(listed, m_botNames, current, QDateTime::currentDateTime(), groupOf, groupOrder, flat,
                            m_expandedGroups, m_groupByProject && selected.isEmpty() ? 5 : 0);

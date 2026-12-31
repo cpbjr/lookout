@@ -830,13 +830,29 @@ Rectangle {
                             checkable: true
                             checked: {
                                 backend.projects.settingsRevision
-                                return backend.projects.sort(backend.projects.selected) !== "newest"
+                                return backend.projects.sort(backend.projects.selected) === "date"
                             }
                             onTriggered: {
                                 backend.projects.setSort(backend.projects.selected, "date")
                                 checked = Qt.binding(() => {
                                     backend.projects.settingsRevision
-                                    return backend.projects.sort(backend.projects.selected) !== "newest"
+                                    return backend.projects.sort(backend.projects.selected) === "date"
+                                })
+                            }
+                        }
+                        MenuItem {
+                            objectName: "projectSortStatus"
+                            text: qsTr("By Status")
+                            checkable: true
+                            checked: {
+                                backend.projects.settingsRevision
+                                return backend.projects.sort(backend.projects.selected) === "status"
+                            }
+                            onTriggered: {
+                                backend.projects.setSort(backend.projects.selected, "status")
+                                checked = Qt.binding(() => {
+                                    backend.projects.settingsRevision
+                                    return backend.projects.sort(backend.projects.selected) === "status"
                                 })
                             }
                         }
@@ -1023,6 +1039,27 @@ Rectangle {
             }
         }
 
+        // A coding project's chats at a glance: how many need you, are ready for review, are at work and are done.
+        Flow {
+            objectName: "projectPipeline"
+            Layout.fillWidth: true
+            visible: backend.projects.selected.length > 0 && backend.pipeline.length > 0
+            spacing: 6
+            Repeater {
+                model: backend.pipeline
+                delegate: Button {
+                    required property var modelData
+                    required property int index
+                    objectName: "projectPipeline-" + index
+                    flat: true
+                    enabled: modelData.count > 0
+                    font.pixelSize: 11
+                    text: modelData.title + " " + modelData.count
+                    onClicked: backend.projects.setSort(backend.projects.selected, "status")
+                }
+            }
+        }
+
         ListView {
             id: list
             objectName: "sessionList"
@@ -1063,6 +1100,8 @@ Rectangle {
                 required property bool more
                 required property int moreCount
                 required property string section
+                required property string pr
+                required property string prWords
                 objectName: row.more ? "sessionShowMore-" + index : "sessionRow-" + index
                 width: ListView.view.width
                 highlighted: current
@@ -1112,6 +1151,17 @@ Rectangle {
                             text: (row.pinned ? "📌 " : "") + row.title
                             font.bold: row.unread
                             elide: Text.ElideRight
+                        }
+                        // Its pull request, as the push add-on reads it from GitHub.
+                        Label {
+                            objectName: "sessionPr-" + row.index
+                            visible: row.pr.length > 0
+                            text: row.pr
+                            font.pixelSize: 11
+                            color: row.pr.indexOf("✗") >= 0 ? theme.colors.red : row.pr.indexOf("✓") >= 0 ? theme.colors.green : theme.colors.muted
+                            HoverHandler { id: prHover }
+                            ToolTip.visible: prHover.hovered && row.prWords.length > 0
+                            ToolTip.text: row.prWords
                         }
                         Label {
                             text: row.time
@@ -1437,16 +1487,18 @@ Rectangle {
                     Layout.fillWidth: true
                     textRole: "label"
                     valueRole: "key"
-                    model: [{ key: "date", label: qsTr("By Date") }, { key: "newest", label: qsTr("Newest") }]
+                    model: [{ key: "date", label: qsTr("By Date") }, { key: "newest", label: qsTr("Newest") },
+                            { key: "status", label: qsTr("By Status") }]
+                    readonly property var keys: ["date", "newest", "status"]
                     currentIndex: {
                         backend.projects.settingsRevision
-                        return backend.projects.sort(projectSettingsDialog.key) === "newest" ? 1 : 0
+                        return Math.max(0, keys.indexOf(backend.projects.sort(projectSettingsDialog.key)))
                     }
                     onActivated: (index) => {
-                        backend.projects.setSort(projectSettingsDialog.key, index === 1 ? "newest" : "date")
+                        backend.projects.setSort(projectSettingsDialog.key, keys[index])
                         currentIndex = Qt.binding(() => {
                             backend.projects.settingsRevision
-                            return backend.projects.sort(projectSettingsDialog.key) === "newest" ? 1 : 0
+                            return Math.max(0, keys.indexOf(backend.projects.sort(projectSettingsDialog.key)))
                         })
                     }
                 }

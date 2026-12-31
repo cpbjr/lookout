@@ -1656,6 +1656,7 @@ def kanban_rest(verb, path, query, body=None, fields=None):
 # pause, resume, trigger (answers once the run is done) and delete. POST /__fixture/jobs seeds jobs ({"jobs": […]},
 # each a gateway job record plus "runs": [run rows]) and sets CRON ({"trigger_delay": s, "trigger_status": n}).
 JOBS = {}        # "<profile>|<id>" -> job record (with its runs under "_runs")
+PRS = {'answers': {}, 'off': False, 'asked': 0}
 CRON = {'trigger_delay': 0.05, 'trigger_status': None}
 
 # Job templates for "Start from" (HQ's spec 3x-jobs §6.6): six of the real catalog's entries, so time, enum,
@@ -4588,6 +4589,25 @@ def handler(gateway):
 
         def do_POST(self):
             path = self.path.split('?')[0]
+            # The push add-on's pull request status for coding chats (session_pr_status): POST /__fixture/prs seeds
+            # {"<profile>/<id>": answer} and "off": true for an add-on without the route (501).
+            if path == '/__fixture/prs':
+                with LOCK:
+                    body = self.body_json()
+                    PRS['off'] = bool(body.pop('off', PRS['off']))
+                    PRS['answers'].update(body)
+                    return self.reply(200, {'asked': PRS['asked']})
+            if path == '/api/plugins/hermes-hq-push/sessions/pr-status':
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                with LOCK:
+                    PRS['asked'] += 1
+                    if PRS['off']:
+                        return self.reply(501, {'detail': "This Hermes can't report session pull requests"})
+                    rows = self.body_json().get('sessions', [])
+                    out = [dict({'profile': r['profile'], 'id': r['id'], 'state': 'none'},
+                                **PRS['answers'].get(r['profile'] + '/' + r['id'], {})) for r in rows]
+                    return self.reply(200, {'sessions': out})
             if path == '/__fixture/voice_config':
                 with LOCK:
                     VOICE_CONFIG.update(self.body_json())

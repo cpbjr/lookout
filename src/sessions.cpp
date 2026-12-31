@@ -193,6 +193,8 @@ QVariant SessionModel::data(const QModelIndex &index, int role) const {
     case SectionRole: return m_sections.value(index.row());
     case UnreadRole: return row.unread;
     case PinnedRole: return row.pinned;
+    case PrRole: return row.pr;
+    case PrWordsRole: return row.prWords;
     case CurrentRole: return !row.more && row.id == m_current;
     case HitRole: return row.hit;
     case ArchivedRole: return row.archived;
@@ -205,6 +207,7 @@ QVariant SessionModel::data(const QModelIndex &index, int role) const {
 QHash<int, QByteArray> SessionModel::roleNames() const {
     return {{IdRole, "sessionId"}, {ProfileRole, "profile"}, {TitleRole, "title"}, {LineRole, "line"}, {TimeRole, "time"},
             {SectionRole, "section"}, {UnreadRole, "unread"}, {PinnedRole, "pinned"}, {CurrentRole, "current"},
+            {PrRole, "pr"}, {PrWordsRole, "prWords"},
             {HitRole, "hit"}, {ArchivedRole, "archived"}, {MoreRole, "more"}, {MoreCountRole, "moreCount"}};
 }
 

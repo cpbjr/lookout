@@ -58,6 +58,7 @@
 #include "asks.h"
 #include "cron.h"
 #include "briefs.h"
+#include "coding.h"
 #include "steps.h"
 #include "controlserver.h"
 #include "find.h"
@@ -15298,6 +15299,78 @@ private slots:
         QCOMPARE(Projects::owner(folder, ids)->id, QString("p_site"));
         folder.cwd = "/elsewhere";
         QVERIFY(!Projects::owner(folder, ids));
+    }
+
+    void codingChatsSortByStatus() {
+        auto pr = Coding::fromJson(QJsonObject{{"state", "open"}, {"number", 12}, {"url", "https://github.com/o/r/pull/12"},
+                                               {"checks", QJsonObject{{"state", "passed"}, {"passed", 3}, {"failed", 0}, {"running", 0}}}});
+        QVERIFY(pr);
+        QCOMPARE(Coding::mark(*pr), QString("#12 ✓"));
+        QCOMPARE(Coding::words(*pr), QString("Pull request #12 is open. Checks pass."));
+        QCOMPARE(int(Coding::bucket({}, pr)), int(Coding::Bucket::Ready));
+        Coding::ChatState working;
+        working.working = true;
+        QCOMPARE(int(Coding::bucket(working, pr)), int(Coding::Bucket::Active));
+        Coding::ChatState unread;
+        unread.unread = true;
+        QCOMPARE(int(Coding::bucket(unread, pr)), int(Coding::Bucket::NeedsYou));
+        const auto failed = Coding::fromJson(QJsonObject{{"state", "open"}, {"number", 3}, {"checks", QJsonObject{{"state", "failed"}, {"failed", 2}}}});
+        QCOMPARE(Coding::mark(*failed), QString("#3 ✗"));
+        QCOMPARE(Coding::words(*failed), QString("Pull request #3 is open. 2 checks failed."));
+        QCOMPARE(int(Coding::bucket({}, failed)), int(Coding::Bucket::NeedsYou));
+        QCOMPARE(int(Coding::bucket({}, Coding::fromJson(QJsonObject{{"state", "merged"}, {"number", 4}}))), int(Coding::Bucket::Done));
+        QCOMPARE(int(Coding::bucket({}, std::nullopt)), int(Coding::Bucket::Active));
+        QVERIFY(Coding::fromJson(QJsonObject{{"state", "open"}, {"url", "http://example.com/x"}})->url.isEmpty());
+        QVERIFY(!Coding::fromJson(QJsonObject{{"state", "weird"}}));
+
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double now = QDateTime::currentSecsSinceEpoch();
+        gateway.post("/__fixture/projects", {{"default", QJsonArray{QJsonObject{{"id", "p_site"}, {"label", "Site"}, {"path", "/home/hermes/site"}}}}});
+        const auto chat = [&](const QString &title, double ago) {
+            return QJsonObject{{"title", title}, {"last_active", now - ago}, {"cwd", "/home/hermes/site"},
+                               {"messages", QJsonArray{QJsonObject{{"role", "user"}, {"content", "hello"}}}}};
+        };
+        gateway.post("/__fixture/chats", {{"c-ready", chat("Fix the header", 60)}, {"c-red", chat("Add the footer", 120)},
+                                          {"c-plain", chat("Read the docs", 180)}});
+        gateway.post("/__fixture/prs", {{"default/c-ready", QJsonObject{{"state", "open"}, {"number", 12},
+                                             {"checks", QJsonObject{{"state", "passed"}, {"passed", 2}}}}},
+                                        {"default/c-red", QJsonObject{{"state", "open"}, {"number", 13},
+                                             {"checks", QJsonObject{{"state", "failed"}, {"failed", 1}}}}}});
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        ProjectList *projects = backend.projects();
+        QTRY_COMPARE_WITH_TIMEOUT(projects->model()->count(), 1, 5000);
+        projects->select("/home/hermes/site");
+        // Each coding chat's row has its pull request's mark; the project counts its chats by status.
+        const auto rowOf = [&](const QString &id) -> Sessions::Row {
+            for (const Sessions::Row &row : backend.sessions()->rows())
+                if (row.id == id)
+                    return row;
+            return {};
+        };
+        QTRY_COMPARE_WITH_TIMEOUT(rowOf("c-ready").pr, QString("#12 ✓"), 5000);
+        QCOMPARE(rowOf("c-red").pr, QString("#13 ✗"));
+        QCOMPARE(rowOf("c-plain").pr, QString());
+        QStringList counts;
+        for (const QVariant &v : backend.pipeline())
+            counts << v.toMap().value("title").toString() + ":" + QString::number(v.toMap().value("count").toInt());
+        QCOMPARE(counts, (QStringList{"Needs You:1", "Ready for Review:1", "Active:1", "Done:0"}));
+        // By Status sorts the chats into those groups, Needs You first.
+        projects->setSort("/home/hermes/site", "status");
+        QTRY_COMPARE(backend.sessions()->rows().first().id, QString("c-red"));
+        QCOMPARE(backend.sessions()->data(backend.sessions()->index(0), SessionModel::SectionRole).toString(), QString("Needs You"));
+        QCOMPARE(backend.sessions()->rows().at(1).id, QString("c-ready"));
+        QCOMPARE(backend.sessions()->data(backend.sessions()->index(1), SessionModel::SectionRole).toString(), QString("Ready for Review"));
+
+        // An add-on without the route is asked once, and nothing is drawn.
+        gateway.post("/__fixture/prs", {{"off", true}});
+        Backend older;
+        older.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(older.ready() && !older.busy(), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(gateway.post("/__fixture/prs", QJsonObject{}).value("asked").toInt() >= 2, 5000);
+        QVERIFY(older.pipeline().isEmpty());
     }
 
     void projectsListMoveAndCreate() {

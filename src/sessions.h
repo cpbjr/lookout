@@ -38,6 +38,8 @@ struct Row {
     bool more = false; // a Show More or Show Less row under a capped project group, not a chat
     QString moreGroup;
     int moreCount = 0; // the chats Show More opens; 0 on Show Less
+    QString pr;      // its pull request's mark ("#12 ✓"), from the push add-on (coding.h)
+    QString prWords; // and in words
 };
 
 // A stored row, or a search hit (`session_id`, `last_active`); nothing without an id.
@@ -68,7 +70,7 @@ class SessionModel : public QAbstractListModel {
 
 public:
     enum Role { IdRole = Qt::UserRole + 1, ProfileRole, TitleRole, LineRole, TimeRole, SectionRole, UnreadRole,
-                PinnedRole, CurrentRole, HitRole, ArchivedRole, MoreRole, MoreCountRole };
+                PinnedRole, CurrentRole, HitRole, ArchivedRole, MoreRole, MoreCountRole, PrRole, PrWordsRole };
     using QAbstractListModel::QAbstractListModel;
     int rowCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : int(m_rows.size()); }
     QVariant data(const QModelIndex &index, int role) const override;

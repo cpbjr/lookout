@@ -60,6 +60,7 @@
 #include "drafts.h"
 #include "asks.h"
 #include "briefs.h"
+#include "coding.h"
 #include "transcript.h"
 #include <QDesktopServices>
 #include "tidy.h"
@@ -302,6 +303,8 @@ class Backend : public QObject {
     Q_PROPERTY(GroupRooms *groups READ groups CONSTANT)
     Q_PROPERTY(JobsPage *jobs READ jobs CONSTANT)
     Q_PROPERTY(BriefsPage *briefs READ briefs CONSTANT)
+    // The selected project's chats by status, when any has a pull request: [{title, count}], Needs You first.
+    Q_PROPERTY(QVariantList pipeline READ pipeline NOTIFY pipelineChanged)
     Q_PROPERTY(KanbanPage *kanban READ kanban CONSTANT)
     Q_PROPERTY(TasksPage *tasks READ tasks CONSTANT)
     Q_PROPERTY(TilesPage *tiles READ tiles CONSTANT)
@@ -595,6 +598,7 @@ public:
     GroupRooms *groups() { return &m_groups; }
     JobsPage *jobs() { return &m_jobs; }
     BriefsPage *briefs() { return &m_briefs; }
+    QVariantList pipeline() const { return m_pipeline; }
     KanbanPage *kanban() { return &m_kanban; }
     TasksPage *tasks() { return &m_tasks; }
     TilesPage *tiles() { return &m_tiles; }
@@ -763,6 +767,7 @@ public:
     void setCompressTimeout(int ms) { m_compressTimeoutMs = ms; }
 
 signals:
+    void pipelineChanged();
     void statusChanged();
     void presenceChanged();
     void gatewayChanged();
@@ -1209,6 +1214,11 @@ private:
     // Sets the session list from what is already loaded: projects, sort, pins and kept chats applied.
     void paintSessions();
     bool m_groupByProject = false;
+    // Coding chats' pull requests (coding.h), by "<profile>\n<id>"; the add-on that answers them may be missing.
+    QHash<QString, Coding::PR> m_pullRequests;
+    bool m_prUnsupported = false;
+    qint64 m_prAskedAt = 0;
+    QVariantList m_pipeline;
     QSet<QString> m_expandedGroups;
     QString m_sessionBotFilter;
     QString currentChatFolder() const;
@@ -1233,6 +1243,8 @@ private:
     QHash<QString, QList<SideResult>> m_sideResults; // results for a chat not open now
     QString sideChatKey() const;
     MessageModel::Message messageFrom(const Transcript::Entry &entry) const;
+    void askPullRequests();
+    Coding::ChatState chatState(const Sessions::Row &row) const;
     void onSideComplete(const QString &type, const QJsonObject &payload);
     void appendSideResult(const SideResult &result);
     QString m_resumeWords; // /resume <words> waiting for the session list
