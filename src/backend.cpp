@@ -1000,6 +1000,19 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
                 [this](const QJsonValue &data, GatewaySync::Merge merge, const QJsonValue &base) {
                     m_providersPage.adoptSynced(data.toObject(), int(merge), base.toObject());
                 }});
+    // The projects' choices, in HQ's "sessions" document: what HQ keeps there besides goes back as it came.
+    m_sync.add({QStringLiteral("sessions"), [this] { return QJsonValue(m_projects.syncDocument(m_sessionsSynced)); },
+                [this](const QJsonValue &data, GatewaySync::Merge merge, const QJsonValue &) {
+                    m_sessionsSynced = data.toObject();
+                    m_adoptingSessions = true;
+                    m_projects.adoptSynced(m_sessionsSynced, int(merge));
+                    m_adoptingSessions = false;
+                },
+                [this](const QJsonValue &) { return !m_projects.hasSyncedChoices() && m_sessionsSynced.isEmpty(); }});
+    connect(&m_projects, &ProjectList::settingsChanged, this, [this] {
+        if (!m_adoptingSessions)
+            m_sync.changed(QStringLiteral("sessions"));
+    });
     m_sync.add({QStringLiteral("hidden"), [this] { return QJsonValue(m_artifacts.hiddenDocument()); },
                 [this](const QJsonValue &data, GatewaySync::Merge, const QJsonValue &) { m_artifacts.adoptHidden(data.toArray()); }});
     connect(&m_artifacts, &ArtifactsPage::hiddenChanged, this, [this] { m_sync.changed(QStringLiteral("hidden")); });

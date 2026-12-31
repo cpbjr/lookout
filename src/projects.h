@@ -42,7 +42,7 @@ struct Project {
 struct Prefs {
     bool pinsLocal = false; // Pins Stay in Project
     bool keepChats = false; // Keep Chats in This Project
-    QString sort;           // "date" (the default) or "newest"
+    QString sort;           // "date" (the default), "newest" or "status"
     QString defaultBot;     // a profile, "ask" for Ask Every Time, or empty when nothing was chosen
     QHash<QString, QSet<QString>> pins; // profile -> chat ids pinned in this project only
 };
@@ -123,6 +123,10 @@ public:
     QJsonObject saved() const { return m_saved; }
     // Which saved gateway's choices are in use.
     void setScope(const QString &gateway);
+    // The project choices in HQ's synced "sessions" document, the rest of `remote` kept as it came; and taking them in.
+    QJsonObject syncDocument(const QJsonObject &remote) const;
+    void adoptSynced(const QJsonObject &doc, int merge);
+    bool hasSyncedChoices() const;
     // A project's own choices, and its name (by key).
     Q_INVOKABLE bool pinsLocal(const QString &key) const;
     Q_INVOKABLE bool keepChats(const QString &key) const;

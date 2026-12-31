@@ -17047,6 +17047,45 @@ private slots:
         QCOMPARE(t->pins().first().label, QString("From the phone"));
     }
 
+    void projectChoicesFollowYouInHQsSessionsDocument() {
+        QTemporaryDir dir;
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const QString site = "/home/hermes/site";
+        gateway.post("/__fixture/projects", {{"default", QJsonArray{QJsonObject{{"id", "p_site"}, {"label", "Site"}, {"path", site}}}}});
+        const auto envelope = [](double at, const QString &by, const QJsonValue &data) {
+            return QJsonObject{{"v", 1}, {"at", at}, {"by", by}, {"data", data}};
+        };
+        // The phone's copy: HQ's own parts (chat order, colours), and a project's Sort and Default Bot.
+        gateway.post("/__fixture/sync", {{"meta", QJsonObject{{"hermes-hq-sync.sessions", envelope(1000, "iPhone", QJsonObject{
+            {"chatOrder", QJsonArray{"default\x1f" "c1"}}, {"colors", QJsonObject{{"default\x1f" "c1", 3}}},
+            {"projectSorts", QJsonObject{{site, "by-status"}}}, {"projectBots", QJsonObject{{site, "ask"}}},
+            {"projectPins", QJsonObject{{site, QJsonArray{"default\x1f" "c-site"}}}}})}}}});
+        Backend backend;
+        backend.setSettingsPath(dir.path() + "/settings.json");
+        backend.gatewaySync()->setDelay(50);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        ProjectList *projects = backend.projects();
+        QTRY_COMPARE_WITH_TIMEOUT(projects->sort(site), QString("status"), 5000);
+        QCOMPARE(projects->defaultBot(site), QString("ask"));
+        QVERIFY(projects->isProjectPinned(site, "default", "c-site"));
+
+        // A choice made here goes up in the same document, with HQ's own parts as they came.
+        projects->setKeepChats(site, true);
+        const auto data = [&] {
+            return gateway.post("/__fixture/sync").value("meta").toObject().value("hermes-hq-sync.sessions").toObject().value("data").toObject();
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(data().value("projectKeep").toObject().value(site).toBool(), 5000);
+        QCOMPARE(data().value("projectSorts").toObject().value(site).toString(), QString("by-status"));
+        QCOMPARE(data().value("chatOrder").toArray().size(), 1);
+        QCOMPARE(data().value("colors").toObject().value("default\x1f" "c1").toInt(), 3);
+        QCOMPARE(data().value("projectPins").toObject().value(site).toArray().first().toString(), QString("default\x1f" "c-site"));
+        // By Date here leaves HQ's own first sort, Needs Me First, as the phone had it.
+        projects->setSort(site, "date");
+        QTRY_VERIFY_WITH_TIMEOUT(!data().value("projectSorts").toObject().contains(site), 5000);
+    }
+
     void pinsProvidersAndRemovalsFollowYouBetweenDevices() {
         // The three-way merge HQ's pins use.
         const auto ids = [](const QJsonArray &a) {

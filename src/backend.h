@@ -1221,6 +1221,9 @@ private:
     // Coding chats' pull requests (coding.h), by "<profile>\n<id>"; the add-on that answers them may be missing.
     QHash<QString, Coding::PR> m_pullRequests;
     bool m_prUnsupported = false;
+    // The gateway's own "sessions" document as last taken, so HQ's parts of it go back as they came.
+    QJsonObject m_sessionsSynced;
+    bool m_adoptingSessions = false;
     qint64 m_prAskedAt = 0;
     QVariantList m_pipeline;
     QSet<QString> m_expandedGroups;

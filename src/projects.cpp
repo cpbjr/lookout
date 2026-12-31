@@ -213,7 +213,8 @@ void ProjectList::reloadScope() {
         Projects::Prefs p;
         p.pinsLocal = o.value("pinsLocal").toBool();
         p.keepChats = o.value("keepChats").toBool();
-        p.sort = o.value("sort").toString() == QLatin1String("newest") ? QStringLiteral("newest") : QStringLiteral("date");
+        const QString sort = o.value("sort").toString();
+        p.sort = sort == QLatin1String("newest") || sort == QLatin1String("status") ? sort : QStringLiteral("date");
         p.defaultBot = o.value("defaultBot").toString();
         const QJsonObject pins = o.value("pins").toObject();
         for (auto pin = pins.begin(); pin != pins.end(); ++pin) {
@@ -242,8 +243,8 @@ void ProjectList::syncSaved() {
             o.insert("pinsLocal", true);
         if (p.keepChats)
             o.insert("keepChats", true);
-        if (p.sort == QLatin1String("newest"))
-            o.insert("sort", QStringLiteral("newest"));
+        if (p.sort == QLatin1String("newest") || p.sort == QLatin1String("status"))
+            o.insert("sort", p.sort);
         if (!p.defaultBot.isEmpty())
             o.insert("defaultBot", p.defaultBot);
         if (!p.pins.isEmpty()) {
@@ -265,6 +266,120 @@ void ProjectList::syncSaved() {
         m_saved.remove(m_scope);
     else
         m_saved.insert(m_scope, byProject);
+}
+
+// The project choices in HQ's "sessions" document (SessionStore+Sync.swift): Default Bot, Pins Stay in Project, the
+// project's own pins, Sort and Keep Chats. Every other part of that document is HQ's and goes back as it came.
+QJsonObject ProjectList::syncDocument(const QJsonObject &remote) const {
+    QJsonObject doc = remote;
+    QJsonObject bots, pinsLocal, pins, sorts, keep;
+    const QJsonObject remoteSorts = remote.value("projectSorts").toObject();
+    for (auto it = m_prefs.cbegin(); it != m_prefs.cend(); ++it) {
+        const Projects::Prefs &p = it.value();
+        if (!p.defaultBot.isEmpty())
+            bots.insert(it.key(), p.defaultBot);
+        if (p.pinsLocal)
+            pinsLocal.insert(it.key(), true);
+        if (p.keepChats)
+            keep.insert(it.key(), true);
+        if (p.sort == QLatin1String("newest"))
+            sorts.insert(it.key(), QStringLiteral("newest"));
+        else if (p.sort == QLatin1String("status"))
+            sorts.insert(it.key(), QStringLiteral("by-status"));
+        else if (remoteSorts.value(it.key()).toString() == QLatin1String("needs-me-first"))
+            sorts.insert(it.key(), QStringLiteral("needs-me-first")); // By Date here is HQ's own first sort there
+        QStringList rows;
+        for (auto pin = p.pins.cbegin(); pin != p.pins.cend(); ++pin)
+            for (const QString &id : pin.value())
+                rows << pin.key() + QChar(0x1F) + id;
+        rows.sort();
+        if (!rows.isEmpty())
+            pins.insert(it.key(), QJsonArray::fromStringList(rows));
+    }
+    doc.insert("projectBots", bots);
+    doc.insert("projectPinsLocal", pinsLocal);
+    doc.insert("projectPins", pins);
+    doc.insert("projectSorts", sorts);
+    doc.insert("projectKeep", keep);
+    return doc;
+}
+
+bool ProjectList::hasSyncedChoices() const {
+    for (const Projects::Prefs &p : m_prefs)
+        if (!p.defaultBot.isEmpty() || p.pinsLocal || p.keepChats || p.sort != QLatin1String("date") || !p.pins.isEmpty())
+            return true;
+    return false;
+}
+
+void ProjectList::adoptSynced(const QJsonObject &doc, int merge) {
+    // merge: 0 the gateway's copy replaces this one, 1 first contact (both kept, this one's choices win), 2 this
+    // device's change is the newest (only what isn't chosen here comes in).
+    QHash<QString, Projects::Prefs> next = merge == 0 ? QHash<QString, Projects::Prefs>() : m_prefs;
+    const auto take = [&](const QString &part, const std::function<void(Projects::Prefs &, const QJsonValue &, bool mine)> &set) {
+        if (!doc.contains(part))
+            return;
+        const QJsonObject o = doc.value(part).toObject();
+        for (auto it = o.begin(); it != o.end(); ++it) {
+            const bool mine = merge != 0 && m_prefs.contains(it.key());
+            set(next[it.key()], it.value(), mine);
+        }
+    };
+    if (merge == 0)
+        for (auto it = m_prefs.cbegin(); it != m_prefs.cend(); ++it) {
+            // A part the gateway's copy doesn't carry yet stays as this device had it.
+            Projects::Prefs &p = next[it.key()];
+            if (!doc.contains("projectBots"))
+                p.defaultBot = it->defaultBot;
+            if (!doc.contains("projectPinsLocal"))
+                p.pinsLocal = it->pinsLocal;
+            if (!doc.contains("projectPins"))
+                p.pins = it->pins;
+            if (!doc.contains("projectSorts"))
+                p.sort = it->sort;
+            if (!doc.contains("projectKeep"))
+                p.keepChats = it->keepChats;
+        }
+    for (Projects::Prefs &p : next)
+        if (p.sort.isEmpty())
+            p.sort = QStringLiteral("date");
+    take("projectBots", [](Projects::Prefs &p, const QJsonValue &v, bool mine) {
+        if (!mine || p.defaultBot.isEmpty())
+            p.defaultBot = v.toString();
+    });
+    take("projectPinsLocal", [](Projects::Prefs &p, const QJsonValue &v, bool mine) {
+        if (!mine || !p.pinsLocal)
+            p.pinsLocal = v.toBool();
+    });
+    take("projectKeep", [](Projects::Prefs &p, const QJsonValue &v, bool mine) {
+        if (!mine || !p.keepChats)
+            p.keepChats = v.toBool();
+    });
+    take("projectSorts", [](Projects::Prefs &p, const QJsonValue &v, bool mine) {
+        if (mine && p.sort != QLatin1String("date"))
+            return;
+        const QString s = v.toString();
+        p.sort = s == QLatin1String("newest") ? QStringLiteral("newest") : s == QLatin1String("by-status") ? QStringLiteral("status") : QStringLiteral("date");
+    });
+    take("projectPins", [](Projects::Prefs &p, const QJsonValue &v, bool mine) {
+        if (mine && !p.pins.isEmpty())
+            return;
+        p.pins.clear();
+        for (const QJsonValue &row : v.toArray()) {
+            const QString key = row.toString();
+            const qsizetype cut = key.indexOf(QChar(0x1F));
+            if (cut > 0 && cut + 1 < key.size())
+                p.pins[key.left(cut)].insert(key.mid(cut + 1));
+        }
+    });
+    if (merge == 2)
+        for (auto it = next.begin(); it != next.end(); ++it)
+            if (m_prefs.contains(it.key()))
+                *it = m_prefs.value(it.key()); // this device's change is the newest word for what it chose
+    m_prefs = next;
+    syncSaved();
+    ++m_settingsRevision;
+    emit settingsChanged();
+    emit changed();
 }
 
 void ProjectList::storePrefs(const QString &key, const Projects::Prefs &prefs) {
