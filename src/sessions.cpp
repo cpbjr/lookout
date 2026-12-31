@@ -34,6 +34,7 @@ Row fromJson(const QJsonObject &json, const QString &profile) {
     row.source = json.value("source").toString();
     row.snippet = json.value("snippet").toString();
     row.cwd = json.value("cwd").toString().trimmed();
+    row.projectId = json.value("project_id").toString().trimmed();
     row.lastActive = number(json.value("last_active"));
     row.started = number(json.value("started_at"));
     if (row.started == 0)

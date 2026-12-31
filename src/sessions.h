@@ -26,6 +26,7 @@ struct Row {
     QString source;
     QString snippet; // a search hit's words, with the match between >>> and <<<
     QString cwd;     // the folder it works in, which says the project it's in
+    QString projectId; // the project the gateway says it's in, when it says (it outranks the folder)
     double lastActive = 0;
     double started = 0;
     int messageCount = 0;

@@ -29,6 +29,10 @@ struct Project {
     QString root;    // its folder; empty for a project without one
     QString profile;
     bool isAuto = false; // a git folder Hermes found, not one someone saved
+    // A saved project with no folder of its own (HQ, Dec 26): its id is what it is, and its chats are those the
+    // gateway names as members (or that name it), not those that happen to work in a folder of it.
+    bool byId = false;
+    QSet<QString> members; // chat ids the gateway lists in it (sessionIds), when it lists them
     // Its folder without a trailing slash; a project without a folder "id:<profile>/<id>". Two bots' projects on one
     // folder are one project in the list.
     QString key() const;
@@ -47,6 +51,9 @@ struct Prefs {
 QList<Project> fromTree(const QJsonObject &answer, const QString &profile);
 // The id of the project that holds `cwd`: the longest folder match, or empty.
 QString ownerOf(const QString &cwd, const QList<Project> &projects);
+// The project a chat is in: the one the gateway names for it, then a saved project that lists it, then a found one
+// that lists it, then the folder (HQ's SessionProjects.owner); null for Home.
+const Project *owner(const Sessions::Row &row, const QList<Project> &projects);
 // "~/Projects/<slug>" for New Project with no folder typed, and "-2", "-3", … when that's taken.
 QString autoFolder(const QString &name, int attempt = 1);
 // Case-insensitive, numbers in order ("Site 2" before "Site 10").

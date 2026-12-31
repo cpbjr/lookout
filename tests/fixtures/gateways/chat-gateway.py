@@ -1952,7 +1952,7 @@ def chat_row(stored):
             'started_at': chat['started'], 'last_active': last, 'ended_at': None, 'message_count': len(rows),
             'tool_call_count': 0, 'model': MODEL['model'], 'profile': chat['profile'],
             'is_default_profile': chat['profile'] == 'default', 'archived': chat['archived'], 'pinned': chat['pinned'],
-            'unread': chat['unread'], 'hidden': chat['hidden'], 'cwd': chat.get('cwd')}
+            'unread': chat['unread'], 'hidden': chat['hidden'], 'cwd': chat.get('cwd'), 'project_id': chat.get('project_id')}
 
 
 def seed_chat(stored, spec):
@@ -2581,8 +2581,8 @@ def rpc(sock, method, params):
             projects = PROJECTS.setdefault(profile, [])
             if method == 'projects.tree':
                 STATE['project_reads'].append(profile)
-                nodes = [{'id': p['id'], 'label': p['label'], 'path': p.get('path'), 'isAuto': bool(p.get('isAuto')),
-                          'repos': []} for p in projects]
+                nodes = [dict({'id': p['id'], 'label': p['label'], 'path': p.get('path'), 'isAuto': bool(p.get('isAuto')),
+                               'repos': []}, **{k: p[k] for k in ('folders', 'sessionIds') if k in p}) for p in projects]
                 return {'projects': nodes + [{'id': 'home', 'label': 'Home', 'path': None, 'isNoProject': True, 'repos': []}],
                         'active_id': None, 'scoped_session_ids': []}
             if method == 'projects.create':
@@ -4277,6 +4277,8 @@ def handler(gateway):
                     if key in body:
                         chat[key] = bool(body[key])
                 answer = {'ok': True}
+                if 'project_membership' in body:
+                    chat['project_id'] = body['project_membership']
                 if 'title' in body:
                     chat['title'] = (body['title'] or '').strip() or None
                     answer['title'] = chat['title'] or ''

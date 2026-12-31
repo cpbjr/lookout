@@ -14768,6 +14768,34 @@ private slots:
         QCOMPARE(read.first().label, QString("Reading"));
         QCOMPARE(read.first().profile, QString("research"));
         QVERIFY(read.last().isAuto);
+
+        // HQ, Dec 26: a saved project without a folder of its own is known by its id, and its chats are the ones the
+        // gateway names; a chat's own project_id outranks a member list, which outranks its folder.
+        const QJsonObject byId{{"projects", QJsonArray{
+            QJsonObject{{"id", "p_plan"}, {"label", "Plans"}, {"path", QJsonValue::Null}, {"folders", QJsonArray{"/home/h/notes"}},
+                        {"sessionIds", QJsonArray{"c-member"}}},
+            QJsonObject{{"id", "p_empty"}, {"label", "Someday"}, {"path", QJsonValue::Null}},
+            QJsonObject{{"id", "p_found"}, {"label", "found"}, {"path", QJsonValue::Null}, {"isAuto", true}},
+            QJsonObject{{"id", "p_site"}, {"label", "Site"}, {"path", "/home/h/site"}, {"session_ids", QJsonArray{"c-listed"}}}}}};
+        const QList<Project> ids = Projects::fromTree(byId, "default");
+        QCOMPARE(ids.size(), 3); // a found project with no folder is no project
+        QVERIFY(ids.at(0).byId);
+        QCOMPARE(ids.at(0).root, QString("/home/h/notes"));
+        QCOMPARE(ids.at(0).key(), QString("id:default/p_plan"));
+        QCOMPARE(ids.at(1).key(), QString("id:default/p_empty")); // kept before its first folder or chat
+        QVERIFY(!ids.at(2).byId);
+        Sessions::Row member;
+        member.id = "c-member";
+        member.cwd = "/home/h/site/app";
+        QCOMPARE(Projects::owner(member, ids)->id, QString("p_plan")); // listed, though it works in Site's folder
+        member.projectId = "p_empty";
+        QCOMPARE(Projects::owner(member, ids)->id, QString("p_empty"));
+        Sessions::Row folder;
+        folder.id = "c-x";
+        folder.cwd = "/home/h/site/docs";
+        QCOMPARE(Projects::owner(folder, ids)->id, QString("p_site"));
+        folder.cwd = "/elsewhere";
+        QVERIFY(!Projects::owner(folder, ids));
     }
 
     void projectsListMoveAndCreate() {
@@ -14845,6 +14873,34 @@ private slots:
         const QJsonObject move = gateway.state().value("moves").toArray().first().toObject();
         QCOMPARE(move, (QJsonObject{{"cwd", "/home/hermes/site"}, {"session_key", "c-other"}, {"profile", "default"}}));
         QCOMPARE(notices.last().first().toString(), QString("Moved to Site"));
+
+        // A project known by its id takes a chat as a member: its folder stays, and the gateway is told by PATCH.
+        gateway.post("/__fixture/projects", {{"default", QJsonArray{
+            QJsonObject{{"id", "p_site"}, {"label", "Site"}, {"path", "/home/hermes/site"}},
+            QJsonObject{{"id", "p_docs"}, {"label", "Docs"}, {"path", "/home/hermes/docs"}},
+            QJsonObject{{"id", "p_git"}, {"label", "scratch"}, {"path", "/home/hermes/scratch"}, {"isAuto", true}},
+            QJsonObject{{"id", "p_plan"}, {"label", "Plans"}, {"sessionIds", QJsonArray{}}}}}});
+        projects->load({"default"}, true);
+        QTRY_VERIFY_WITH_TIMEOUT(projects->find("id:default/p_plan"), 5000);
+        QCOMPARE(projects->moveQuestion("default", "c-none", "id:default/p_plan").value("message").toString(),
+                 QString("The chat joins Plans. Its folder, history and files stay as they are."));
+        projects->move("default", "c-none", "id:default/p_plan");
+        QTRY_COMPARE_WITH_TIMEOUT(notices.last().first().toString(), QString("Moved to Plans"), 5000);
+        const QJsonObject joined = gateway.state().value("session_edits").toArray().last().toObject();
+        QCOMPARE(joined.value("project_membership").toString(), QString("p_plan"));
+        QCOMPARE(joined.value("id").toString(), QString("c-none"));
+        QCOMPARE(gateway.state().value("moves").toArray().size(), 1); // no folder move
+        Sessions::Row none;
+        none.id = "c-none";
+        none.profile = "default";
+        none.projectId = "p_plan";
+        QCOMPARE(projects->keyOf(none), QString("id:default/p_plan"));
+        gateway.post("/__fixture/projects", {{"default", QJsonArray{
+            QJsonObject{{"id", "p_site"}, {"label", "Site"}, {"path", "/home/hermes/site"}},
+            QJsonObject{{"id", "p_docs"}, {"label", "Docs"}, {"path", "/home/hermes/docs"}},
+            QJsonObject{{"id", "p_git"}, {"label", "scratch"}, {"path", "/home/hermes/scratch"}, {"isAuto", true}}}}});
+        projects->load({"default"}, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!projects->find("id:default/p_plan"), 5000);
 
         // New project with no folder makes ~/Projects/<name> first, then moves the chat it was asked from.
         QSignalSpy created(projects, &ProjectList::created);

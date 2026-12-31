@@ -17,7 +17,7 @@ QString Project::key() const {
     QString r = root.trimmed();
     while (r.size() > 1 && r.endsWith(QLatin1Char('/')))
         r.chop(1);
-    return r.isEmpty() ? QStringLiteral("id:%1/%2").arg(profile, id) : r;
+    return r.isEmpty() || byId ? QStringLiteral("id:%1/%2").arg(profile, id) : r;
 }
 
 QList<Project> fromTree(const QJsonObject &answer, const QString &profile) {
@@ -29,9 +29,25 @@ QList<Project> fromTree(const QJsonObject &answer, const QString &profile) {
         Project p;
         p.id = node.value("id").toString();
         p.label = node.value("label").toString(node.value("name").toString(p.id));
-        p.root = node.value("path").toString(node.value("primary_path").toString()).trimmed();
+        const QString own = node.value("path").toString(node.value("primary_path").toString()).trimmed();
         p.profile = profile;
-        p.isAuto = node.value("isAuto").toBool();
+        p.isAuto = node.value("isAuto").toBool() || node.value("is_auto").toBool();
+        // A saved project without a folder of its own is known by its id; its folders (if any) and its members are
+        // the gateway's. Older trees without them still go by the folder.
+        QStringList folders;
+        for (const QJsonValue &folder : node.value("folders").toArray()) {
+            const QString path = (folder.isString() ? folder.toString() : folder.toObject().value("path").toString()).trimmed();
+            if (!path.isEmpty())
+                folders << path;
+        }
+        const QJsonValue members = node.contains("sessionIds") ? node.value("sessionIds") : node.value("session_ids");
+        for (const QJsonValue &member : members.toArray())
+            if (const QString id = member.toString().trimmed(); !id.isEmpty())
+                p.members.insert(id);
+        p.byId = own.isEmpty() && !p.isAuto;
+        p.root = !own.isEmpty() ? own : p.byId && !folders.isEmpty() ? folders.first() : QString();
+        if (p.isAuto && p.root.isEmpty())
+            continue;
         if (!p.id.isEmpty())
             out << p;
     }
@@ -56,6 +72,22 @@ QString ownerOf(const QString &cwd, const QList<Project> &projects) {
         }
     }
     return best;
+}
+
+const Project *owner(const Sessions::Row &row, const QList<Project> &projects) {
+    if (!row.projectId.isEmpty())
+        for (const Project &p : projects)
+            if (p.id == row.projectId)
+                return &p;
+    for (bool found : {false, true})
+        for (const Project &p : projects)
+            if (p.isAuto == found && p.members.contains(row.id))
+                return &p;
+    const QString id = ownerOf(row.cwd, projects);
+    for (const Project &p : projects)
+        if (!id.isEmpty() && p.id == id)
+            return &p;
+    return nullptr;
 }
 
 QString autoFolder(const QString &name, int attempt) {
@@ -434,7 +466,12 @@ QString ProjectList::keyOf(const QString &profile, const QString &cwd) const {
     return best.isEmpty() ? Projects::HomeKey : best;
 }
 
-QString ProjectList::keyOf(const Sessions::Row &row) const { return keyOf(row.profile, row.cwd); }
+QString ProjectList::keyOf(const Sessions::Row &row) const {
+    // Its own bot's projects first, by the gateway's word, then any bot's folder.
+    if (const Projects::Project *p = Projects::owner(row, m_byProfile.value(row.profile)))
+        return p->key();
+    return keyOf(row.profile, row.cwd);
+}
 
 const Projects::Project *ProjectList::find(const QString &key) const {
     for (const QList<Projects::Project> &list : m_byProfile)
@@ -522,7 +559,7 @@ QVariantList ProjectList::targets(const QString &profile, const QString &chatId)
     QSet<QString> seen;
     for (const QList<Projects::Project> &list : m_byProfile)
         for (const Projects::Project &p : list)
-            if (!p.isAuto && !p.root.isEmpty() && !seen.contains(p.key())) {
+            if (!p.isAuto && (!p.root.isEmpty() || p.byId) && !seen.contains(p.key()) && (!p.byId || p.profile == profile)) {
                 seen.insert(p.key());
                 saved << p;
             }
@@ -543,6 +580,9 @@ QVariantMap ProjectList::moveQuestion(const QString &profile, const QString &cha
     const QString from = r && !r->cwd.isEmpty() ? r->cwd : tr("Home");
     const BotModel::Bot *bot = m_bots->find(profile);
     const QString name = bot && !bot->name.isEmpty() ? bot->name : profile;
+    if (p->byId)
+        return {{"title", tr("Move to %1?").arg(p->label)},
+                {"message", tr("The chat joins %1. Its folder, history and files stay as they are.").arg(p->label)}};
     return {{"title", tr("Move to %1?").arg(p->label)},
             {"message", tr("From %1\nTo %2\n\n%3 will use the new folder for future work. The chat keeps its history and "
                            "existing files stay where they are.").arg(from, p->root, name)}};
@@ -555,6 +595,33 @@ void ProjectList::move(const QString &profile, const QString &chatId, const QStr
     const QString root = p->root;
     const QString label = p->label;
     const int generation = m_generation;
+    if (p->byId) {
+        // A project known by its id takes the chat as a member; the chat's folder stays.
+        const QString projectId = p->id;
+        QUrlQuery query;
+        query.addQueryItem(QStringLiteral("profile"), profile);
+        m_client->send("PATCH", QStringLiteral("/api/sessions/") + QString::fromLatin1(QUrl::toPercentEncoding(chatId)), query,
+                       QJsonObject{{"project_membership", projectId}, {"profile", profile}},
+                       [this, generation, profile, chatId, projectId, label](int status, const QByteArray &body) {
+            if (generation != m_generation)
+                return;
+            if (status != 200) {
+                const QString why = QJsonDocument::fromJson(body).object().value("detail").toString();
+                emit notice(Diagnostics::failed(tr("Couldn’t Move Chat: %1").arg(why.isEmpty() ? tr("HTTP %1").arg(status) : why)));
+                return;
+            }
+            QString cwd;
+            for (Sessions::Row &r : m_rows)
+                if (r.profile == profile && r.id == chatId) {
+                    r.projectId = projectId;
+                    cwd = r.cwd;
+                }
+            rebuild();
+            emit moved(profile, chatId, cwd);
+            emit notice(tr("Moved to %1").arg(label));
+        });
+        return;
+    }
     m_client->call(QStringLiteral("session.workspace.move"), QJsonObject{{"cwd", root}, {"session_key", chatId}, {"profile", profile}},
                    [this, generation, profile, chatId, root, label](const QJsonValue &result, const QJsonObject &error) {
         if (generation != m_generation)

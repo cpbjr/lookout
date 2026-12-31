@@ -2204,6 +2204,7 @@
   "The browser didn’t take that.": "The browser didn’t take that.",
   "The chat and everything in it are deleted from your gateway. This can't be undone.": "The chat and everything in it are deleted from your gateway. This can't be undone.",
   "The chat changed at the same time. Try again.": "The chat changed at the same time. Try again.",
+  "The chat joins %1. Its folder, history and files stay as they are.": "The chat joins %1. Its folder, history and files stay as they are.",
   "The chat's messages couldn't be read.": "The chat's messages couldn't be read.",
   "The computer refused the terminal.": "The computer refused the terminal.",
   "The computer running Hermes couldn’t turn speech into text.": "The computer running Hermes couldn’t turn speech into text.",
