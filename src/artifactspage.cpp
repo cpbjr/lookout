@@ -3,6 +3,7 @@
 #include "diagnostics.h"
 #include "artifactspage.h"
 #include "sheets.h"
+#include "workbook.h"
 
 #include <QCryptographicHash>
 #include <QDesktopServices>
@@ -736,7 +737,8 @@ void ArtifactsPage::open(const QString &key) {
     }
     if (r->value.startsWith(QLatin1String("data:")))
         return; // shown whole on its tile already
-    openFile(*r, how == u"text");
+    // A CSV or TSV file reads as text for the grid; a workbook comes whole and opens in the grid too.
+    openFile(*r, how == u"text" || Sheets::isSheet(r->label));
 }
 
 void ArtifactsPage::openFile(const Artifacts::Record &item, bool text) {
@@ -780,6 +782,18 @@ void ArtifactsPage::openFile(const Artifacts::Record &item, bool text) {
                 m_text.insert("sheet", Sheets::view(QString::fromUtf8(body), label));
             emit textChanged();
             return;
+        }
+        if (Workbook::isWorkbook(label) && body.size() <= Workbook::MaxBytes) {
+            const QVariantMap book = Workbook::read(body);
+            if (book.contains("sheets")) {
+                const QVariantList sheets = book.value("sheets").toList();
+                m_text = {{"key", key}, {"name", label}, {"path", value}, {"body", QString()}, {"markdown", false},
+                          {"workbook", sheets}, {"sheet", sheets.first()}};
+                emit textChanged();
+                return;
+            }
+            // Refused (damaged, encrypted, too big): said, and the file opens in its own app.
+            emit notice(book.value("error").toString());
         }
         const QString base = m_downloads.isEmpty()
                                  ? QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + QStringLiteral("/lookout/artifacts")

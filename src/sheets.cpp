@@ -77,7 +77,10 @@ bool isAmount(const QString &text) {
 
 QVariantMap view(const QString &text, const QString &name) {
     const bool tabs = name.section(QLatin1Char('.'), -1).toLower() == u"tsv";
-    const QList<QStringList> all = parse(text, tabs ? QChar(u'\t') : QChar(u','));
+    return table(parse(text, tabs ? QChar(u'\t') : QChar(u',')));
+}
+
+QVariantMap table(const QList<QStringList> &all) {
     if (all.isEmpty())
         return {};
     int columns = 0;
@@ -136,6 +139,9 @@ QVariantList rowsFor(const QVariantMap &sheet, const QString &filter, int sort, 
             kept << i;
     }
     const QVariantList amounts = sheet.value("amounts").toList();
+    // A workbook's own numbers sort its dates, money and percentages as numbers.
+    const QVariantList keys = sheet.value("keys").toList();
+    const auto key = [&keys](int row, int column) { return keys.value(row).toList().value(column); };
     if (sort >= 0 && sort < amounts.size()) {
         const bool amount = amounts.at(sort).toBool();
         const auto number = [](QString s) {
@@ -151,6 +157,11 @@ QVariantList rowsFor(const QVariantMap &sheet, const QString &filter, int sort, 
             // Blank cells go last whichever way it sorts.
             if (x.trimmed().isEmpty() != y.trimmed().isEmpty())
                 return y.trimmed().isEmpty();
+            const QVariant kx = key(a, sort), ky = key(b, sort);
+            if (kx.isValid() && ky.isValid()) {
+                const double p = kx.toDouble(), q = ky.toDouble();
+                return descending ? p > q : p < q;
+            }
             const int cmp = amount ? (number(x) < number(y) ? -1 : number(x) > number(y) ? 1 : 0)
                                    : QString::localeAwareCompare(x, y);
             return descending ? cmp > 0 : cmp < 0;
@@ -158,7 +169,7 @@ QVariantList rowsFor(const QVariantMap &sheet, const QString &filter, int sort, 
     }
     QVariantList out;
     for (int i : std::as_const(kept))
-        out << QVariantMap{{"number", i + 1}, {"cells", rows.at(i)}};
+        out << QVariantMap{{"number", i + sheet.value("first", 1).toInt()}, {"cells", rows.at(i)}};
     return out;
 }
 

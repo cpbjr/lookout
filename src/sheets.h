@@ -24,6 +24,8 @@ bool isAmount(const QString &text);
 // What QML draws: {headers, letters, rows (lists of strings), amounts (bool per column), widths (characters per
 // column), label (the first filled text column), total (rows in the file), cut (whether more rows than MaxRows)}.
 QVariantMap view(const QString &text, const QString &name);
+// The same from rows already read: the first row is the headings.
+QVariantMap table(const QList<QStringList> &rows);
 // The rows matching every word typed (any column), in file order; `sort` a column index (or -1), `descending`.
 QVariantList rowsFor(const QVariantMap &sheet, const QString &filter, int sort, bool descending);
 

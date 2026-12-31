@@ -362,6 +362,8 @@ TEXTS = {SITE + '/README.md': '# Site\n\nA small site.\n', SITE + '/src/app.py':
 CHANGES = [{'path': 'src/app.py', 'added': 3, 'removed': 1, 'status': 'M', 'staged': False},
            {'path': 'NEW.md', 'added': 5, 'removed': 0, 'status': '?', 'staged': False}]
 FILES[SITE + '/logo.png'] = b'\x89PNG\r\n\x1a\n' + b'\x00' * 32
+# Opened by path only: a workbook (tests/fixtures/files/make-sales-xlsx.py writes it).
+FILES[SITE + '/sales.xlsx'] = (pathlib.Path(__file__).resolve().parent.parent / 'files' / 'sales.xlsx').read_bytes()
 
 
 def begin_action(name, seconds, lines, exit_code=0, then=None, extra=None):

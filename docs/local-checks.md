@@ -1060,6 +1060,7 @@ Needs the Hermes HQ add-on with travel cards on the gateway.
 1. Ask a bot to write a small CSV file, then open it from Artifacts or Files: it shows as a grid with lettered columns and numbered rows, amounts on the right.
 2. Click a heading: the rows sort by it; click again for the other way. Type in Filter: only matching rows stay.
 3. Click a cell: its name (like C3) and its whole text show above, with Copy.
+4. Open an Excel workbook (.xlsx) the same way: it opens in the grid, not in another app. A workbook with more than one sheet has a tab for each; dates, money and percentages show as in a spreadsheet app, and a date column sorts by date.
 
 ## O74: GBrain (Phase 7)
 

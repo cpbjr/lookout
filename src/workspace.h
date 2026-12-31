@@ -165,6 +165,7 @@ private:
     void readWorktrees();
     void readPick(const QString &path);
     void downloadAndOpen(const QString &path);
+    void openWorkbook(const QString &path);
     void saveStore() const;
     QString chatFolderFor(const QString &profile) const;
 

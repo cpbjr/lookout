@@ -327,7 +327,7 @@ Item {
                 color: page.ws.file.status === "failed" ? theme.colors.red : theme.colors.muted
                 text: page.ws.file.status === "loading" ? qsTr("Loading…") : qsTr("Couldn’t open this file.") + " " + (page.ws.file.reason || "")
             }
-            // A CSV or TSV file as a grid (HQ 2's spreadsheet viewer).
+            // A CSV or TSV file, or an Excel workbook, as a grid (HQ 2's spreadsheet viewer).
             SheetGrid {
                 objectName: "workspaceSheetGrid"
                 name: "workspaceSheet"
@@ -335,6 +335,7 @@ Item {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 sheet: page.ws.file.sheet || ({})
+                book: page.ws.file.workbook || []
             }
             ScrollView {
                 id: textScroll

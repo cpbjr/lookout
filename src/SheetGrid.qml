@@ -9,20 +9,24 @@ import QtQuick.Layouts
 // (again for the other way); Filter keeps the rows with every word typed.
 ColumnLayout {
     id: grid
+    // A CSV file's sheet, or a workbook's sheets (book) with the one shown (page).
     property var sheet: ({})
+    property var book: []
+    property int page: 0
+    readonly property var current: book.length > 0 ? book[Math.min(page, book.length - 1)] : sheet
     property string name: "sheet"
     property int sortColumn: -1
     property bool descending: false
     property int pickedRow: -1
     property int pickedColumn: -1
     property string pickedText: ""
-    readonly property var columns: sheet.headers || []
-    readonly property var widths: sheet.widths || []
-    readonly property var amounts: sheet.amounts || []
-    readonly property var letters: sheet.letters || []
+    readonly property var columns: current.headers || []
+    readonly property var widths: current.widths || []
+    readonly property var amounts: current.amounts || []
+    readonly property var letters: current.letters || []
     readonly property real charWidth: metrics.averageCharacterWidth
-    readonly property real numberWidth: metrics.averageCharacterWidth * (String(sheet.total || 0).length + 2)
-    readonly property var shownRows: backend.sheetRows(sheet, filter.text, sortColumn, descending)
+    readonly property real numberWidth: metrics.averageCharacterWidth * (String(current.total || 0).length + 2)
+    readonly property var shownRows: backend.sheetRows(current, filter.text, sortColumn, descending)
     readonly property real rowWidth: {
         let w = numberWidth
         for (let i = 0; i < widths.length; ++i)
@@ -30,6 +34,18 @@ ColumnLayout {
         return w
     }
     spacing: 6
+    onBookChanged: page = 0
+    onCurrentChanged: {
+        filter.text = ""
+        sortColumn = -1
+        descending = false
+        pickedColumn = -1
+    }
+    onPageChanged: {
+        sortColumn = -1
+        descending = false
+        pickedColumn = -1
+    }
 
     function sortBy(column) {
         if (sortColumn === column)
@@ -50,6 +66,39 @@ ColumnLayout {
         font: win.monoFont
     }
 
+    // A workbook's sheets, as tabs, when it has more than one.
+    TabBar {
+        objectName: grid.name + "-sheets"
+        Layout.fillWidth: true
+        visible: grid.book.length > 1
+        currentIndex: grid.page
+        Repeater {
+            model: grid.book.length > 1 ? grid.book : []
+            delegate: TabButton {
+                required property var modelData
+                required property int index
+                objectName: grid.name + "-sheet-" + index
+                text: modelData.name
+                width: implicitWidth
+                font.capitalization: Font.MixedCase
+                onClicked: grid.page = index
+            }
+        }
+    }
+    // The lines above the headings, such as the sheet's title.
+    Repeater {
+        model: grid.current.titles || []
+        delegate: Label {
+            required property var modelData
+            required property int index
+            objectName: grid.name + "-title-" + index
+            Layout.fillWidth: true
+            text: modelData
+            font.bold: index === 0
+            elide: Text.ElideRight
+            textFormat: Text.PlainText
+        }
+    }
     RowLayout {
         Layout.fillWidth: true
         spacing: 8
@@ -65,8 +114,8 @@ ColumnLayout {
             Layout.fillWidth: true
             elide: Text.ElideRight
             textFormat: Text.PlainText
-            text: grid.pickedColumn >= 0 ? grid.pickedText : qsTr("%n rows", "", grid.sheet.total || 0)
-                  + (grid.sheet.cut ? " · " + qsTr("the first %n shown", "", grid.sheet.rows ? grid.sheet.rows.length : 0) : "")
+            text: grid.pickedColumn >= 0 ? grid.pickedText : qsTr("%n rows", "", grid.current.total || 0)
+                  + (grid.current.cut ? " · " + qsTr("the first %n shown", "", grid.current.rows ? grid.current.rows.length : 0) : "")
             color: grid.pickedColumn >= 0 ? theme.foreground : theme.colors.muted
         }
         Button {

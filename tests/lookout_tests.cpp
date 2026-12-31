@@ -50,6 +50,7 @@
 #include "backend.h"
 #include "promptlibrary.h"
 #include "sheets.h"
+#include "workbook.h"
 #include "gbrain.h"
 #include "gptlive.h"
 #include "echo.h"
@@ -2407,6 +2408,64 @@ private slots:
         brain->saveFact("default", "Never mind", "private");
         QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 4, 5000);
         QVERIFY(!saved[3][0].toBool());
+    }
+
+    void workbooksReadAsHQ2Reads() {
+        QFile file(QFINDTESTDATA("fixtures/files/sales.xlsx"));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray bytes = file.readAll();
+        const QVariantMap book = Workbook::read(bytes);
+        QVERIFY2(!book.contains("error"), qPrintable(book.value("error").toString()));
+        const QVariantList sheets = book.value("sheets").toList();
+        // The hidden sheet is left out.
+        QCOMPARE(sheets.size(), 2);
+        const QVariantMap q4 = sheets.at(0).toMap();
+        QCOMPARE(q4.value("name").toString(), QString("Q4 Sales"));
+        QCOMPARE(q4.value("titles").toList(), QVariantList{"Fourth quarter sales"});
+        QCOMPARE(q4.value("headers").toList(), (QVariantList{"Shop", "Opened", "Revenue", "Share"}));
+        QCOMPARE(q4.value("first").toInt(), 3);
+        QCOMPARE(q4.value("total").toInt(), 3);
+        const QVariantList rows = q4.value("rows").toList();
+        QCOMPARE(rows.size(), 3);
+        // Rich text runs join; a phonetic hint doesn't show.
+        QCOMPARE(rows.at(0).toStringList().at(0), QString("Main Street"));
+        QCOMPARE(rows.at(0).toStringList().at(1), QLocale().toString(QDate(2026, 1, 1), QLocale::ShortFormat));
+        QCOMPARE(rows.at(0).toStringList().at(2), QString("$1,250.50"));
+        QCOMPARE(rows.at(0).toStringList().at(3), QString("60.00%"));
+        // A formula shows the value the file saved, or its text when there is none.
+        QCOMPARE(rows.at(2).toStringList().at(2), QString("$2,084.50"));
+        QCOMPARE(rows.at(2).toStringList().at(3), QString("=SUM(D3:D4)"));
+        QCOMPARE(q4.value("amounts").toList(), (QVariantList{false, true, true, true}));
+        // Sorting by the date column goes by date.
+        const QVariantList byDate = Sheets::rowsFor(q4, QString(), 1, false);
+        QCOMPARE(byDate.at(0).toMap().value("cells").toStringList().at(0), QString("Harbor"));
+        QCOMPARE(byDate.at(0).toMap().value("number").toInt(), 4);
+        const QVariantMap notes = sheets.at(1).toMap();
+        QCOMPARE(notes.value("rows").toList().at(0).toStringList(), (QStringList{"Call the bank", "TRUE"}));
+
+        // Formats, as HQ 2 shows them.
+        QCOMPARE(Workbook::formatted("1234.5", "#,##0.00", false), QString("1,234.50"));
+        QCOMPARE(Workbook::formatted("0.125", "0.0%", false), QString("12.5%"));
+        QCOMPARE(Workbook::formatted("-1250", "#,##0;(#,##0)", false), QString("(1,250)"));
+        QCOMPARE(Workbook::formatted("0", "#,##0;(#,##0);\"-\"", false), QString("-"));
+        QCOMPARE(Workbook::formatted("1.5", "[h]:mm", false), QString("36:00"));
+        QCOMPARE(Workbook::formatted("42", "[$€-407] #,##0", false), QString("€42"));
+        QCOMPARE(Workbook::formatted("42", "#,##0 [$€-407]", false), QString("42€"));
+        QCOMPARE(Workbook::formatted("3.25", "General", false), QString("3.25"));
+        QCOMPARE(Workbook::formatted("0", "m/d/yy", true), QLocale().toString(QDate(1904, 1, 1), QLocale::ShortFormat));
+
+        // Refused, with words: not a ZIP, a cut ZIP, and a ZIP whose entry climbs out of its folder.
+        QVERIFY(Workbook::read("not a workbook").value("error").toString().startsWith("This workbook is damaged"));
+        QVERIFY(Workbook::read(bytes.left(bytes.size() - 10)).value("error").toString().startsWith("This workbook is damaged"));
+        QByteArray climbing = bytes;
+        const qsizetype at = climbing.indexOf("xl/workbook.xml");
+        QVERIFY(at > 0);
+        climbing.replace(at, 3, "../");
+        QVERIFY(Workbook::read(climbing).contains("error"));
+        QString error;
+        QVERIFY(Workbook::unzip(QByteArray(Workbook::MaxBytes + 1, 'x'), &error).isEmpty());
+        QVERIFY(error.startsWith("This workbook is too large"));
+        QVERIFY(Workbook::isWorkbook("Q4.XLSX") && !Workbook::isWorkbook("q4.xls"));
     }
 
     void sheetsReadAsHQ2Reads() {
@@ -15922,6 +15981,35 @@ private slots:
         QVERIFY(!item(view, "workspaceSheet-cell-1-0"));
         QMetaObject::invokeMethod(item(view, "workspaceBack"), "clicked");
         QTRY_VERIFY(!item(view, "workspaceFile")->isVisible());
+        // An Excel workbook opens in the same grid: its title above the headings, its own formats, a tab a sheet.
+        const qsizetype openedBefore = opened.size();
+        ws->openFile("/home/hermes/projects/site/sales.xlsx");
+        QTRY_COMPARE_WITH_TIMEOUT(ws->file().value("status").toString(), QString("ok"), 5000);
+        QTRY_VERIFY(item(view, "workspaceSheetGrid")->isVisible());
+        const auto cellText = [&](const char *name) {
+            QQuickItem *cell = item(view, name);
+            return cell ? cell->property("contentItem").value<QQuickItem *>()->property("text").toString() : QString("(none)");
+        };
+        QTRY_COMPARE(cellText("workspaceSheet-cell-0-0"), QString("Main Street"));
+        QCOMPARE(item(view, "workspaceSheet-title-0")->property("text").toString(), QString("Fourth quarter sales"));
+        QCOMPARE(cellText("workspaceSheet-cell-0-2"), QString("$1,250.50"));
+        QCOMPARE(cellText("workspaceSheet-cell-0-3"), QString("60.00%"));
+        QCOMPARE(cellText("workspaceSheet-cell-2-2"), QString("$2,084.50"));
+        QCOMPARE(cellText("workspaceSheet-cell-2-3"), QString("=SUM(D3:D4)"));
+        QVERIFY(item(view, "workspaceSheet-sheets")->isVisible());
+        QVERIFY(item(view, "workspaceSheet-sheet-1") && !item(view, "workspaceSheet-sheet-2"));
+        // Rows keep the file's numbers: Harbor's revenue is C4.
+        QMetaObject::invokeMethod(item(view, "workspaceSheet-cell-1-2"), "clicked");
+        QTRY_COMPARE(item(view, "workspaceSheet-cellName")->property("text").toString(), QString("C4"));
+        // The date column sorts by date, not by its words: Harbor opened first.
+        QMetaObject::invokeMethod(item(view, "workspaceSheet-heading-1"), "clicked");
+        QTRY_COMPARE(cellText("workspaceSheet-cell-0-0"), QString("Harbor"));
+        QMetaObject::invokeMethod(item(view, "workspaceSheet-sheet-1"), "clicked");
+        QTRY_COMPARE(cellText("workspaceSheet-cell-0-0"), QString("Call the bank"));
+        QCOMPARE(cellText("workspaceSheet-cell-0-1"), QString("TRUE"));
+        QCOMPARE(opened.size(), openedBefore);
+        QMetaObject::invokeMethod(item(view, "workspaceBack"), "clicked");
+        QTRY_VERIFY(!item(view, "workspaceFile")->isVisible());
         ws->openFile("/home/hermes/projects/site/big.log");
         QTRY_COMPARE_WITH_TIMEOUT(item(view, "workspaceNotice")->property("text").toString(), QString("Showing the first 512 KB of 3 MB."), 5000);
         ws->closeFile();
@@ -17047,6 +17135,57 @@ private slots:
         QTRY_COMPARE(backend.sessions()->count(), 6);
         QTRY_VERIFY(item(window->contentItem(), "sessionShowMore-5"));
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void artifactsOpenSheetsInTheGrid() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double now = QDateTime::currentSecsSinceEpoch();
+        QFile xlsx(QFINDTESTDATA("fixtures/files/sales.xlsx"));
+        QVERIFY(xlsx.open(QIODevice::ReadOnly));
+        gateway.post("/__fixture/chats", {{"s-sheets", QJsonObject{{"title", "Sales"}, {"last_active", now - 60}, {"messages", QJsonArray{
+            QJsonObject{{"role", "user"}, {"content", "The numbers, please"}},
+            QJsonObject{{"role", "assistant"}, {"content", "The list is /home/u/out/q4.csv and the workbook /home/u/out/q4.xlsx. "
+                                                           "An old one is /home/u/out/broken.xlsx"}}}}}}});
+        gateway.post("/__fixture/files", {{"seed", QJsonObject{
+            {"/home/u/out/q4.csv", QString::fromLatin1(QByteArray("Shop,Revenue\nMain,12\nHarbor,8\n").toBase64())},
+            {"/home/u/out/q4.xlsx", QString::fromLatin1(xlsx.readAll().toBase64())},
+            {"/home/u/out/broken.xlsx", QString::fromLatin1(QByteArray("PK not really").toBase64())}}}});
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        ArtifactsPage *page = backend.artifacts();
+        QTemporaryDir dir;
+        QList<QUrl> opened;
+        page->setOpener([&](const QUrl &url) { opened << url; });
+        page->setDownloadDirectory(dir.path() + "/downloads");
+        QSignalSpy notices(&backend, &Backend::notice);
+        page->show();
+        const auto keyOf = [&](const QString &label) {
+            for (const auto &row : page->rows()->rows())
+                if (row.label == label)
+                    return row.key;
+            return QString();
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(!keyOf("q4.xlsx").isEmpty() && !keyOf("q4.csv").isEmpty(), 8000);
+        // A CSV file opens in the grid, not in another app.
+        page->open(keyOf("q4.csv"));
+        QTRY_VERIFY_WITH_TIMEOUT(!page->text().isEmpty(), 5000);
+        QCOMPARE(page->text().value("sheet").toMap().value("headers").toList(), (QVariantList{"Shop", "Revenue"}));
+        page->closeText();
+        // So does a workbook, with its sheets.
+        page->open(keyOf("q4.xlsx"));
+        QTRY_VERIFY_WITH_TIMEOUT(!page->text().isEmpty(), 5000);
+        QCOMPARE(page->text().value("workbook").toList().size(), 2);
+        QCOMPARE(page->text().value("sheet").toMap().value("name").toString(), QString("Q4 Sales"));
+        QVERIFY(opened.isEmpty());
+        page->closeText();
+        // One it can't read is said, and opens in its own app.
+        page->open(keyOf("broken.xlsx"));
+        QTRY_COMPARE_WITH_TIMEOUT(opened.size(), 1, 5000);
+        QVERIFY(!notices.isEmpty());
+        QVERIFY(notices.last().first().toString().startsWith("This workbook is damaged"));
+        QVERIFY(page->text().isEmpty());
     }
 
     void artifactsPageReadsTheBotsChats() {

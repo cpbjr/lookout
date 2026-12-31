@@ -2,6 +2,7 @@
 // Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
 #include "workspace.h"
 #include "sheets.h"
+#include "workbook.h"
 
 #include <QCryptographicHash>
 #include <QDesktopServices>
@@ -480,6 +481,8 @@ void WorkspacePage::readReview() {
 void WorkspacePage::openFile(const QString &path) {
     if (!m_client || path.isEmpty())
         return;
+    if (Workbook::isWorkbook(path))
+        return openWorkbook(path);
     if (!Workspace::opensAsText(path))
         return downloadAndOpen(path);
     m_file = {{"name", Workspace::name(path)}, {"path", path}, {"text", QString()}, {"notice", QString()},
@@ -541,6 +544,39 @@ void WorkspacePage::closeFile() {
         return;
     m_file.clear();
     emit fileChanged();
+}
+
+// A workbook in the grid (HQ 2's workbook preview): fetched whole, read here, never written. One that can't be read
+// opens in its own app instead, with the reason said.
+void WorkspacePage::openWorkbook(const QString &path) {
+    m_file = {{"name", Workspace::name(path)}, {"path", path}, {"text", QString()}, {"notice", QString()},
+              {"diff", false}, {"status", QStringLiteral("loading")}};
+    emit fileChanged();
+    const int generation = ++m_fileGeneration;
+    m_client->download(QStringLiteral("/api/fs/download"), query({{QStringLiteral("path"), path}}, m_profile), Workbook::MaxBytes,
+                       [this, generation, path](int status, const QByteArray &body) {
+        if (generation != m_fileGeneration || m_file.isEmpty())
+            return;
+        if (status != 200) {
+            m_file.insert("status", QStringLiteral("failed"));
+            m_file.insert("reason", status == 413 ? Workbook::tooLarge()
+                                                  : Diagnostics::redact(detail(status, body)));
+            emit fileChanged();
+            return;
+        }
+        const QVariantMap book = Workbook::read(body);
+        if (!book.contains("sheets")) {
+            m_file.insert("status", QStringLiteral("failed"));
+            m_file.insert("reason", book.value("error").toString());
+            emit fileChanged();
+            return;
+        }
+        const QVariantList sheets = book.value("sheets").toList();
+        m_file.insert("status", QStringLiteral("ok"));
+        m_file.insert("workbook", sheets);
+        m_file.insert("sheet", sheets.first());
+        emit fileChanged();
+    });
 }
 
 void WorkspacePage::downloadAndOpen(const QString &path) {

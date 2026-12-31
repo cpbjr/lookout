@@ -297,12 +297,13 @@ Item {
             }
         }
         contentItem: Item {
-          // A CSV or TSV file as a grid; any other text as it is.
+          // A CSV or TSV file, or an Excel workbook, as a grid; any other text as it is.
           SheetGrid {
             anchors.fill: parent
             name: "artifactsSheet"
             visible: !!textSheet.t.sheet && !!textSheet.t.sheet.headers
             sheet: textSheet.t.sheet || ({})
+            book: textSheet.t.workbook || []
           }
           ScrollView {
             anchors.fill: parent
