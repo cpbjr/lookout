@@ -1061,6 +1061,16 @@ Needs the Hermes HQ add-on with travel cards on the gateway.
 2. Click a heading: the rows sort by it; click again for the other way. Type in Filter: only matching rows stay.
 3. Click a cell: its name (like C3) and its whole text show above, with Copy.
 
+## O74: GBrain (Phase 7)
+
+Needs a Hermes host with HQ's GBrain add-on (hermes-hq-gbrain). Without it, step 1 says to set GBrain up and nothing else happens.
+
+1. Click GBrain in the sidebar (or Ctrl+K, "GBrain"): recent pages list with their count; the chat and its draft stay as they were.
+2. Type a word in Search GBrain and press Enter: only matching pages stay. Click one: it reads whole, with Links, Linked From and History; links open in place, Back returns.
+3. Right-click one of your replies, Save to GBrain › Private: a notice says it was saved, and it shows under Facts as Private.
+4. Under Facts, right-click it and correct its words: the new words show, still Private.
+5. Turn Recall by Itself on, then Refresh: it stays on.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

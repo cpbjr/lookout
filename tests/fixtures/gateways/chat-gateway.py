@@ -127,7 +127,7 @@ STATE = {'prompts': [], 'answers': [], 'capabilities': 0, 'interrupts': [], 'his
          'uploads': [], 'attached': [], 'detached': [], 'deleted': [], 'downloads': [], 'data_urls': [], 'oldest_reads': [], 'project_reads': [], 'project_creates': [], 'moves': [], 'mkdirs': [], 'cap_writes': [], 'reloads': 0, 'bot_creates': [], 'log_reads': [], 'usage_reads': [], 'doctors': 0, 'actions': [], 'delegation_params': [], 'catalog_params': [], 'completions': [], 'slash_execs': [], 'dispatches': [], 'webhook_writes': [], 'env_writes': [], 'delegation_writes': [], 'vault_calls': [], 'vault_secrets': [], 'config_issue_reads': [], 'auth_checks': [], 'update_channels': [], 'update_cancels': [], 'profile_writes': [], 'model_writes': [], 'model_catalog_reads': [], 'skill_hub': [], 'skill_content_reads': [], 'mcp_tests': [], 'mcp_removes': [], 'mcp_adds': [], 'oauth_starts': [], 'oauth_callbacks': [],
          'oauth_polls': [], 'oauth_cancels': [], 'messaging_writes': [], 'messaging_reads': [], 'messaging_tests': [], 'pairing_writes': [], 'graph_reads': [], 'node_reads': [], 'foreign': [], 'workspace': [], 'workspace_writes': 0,
          'created': [], 'resumes': [], 'sidebar_reads': 0, 'searches': [], 'session_edits': [],
-         'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': [],
+         'branches': [], 'configures': [], 'thread_prompts': [], 'group_calls': [], 'cron_calls': [], 'triggers': [], 'kanban_calls': [], 'gbrain_calls': [],
          'process_reads': 0, 'process_params': [], 'compresses': [], 'side_tasks': [], 'inbox_calls': [],
          'toolset_config_reads': [], 'toolset_provider_writes': [], 'toolset_post_setups': [],
          'toolset_model_reads': [], 'toolset_model_writes': [], 'terminal_writes': [], 'env_reveals': [],
@@ -1475,6 +1475,52 @@ def groups_rpc(method, params):
         room_changed(room['room_id'])
         return {'ok': True}
     raise LookupError(method)
+
+
+# HQ 2's GBrain add-on (hermes-hq-gbrain): 404 until POST /__fixture/gbrain turns it on. It seeds {"on", "status":
+# {...the /status answer...}, "pages": [...], "facts": [...], "details": {slug: page answer}}, and "refuse_save" makes
+# a save answer ok false. Every call lands in STATE['gbrain_calls'] as {verb, path, query, body}.
+GBRAIN = {'on': False, 'status': {}, 'pages': [], 'facts': [], 'details': {}, 'refuse_save': False}
+
+
+def gbrain_rest(verb, path, query, body=None):
+    if not GBRAIN['on']:
+        return 404, {'detail': 'Not Found'}
+    rest = path[len('/api/plugins/hermes-hq-gbrain'):]
+    STATE['gbrain_calls'].append({'verb': verb, 'path': rest, 'query': query, 'body': body})
+    if verb == 'GET' and rest == '/status':
+        return 200, dict({'ok': True}, **GBRAIN['status'])
+    if verb == 'GET' and rest == '/pages':
+        return 200, {'ok': True, 'pages': GBRAIN['pages']}
+    if verb == 'GET' and rest == '/search':
+        words = (query.get('q') or '').lower()
+        return 200, {'ok': True, 'results': [p for p in GBRAIN['pages']
+                                             if words in (p.get('title', '') + ' ' + p.get('snippet', '')).lower()]}
+    if verb == 'GET' and rest == '/facts':
+        words = (query.get('q') or '').lower()
+        return 200, {'ok': True, 'facts': [f for f in GBRAIN['facts'] if words in f.get('fact', '').lower()]}
+    if verb == 'GET' and rest.startswith('/pages/'):
+        slug = unquote(rest[len('/pages/'):])
+        page = GBRAIN['details'].get(slug)
+        return (200, dict({'ok': True}, **page)) if page else (404, {'detail': 'Page not found'})
+    if verb == 'PATCH' and rest == '/settings':
+        GBRAIN['status'].setdefault('settings', {})['auto_recall'] = bool((body or {}).get('auto_recall'))
+        return 200, {'ok': True, 'settings': GBRAIN['status']['settings']}
+    if verb == 'POST' and rest == '/facts':
+        if GBRAIN['refuse_save']:
+            return 200, {'ok': False}
+        fact = {'id': len(GBRAIN['facts']) + 1, 'fact': body.get('fact'), 'visibility': body.get('visibility'),
+                'provenance': body.get('provenance'), 'source_id': 'default', 'kind': 'fact',
+                'created_at': '2026-12-31T10:00:00Z'}
+        GBRAIN['facts'].insert(0, fact)
+        return 200, {'ok': True, 'fact': fact}
+    if verb == 'PATCH' and rest.startswith('/facts/'):
+        for f in GBRAIN['facts']:
+            if str(f.get('id')) == rest[len('/facts/'):]:
+                f['fact'] = body.get('fact')
+                return 200, {'ok': True, 'fact': f}
+        return 404, {'detail': 'Fact not found'}
+    return 404, {'detail': 'Not Found'}
 
 
 # Kanban, as the plugin's REST routes keep it under /api/plugins/kanban/ (404 until POST /__fixture/kanban turns it
@@ -4345,6 +4391,8 @@ def handler(gateway):
 
         def do_PATCH(self):
             path = self.path.split('?')[0]
+            if path.startswith('/api/plugins/hermes-hq-gbrain/'):
+                return self.gbrain('PATCH', path, self.body_json())
             if path.startswith('/api/plugins/hermes-hq-push/tasks') or path.startswith('/api/plugins/hermes-hq-push/goals'):
                 return self.push_tasks('PATCH', path)
             if is_profiles_path(path):
@@ -4464,6 +4512,14 @@ def handler(gateway):
                 return self.reply(401, {'detail': 'unauthorized'})
             query = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
             status, answer = cron_rest(verb, path, query, body)
+            return self.reply(status, answer)
+
+        def gbrain(self, verb, path, body=None):
+            if not self.session():
+                return self.reply(401, {'detail': 'unauthorized'})
+            query = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
+            with LOCK:
+                status, answer = gbrain_rest(verb, path, query, body)
             return self.reply(status, answer)
 
         def kanban(self, verb, path, body=None):
@@ -4965,6 +5021,12 @@ def handler(gateway):
                 return self.reply(status, answer)
             if path.startswith('/api/plugins/kanban/'):
                 return self.kanban('POST', path, self.body_json())
+            if path == '/__fixture/gbrain':
+                with LOCK:
+                    GBRAIN.update(self.body_json())
+                    return self.reply(200, {'facts': len(GBRAIN['facts'])})
+            if path.startswith('/api/plugins/hermes-hq-gbrain/'):
+                return self.gbrain('POST', path, self.body_json())
             if path == '/__fixture/kanban':
                 with LOCK:
                     body = self.body_json()
@@ -5460,6 +5522,8 @@ def handler(gateway):
 
         def do_GET(self):
             path = self.path.split('?')[0]
+            if path.startswith('/api/plugins/hermes-hq-gbrain/'):
+                return self.gbrain('GET', path)
             if path == '/api/display/ws' and (self.headers.get('Upgrade') or '').lower() == 'websocket':
                 # The ticket is the only credential this route takes.
                 display_websocket(self.connection, self.headers['Sec-WebSocket-Key'],

@@ -50,6 +50,7 @@
 #include "backend.h"
 #include "promptlibrary.h"
 #include "sheets.h"
+#include "gbrain.h"
 #include "gptlive.h"
 #include "echo.h"
 #include "tidy.h"
@@ -2254,6 +2255,120 @@ private slots:
         QCOMPARE(gateway.state().value("created").toArray().size(), 1);
     }
 
+    void gbrainReadsAsHQ2Reads() {
+        // The add-on's checks, as HQ 2 makes them before it sends a slug, a source or a fact id.
+        QVERIFY(GBrain::validSlug("people/ana-lopez"));
+        QVERIFY(GBrain::validSlug("notes:2026.trip"));
+        QVERIFY(GBrain::validSlug(QString::fromUtf8("café/münchen")));
+        QVERIFY(!GBrain::validSlug(""));
+        QVERIFY(!GBrain::validSlug("../etc"));
+        QVERIFY(!GBrain::validSlug("people//ana"));
+        QVERIFY(!GBrain::validSlug("-flag"));
+        QVERIFY(!GBrain::validSlug(QString(256, 'a')));
+        QVERIFY(GBrain::validSource("default"));
+        QVERIFY(GBrain::validSource("team-notes"));
+        QVERIFY(!GBrain::validSource("Team"));
+        QVERIFY(!GBrain::validSource("-x"));
+        QVERIFY(GBrain::validFactId("12"));
+        QVERIFY(!GBrain::validFactId("0"));
+        QVERIFY(!GBrain::validFactId("1; drop"));
+        // Status in words: not installed, unreadable, ready.
+        QVariantMap st = GBrain::status(QJsonObject{{"installed", false}});
+        QCOMPARE(st.value("installed").toBool(), false);
+        QCOMPARE(st.value("error").toString(), QString("Install GBrain on the computer running Hermes, then check again."));
+        st = GBrain::status(QJsonObject{{"installed", true}, {"ready", false}});
+        QVERIFY(st.value("error").toString().startsWith("Hermes could not read the GBrain database"));
+        st = GBrain::status(QJsonObject{{"installed", true}, {"ready", true}, {"supports_private_facts", true}, {"supports_fact_corrections", true},
+                                        {"settings", QJsonObject{{"enabled", true}, {"auto_recall", false}}}, {"stats", QJsonObject{{"total_pages", 42}}}});
+        QVERIFY(st.value("ready").toBool() && st.value("canSave").toBool() && st.value("canCorrect").toBool());
+        QCOMPARE(st.value("count").toLongLong(), 42);
+        QVERIFY(!st.contains("error"));
+        // An older add-on without private facts can't save.
+        QVERIFY(!GBrain::status(QJsonObject{{"installed", true}, {"ready", true}}).value("canSave").toBool());
+        // Rows: bad slugs dropped, title falls back to the slug.
+        const QVariantList rows = GBrain::pages(QJsonArray{
+            QJsonObject{{"slug", "people/ana"}, {"source_id", "default"}, {"title", "Ana"}, {"snippet", "Runs the shop"}, {"type", "person"}},
+            QJsonObject{{"slug", "../bad"}, {"title", "Bad"}},
+            QJsonObject{{"slug", "notes/q1"}, {"source_id", "Bad Source"}},
+            QJsonObject{{"slug", "notes/q2"}}});
+        QCOMPARE(rows.size(), 2);
+        QCOMPARE(rows[0].toMap().value("text").toString(), QString("Runs the shop"));
+        QCOMPARE(rows[1].toMap().value("title").toString(), QString("notes/q2"));
+        const QVariantList facts = GBrain::facts(QJsonArray{QJsonObject{{"id", 7}, {"fact", "Ana likes tea"}, {"visibility", "private"}},
+                                                            QJsonObject{{"id", 8}, {"fact", "  "}}});
+        QCOMPARE(facts.size(), 1);
+        QCOMPARE(facts[0].toMap().value("id").toString(), QString("7"));
+
+        // The page against the add-on: not set up, then set up, search, a page, a save and a correction.
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        GBrainPage *brain = backend.gbrain();
+        brain->show("default");
+        QTRY_VERIFY_WITH_TIMEOUT(!brain->loading(), 5000);
+        QCOMPARE(brain->error(), QString("Set up GBrain for this bot."));
+        gateway.post("/__fixture/gbrain", {{"on", true},
+            {"status", QJsonObject{{"installed", true}, {"ready", true}, {"supports_private_facts", true}, {"supports_fact_corrections", true},
+                                   {"settings", QJsonObject{{"enabled", true}, {"auto_recall", false}}}, {"stats", QJsonObject{{"total_pages", 2}}}}},
+            {"pages", QJsonArray{QJsonObject{{"slug", "people/ana"}, {"source_id", "default"}, {"title", "Ana Lopez"}, {"snippet", "Runs the flower shop"}},
+                                 QJsonObject{{"slug", "notes/trip"}, {"source_id", "default"}, {"title", "Lisbon trip"}, {"snippet", "Flights in May"}}}},
+            {"facts", QJsonArray{QJsonObject{{"id", 1}, {"fact", "Ana likes tea"}, {"visibility", "private"}, {"source_id", "default"}, {"kind", "fact"}}}},
+            {"details", QJsonObject{{"people/ana", QJsonObject{{"slug", "people/ana"}, {"source_id", "default"}, {"title", "Ana Lopez"},
+                                                               {"compiled_truth", "Ana runs the flower shop on Main."},
+                                                               {"neighbors", QJsonArray{QJsonObject{{"slug", "notes/trip"}, {"title", "Lisbon trip"}}}},
+                                                               {"backlinks", QJsonArray{}},
+                                                               {"timeline", QJsonArray{QJsonObject{{"date", "2026-12-01"}, {"text", "Opened a second shop"}}}}}}}}});
+        brain->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(!brain->loading() && brain->results().size() == 2, 5000);
+        QVERIFY(brain->error().isEmpty());
+        QCOMPARE(brain->status().value("count").toLongLong(), 2);
+        // The bot goes as a hint on every call.
+        for (const QJsonValue &c : gateway.state().value("gbrain_calls").toArray())
+            QCOMPARE(c.toObject().value("query").toObject().value("profile").toString(), QString("default"));
+        brain->setSearch("lisbon");
+        QTRY_VERIFY_WITH_TIMEOUT(!brain->loading() && brain->results().size() == 1, 5000);
+        QCOMPARE(brain->results()[0].toMap().value("slug").toString(), QString("notes/trip"));
+        brain->setSearch("-");
+        QCOMPARE(brain->search(), QString());
+        brain->openPage("people/ana", "default");
+        QTRY_VERIFY_WITH_TIMEOUT(brain->page().value("body").toString() == "Ana runs the flower shop on Main.", 5000);
+        QCOMPARE(brain->page().value("links").toList().size(), 1);
+        QCOMPARE(brain->page().value("timeline").toList().size(), 1);
+        brain->openPage("../etc/passwd", "");
+        QCOMPARE(brain->page().value("slug").toString(), QString("people/ana"));
+        brain->closePage();
+        QVERIFY(brain->page().isEmpty());
+        brain->setScope("facts");
+        QTRY_VERIFY_WITH_TIMEOUT(!brain->loading() && brain->facts().size() == 1, 5000);
+        QSignalSpy saved(brain, &GBrainPage::saved);
+        brain->saveFact("default", "The shop closes at 6", "world");
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 5000);
+        QVERIFY(saved[0][0].toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(brain->facts().size() == 2, 5000);
+        QJsonObject post;
+        for (const QJsonValue &c : gateway.state().value("gbrain_calls").toArray())
+            if (c.toObject().value("verb").toString() == "POST")
+                post = c.toObject().value("body").toObject();
+        QCOMPARE(post.value("visibility").toString(), QString("world"));
+        QCOMPARE(post.value("provenance").toString(), QString("Lookout"));
+        brain->saveFact("default", "x", "everyone");
+        QCOMPARE(saved.size(), 2);
+        QVERIFY(!saved[1][0].toBool());
+        brain->correctFact(brain->facts().last().toMap(), "Ana likes green tea");
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 3, 5000);
+        QVERIFY(saved[2][0].toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(brain->facts().last().toMap().value("text").toString() == "Ana likes green tea", 5000);
+        brain->setAutoRecall(true);
+        QTRY_VERIFY_WITH_TIMEOUT(brain->status().value("autoRecall").toBool(), 5000);
+        // An add-on that doesn't say it saved: nothing claimed.
+        gateway.post("/__fixture/gbrain", {{"refuse_save", true}});
+        brain->saveFact("default", "Never mind", "private");
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 4, 5000);
+        QVERIFY(!saved[3][0].toBool());
+    }
+
     void sheetsReadAsHQ2Reads() {
         QVERIFY(Sheets::isSheet("Sales.CSV"));
         QVERIFY(Sheets::isSheet("a.tsv"));
@@ -3686,6 +3801,57 @@ private slots:
         QTRY_VERIFY(!item(window->contentItem(), "briefsView")->isVisible());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QSettings().remove("briefs");
+    }
+
+    void windowShowsGBrain() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/gbrain", {{"on", true},
+            {"status", QJsonObject{{"installed", true}, {"ready", true}, {"supports_private_facts", true}, {"supports_fact_corrections", true},
+                                   {"settings", QJsonObject{{"enabled", true}, {"auto_recall", false}}}, {"stats", QJsonObject{{"total_pages", 1}}}}},
+            {"pages", QJsonArray{QJsonObject{{"slug", "people/ana"}, {"source_id", "default"}, {"title", "Ana Lopez"}, {"snippet", "Runs the flower shop"}}}},
+            {"details", QJsonObject{{"people/ana", QJsonObject{{"slug", "people/ana"}, {"source_id", "default"}, {"title", "Ana Lopez"},
+                                                               {"compiled_truth", "Ana runs the flower shop."},
+                                                               {"timeline", QJsonArray{QJsonObject{{"date", "2026-12-01"}, {"text", "Opened a second shop"}}}}}}}}});
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                if (!error.toString().contains("Proxy denied"))
+                    warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1100, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QMetaObject::invokeMethod(item(window->contentItem(), "gbrainPlace"), "clicked");
+        QTRY_VERIFY(item(window->contentItem(), "gbrainView")->isVisible());
+        QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("GBrain"));
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "gbrainItem-0"), 5000);
+        QVERIFY(item(window->contentItem(), "gbrainRecall")->isVisible());
+        QMetaObject::invokeMethod(item(window->contentItem(), "gbrainItem-0"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "gbrainPage")->isVisible(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(item(window->contentItem(), "gbrainPageBody")->property("text").toString().trimmed(), QString("Ana runs the flower shop."), 5000);
+        QTRY_VERIFY(item(window->contentItem(), "gbrainPage-timeline-0"));
+        QMetaObject::invokeMethod(item(window->contentItem(), "gbrainBack"), "clicked");
+        QTRY_VERIFY(item(window->contentItem(), "gbrainList")->isVisible());
+        // Opening Briefs leaves GBrain.
+        QMetaObject::invokeMethod(item(window->contentItem(), "briefsPlace"), "clicked");
+        QTRY_VERIFY(!item(window->contentItem(), "gbrainView")->isVisible());
+        QVERIFY(!backend.gbrain()->shown());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
     void windowShowsCronInbox() {

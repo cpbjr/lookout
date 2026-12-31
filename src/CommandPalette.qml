@@ -50,6 +50,7 @@ Popup {
         if (r.kind === "page") {
             if (r.id === "jobs") backend.jobs.show()
             else if (r.id === "briefs") backend.briefs.show()
+            else if (r.id === "gbrain") backend.gbrain.show(backend.botProfile)
             else if (r.id === "kanban") backend.kanban.show()
             else if (r.id === "tasks") backend.tasks.show()
             else if (r.id === "tiles") backend.tiles.show()

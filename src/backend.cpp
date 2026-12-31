@@ -2,6 +2,7 @@
 // Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
 #include "diagnostics.h"
 #include "backend.h"
+#include "gbrain.h"
 #include "sheets.h"
 #include "voicerecord.h"
 #include "gptlive.h"
@@ -624,6 +625,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         if (!m_groups.openKey().isEmpty()) {
             m_jobs.hide();
             m_briefs.hide();
+            m_gbrain.hide();
             m_kanban.hide();
             m_tasks.hide();
             m_tiles.hide();
@@ -654,6 +656,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_groups.close();
             m_jobs.hide();
             m_briefs.hide();
+            m_gbrain.hide();
             m_artifacts.hide();
             m_capabilities.hide();
             m_settings.hide();
@@ -666,6 +669,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_groups.close();
             m_jobs.hide();
             m_briefs.hide();
+            m_gbrain.hide();
             m_kanban.hide();
             m_tasks.hide();
             m_artifacts.hide();
@@ -1118,6 +1122,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_groups.close();
             m_jobs.hide();
             m_briefs.hide();
+            m_gbrain.hide();
             m_kanban.hide();
             m_artifacts.hide();
             m_capabilities.hide();
@@ -1135,6 +1140,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_groups.close();
             m_jobs.hide();
             m_briefs.hide();
+            m_gbrain.hide();
             m_kanban.hide();
             m_tasks.hide();
             m_tiles.hide();
@@ -1149,6 +1155,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_groups.close();
             m_jobs.hide();
             m_briefs.hide();
+            m_gbrain.hide();
             m_kanban.hide();
             m_tasks.hide();
             m_tiles.hide();
@@ -1204,6 +1211,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
             m_groups.close();
             m_jobs.hide();
             m_briefs.hide();
+            m_gbrain.hide();
             m_kanban.hide();
             m_tasks.hide();
             m_tiles.hide();
@@ -1470,9 +1478,28 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     });
     m_deviceAccess.setOpener([](const QString &url) { QDesktopServices::openUrl(QUrl(url)); });
     connect(&m_briefs, &BriefsPage::openChat, this, [this](const QString &profile, const QString &id) { openChat(profile, id); });
+    // A save from a message's menu says how it went, where you are.
+    connect(&m_gbrain, &GBrainPage::saved, this, [this](bool, const QString &words) { emit notice(words); });
+    // GBrain takes the chat's place as Briefs does.
+    connect(&m_gbrain, &GBrainPage::shownChanged, this, [this] {
+        if (m_gbrain.shown()) {
+            m_browserWatch.close();
+            m_screen.close();
+            m_groups.close();
+            m_jobs.hide();
+            m_briefs.hide();
+            m_kanban.hide();
+            m_tasks.hide();
+            m_tiles.hide();
+            m_artifacts.hide();
+            m_capabilities.hide();
+            m_settings.hide();
+        }
+    });
     // Briefs takes the chat's place as Jobs does.
     connect(&m_briefs, &BriefsPage::shownChanged, this, [this] {
         if (m_briefs.shown()) {
+            m_gbrain.hide();
             m_browserWatch.close();
             m_screen.close();
             m_groups.close();
@@ -3896,6 +3923,7 @@ void Backend::leaveGateway() {
     m_groups.reset();
     m_jobs.reset();
     m_briefs.reset();
+    m_gbrain.reset();
     m_deviceAccess.reset();
     m_kanban.reset();
     m_tasks.reset();
@@ -7175,6 +7203,7 @@ bool Backend::openChat(const QString &profile, const QString &id) {
     m_groups.close();
     m_jobs.hide();
     m_briefs.hide();
+    m_gbrain.hide();
     m_kanban.hide();
     m_tasks.hide();
     m_tiles.hide();
@@ -7279,6 +7308,7 @@ bool Backend::watchBrowser(const QString &profile) {
     m_groups.close();
     m_jobs.hide();
     m_briefs.hide();
+    m_gbrain.hide();
     m_kanban.hide();
     m_tasks.hide();
     m_tiles.hide();
@@ -7301,6 +7331,7 @@ bool Backend::openScreen(const QString &profile) {
     m_groups.close();
     m_jobs.hide();
     m_briefs.hide();
+    m_gbrain.hide();
     m_kanban.hide();
     m_tasks.hide();
     m_tiles.hide();
@@ -7410,6 +7441,7 @@ bool Backend::openTerminal(const QString &) {
     m_groups.close();
     m_jobs.hide();
     m_briefs.hide();
+    m_gbrain.hide();
     m_kanban.hide();
     m_artifacts.hide();
     m_capabilities.hide();
@@ -7472,6 +7504,7 @@ bool Backend::startChat(const QString &bot, const QString &cwd) {
     m_groups.close();
     m_jobs.hide();
     m_briefs.hide();
+    m_gbrain.hide();
     m_kanban.hide();
     m_tasks.hide();
     m_tiles.hide();
@@ -7953,6 +7986,7 @@ bool Backend::openBot(const QString &profile) {
     m_groups.close();
     m_jobs.hide();
     m_briefs.hide();
+    m_gbrain.hide();
     m_kanban.hide();
     m_tasks.hide();
     m_tiles.hide();
@@ -8507,6 +8541,7 @@ QList<Palette::Entry> Backend::paletteEntries() const {
     // Go To: the places in the sidebar and the pages under Settings, with the web's words for them.
     out.append({"goto", "page", "jobs", {}, tr("Jobs"), {}, QStringLiteral("🕑"), {"cron", "schedule", "scheduled", "tasks"}});
     out.append({"goto", "page", "briefs", {}, tr("Briefs"), {}, QStringLiteral("📰"), {"cron", "digest", "scheduled", "updates"}});
+    out.append({"goto", "page", "gbrain", {}, tr("GBrain"), {}, QStringLiteral("🧠"), {"brain", "knowledge", "facts", "memory", "notes"}});
     out.append({"goto", "page", "tiles", {}, tr("Tiles"), {}, QStringLiteral("▣"), {"pins", "pinned", "dashboard", "widgets"}});
     if (m_tasks.available())
         out.append({"goto", "page", "tasks", {}, tr("Tasks"), {}, QStringLiteral("✓"), {"todo", "to-do", "goals", "today", "reminders"}});

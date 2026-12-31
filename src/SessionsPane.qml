@@ -167,6 +167,21 @@ Rectangle {
                 list.opened()
             }
         }
+        // GBrain: the bot's knowledge base, through HQ's GBrain add-on.
+        ItemDelegate {
+            objectName: "gbrainPlace"
+            Layout.fillWidth: true
+            highlighted: backend.gbrain.shown
+            enabled: backend.status === "connected"
+            topPadding: 6
+            bottomPadding: 6
+            text: "🧠  " + qsTr("GBrain")
+            onClicked: {
+                const list = pane
+                backend.gbrain.show(backend.botProfile)
+                list.opened()
+            }
+        }
         // Tasks and Goals, when the gateway has HQ's push add-on.
         ItemDelegate {
             objectName: "tasksPlace"

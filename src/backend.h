@@ -60,6 +60,7 @@
 #include "drafts.h"
 #include "asks.h"
 #include "briefs.h"
+#include "gbrain.h"
 #include "coding.h"
 #include "deviceaccess.h"
 #include "transcript.h"
@@ -308,6 +309,8 @@ class Backend : public QObject {
     Q_PROPERTY(GroupRooms *groups READ groups CONSTANT)
     Q_PROPERTY(JobsPage *jobs READ jobs CONSTANT)
     Q_PROPERTY(BriefsPage *briefs READ briefs CONSTANT)
+    // GBrain: a bot's knowledge base, through HQ's GBrain add-on (gbrain.h).
+    Q_PROPERTY(GBrainPage *gbrain READ gbrain CONSTANT)
     Q_PROPERTY(DeviceAccessPage *deviceAccess READ deviceAccess CONSTANT)
     // The selected project's chats by status, when any has a pull request: [{title, count}], Needs You first.
     Q_PROPERTY(QVariantList pipeline READ pipeline NOTIFY pipelineChanged)
@@ -607,6 +610,7 @@ public:
     GroupRooms *groups() { return &m_groups; }
     JobsPage *jobs() { return &m_jobs; }
     BriefsPage *briefs() { return &m_briefs; }
+    GBrainPage *gbrain() { return &m_gbrain; }
     DeviceAccessPage *deviceAccess() { return &m_deviceAccess; }
     QVariantList pipeline() const { return m_pipeline; }
     KanbanPage *kanban() { return &m_kanban; }
@@ -1136,6 +1140,7 @@ private:
     GroupRooms m_groups{&m_client, &m_botModel};
     JobsPage m_jobs{&m_client};
     BriefsPage m_briefs{&m_client};
+    GBrainPage m_gbrain{&m_client};
     DeviceAccessPage m_deviceAccess{&m_client};
     KanbanPage m_kanban{&m_client, &m_botModel};
     TasksPage m_tasks{&m_client, &m_botModel};

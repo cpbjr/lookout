@@ -58,6 +58,7 @@
         <file alias="ModelPricesSheet.qml">ModelPricesSheet.qml</file>
         <file alias="PromptsSheet.qml">PromptsSheet.qml</file>
         <file alias="SheetGrid.qml">SheetGrid.qml</file>
+        <file alias="GBrainView.qml">GBrainView.qml</file>
         <file alias="UsageLimitsSheet.qml">UsageLimitsSheet.qml</file>
         <file alias="lookout.svg">../share/lookout.svg</file>
         <file alias="i18n/en.json">i18n/en.json</file>

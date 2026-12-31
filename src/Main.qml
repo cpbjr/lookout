@@ -443,6 +443,24 @@ ApplicationWindow {
                 onTriggered: backend.react(textMenu.message.key, text)
             }
         }
+        Menu {
+            id: brainMenu
+            objectName: "messageSaveBrain"
+            // HQ 2's Save to GBrain: Private keeps it from the bot's recall; Shared lets agents on the same knowledge
+            // base recall it. People who can open the database can still read either.
+            title: qsTr("Save to GBrain")
+            enabled: textMenu.message.text.trim().length > 0 && textMenu.message.text.length <= 2000
+            MenuItem {
+                objectName: "messageSaveBrainPrivate"
+                text: qsTr("Private")
+                onTriggered: backend.gbrain.saveFact(backend.botProfile, textMenu.message.text, "private")
+            }
+            MenuItem {
+                objectName: "messageSaveBrainShared"
+                text: qsTr("Shared")
+                onTriggered: backend.gbrain.saveFact(backend.botProfile, textMenu.message.text, "world")
+            }
+        }
         MenuItem {
             objectName: "messageSavePrompt"
             // Your own message, kept in Prompts (HQ's Save as Prompt).
@@ -606,6 +624,7 @@ ApplicationWindow {
     readonly property bool jobsOpen: backend.jobs.shown
     // And Briefs.
     readonly property bool briefsOpen: backend.briefs.shown
+    readonly property bool gbrainOpen: backend.gbrain.shown
     // And the Kanban board.
     readonly property bool kanbanOpen: backend.kanban.shown
     // And Tasks.
@@ -620,7 +639,7 @@ ApplicationWindow {
     readonly property bool settingsOpen: backend.settings.shown
     // Watch Browser: a bot's live browser in the main pane.
     readonly property bool watchOpen: backend.browserWatch.open || backend.screen.open
-    readonly property bool pageOpen: jobsOpen || briefsOpen || kanbanOpen || tasksOpen || tilesOpen || artifactsOpen || capabilitiesOpen || settingsOpen
+    readonly property bool pageOpen: jobsOpen || briefsOpen || gbrainOpen || kanbanOpen || tasksOpen || tilesOpen || artifactsOpen || capabilitiesOpen || settingsOpen
     readonly property bool sidebarOver: width < 760
     function toggleSidebar() { sidebarOpen = !sidebarOpen }
     Connections {
@@ -725,7 +744,7 @@ ApplicationWindow {
                 }
                 Label {
                     objectName: "botName"
-                    text: win.settingsOpen ? ({"diagnostics": qsTr("Diagnostics"), "status": qsTr("Status & Maintenance"), "usage": qsTr("Usage"), "spawn": qsTr("Spawn Tree"), "profiles": qsTr("Bot Profiles"), "providers": qsTr("Providers"), "subagents": qsTr("Subagents"), "passwords": qsTr("Passwords"), "webhooks": qsTr("Webhooks"), "messaging": qsTr("Messaging"), "voice": qsTr("Voice"), "device": qsTr("Device Access"), "starmap": qsTr("Star Map"), "import": qsTr("Import Sessions"), "files": qsTr("Files"), "review": backend.settings.fromChat ? qsTr("Changes") : qsTr("Review"), "terminal": qsTr("Terminal")}[backend.settings.section] || qsTr("Settings")) : win.watchOpen ? (backend.screen.open ? backend.screen.title : qsTr("Watch Browser")) : win.capabilitiesOpen ? (backend.capabilities.tab === "connect" ? backend.connectApps.pageTitle : qsTr("Capabilities")) : win.artifactsOpen ? qsTr("Artifacts") : win.kanbanOpen ? qsTr("Kanban") : win.tasksOpen ? qsTr("Tasks") : win.tilesOpen ? qsTr("Tiles") : win.jobsOpen ? (backend.jobs.inboxShown ? qsTr("Inbox") : qsTr("Jobs")) : win.briefsOpen ? qsTr("Briefs") : win.roomOpen ? backend.groups.openName : backend.botName.length > 0 ? backend.botName : "Lookout"
+                    text: win.settingsOpen ? ({"diagnostics": qsTr("Diagnostics"), "status": qsTr("Status & Maintenance"), "usage": qsTr("Usage"), "spawn": qsTr("Spawn Tree"), "profiles": qsTr("Bot Profiles"), "providers": qsTr("Providers"), "subagents": qsTr("Subagents"), "passwords": qsTr("Passwords"), "webhooks": qsTr("Webhooks"), "messaging": qsTr("Messaging"), "voice": qsTr("Voice"), "device": qsTr("Device Access"), "starmap": qsTr("Star Map"), "import": qsTr("Import Sessions"), "files": qsTr("Files"), "review": backend.settings.fromChat ? qsTr("Changes") : qsTr("Review"), "terminal": qsTr("Terminal")}[backend.settings.section] || qsTr("Settings")) : win.watchOpen ? (backend.screen.open ? backend.screen.title : qsTr("Watch Browser")) : win.capabilitiesOpen ? (backend.capabilities.tab === "connect" ? backend.connectApps.pageTitle : qsTr("Capabilities")) : win.artifactsOpen ? qsTr("Artifacts") : win.kanbanOpen ? qsTr("Kanban") : win.tasksOpen ? qsTr("Tasks") : win.tilesOpen ? qsTr("Tiles") : win.jobsOpen ? (backend.jobs.inboxShown ? qsTr("Inbox") : qsTr("Jobs")) : win.briefsOpen ? qsTr("Briefs") : win.gbrainOpen ? qsTr("GBrain") : win.roomOpen ? backend.groups.openName : backend.botName.length > 0 ? backend.botName : "Lookout"
                     font.pixelSize: 20
                     font.bold: true
                 }
@@ -1664,6 +1683,11 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 visible: win.briefsOpen
+            }
+            GBrainView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                visible: win.gbrainOpen
             }
             KanbanView {
                 Layout.fillWidth: true
