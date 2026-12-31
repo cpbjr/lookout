@@ -969,6 +969,15 @@ With a Hermes gateway that has GPT-Live (an OpenAI key on it; HQ's spec names He
 4. Set Words From to Hermes and dictate again: your gateway writes the words, as before.
 5. Back on This Computer, click Remove: the model is gone, and the gateway hears your words.
 
+## O60: Shopping cards (Phase 7)
+
+Needs the Hermes HQ add-on (hermes-hq-push) 0.9.98 or later on the gateway.
+
+1. Connect to the gateway once, then ask a bot "find me waterproof trail shoes under $150". Its reply carries product cards with photos, prices and stores.
+2. Click a card: its page opens with Why It Fits, Where to Buy and Buy. Click Where to Buy's first store: it opens in your browser.
+3. Click Notify Me of a Price Drop. Your message shows as "Notify me of a price drop: …", and the page reads Watching when you open it again.
+4. Only if you mean to buy something: click Buy. The bot takes it to the last step of checkout and shows an order card with the real total. Cancel sends "Cancel order", and the card says nothing was charged.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

@@ -1302,7 +1302,15 @@ ApplicationWindow {
                                         required property var modelData
                                         required property int index
                                         Layout.fillWidth: true
-                                        sourceComponent: modelData.kind === "text" ? replyPiece : stepPiece
+                                        sourceComponent: modelData.kind === "text" ? replyPiece
+                                                       : modelData.kind === "shopping" ? shoppingPiece : stepPiece
+                                        Component {
+                                            id: shoppingPiece
+                                            ShoppingCard {
+                                                card: piece.modelData.card
+                                                name: "shopping-" + row.index + "-" + piece.index
+                                            }
+                                        }
                                         Component {
                                             id: stepPiece
                                             StepRun {

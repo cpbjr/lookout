@@ -52,6 +52,7 @@
 #include "echo.h"
 #include "tidy.h"
 #include "speech.h"
+#include "shopping.h"
 #include "steps.h"
 #include "controlserver.h"
 #include "find.h"
@@ -4701,6 +4702,207 @@ private slots:
         // The choice is kept for this computer.
         backend.setVoiceEngine("standard");
         QCOMPARE(backend.voiceEngine(), QString("standard"));
+    }
+
+    void shoppingCardsFollowHQ() {
+        // The ids are the add-on's own (its tests check the same vectors).
+        QCOMPARE(Shopping::productId("Trail Runner 2", "Example Outfitters", "https://example.com/p/trail-runner-2"), QString("p-d6dc20a2"));
+        QCOMPARE(Shopping::productId("  Trail Runner 2\n", "Example Outfitters ", " https://example.com/p/trail-runner-2"), QString("p-d6dc20a2"));
+        Shopping::Item runner, socks;
+        runner.title = "Trail Runner 2";
+        socks.title = "Wool Socks";
+        socks.qty = 2;
+        QCOMPARE(Shopping::orderId("Example Outfitters", 140.39, "USD", {runner, socks}), QString("o-4a928c2e"));
+
+        // Lenient reading: a product without a title, store or https link is dropped; a wrong value is left out.
+        const QJsonObject args = QJsonDocument::fromJson("{\"note\": \"Pick the first\", \"follow_ups\": [\"Cheaper\", \"Waterproof\", \"Kids\", \"More\"], "
+            "            \"products\": [ "
+            "              {\"title\": \"Trail Runner 2\", \"store\": \"Example Outfitters\", \"url\": \"https://example.com/p/trail-runner-2\", \"price\": 129.99, "
+            "               \"was\": 159.99, \"rating\": 7, \"reviews\": 1234, \"badge\": \"Best value\", \"image\": \"https://img.example.com/a.jpg\", "
+            "               \"images\": [\"https://img.example.com/a.jpg\", \"http://img.example.com/b.jpg\", \"https://10.0.0.2/c.jpg\"], "
+            "               \"options\": [{\"name\": \"Colour\", \"value\": \"Navy\"}], \"why\": [\"Light\", \"Grippy\", \"Cheap\", \"Fourth\"], "
+            "               \"offers\": [{\"store\": \"Other\", \"url\": \"https://other.example/x\", \"price\": \"134.00\"}, {\"store\": \"Bad\", \"url\": \"ftp://x\"}]}, "
+            "              {\"title\": \"No link\", \"store\": \"Somewhere\", \"price\": 5}, "
+            "              {\"title\": \"Sold out\", \"store\": \"Run Depot\", \"url\": \"https://rundepot.example/x\", \"stock\": \"out\", \"was\": 10} "
+            "            ]}").object();
+        const auto shown = Shopping::products(args);
+        QVERIFY(shown);
+        QCOMPARE(shown->products.size(), 2);
+        QCOMPARE(shown->followUps.size(), 3);
+        const Shopping::Product &p = shown->products.at(0);
+        QCOMPARE(p.id, QString("p-d6dc20a2"));
+        QCOMPARE(*p.rating, 5.0);
+        QCOMPARE(p.images.size(), 1); // http and a private address are left out
+        QCOMPARE(p.why.size(), 3);
+        QCOMPARE(p.offers.size(), 1);
+        QCOMPARE(*p.offers.at(0).price, 134.0);
+        QVERIFY(!shown->products.at(1).was); // no price, so no struck price
+        QVERIFY(!shown->products.at(1).buyable());
+        QVERIFY(!Shopping::products(QJsonObject{{"products", QJsonArray{QJsonObject{{"title", "x"}}}}}));
+
+        // What the buttons send, word for word as HQ sends it.
+        QCOMPARE(Shopping::buyMessage(p), QString("[Hermes HQ shopping p-d6dc20a2: buy]\n"
+                                                  "Buy this for me: Trail Runner 2 (Colour: Navy) from Example Outfitters for $129.99.\n"
+                                                  "https://example.com/p/trail-runner-2\n"
+                                                  "Check the price and that it is in stock, take it to the last step of checkout, then show me "
+                                                  "the order with order_card and wait for my answer before you pay."));
+        QVERIFY(Shopping::watchPriceMessage(p).contains("drops below $129.99: Trail Runner 2 at Example Outfitters."));
+        QVERIFY(Shopping::watchPriceMessage(shown->products.at(1)).isEmpty());
+        QCOMPARE(Shopping::bubbleWords(Shopping::buyMessage(p)), QString("Buy: Trail Runner 2 (Colour: Navy)"));
+        QCOMPARE(Shopping::bubbleWords(Shopping::watchStockMessage(shown->products.at(1))), QString("Notify me: Sold out"));
+        QCOMPARE(Shopping::bubbleWords(Shopping::watchPriceMessage(p)), QString("Notify me of a price drop: Trail Runner 2"));
+
+        // The order card: its id, Pay's words, and an approval page only at Link or PayPal.
+        const QJsonObject orderArgs = QJsonDocument::fromJson("{\"store\": \"Example Outfitters\", \"total\": 140.39, \"currency\": \"USD\", "
+            "            \"items\": [{\"title\": \"Trail Runner 2\", \"qty\": 1}, {\"title\": \"Wool Socks\", \"qty\": 2}], "
+            "            \"charges\": [{\"label\": \"Tax\", \"amount\": 10.4}, {\"label\": \"Discount\", \"amount\": -5}]}").object();
+        auto o = Shopping::order(orderArgs);
+        QVERIFY(o);
+        QCOMPARE(o->id, QString("o-4a928c2e"));
+        QCOMPARE(Shopping::payMessage(*o), QString("[Hermes HQ order o-4a928c2e: pay]\nPlace this order now: Example Outfitters, total "
+                                                   "$140.39. Pay exactly this total. If the total on the page is different now, stop "
+                                                   "and show me a new order card."));
+        QCOMPARE(Shopping::bubbleWords(Shopping::payMessage(*o)), QString("Pay $140.39"));
+        QCOMPARE(Shopping::bubbleWords(Shopping::cancelMessage(*o)), QString("Cancel order"));
+        QCOMPARE(Shopping::price(-5, "USD", true), QString("-$5"));
+        QCOMPARE(Shopping::price(3000, "EUR"), QString::fromUtf8("€3,000.00"));
+        QVERIFY(!Shopping::order(QJsonObject{{"store", "X"}, {"total", 0}, {"items", QJsonArray{QJsonObject{{"title", "a"}}}}}));
+        QJsonObject approve = orderArgs;
+        approve["approve_url"] = "https://app.link.com/activity/approve/lsrq_123";
+        o = Shopping::order(approve);
+        QCOMPARE(o->approveService(), QString("Link"));
+        QCOMPARE(o->id, QString("o-4a928c2e")); // not part of the id
+        QVERIFY(Shopping::payMessage(*o).contains("\nApprove this order in Link: Example Outfitters, total $140.39. I'm approving it in Link now."));
+        QCOMPARE(Shopping::bubbleWords(Shopping::payMessage(*o)), QString::fromUtf8("Approve in Link · $140.39"));
+        for (const char *bad : {"https://evil.example/activity/approve/x", "https://app.link.com/activity/approve/../steal",
+                                "https://app.link.com/other", "http://app.link.com/activity/approve/x", "https://app.link.com/activity/approve/a b"}) {
+            approve["approve_url"] = bad;
+            QVERIFY2(Shopping::order(approve)->approveUrl.isEmpty(), bad);
+        }
+        approve["approve_url"] = "https://www.paypal.com/checkoutnow?token=1";
+        QCOMPARE(Shopping::order(approve)->approveService(), QString("PayPal"));
+
+        // Public https only: no user, port, local or Tailscale name, or private address.
+        QVERIFY(Shopping::publicHttps(QUrl("https://example.com/x")));
+        QVERIFY(Shopping::publicHttps(QUrl("https://93.184.216.34/x")));
+        for (const char *bad : {"http://example.com", "https://user@example.com", "https://example.com:8443", "https://printer.local",
+                                "https://box.ts.net", "https://10.1.2.3", "https://127.1", "https://localhost", "https://[::1]/"})
+            QVERIFY2(!Shopping::publicHttps(QUrl(bad)), bad);
+
+        // How the cards stand, read from the chat: answered, replaced, and a Buy offered again once its order settles.
+        const auto call = [](const QString &id, const QString &name, const QJsonObject &a) { return Shopping::Row::Call{id, name, a}; };
+        Shopping::Row shop{false, false, "", {call("c1", Shopping::ProductsTool, args)}};
+        Shopping::Row buy{true, false, Shopping::buyMessage(p), {}};
+        Shopping::Row card1{false, false, "", {call("c2", Shopping::OrderTool, orderArgs)}};
+        Shopping::Row card2{false, false, "", {call("c3", Shopping::OrderTool, orderArgs)}};
+        Shopping::Row pay{true, false, Shopping::payMessage(*Shopping::order(orderArgs)), {}};
+        auto a = Shopping::answers({shop, buy});
+        QVERIFY(a.asked.value(p.id).contains(Shopping::Ask::Buy)); // in flight
+        a = Shopping::answers({shop, buy, card1});
+        QVERIFY(a.asked.value(p.id).contains(Shopping::Ask::Buy)); // its order card waits
+        QCOMPARE(int(a.orderStates.value("c2")), int(Shopping::State::Waiting));
+        a = Shopping::answers({shop, buy, card1, card2});
+        QCOMPARE(int(a.orderStates.value("c2")), int(Shopping::State::Replaced));
+        a = Shopping::answers({shop, buy, card1, pay});
+        QCOMPARE(int(a.orderStates.value("c2")), int(Shopping::State::Approved));
+        QVERIFY(!a.asked.contains(p.id)); // settled: Buy is offered again
+        QCOMPARE(Shopping::status(Shopping::State::Approved, *Shopping::order(orderArgs)), QString("You approved $140.39"));
+        QVERIFY(Shopping::cardsUntold(QJsonObject{{"shoppingCards", true}}));
+        QVERIFY(!Shopping::cardsUntold(QJsonObject{{"shoppingCards", true}, {"shoppingCardsShown", true}}));
+    }
+
+    void windowShopsWithTheBot() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        QList<QUrl> opened;
+        backend.setUrlOpener([&](const QUrl &url) { opened << url; });
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        // The add-on hears once that this app draws the cards.
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.post("/__fixture/shopping").value("told").toInt(), 1, 5000);
+
+        const auto find = [&](const QString &prefix) -> QQuickItem * {
+            std::function<QQuickItem *(QQuickItem *)> walk = [&](QQuickItem *at) -> QQuickItem * {
+                if (at->objectName().startsWith(prefix) && at->isVisible())
+                    return at;
+                for (QQuickItem *child : at->childItems())
+                    if (QQuickItem *found = walk(child))
+                        return found;
+                return nullptr;
+            };
+            return walk(window->contentItem());
+        };
+        QVERIFY(backend.send("Shop for shoes, please"));
+        QTRY_VERIFY_WITH_TIMEOUT(find("shopping-") && find("shopping-")->objectName().count('-') == 2, 8000);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 8000);
+        QQuickItem *shop = find("shopping-");
+        const QString name = shop->objectName();
+        // Two good products side by side; the bad link was dropped. A follow-up waits as a button.
+        QTRY_VERIFY(item(shop, name + "-strip") && item(shop, name + "-strip")->isVisible());
+        QTRY_VERIFY(item(shop, name + "-follow-0"));
+        QQuickItem *tile = nullptr;
+        QTRY_VERIFY((tile = find(name + "-product-0")));
+        QTRY_VERIFY(tile->width() > 0);
+        QTest::qWait(300); // the chat settles at its end
+        QTest::mouseClick(window, Qt::LeftButton, {}, tile->mapToScene(QPointF(tile->width() / 2, 20)).toPoint());
+        QTRY_VERIFY(find(name + "-page-buy"));
+        QCOMPARE(find(name + "-page-buy")->property("text").toString(), QString("Buy"));
+        QVERIFY(find(name + "-page-watch"));
+        QVERIFY(QMetaObject::invokeMethod(find(name + "-page-buy"), "clicked"));
+
+        // Buy goes as your message, shown as a few words; the bot answers with an order card.
+        const auto findPay = [&]() -> QQuickItem * {
+            std::function<QQuickItem *(QQuickItem *)> walk = [&](QQuickItem *at) -> QQuickItem * {
+                if (at->objectName().startsWith("shopping-") && at->objectName().endsWith("-pay") && at->isVisible())
+                    return at;
+                for (QQuickItem *child : at->childItems())
+                    if (QQuickItem *found = walk(child))
+                        return found;
+                return nullptr;
+            };
+            return walk(window->contentItem());
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(findPay(), 8000);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 8000);
+        int buyRow = -1;
+        for (int r = 0; r < backend.messages()->count(); ++r)
+            if (backend.messages()->at(r).text.startsWith("[Hermes HQ shopping p-d6dc20a2: buy]"))
+                buyRow = r;
+        QVERIFY(buyRow >= 0);
+        QCOMPARE(backend.messages()->data(backend.messages()->index(buyRow), MessageModel::MarkdownRole).toString(),
+                 QString("Buy: Trail Runner 2 (Colour: Navy)"));
+        QQuickItem *pay = findPay();
+        const QString orderName = pay->objectName().chopped(4);
+        QCOMPARE(pay->property("text").toString(), QString("Pay $140.39"));
+        QCOMPARE(find(orderName + "-total")->property("text").toString(), QString("$140.39"));
+        QVERIFY(QMetaObject::invokeMethod(pay, "clicked"));
+        QTRY_VERIFY_WITH_TIMEOUT(find(orderName + "-status"), 8000);
+        QTRY_COMPARE_WITH_TIMEOUT(find(orderName + "-status")->property("text").toString(), QString("You approved $140.39"), 8000);
+        QVERIFY(!find(orderName + "-pay"));
+        QVERIFY(opened.isEmpty()); // no approval page: nothing opened
+        const QString prompt = gateway.state().value("prompts").toArray().last().toObject().value("text").toString();
+        QVERIFY2(prompt.startsWith("[Hermes HQ order o-"), qPrintable(prompt));
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
     void speechModelHearsOnThisComputer() {

@@ -1,6 +1,7 @@
 // Lookout: HQ for Hermes agents, as a native Omarchy app.
 // Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
 #include "steps.h"
+#include "shopping.h"
 
 #include <QHash>
 #include <QJsonDocument>
@@ -177,9 +178,11 @@ QString pretty(const QJsonValue &value) {
     return QString::fromUtf8(document.toJson(QJsonDocument::Indented)).trimmed();
 }
 
-QJsonObject projectArgs(const QJsonValue &value) {
+QJsonObject projectArgs(const QJsonValue &value, const QString &name = {}) {
     QJsonObject args = value.toObject();
-    if (QJsonDocument(args).toJson(QJsonDocument::Compact).size() <= MaxArgs)
+    const qsizetype size = QJsonDocument(args).toJson(QJsonDocument::Compact).size();
+    // A shopping card's arguments are kept whole: the card draws them.
+    if (size <= MaxArgs || (Shopping::isTool(name) && size <= Shopping::MaxArgsBytes))
         return args;
     // Too big to keep whole: the keys a step's title and details read, each cut short.
     QJsonObject kept;
@@ -352,13 +355,13 @@ QJsonObject started(const QJsonObject &payload, int at) {
         args.insert(key, payload.value("context").toString());
     }
     return {{"type", "tool"}, {"at", at}, {"id", payload.value("tool_id").toString()},
-            {"name", payload.value("name").toString(QStringLiteral("tool"))}, {"args", projectArgs(args)},
+            {"name", payload.value("name").toString(QStringLiteral("tool"))}, {"args", projectArgs(args, payload.value("name").toString())},
             {"status", "running"}};
 }
 
 void completed(QJsonObject &step, const QJsonObject &payload) {
     if (const QJsonObject args = parseArgs(payload.value("args")); !args.isEmpty())
-        step.insert("args", projectArgs(args));
+        step.insert("args", projectArgs(args, step.value("name").toString()));
     applyResult(step, payload.value("result"));
     if (payload.value("duration_s").isDouble())
         step.insert("duration", payload.value("duration_s").toDouble());
@@ -381,7 +384,7 @@ QJsonObject stored(const QJsonObject &call, int at) {
         id = call.value("tool_call_id").toString();
     // No result yet: if none comes, the turn stopped before the tool answered, and the step reads done.
     return {{"type", "tool"}, {"at", at}, {"id", id}, {"name", name.isEmpty() ? QStringLiteral("tool") : name},
-            {"args", projectArgs(args)}, {"status", "pending"}};
+            {"args", projectArgs(args, name)}, {"status", "pending"}};
 }
 
 void storedResult(QJsonObject &step, const QJsonObject &row) {
@@ -565,6 +568,13 @@ QVariantList parts(const QString &text, const QJsonArray &steps, bool live) {
                 continue;
             flushRun();
             result.append(thoughtView(step, live));
+        } else if (const QString name = step.value("name").toString(); Shopping::isTool(name) && step.value("status").toString() != QLatin1String("failed")
+                   && (name == Shopping::ProductsTool ? bool(Shopping::products(step.value("args").toObject()))
+                                                      : bool(Shopping::order(step.value("args").toObject())))) {
+            // A shopping card (spec 3x-shopping): the chat draws it with what the person has answered.
+            flushRun();
+            result.append(QVariantMap{{"kind", "shopping"}, {"tool", name}, {"callId", step.value("id").toString()},
+                                      {"args", step.value("args").toObject().toVariantMap()}});
         } else if (standsAlone(step.value("name").toString())) {
             flushRun();
             run.append(step);

@@ -113,7 +113,7 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const {
     }
     case QuietRole: {
         // A heard turn of a voice chat draws in its record's line, and the bot's NO_REPLY to the record draws nothing.
-        if (m_folded.contains(index.row()))
+        if (m_folded.contains(index.row()) || orderEcho(index.row()))
             return true;
         if (message.kind != QLatin1String("assistant") || message.streaming || !VoiceRecord::isSilence(message.text))
             return false;
@@ -127,7 +127,13 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const {
     case SideBodyRole: return message.sideBody;
     case SideOpenRole: return message.sideOpen;
     case SideMarkdownRole: return Transcript::prepareMarkdown(message.sideBody);
-    case MarkdownRole: return message.kind == QLatin1String("assistant") ? Transcript::prepareMarkdown(message.text) : message.text;
+    case MarkdownRole:
+        if (message.kind == QLatin1String("user") && message.text.startsWith(QLatin1String("[Hermes HQ "))) {
+            // A card's answer shows as its few words; the card above says the rest.
+            if (const QString words = Shopping::bubbleWords(message.text); !words.isEmpty())
+                return words;
+        }
+        return message.kind == QLatin1String("assistant") ? Transcript::prepareMarkdown(message.text) : message.text;
     case PartsRole: {
         if (message.steps.isEmpty())
             return QVariantList();
@@ -135,7 +141,27 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const {
         for (const QJsonValue &step : message.steps)
             if (m_showReasoning || step.toObject().value("type").toString() != QLatin1String("thought"))
                 steps.append(step);
-        return Steps::parts(message.text, steps, message.streaming);
+        QVariantList parts = Steps::parts(message.text, steps, message.streaming);
+        std::optional<Shopping::Answers> answers;
+        for (QVariant &part : parts) {
+            QVariantMap map = part.toMap();
+            if (map.value("kind").toString() != QLatin1String("shopping"))
+                continue;
+            if (!answers)
+                answers = shoppingAnswers();
+            const QJsonObject args = QJsonObject::fromVariantMap(map.value("args").toMap());
+            const QString callId = map.value("callId").toString();
+            QVariantMap card;
+            if (map.value("tool").toString() == Shopping::ProductsTool) {
+                if (const auto shown = Shopping::products(args))
+                    card = Shopping::productsView(*shown, callId, *answers, !message.streaming && answers->lastUserRow < index.row());
+            } else if (const auto o = Shopping::order(args)) {
+                card = Shopping::orderView(*o, callId, *answers);
+            }
+            map.insert("card", card);
+            part = map;
+        }
+        return parts;
     }
     default: return {};
     }
@@ -177,7 +203,62 @@ VoiceRecord::Row MessageModel::foldRow(const Message &message) {
     return row;
 }
 
+QString MessageModel::shoppingMark() const {
+    // The answers and the order cards, in order: when this changes, every card is drawn again.
+    QString mark;
+    for (const Message &m : m_messages) {
+        if (m.kind == QLatin1String("user")) {
+            mark += m.text.startsWith(QLatin1String("[Hermes HQ ")) ? m.text.section(QLatin1Char('\n'), 0, 0) : QStringLiteral("u");
+            continue;
+        }
+        for (const QJsonValue &step : m.steps)
+            if (Shopping::isTool(step.toObject().value("name").toString()))
+                mark += step.toObject().value("id").toString() + QLatin1Char(m.streaming ? '~' : '.');
+    }
+    return mark;
+}
+
+Shopping::Answers MessageModel::shoppingAnswers() const {
+    QList<Shopping::Row> rows;
+    rows.reserve(m_messages.size());
+    for (const Message &m : m_messages) {
+        Shopping::Row row;
+        row.user = m.kind == QLatin1String("user");
+        row.streaming = m.streaming;
+        row.text = m.text;
+        if (m.kind == QLatin1String("assistant"))
+            for (const QJsonValue &value : m.steps) {
+                const QJsonObject step = value.toObject();
+                if (Shopping::isTool(step.value("name").toString()) && step.value("status").toString() != QLatin1String("failed"))
+                    row.calls << Shopping::Row::Call{step.value("id").toString(), step.value("name").toString(), step.value("args").toObject()};
+            }
+        rows << row;
+    }
+    return Shopping::answers(rows);
+}
+
+bool MessageModel::orderEcho(int row) const {
+    // Pay or Cancel right under its order card: the card's foot is the receipt, so no bubble is drawn.
+    if (row <= 0 || row >= m_messages.size() || m_messages.at(row).kind != QLatin1String("user"))
+        return false;
+    const auto answer = Shopping::orderAnswer(m_messages.at(row).text);
+    if (!answer || m_messages.at(row - 1).kind != QLatin1String("assistant"))
+        return false;
+    for (const QJsonValue &value : m_messages.at(row - 1).steps) {
+        const QJsonObject step = value.toObject();
+        if (step.value("name").toString() == Shopping::OrderTool)
+            if (const auto o = Shopping::order(step.value("args").toObject()); o && o->id == answer->id)
+                return true;
+    }
+    return false;
+}
+
 void MessageModel::refold() {
+    if (const QString mark = shoppingMark(); mark != m_shoppingMark) {
+        m_shoppingMark = mark;
+        if (!m_messages.isEmpty())
+            emit dataChanged(index(0), index(int(m_messages.size()) - 1), {PartsRole, QuietRole});
+    }
     QSet<int> folded;
     bool records = false;
     for (const Message &m : std::as_const(m_messages))
@@ -217,8 +298,8 @@ void MessageModel::append(const Message &message) {
     m_messages.append(keyed(message));
     endInsertRows();
     emit countChanged();
-    if (message.kind == QLatin1String("user") && message.text.startsWith(VoiceRecord::MarkLead))
-        refold();
+    if (message.kind == QLatin1String("user"))
+        refold(); // a voice chat's record folds turns; a card's answer, or any message of yours, changes the cards
 }
 
 int MessageModel::rowOfKey(int key) const {
@@ -285,6 +366,11 @@ void MessageModel::setSteps(int row, const QJsonArray &steps) {
         return;
     m_messages[row].steps = steps;
     emit dataChanged(index(row), index(row), {PartsRole});
+    for (const QJsonValue &step : steps)
+        if (Shopping::isTool(step.toObject().value("name").toString())) {
+            refold(); // a new order card replaces an older one
+            break;
+        }
 }
 
 void MessageModel::setShowReasoning(bool show) {
@@ -1616,6 +1702,7 @@ void Backend::resumeChat(const QString &stored, int generation) {
         }
         readHistory();
         readDisplayConfig();
+        tellAddOnAboutCards();
         syncPending(m_config.name);
     });
 }
@@ -4582,6 +4669,48 @@ void Backend::listenFor(const QString &path) {
     }
     m_heard.insert(path, Heard{});
     m_listener->start(m_profile, path);
+}
+
+void Backend::tellAddOnAboutCards() {
+    const QString gateway = m_config.name;
+    if (m_cardsTold.contains(gateway))
+        return;
+    m_client.get(QStringLiteral("/api/plugins/hermes-hq-push/status"), {}, [this, gateway](int status, const QByteArray &body) {
+        if (status != 200 || gateway != m_config.name)
+            return;
+        const QJsonObject addOn = QJsonDocument::fromJson(body).object();
+        if (!Shopping::cardsUntold(addOn)) {
+            if (addOn.value("shoppingCardsShown").toBool())
+                m_cardsTold.insert(gateway);
+            return;
+        }
+        m_client.send("PUT", Shopping::CardsPath, {}, {}, [this, gateway](int status, const QByteArray &) {
+            if (status == 200)
+                m_cardsTold.insert(gateway);
+        });
+    });
+}
+
+void Backend::answerCard(const QString &message) {
+    QTimer::singleShot(0, this, [this, message] { send(message); });
+}
+
+void Backend::answerOrder(const QString &message, const QString &approveUrl) {
+    QTimer::singleShot(0, this, [this, message, approveUrl] {
+        if (!send(message))
+            return;
+        const QUrl page(approveUrl, QUrl::StrictMode);
+        if (!approveUrl.isEmpty() && Shopping::publicHttps(page) && !Shopping::approvalService(page).isEmpty())
+            m_openUrl(page);
+    });
+}
+
+bool Backend::openShoppingLink(const QString &url) {
+    const QUrl page(url, QUrl::StrictMode);
+    if (!Shopping::publicHttps(page))
+        return false;
+    m_openUrl(page);
+    return true;
 }
 
 bool Backend::wordsHere() const {

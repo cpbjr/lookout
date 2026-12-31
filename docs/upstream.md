@@ -7,7 +7,7 @@ Lookout rebuilds the original native HQ app from [hermes-hq-app](https://github.
 | Source | Revision | Date | Notes |
 |---|---|---|---|
 | Native HQ (repository root: `docs/spec`, `HermesKit`, `App`, `windows`) | `83273eb88c52e84c0de11e681126796bf1a56a96` | Dec 14, 2026 | The specs and code every Lookout page is ported from. |
-| Upstream head, last checked | `a72a80784d3ee268f31b680d8ca5f100381302b9` | Dec 25, 2026 | 6 more HQ 2 commits since `1b928fa`, all under `v2/`; nothing in the native app's specs or code. HQ 2 moved to Hermes 1.1.1. The contract added prompt-cache miss reports (`cache_miss` on usage, `prompt_cache_miss` on turns), finished async-delegation `outcomes`, a subagent's `started_at` that may be null (Spawn Tree already allows it), and `message.start` carrying the sender's text so a chat open on two devices shows a message sent from the other one live. |
+| Upstream head, last checked | `78b7812c` | Dec 31, 2026 | 35 more commits since `a72a807`, all HQ 2 (under `v2/`) apart from a CODEOWNERS line; nothing in the native app's specs or code. |
 | Hermes gateway contract (as vendored in `v2/vendor/hermes`) | Hermes Agent `0d1146454c1f98757ec420f14ab480c29dc8367e` | | Every JSON-RPC method Lookout calls is in it. |
 
 ## HQ 2

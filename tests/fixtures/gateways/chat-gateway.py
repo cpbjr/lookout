@@ -2010,6 +2010,39 @@ TOOLS = [('call_1', 'terminal', {'command': 'git status', 'timeout': 30}, {'stdo
 DIFF = '┊ review diff\na/src/app.ts → b/src/app.ts\n@@ -1 +1 @@\n-a\n+b'
 
 
+SHOPPING = {'told': 0, 'cards': True}
+SHOES = [
+    {'title': 'Trail Runner 2', 'store': 'Example Outfitters', 'url': 'https://example.com/p/trail-runner-2', 'price': 129.99,
+     'was': 159.99, 'rating': 4.6, 'reviews': 1234, 'badge': 'Best value', 'why': ['Light and grippy on wet rock'],
+     'caution': ['Runs half a size small'], 'options': [{'name': 'Colour', 'value': 'Navy'}],
+     'specs': [{'label': 'Weight', 'value': '280 g'}],
+     'offers': [{'store': 'Other Shop', 'url': 'https://other.example/trail-runner-2', 'price': 134.0}]},
+    {'title': 'Road Glide', 'store': 'Run Depot', 'url': 'https://rundepot.example/road-glide', 'price': 99.0, 'stock': 'out'},
+    {'title': 'Bad link', 'store': 'Nowhere', 'url': 'http://insecure.example/x', 'price': 1},
+]
+ORDER = {'store': 'Example Outfitters', 'site': 'https://example.com/checkout',
+         'items': [{'title': 'Trail Runner 2', 'detail': 'Navy, 10', 'qty': 1, 'price': 129.99}],
+         'charges': [{'label': 'Shipping', 'amount': 0}, {'label': 'Tax', 'amount': 10.4}],
+         'total': 140.39, 'currency': 'USD', 'ship_to': {'name': 'Sam', 'address': '1 Main St'},
+         'pay_with': 'Visa ending 4242', 'arrives': 'Fri, Nov 20'}
+
+
+def card_turn(name, args, words):
+    # A shopping card is the add-on's tool call: the app draws its arguments.
+    tool_id = 'call_%s_%d' % (name, int(time.time() * 1000) % 100000)
+    emit('message.start')
+    emit('tool.start', {'tool_id': tool_id, 'name': name, 'context': '', 'args': args})
+    time.sleep(0.05)
+    emit('tool.complete', {'tool_id': tool_id, 'name': name, 'args': args, 'duration_s': 0.1,
+                           'result': {'products': 'shown'} if name == 'show_products' else {'order': 'waiting'}})
+    emit('message.delta', {'text': words})
+    RUNNING.clear()
+    store('assistant', '', tool_calls=[{'id': tool_id, 'type': 'function', 'function': {'name': name, 'arguments': json.dumps(args)}}])
+    store('tool', json.dumps({'ok': True}), tool_call_id=tool_id, tool_name=name)
+    store('assistant', words)
+    emit('message.complete', {'text': words})
+
+
 def tools_turn():
     emit('message.start')
     for word in ('Checking ', 'the repo'):
@@ -2130,6 +2163,19 @@ def run_turn(text):
         return
     if 'use tools' in lowered:
         tools_turn()
+        return
+    if 'shop for shoes' in lowered:
+        card_turn('show_products', {'note': 'The first fits best.', 'products': SHOES, 'follow_ups': ['Show cheaper ones']},
+                  'The Trail Runner 2 is my pick.')
+        return
+    if 'shop one' in lowered:
+        card_turn('show_products', {'products': SHOES[:1]}, 'This one.')
+        return
+    if text.startswith('[Hermes HQ shopping ') and ': buy]' in text.split('\n')[0]:
+        card_turn('order_card', ORDER, 'Here is the order. Pay when you are ready.')
+        return
+    if text.startswith('[Hermes HQ order '):
+        reply('Ordered.' if ': pay]' in text.split('\n')[0] else 'Cancelled, nothing was charged.')
         return
     if 'read the terminal' in lowered or 'set me up' in lowered:
         # A desktop pane's request, and one nobody shows: each answered with an error, or not at all.
@@ -4331,6 +4377,12 @@ def handler(gateway):
 
         def do_PUT(self):
             path = self.path.split('?')[0]
+            if path == '/api/plugins/hermes-hq-push/shopping/cards':
+                if not self.session():
+                    return self.reply(401, {'detail': 'unauthorized'})
+                with LOCK:
+                    SHOPPING['told'] += 1
+                return self.reply(200, {'ok': True})
             if path == '/api/config':
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})
@@ -5219,6 +5271,11 @@ def handler(gateway):
                 return self.reply(200, {'ok': True, 'path': target, 'size': len(fields['file'][1])})
             if path == '/__fixture/terminal':
                 return self.reply(200, terminal_fixture(self.body_json()))
+            if path == '/__fixture/shopping':
+                body = self.body_json()
+                with LOCK:
+                    SHOPPING.update({k: v for k, v in body.items() if k in SHOPPING})
+                    return self.reply(200, dict(SHOPPING))
             if path == '/__fixture/redirect':
                 body = self.rfile.read(int(self.headers.get('Content-Length') or 0))
                 with LOCK:
@@ -5310,13 +5367,17 @@ def handler(gateway):
                     return self.reply(404, {'detail': 'Not Found'})
                 if addon == 'outdated':
                     return self.reply(200, {'pluginVersion': '0.9.20'})
-                answer = {'pluginVersion': '0.9.25', 'terminal': supported, 'terminalOff': off}
+                answer = {'pluginVersion': '0.9.25', 'terminal': supported, 'terminalOff': off,
+                          'shoppingCards': SHOPPING['cards'], 'shoppingCardsShown': SHOPPING['told'] > 0}
                 with LOCK:
                     if PUSH['installed']:
                         answer.update({'tasks': True, 'task_goals': True})
                 return self.reply(200, answer)
             if path == '/__fixture/terminal':
                 return self.reply(200, terminal_answer())
+            if path == '/__fixture/shopping':
+                with LOCK:
+                    return self.reply(200, dict(SHOPPING))
             if path.startswith('/api/plugins/hermes-hq-push/tasks') or path.startswith('/api/plugins/hermes-hq-push/goals'):
                 return self.push_tasks('GET', path)
             if path == '/__fixture/tasks':

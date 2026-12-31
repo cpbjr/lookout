@@ -55,6 +55,8 @@
 #include "grok.h"
 #include "livetalk.h"
 #include "voicerecord.h"
+#include "shopping.h"
+#include <QDesktopServices>
 #include "tidy.h"
 #include "speech.h"
 #include "memo.h"
@@ -136,6 +138,11 @@ signals:
 
 private:
     Message keyed(Message message);
+    // What the chat's messages say about its shopping cards (spec 3x-shopping), and a mark of it that changes when they do.
+    Shopping::Answers shoppingAnswers() const;
+    QString shoppingMark() const;
+    bool orderEcho(int row) const;
+    QString m_shoppingMark;
     QList<Message> m_messages;
     bool m_showReasoning = true;
     QSet<int> m_folded; // rows a voice chat's record folds into its line
@@ -404,6 +411,14 @@ public:
     // Sends a message. While a reply runs, `mode` (or Send While Replying, when it's empty) decides
     // whether it goes into that reply or waits in the queue; plain words steer, a /command always waits.
     Q_INVOKABLE bool send(const QString &text, const QString &mode = QString());
+    // Shopping cards (spec 3x-shopping): Pay sends its answer, then opens the payment service's page when the order
+    // names one (Link or PayPal, checked again here); a product's or a store's page opens when it's public https.
+    // Both go after the press is handled: the answer draws the cards again, the pressed button included.
+    Q_INVOKABLE void answerCard(const QString &message);
+    Q_INVOKABLE void answerOrder(const QString &message, const QString &approveUrl);
+    Q_INVOKABLE bool openShoppingLink(const QString &url);
+    // Tests: what opens a web page in the person's browser.
+    void setUrlOpener(std::function<void(const QUrl &)> opener) { m_openUrl = std::move(opener); }
     // Ctrl+Enter's mode: Queue, or Steer when Queue is what Enter does.
     Q_INVOKABLE QString alternateMode() const;
     // The queue card's Send now: idle, the message goes first and at once; while a reply runs, it goes
@@ -943,6 +958,10 @@ private:
     bool m_talkInterrupted = false; // the next prompt follows a barge-in
     QJsonObject m_talkExtra;
     QList<Tidy::WordFix> m_wordFixes;
+    // Tells the add-on, once a gateway, that this app draws shopping cards (PUT shopping/cards).
+    void tellAddOnAboutCards();
+    QSet<QString> m_cardsTold;
+    std::function<void(const QUrl &)> m_openUrl = [](const QUrl &url) { QDesktopServices::openUrl(url); };
     void transcribeTalkTake(const QByteArray &wav, std::function<void(const QString &, const QString &, const QString &)> done);        // rides the next prompt: a spoken request's surface and voice_context
     LiveTalk m_live;
     QString m_voiceEngine;
