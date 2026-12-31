@@ -357,7 +357,10 @@ QList<Entry> fromRows(const QJsonArray &rows) {
             const Attachments::Parsed parsed = Attachments::parseUserText(text);
             // A background heartbeat the gateway once stored as a user row.
             if ((!parsed.text.isEmpty() || !parsed.attachments.isEmpty()) && !text.startsWith(QLatin1String("[Background process")))
+            {
                 entries.append(Entry{QStringLiteral("user"), parsed.text, {}, rowId, reactions(row), parsed.attachments});
+                entries.last().at = row.value("timestamp").toDouble();
+            }
             inTurn = false;
         } else if (role == QLatin1String("assistant")) {
             const QString text = rowText(row).trimmed();
@@ -380,6 +383,8 @@ QList<Entry> fromRows(const QJsonArray &rows) {
                 turn.rowId = rowId;
                 turn.reactions = reactions(row);
             }
+            if (const double at = row.value("timestamp").toDouble(); at > 0)
+                turn.at = at;
             for (const QJsonValue &call : calls)
                 turn.steps.append(Steps::stored(call.toObject(), int(turn.text.size())));
         }

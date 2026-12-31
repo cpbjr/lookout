@@ -22,6 +22,8 @@ struct Entry {
     QJsonArray attachments = {};
     // "cron": a scheduled job's run (cron.h), its words in text; the job's name here.
     QString job = {};
+    // When it was said, in seconds since 1970 (its last row's timestamp); 0 when the gateway didn't say.
+    double at = 0;
 };
 
 // The stored rows of a chat (GET /api/sessions/{id}/messages) as the chat shows them, folded as HQ

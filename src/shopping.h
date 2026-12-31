@@ -115,7 +115,9 @@ QString price(double amount, const QString &currency, bool display = false);
 
 enum class Ask { Buy, WatchStock, WatchPrice };
 enum class Answer { Pay, Cancel };
-enum class State { Waiting, Approved, Cancelled, Replaced };
+// Expired: an order card left waiting a day (HQ's lapse); the add-on has lapsed it, so a Pay would place nothing.
+enum class State { Waiting, Approved, Cancelled, Replaced, Expired };
+constexpr double OrderLapse = 24 * 60 * 60;
 
 QString buyMessage(const Product &p);
 QString watchStockMessage(const Product &p);
@@ -147,6 +149,7 @@ struct Row {
         QJsonObject args;
     };
     QList<Call> calls;
+    double at = 0; // seconds since 1970, 0 when unknown
 };
 struct Answers {
     QMap<QString, QSet<Ask>> asked;      // product id → what you asked for it
@@ -156,7 +159,8 @@ struct Answers {
 // A Buy counts as asked only while it's in flight: once a finished reply follows it with no order card waiting, Buy
 // is offered again. A watch stays asked. Each Pay or Cancel answers the newest matching order card before it; a
 // waiting card with a newer order card after it is replaced.
-Answers answers(const QList<Row> &rows);
+// `now` in seconds since 1970; 0 reads the clock.
+Answers answers(const QList<Row> &rows, double now = 0);
 
 // The line a settled order card shows; empty while it waits.
 QString status(State state, const Order &o);

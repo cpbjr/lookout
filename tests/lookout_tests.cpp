@@ -5056,6 +5056,14 @@ private slots:
         QCOMPARE(int(a.orderStates.value("c2")), int(Shopping::State::Approved));
         QVERIFY(!a.asked.contains(p.id)); // settled: Buy is offered again
         QCOMPARE(Shopping::status(Shopping::State::Approved, *Shopping::order(orderArgs)), QString("You approved $140.39"));
+        // An order card left waiting a day has lapsed: it reads Expired, with no Pay.
+        Shopping::Row old = card1;
+        old.at = 1000;
+        a = Shopping::answers({shop, buy, old}, 1000 + Shopping::OrderLapse + 1);
+        QCOMPARE(int(a.orderStates.value("c2")), int(Shopping::State::Expired));
+        a = Shopping::answers({shop, buy, old}, 1000 + 3600);
+        QCOMPARE(int(a.orderStates.value("c2")), int(Shopping::State::Waiting));
+        QCOMPARE(Shopping::status(Shopping::State::Expired, *Shopping::order(orderArgs)), QString("Expired. Ask for a fresh total."));
         QVERIFY(Shopping::cardsUntold(QJsonObject{{"shoppingCards", true}}));
         QVERIFY(!Shopping::cardsUntold(QJsonObject{{"shoppingCards", true}, {"shoppingCardsShown", true}}));
     }

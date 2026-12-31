@@ -271,6 +271,7 @@ Shopping::Answers MessageModel::shoppingAnswers() const {
         row.user = m.kind == QLatin1String("user");
         row.streaming = m.streaming;
         row.text = m.text;
+        row.at = m.at;
         if (m.kind == QLatin1String("assistant"))
             for (const QJsonValue &value : m.steps) {
                 const QJsonObject step = value.toObject();
@@ -422,7 +423,10 @@ void MessageModel::reset(const QList<Message> &messages) {
 
 void MessageModel::append(const Message &message) {
     beginInsertRows({}, int(m_messages.size()), int(m_messages.size()));
-    m_messages.append(keyed(message));
+    Message stamped = message;
+    if (stamped.at <= 0)
+        stamped.at = double(QDateTime::currentSecsSinceEpoch()); // said here, now
+    m_messages.append(keyed(stamped));
     endInsertRows();
     emit countChanged();
     if (message.kind == QLatin1String("user"))
@@ -2527,7 +2531,11 @@ QString Backend::sideChatKey() const {
 
 MessageModel::Message Backend::messageFrom(const Transcript::Entry &entry) const {
     if (entry.kind != QLatin1String("cron"))
-        return MessageModel::Message{entry.kind, entry.text, false, entry.steps, entry.rowId, 0, entry.reactions, entry.attachments};
+    {
+        MessageModel::Message message{entry.kind, entry.text, false, entry.steps, entry.rowId, 0, entry.reactions, entry.attachments};
+        message.at = entry.at;
+        return message;
+    }
     // A scheduled job's run: its bot is the one the job is named after, else this chat's.
     QString bot = Cron::botFor(entry.job, m_botNames);
     if (bot.isEmpty())
@@ -3910,6 +3918,7 @@ void Backend::paintCache() {
                                           Transcript::reactions(entry), attachments};
             message.sideBody = entry.value("sideBody").toString();
             message.sideOpen = entry.value("sideOpen").toBool();
+            message.at = entry.value("at").toDouble();
             m_messages.append(message);
         }
     }
@@ -3957,6 +3966,8 @@ void Backend::saveCache() {
         }
         if (!attachments.isEmpty())
             entry.insert("attachments", attachments);
+        if (m_messages.at(row).at > 0)
+            entry.insert("at", qint64(m_messages.at(row).at));
         if (!m_messages.at(row).sideBody.isEmpty()) {
             entry.insert("sideBody", m_messages.at(row).sideBody);
             entry.insert("sideOpen", m_messages.at(row).sideOpen);

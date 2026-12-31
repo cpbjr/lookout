@@ -110,6 +110,7 @@ public:
         // A side task's answer (/btw, /bg): its words as Markdown, and whether it lands open.
         QString sideBody;
         bool sideOpen = false;
+        double at = 0; // when it was said, seconds since 1970 (now, for one said here)
     };
 
     using QAbstractListModel::QAbstractListModel;

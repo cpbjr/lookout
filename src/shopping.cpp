@@ -2,6 +2,8 @@
 // Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
 #include "shopping.h"
 
+#include <QDateTime>
+
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QHostAddress>
@@ -464,11 +466,14 @@ QString bubbleWords(const QString &text) {
     return {};
 }
 
-Answers answers(const QList<Row> &rows) {
+Answers answers(const QList<Row> &rows, double now) {
+    if (now <= 0)
+        now = double(QDateTime::currentSecsSinceEpoch());
     Answers out;
     struct Card {
         QString callId, orderId;
         std::optional<Answer> answer;
+        double at = 0;
     };
     QList<Card> cards;
     QSet<QString> buying;
@@ -502,7 +507,7 @@ Answers answers(const QList<Row> &rows) {
         for (const Row::Call &call : row.calls)
             if (call.name == OrderTool)
                 if (const auto o = order(call.args))
-                    cards.append({call.id, o->id, std::nullopt});
+                    cards.append({call.id, o->id, std::nullopt, row.at});
         if (!row.streaming && !buying.isEmpty()) {
             if (cards.size() > before)
                 held.append({int(cards.size()) - 1, buying});
@@ -514,7 +519,8 @@ Answers answers(const QList<Row> &rows) {
     for (int i = 0; i < cards.size(); ++i) {
         const Card &card = cards.at(i);
         out.orderStates[card.callId] = card.answer ? (*card.answer == Answer::Pay ? State::Approved : State::Cancelled)
-                                     : i < cards.size() - 1 ? State::Replaced : State::Waiting;
+                                     : i < cards.size() - 1 ? State::Replaced
+                                     : card.at > 0 && now - card.at > OrderLapse ? State::Expired : State::Waiting;
     }
     QSet<QString> keep = buying;
     for (const auto &[index, ids] : std::as_const(held))
@@ -535,6 +541,7 @@ QString status(State state, const Order &o) {
         return Words::tr("You approved %1").arg(price(o.total, o.currency, true));
     case State::Cancelled: return Words::tr("Cancelled. Nothing was charged.");
     case State::Replaced: return Words::tr("A newer order replaced this one");
+    case State::Expired: return Words::tr("Expired. Ask for a fresh total.");
     }
     return {};
 }
@@ -624,7 +631,8 @@ QVariantMap orderView(const Order &o, const QString &callId, const Answers &answ
             {"approveUrl", o.approveUrl.toString(QUrl::FullyEncoded)},
             {"approveTarget", o.approveUrl.isEmpty() ? QString() : o.approveUrl.host().toLower() + o.approveUrl.path()},
             {"waiting", state == State::Waiting}, {"statusText", status(state, o)},
-            {"state", state == State::Waiting ? "waiting" : state == State::Approved ? "approved" : state == State::Cancelled ? "cancelled" : "replaced"},
+            {"state", state == State::Waiting ? "waiting" : state == State::Approved ? "approved" : state == State::Cancelled ? "cancelled"
+                      : state == State::Expired ? "expired" : "replaced"},
             {"payLabel", service.isEmpty() ? Words::tr("Pay %1").arg(total) : Words::tr("Approve in %1").arg(service)},
             {"payMessage", payMessage(o)}, {"cancelMessage", cancelMessage(o)}};
 }
