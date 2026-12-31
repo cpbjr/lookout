@@ -234,7 +234,7 @@ class Backend : public QObject {
     Q_PROPERTY(QObject *messages READ messages CONSTANT)
     Q_PROPERTY(QObject *approvals READ approvals CONSTANT)
     // Questions and prompts for a password, a key, a login or a code (HQ's spec 1x-questions).
-    Q_PROPERTY(QObject *promptLibrary READ promptLibrary CONSTANT)
+    Q_PROPERTY(QObject *prompts READ prompts CONSTANT)
     // The window's own bot is asking questions, so they take the composer's place (spec 1x, §4.3).
     Q_PROPERTY(bool asking READ asking NOTIFY askingChanged)
     // Messages waiting for the running reply to end (spec 3x-composer, §15 and §16).
@@ -682,6 +682,8 @@ public:
     // More › Color: a chat's swatch (HQ's 0 to 11; -1 for No Color), kept here and in HQ's sessions document.
     Q_INVOKABLE void setSessionColor(const QString &profile, const QString &id, int color);
     Q_INVOKABLE QStringList chatColorNames() const;
+    // A sheet's rows as shown: filtered by every word, sorted by a column (sheets.h).
+    Q_INVOKABLE QVariantList sheetRows(const QVariantMap &sheet, const QString &filter, int sort, bool descending) const;
     Q_INVOKABLE QString chatColorCss(int index) const;
     Q_INVOKABLE void setSessionUnread(const QString &profile, const QString &id, bool unread);
     Q_INVOKABLE void renameSession(const QString &profile, const QString &id, const QString &title);
