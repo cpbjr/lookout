@@ -275,6 +275,20 @@ void HostServer::http(QTcpSocket *socket, const QByteArray &method, const QStrin
         QMetaObject::invokeMethod(this, [this] { emit quitAsked(); }, Qt::QueuedConnection);
         return;
     }
+    // Always Allow, as Lookout's Bots on this computer sheet lists it: each Bot's rules, and taking one back.
+    if (path == u"/api/host/allowed") {
+        if (method == "GET") {
+            QJsonArray rows;
+            for (const HostStore::Allowed &a : m_store.allowed())
+                rows << QJsonObject{{"bot", a.bot}, {"tool", a.tool}, {"what", a.what}, {"created", a.created}};
+            return respond(socket, 200, {{"allowed", rows}});
+        }
+        if (method == "POST") {
+            const bool removed = m_store.disallow(json.value("bot").toString(), json.value("tool").toString(), json.value("what").toString());
+            return respond(socket, removed ? 200 : 404, removed ? QJsonObject{{"ok", true}} : QJsonObject{{"detail", "Not found"}});
+        }
+        return respond(socket, 405, {{"detail", "Method not allowed"}});
+    }
     // A Bot's model and key, from Lookout's Bots on this computer sheet. The key is never sent back.
     if (path == u"/api/host/bot") {
         const QString name = (method == "GET" ? query.queryItemValue(QStringLiteral("name")) : json.value("name").toString()).trimmed();
@@ -733,13 +747,17 @@ void HostServer::step(const QString &chat, const QJsonArray &calls, int at) {
     };
     if (!HostTools::asks(name))
         return go();
-    const QString key = chat + u'\x1F' + name + u'\x1F' + HostTools::context(name, args);
-    if (m_allowed.contains(key))
+    const QString what = HostTools::context(name, args), bot = m_runs.value(chat).bot;
+    const QString key = chat + u'\x1F' + name + u'\x1F' + what;
+    // Allowed for this chat, or always for this Bot: the same tool and the exact same command, file or page.
+    if (m_allowed.contains(key) || m_store.isAllowed(bot, name, what))
         return go();
-    askFirst(chat, name, args, [this, key, go, finish, started](const QString &choice) {
-        if (choice == u"once" || choice == u"session") {
+    askFirst(chat, name, args, [this, key, bot, name, what, go, finish, started](const QString &choice) {
+        if (choice == u"once" || choice == u"session" || choice == u"always") {
             if (choice == u"session")
                 m_allowed.insert(key);
+            if (choice == u"always")
+                m_store.allow(bot, name, what);
             return go();
         }
         finish({{"error", choice == u"timeout" ? Words::tr("Nobody answered within %1 minutes, so this was not done. Don't try another way; "
@@ -756,8 +774,8 @@ void HostServer::askFirst(const QString &chat, const QString &name, const QJsonO
 void HostServer::askFirstWith(const QString &chat, const QString &name, const QJsonObject &words, std::function<void(const QString &)> done) {
     const QString requestId = token(12), srq = QStringLiteral("srq-") + token(9);
     const QJsonObject params{{"session_id", chat}, {"request_id", requestId}, {"command", words.value("command")},
-                             {"description", words.value("description")}, {"pattern_key", name}, {"allow_permanent", false},
-                             {"allow_session", true}, {"smart_denied", false}, {"choices", QJsonArray{"once", "session", "deny"}},
+                             {"description", words.value("description")}, {"pattern_key", name}, {"allow_permanent", true},
+                             {"allow_session", true}, {"smart_denied", false}, {"choices", QJsonArray{"once", "session", "always", "deny"}},
                              {"tool_name", name}};
     m_asks.insert(requestId, Ask{srq, chat, params, std::move(done)});
     const QByteArray frame = QJsonDocument(QJsonObject{{"jsonrpc", "2.0"}, {"id", srq}, {"method", "approval"}, {"params", params}})
@@ -775,7 +793,7 @@ void HostServer::settle(const QString &requestId, const QString &choice, const Q
     const Ask ask = m_asks.take(requestId);
     emitEvent(QStringLiteral("request.cancel"), ask.chat, {{"id", ask.srq}, {"method", "approval"}, {"reason", reason}});
     if (ask.done)
-        ask.done(choice == u"once" || choice == u"session" || choice == u"timeout" ? choice : QStringLiteral("deny"));
+        ask.done(choice == u"once" || choice == u"session" || choice == u"always" || choice == u"timeout" ? choice : QStringLiteral("deny"));
 }
 
 QString HostServer::appProgram(const QString &provider) const {
@@ -866,14 +884,16 @@ void HostServer::answerWithApp(const QString &chat, const HostStore::Bot &bot) {
                Words::tr("You are %1, running on this computer through Lookout, in the folder %2. Anything that changes a file or runs a "
                          "command is asked first; a no is final: don't try another way.")
                    .arg(bot.displayName.isEmpty() ? bot.name : bot.displayName, where),
-               [this, chat](const QString &tool, const QJsonObject &words, std::function<void(const QString &)> answer) {
-        const QString key = chat + u'\x1F' + tool + u'\x1F' + words.value("command").toString();
-        if (m_allowed.contains(key))
+               [this, chat, botName = bot.name](const QString &tool, const QJsonObject &words, std::function<void(const QString &)> answer) {
+        const QString what = words.value("command").toString(), key = chat + u'\x1F' + tool + u'\x1F' + what;
+        if (m_allowed.contains(key) || m_store.isAllowed(botName, tool, what))
             return answer(QStringLiteral("session"));
-        askFirstWith(chat, tool, words, [this, key, answer](const QString &choice) {
+        askFirstWith(chat, tool, words, [this, key, botName, tool, what, answer](const QString &choice) {
             if (choice == u"session")
                 m_allowed.insert(key);
-            answer(choice);
+            if (choice == u"always")
+                m_store.allow(botName, tool, what);
+            answer(choice == u"always" ? QStringLiteral("session") : choice);
         });
     });
 }

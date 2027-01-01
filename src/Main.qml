@@ -883,6 +883,8 @@ ApplicationWindow {
                     required property string command
                     required property string description
                     required property string gateway
+                    required property bool allowSession
+                    required property bool allowAlways
                     objectName: "approval-" + number
                     Layout.fillWidth: true
                     implicitHeight: cardColumn.implicitHeight + 24
@@ -941,6 +943,29 @@ ApplicationWindow {
                                     horizontalAlignment: Text.AlignHCenter
                                     verticalAlignment: Text.AlignVCenter
                                 }
+                            }
+                            // HQ's other answers, each only when the gateway offers it.
+                            Button {
+                                objectName: "approveChat-" + card.number
+                                visible: card.allowSession
+                                flat: true
+                                font.capitalization: Font.MixedCase
+                                text: qsTr("Allow for This Chat")
+                                enabled: win.connected
+                                onClicked: backend.approveForChat(card.number)
+                            }
+                            Button {
+                                objectName: "approveAlways-" + card.number
+                                visible: card.allowAlways
+                                flat: true
+                                font.capitalization: Font.MixedCase
+                                text: qsTr("Always Allow…")
+                                enabled: win.connected
+                                // A rule that lasts is asked about first, with what it lets through.
+                                onClicked: confirm.ask(qsTr("Always Allow This Command?"),
+                                                       qsTr("%1 won’t ask again before running commands that match “%2”, in this chat or any other, from now on.\n\n%3")
+                                                           .arg(backend.botName).arg(card.description.length > 0 ? card.description : card.command).arg(card.command),
+                                                       qsTr("Always Allow"), () => backend.approveAlways(card.number))
                             }
                             Button {
                                 id: denyButton

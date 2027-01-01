@@ -32,6 +32,7 @@ Dialog {
         said = ""
         key.text = ""
         own.loadBot()
+        own.loadAllowed()
         open()
     }
     // The saved Bot, shown as the choice it matches.
@@ -123,6 +124,40 @@ Dialog {
             text: !sheet.installed ? (sheet.choice.provider === "codex" ? qsTr("Codex isn't installed on this computer. Install it and sign in first.")
                                                                          : qsTr("Claude Code isn't installed on this computer. Install it and sign in first."))
                   : qsTr("It runs in the Bot's own folder, signed in as you. Each command and each change to a file asks you first.")
+        }
+        // Always Allow's rules, each taken back with Remove; the Bot then asks again.
+        Label {
+            Layout.topMargin: 8
+            visible: sheet.own.allowed.length > 0
+            text: qsTr("Always allowed")
+            color: theme.colors.muted
+            font.pixelSize: 12
+            font.bold: true
+        }
+        Repeater {
+            objectName: "ownBotsAllowed"
+            model: sheet.own.allowed
+            delegate: RowLayout {
+                required property var modelData
+                required property int index
+                Layout.fillWidth: true
+                Label {
+                    Layout.fillWidth: true
+                    text: modelData.words
+                    font.family: "monospace"
+                    elide: Text.ElideRight
+                    ToolTip.visible: hovered.hovered
+                    ToolTip.text: modelData.words
+                    HoverHandler { id: hovered }
+                }
+                Button {
+                    objectName: "ownBotsAllowedRemove-" + index
+                    flat: true
+                    font.capitalization: Font.MixedCase
+                    text: qsTr("Remove")
+                    onClicked: sheet.own.removeAllowed(modelData.bot, modelData.tool, modelData.what)
+                }
+            }
         }
         Label {
             objectName: "ownBotsSaid"

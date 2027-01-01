@@ -547,12 +547,15 @@ QVariant ApprovalModel::data(const QModelIndex &index, int role) const {
     case CommandRole: return item.command;
     case DescriptionRole: return item.description;
     case GatewayRole: return item.gateway;
+    case AllowSessionRole: return item.allowSession;
+    case AllowAlwaysRole: return item.allowAlways;
     default: return {};
     }
 }
 
 QHash<int, QByteArray> ApprovalModel::roleNames() const {
-    return {{NumberRole, "number"}, {CommandRole, "command"}, {DescriptionRole, "description"}, {GatewayRole, "gateway"}};
+    return {{NumberRole, "number"}, {CommandRole, "command"}, {DescriptionRole, "description"}, {GatewayRole, "gateway"},
+            {AllowSessionRole, "allowSession"}, {AllowAlwaysRole, "allowAlways"}};
 }
 
 void ApprovalModel::append(const Approval &approval) {
@@ -3840,6 +3843,14 @@ void Backend::addApproval(const QString &gateway, const QJsonValue &serverReques
     approval.sessionId = params.value("session_id").toString();
     approval.command = params.value("command").toString();
     approval.description = params.value("description").toString();
+    const QJsonValue listed = params.value("choices");
+    QStringList choices;
+    for (const QJsonValue &c : listed.toArray())
+        choices << c.toString();
+    const QString kind = params.value("kind").toString().trimmed();
+    const bool command = kind.isEmpty() || kind == u"command";
+    approval.allowSession = command && (listed.isArray() ? choices.contains("session") : params.value("allow_session").toBool(false));
+    approval.allowAlways = listed.isArray() ? choices.contains("always") : params.value("allow_permanent").toBool(false);
     m_approvals.append(approval);
     if (m_notifier)
         m_notifier->approval(approval.number, gateway, approval.command);

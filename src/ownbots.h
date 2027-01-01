@@ -21,6 +21,8 @@ class OwnBots : public QObject {
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(QString error READ error NOTIFY changed)
     Q_PROPERTY(QVariantMap bot READ bot NOTIFY changed)
+    // Always Allow's rules: [{bot, tool, what, words}], newest first.
+    Q_PROPERTY(QVariantList allowed READ allowed NOTIFY changed)
 
 public:
     static constexpr quint16 Port = 18942;
@@ -39,6 +41,10 @@ public:
     bool busy() const { return m_busy; }
     QString error() const { return m_error; }
     QVariantMap bot() const { return m_bot; }
+    QVariantList allowed() const { return m_allowed; }
+    Q_INVOKABLE void loadAllowed();
+    // Takes one back: the next time, the Bot asks again.
+    Q_INVOKABLE void removeAllowed(const QString &bot, const QString &tool, const QString &what);
     QUrl url() const;
     static bool isOwn(const GatewayConfig &config);
 
@@ -63,5 +69,6 @@ private:
     QNetworkAccessManager m_network;
     QString m_dir, m_program, m_error;
     QVariantMap m_bot;
+    QVariantList m_allowed;
     bool m_busy = false;
 };

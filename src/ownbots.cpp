@@ -133,3 +133,38 @@ void OwnBots::saveBot(const QString &provider, const QString &address, const QSt
         }
     });
 }
+
+void OwnBots::loadAllowed() {
+    QNetworkRequest request(QUrl(url().toString() + QStringLiteral("/api/host/allowed")));
+    request.setRawHeader("Authorization", "Bearer " + password().toLatin1());
+    QNetworkReply *reply = m_network.get(request);
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200)
+            return;
+        QVariantList rows;
+        for (const QJsonValue &v : QJsonDocument::fromJson(reply->readAll()).object().value("allowed").toArray()) {
+            QVariantMap row = v.toObject().toVariantMap();
+            const QString tool = row.value("tool").toString();
+            // In words: what it does, then the exact command, file or page.
+            const QString kind = tool == u"run_command" || tool == u"terminal" || tool == u"Bash" ? tr("Run")
+                                 : tool == u"write_file" || tool == u"patch" || tool == u"Write" || tool == u"Edit" ? tr("Change")
+                                 : tool == u"fetch_url" || tool == u"WebFetch" ? tr("Open") : tool;
+            row.insert("words", kind + u' ' + row.value("what").toString());
+            rows << row;
+        }
+        m_allowed = rows;
+        emit changed();
+    });
+}
+
+void OwnBots::removeAllowed(const QString &bot, const QString &tool, const QString &what) {
+    QNetworkRequest request(QUrl(url().toString() + QStringLiteral("/api/host/allowed")));
+    request.setRawHeader("Authorization", "Bearer " + password().toLatin1());
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    QNetworkReply *reply = m_network.post(request, QJsonDocument(QJsonObject{{"bot", bot}, {"tool", tool}, {"what", what}}).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        loadAllowed();
+    });
+}

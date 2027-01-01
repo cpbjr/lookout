@@ -171,7 +171,7 @@ class ApprovalModel : public QAbstractListModel {
     Q_PROPERTY(int count READ count NOTIFY countChanged)
 
 public:
-    enum Role { NumberRole = Qt::UserRole + 1, CommandRole, DescriptionRole, GatewayRole };
+    enum Role { NumberRole = Qt::UserRole + 1, CommandRole, DescriptionRole, GatewayRole, AllowSessionRole, AllowAlwaysRole };
     struct Approval {
         int number = 0;
         QString gateway; // the saved gateway that asked
@@ -180,6 +180,10 @@ public:
         QString sessionId;
         QString command;
         QString description;
+        // HQ's card (ServerRequests.approvalScopeFlags): Allow for This Chat for a command only, and Always Allow,
+        // each only when the gateway offers it; with no choices listed, only an explicit true counts.
+        bool allowSession = false;
+        bool allowAlways = false;
     };
 
     using QAbstractListModel::QAbstractListModel;
@@ -769,6 +773,8 @@ public:
     void setProcessPollInterval(int milliseconds) { m_processTimer.setInterval(milliseconds); }
     Q_INVOKABLE bool approve(int number) { return answer(number, QStringLiteral("once")); }
     Q_INVOKABLE bool deny(int number) { return answer(number, QStringLiteral("deny")); }
+    Q_INVOKABLE bool approveForChat(int number) { return answer(number, QStringLiteral("session")); }
+    Q_INVOKABLE bool approveAlways(int number) { return answer(number, QStringLiteral("always")); }
     // The approval that has waited longest, as the keyboard answers it.
     Q_INVOKABLE bool approveOldest() { return m_approvals.count() > 0 && approve(m_approvals.items().first().number); }
     Q_INVOKABLE bool denyOldest() { return m_approvals.count() > 0 && deny(m_approvals.items().first().number); }

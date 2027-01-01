@@ -954,6 +954,40 @@ private slots:
         QVERIFY(backend.approve(backend.approvals()->items().first().number));
         QTRY_VERIFY_WITH_TIMEOUT(replied() && lastText().contains("hi\\n"), 10000);
 
+        // Always Allow, asked on HQ's card: this exact command runs from then on without a card, in any chat.
+        QVERIFY(backend.send("run echo, always"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.approvals()->count(), 1, 10000);
+        QVERIFY(backend.approvals()->items().first().allowSession && backend.approvals()->items().first().allowAlways);
+        QVERIFY(backend.approveAlways(backend.approvals()->items().first().number));
+        QTRY_VERIFY_WITH_TIMEOUT(replied() && lastText().contains("hi\\n"), 10000);
+        QVERIFY(backend.send("run echo once more"));
+        QTRY_VERIFY_WITH_TIMEOUT(replied() && messages->count() >= 2 && lastText().contains("hi\\n") && !backend.busy(), 10000);
+        QCOMPARE(backend.approvals()->count(), 0);
+        {
+            // The rule, as the sheet lists it; taken back, the command asks again.
+            QNetworkAccessManager network;
+            QNetworkRequest list(QUrl(QString("http://127.0.0.1:%1/api/host/allowed").arg(host.port())));
+            list.setRawHeader("Authorization", "Bearer " + host.password().toLatin1());
+            QNetworkReply *read = network.get(list);
+            QSignalSpy got(read, &QNetworkReply::finished);
+            QVERIFY(got.wait(5000));
+            const QJsonArray rules = QJsonDocument::fromJson(read->readAll()).object().value("allowed").toArray();
+            read->deleteLater();
+            QCOMPARE(rules.size(), 1);
+            QCOMPARE(rules.at(0).toObject().value("tool").toString(), QString("run_command"));
+            QCOMPARE(rules.at(0).toObject().value("what").toString(), QString("echo hi"));
+            list.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+            QNetworkReply *removed = network.post(list, QJsonDocument(rules.at(0).toObject()).toJson());
+            QSignalSpy done(removed, &QNetworkReply::finished);
+            QVERIFY(done.wait(5000));
+            QCOMPARE(removed->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(), 200);
+            removed->deleteLater();
+        }
+        QVERIFY(backend.send("run echo after all"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.approvals()->count(), 1, 10000);
+        QVERIFY(backend.deny(backend.approvals()->items().first().number));
+        QTRY_VERIFY_WITH_TIMEOUT(replied() && lastText().contains("said no"), 10000);
+
         // Out of its folder, nothing is read, and nobody is asked.
         QVERIFY(backend.send("leave the folder"));
         QTRY_VERIFY_WITH_TIMEOUT(replied() && lastText().contains("outside your folder"), 10000);
@@ -9611,6 +9645,63 @@ private slots:
         QVERIFY(ids(picked).contains("c7"));
         QCOMPARE(picked.tabs.size(), 7);
         QCOMPARE(ChatTabs::tooltip(chats[8]), QString("c8\nUnread"));
+    }
+
+    // HQ's approval card for Bots on this computer: Allow for This Chat, and Always Allow… asked about first.
+    void windowAlwaysAllowsOnTheCard() {
+        QTcpServer probe;
+        QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
+        const quint16 modelPort = probe.serverPort();
+        probe.close();
+        QProcess model;
+        model.start("python3", {QFINDTESTDATA("fixtures/gateways/fake-model.py"), "--port", QString::number(modelPort)});
+        QVERIFY(model.waitForStarted());
+        const auto cleanup = qScopeGuard([&] { model.kill(); model.waitForFinished(); });
+        QTRY_VERIFY_WITH_TIMEOUT([&] { QTcpSocket s; s.connectToHost(QHostAddress::LocalHost, modelPort); return s.waitForConnected(200); }(), 5000);
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        const auto uninstall = qScopeGuard([&] { QCoreApplication::removeTranslator(&translator); });
+        Theme theme(dir.path());
+        HostServer host(dir.path() + "/host");
+        MemorySecretStore hostSecrets;
+        host.setSecrets(&hostSecrets);
+        host.setBotsHome(dir.path() + "/Bots");
+        QString error;
+        QVERIFY2(host.start(0, &error), qPrintable(error));
+        host.store().saveBot({"default", "Lookout", "openai", QString("http://127.0.0.1:%1/v1").arg(modelPort), "fixture"});
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start({"This computer", QUrl(QString("http://127.0.0.1:%1").arg(host.port())), "lookout"}, host.password());
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QVERIFY(backend.send("run echo"));
+        QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "approveAlways-1"), 10000);
+        QVERIFY(item(window->contentItem(), "approveChat-1")->isVisible());
+        QVERIFY(item(window->contentItem(), "approveAlways-1")->isVisible());
+        QMetaObject::invokeMethod(item(window->contentItem(), "approveAlways-1"), "clicked");
+        auto *confirm = window->findChild<QObject *>("confirm");
+        QTRY_VERIFY(confirm->property("opened").toBool());
+        QCOMPARE(confirm->property("title").toString(), QString("Always Allow This Command?"));
+        QVERIFY(confirm->property("body").toString().contains("echo hi"));
+        QVERIFY(!host.store().isAllowed("default", "run_command", "echo hi"));
+        QVERIFY(QMetaObject::invokeMethod(confirm, "accept"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.approvals()->count(), 0, 5000);
+        QTRY_VERIFY(host.store().isAllowed("default", "run_command", "echo hi"));
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
     // The sidebar's sections fold away and stay folded; the Chats list takes HQ's Group By and Sort By, with pinned
@@ -21656,6 +21747,9 @@ private slots:
         QTRY_VERIFY(backend.ready() && !backend.busy());
         QVERIFY(backend.send("approve it"));
         QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "approve-1"), 5000);
+        // This gateway offers once or deny only, so the card has no other answers.
+        QVERIFY(!item(window->contentItem(), "approveChat-1")->isVisible());
+        QVERIFY(!item(window->contentItem(), "approveAlways-1")->isVisible());
         QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "approve-1"), "clicked"));
         QTRY_COMPARE(backend.approvals()->count(), 0);
         QTRY_VERIFY(!item(window->contentItem(), "approve-1"));

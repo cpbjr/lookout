@@ -52,7 +52,9 @@ Bot settings, never from a message. Requests expire after 30 minutes, and silenc
   (bash in the folder, two minutes at most) and `fetch_url` (http and https) each send Lookout's approval card first,
   with Allow once, Allow for this chat (the same command, file or page) and Deny. A no, or nobody answering in 30
   minutes, is final and the model hears so. A path out of the folder, links included, is refused. A reply stops after
-  25 steps. Stop ends a waiting card as a no. `ownBotsUseToolsAndAsk` covers it.
+  25 steps. Stop ends a waiting card as a no. `ownBotsUseToolsAndAsk` covers it. Always Allow… (asked about first, as HQ asks) keeps a rule for that Bot: the same
+  tool and the exact same command, file or page runs from then on in any chat without a card, kept in `host.db`. Bots on
+  This Computer lists the rules under Always allowed, each with Remove, and the Bot then asks again.
 - Step 3 is in: Claude Code on this computer and Codex on this computer are Bot providers, as HQ 2 drives them. Lookout
   runs the app you installed and signed in to, in the Bot's folder. Claude Code runs in stream-json mode with its
   questions sent to Lookout (`--permission-prompt-tool stdio`), its own settings for this run only (hooks, auto mode and

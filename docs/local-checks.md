@@ -1088,6 +1088,7 @@ Needs a model: Ollama running on this computer (`ollama serve`, with a model pul
 7. If Claude Code is installed and signed in: Settings: Bots on this computer…, pick Claude Code on this computer and Save. Ask it to make hello2.txt: an approval card shows the file's path; after Allow, the file is in ~/Lookout/Bots/default. Ask "what does hello2.txt say?": it reads it with no card. Its chat doesn't show in Claude Code's own list of recent sessions as one you started by hand; that's fine either way, tell me which.
 8. If Codex is installed and signed in: pick Codex on this computer and Save. Ask it to run `ls`: a card shows the command; Allow, and it answers with the files. It knows what was said earlier in the chat.
 9. `ls ~/.local/share/lookout/host/` shows no `token` or `keys.json`. `secret-tool search application lookout gateway "lookout-host key default"` shows the key you saved in step 2 (if you saved one). If you ran an earlier Lookout, its two files are gone after this first start.
+10. Ask the Bot to run `ls` again. The card has Approve once, Allow for This Chat, Always Allow… and Deny. Press Always Allow…: a dialog asks "Always Allow This Command?" and names the command. Press Always Allow. Ask for `ls` once more, in a new chat too: it runs with no card. Settings: Bots on this computer… lists it under Always allowed; press Remove, and the next `ls` asks again.
 
 ## O76: Chat tabs (Phase 7)
 

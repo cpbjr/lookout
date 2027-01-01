@@ -36,7 +36,17 @@ public:
     QString appToken(const QString &chat) const;
     void setAppToken(const QString &chat, const QString &token);
 
-    static constexpr int Version = 3;
+    // Always Allow: what a Bot may do without asking, by tool and the exact command, file or page, until taken back.
+    struct Allowed {
+        QString bot, tool, what;
+        double created = 0;
+    };
+    bool isAllowed(const QString &bot, const QString &tool, const QString &what) const;
+    bool allow(const QString &bot, const QString &tool, const QString &what);
+    bool disallow(const QString &bot, const QString &tool, const QString &what);
+    QList<Allowed> allowed() const;
+
+    static constexpr int Version = 4;
 
 private:
     QString m_name;

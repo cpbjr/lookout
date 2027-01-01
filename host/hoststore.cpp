@@ -98,7 +98,58 @@ bool HostStore::open(const QString &file, QString *error) {
             }
         d.commit();
     }
+    if (version < 4) {
+        if (version == 3 && QFileInfo(file).size() > 0)
+            QFile::copy(file, file + QStringLiteral(".v3"));
+        d.transaction();
+        for (const QString &s : {QStringLiteral("CREATE TABLE IF NOT EXISTS always_allowed (bot TEXT NOT NULL, tool TEXT NOT NULL, what TEXT NOT NULL, "
+                                                "created REAL, PRIMARY KEY (bot, tool, what))"),
+                                 QStringLiteral("PRAGMA user_version = 4")})
+            if (!q.exec(s)) {
+                *error = q.lastError().text();
+                d.rollback();
+                return false;
+            }
+        d.commit();
+    }
     return true;
+}
+
+bool HostStore::isAllowed(const QString &bot, const QString &tool, const QString &what) const {
+    QSqlQuery q(db());
+    q.prepare(QStringLiteral("SELECT 1 FROM always_allowed WHERE bot = ? AND tool = ? AND what = ?"));
+    q.addBindValue(bot);
+    q.addBindValue(tool);
+    q.addBindValue(what);
+    return q.exec() && q.next();
+}
+
+bool HostStore::allow(const QString &bot, const QString &tool, const QString &what) {
+    QSqlQuery q(db());
+    q.prepare(QStringLiteral("INSERT OR REPLACE INTO always_allowed (bot, tool, what, created) VALUES (?, ?, ?, ?)"));
+    q.addBindValue(bot);
+    q.addBindValue(tool);
+    q.addBindValue(what);
+    q.addBindValue(double(QDateTime::currentSecsSinceEpoch()));
+    return q.exec();
+}
+
+bool HostStore::disallow(const QString &bot, const QString &tool, const QString &what) {
+    QSqlQuery q(db());
+    q.prepare(QStringLiteral("DELETE FROM always_allowed WHERE bot = ? AND tool = ? AND what = ?"));
+    q.addBindValue(bot);
+    q.addBindValue(tool);
+    q.addBindValue(what);
+    return q.exec() && q.numRowsAffected() > 0;
+}
+
+QList<HostStore::Allowed> HostStore::allowed() const {
+    QSqlQuery q(db());
+    QList<Allowed> out;
+    if (q.exec(QStringLiteral("SELECT bot, tool, what, created FROM always_allowed ORDER BY created DESC")))
+        while (q.next())
+            out << Allowed{q.value(0).toString(), q.value(1).toString(), q.value(2).toString(), q.value(3).toDouble()};
+    return out;
 }
 
 QString HostStore::appToken(const QString &chat) const {
