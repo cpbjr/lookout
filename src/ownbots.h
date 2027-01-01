@@ -23,6 +23,9 @@ class OwnBots : public QObject {
     Q_PROPERTY(QVariantMap bot READ bot NOTIFY changed)
     // Always Allow's rules: [{bot, tool, what, words}], newest first.
     Q_PROPERTY(QVariantList allowed READ allowed NOTIFY changed)
+    // Which Bot the sheet shows ("default" unless another is picked), and its notes as the host keeps them.
+    Q_PROPERTY(QString botName READ botName WRITE setBotName NOTIFY changed)
+    Q_PROPERTY(QString notes READ notes NOTIFY changed)
 
 public:
     static constexpr quint16 Port = 18942;
@@ -43,6 +46,12 @@ public:
     QVariantMap bot() const { return m_bot; }
     QVariantList allowed() const { return m_allowed; }
     Q_INVOKABLE void loadAllowed();
+    QString botName() const { return m_botName; }
+    void setBotName(const QString &name);
+    QString notes() const { return m_notes; }
+    Q_INVOKABLE void loadNotes();
+    // Over the notes as they were shown: a note the Bot saved since isn't lost (saved(false) says so).
+    Q_INVOKABLE void saveNotes(const QString &notes);
     // Takes one back: the next time, the Bot asks again.
     Q_INVOKABLE void removeAllowed(const QString &bot, const QString &tool, const QString &what);
     QUrl url() const;
@@ -70,5 +79,7 @@ private:
     QString m_dir, m_program, m_error;
     QVariantMap m_bot;
     QVariantList m_allowed;
+    QString m_botName = QStringLiteral("default");
+    QString m_notes;
     bool m_busy = false;
 };

@@ -2,6 +2,8 @@
 // Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
 #include "ownbots.h"
 
+#include <QUrlQuery>
+
 #include "backend.h"
 #include "secretstore.h"
 
@@ -95,7 +97,9 @@ void OwnBots::quit() {
 }
 
 void OwnBots::loadBot() {
-    QNetworkRequest request(QUrl(url().toString() + QStringLiteral("/api/host/bot")));
+    QUrl address(url().toString() + QStringLiteral("/api/host/bot"));
+    address.setQuery(QUrlQuery{{QStringLiteral("name"), m_botName}});
+    QNetworkRequest request(address);
     request.setRawHeader("Authorization", "Bearer " + password().toLatin1());
     QNetworkReply *reply = m_network.get(request);
     connect(reply, &QNetworkReply::finished, this, [this, reply] {
@@ -107,7 +111,7 @@ void OwnBots::loadBot() {
 }
 
 void OwnBots::saveBot(const QString &provider, const QString &address, const QString &model, const QString &key, bool clearKey) {
-    QJsonObject body{{"provider", provider}, {"base_url", address.trimmed()}, {"model", model.trimmed()}};
+    QJsonObject body{{"name", m_botName}, {"provider", provider}, {"base_url", address.trimmed()}, {"model", model.trimmed()}};
     if (!key.trimmed().isEmpty() || clearKey)
         body.insert("key", clearKey ? QString() : key.trimmed());
     QNetworkRequest request(QUrl(url().toString() + QStringLiteral("/api/host/bot")));
@@ -166,5 +170,53 @@ void OwnBots::removeAllowed(const QString &bot, const QString &tool, const QStri
     connect(reply, &QNetworkReply::finished, this, [this, reply] {
         reply->deleteLater();
         loadAllowed();
+    });
+}
+
+void OwnBots::setBotName(const QString &name) {
+    const QString chosen = name.isEmpty() ? QStringLiteral("default") : name;
+    if (chosen == m_botName)
+        return;
+    m_botName = chosen;
+    m_bot.clear();
+    m_notes.clear();
+    emit changed();
+}
+
+void OwnBots::loadNotes() {
+    QUrl address(url().toString() + QStringLiteral("/api/host/notes"));
+    address.setQuery(QUrlQuery{{QStringLiteral("name"), m_botName}});
+    QNetworkRequest request(address);
+    request.setRawHeader("Authorization", "Bearer " + password().toLatin1());
+    QNetworkReply *reply = m_network.get(request);
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200)
+            return;
+        m_notes = QJsonDocument::fromJson(reply->readAll()).object().value("notes").toString();
+        emit changed();
+    });
+}
+
+void OwnBots::saveNotes(const QString &notes) {
+    QNetworkRequest request(QUrl(url().toString() + QStringLiteral("/api/host/notes")));
+    request.setRawHeader("Authorization", "Bearer " + password().toLatin1());
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    QNetworkReply *reply = m_network.sendCustomRequest(request, "PUT",
+        QJsonDocument(QJsonObject{{"name", m_botName}, {"notes", notes}, {"base", m_notes}}).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, notes] {
+        reply->deleteLater();
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QJsonObject answer = QJsonDocument::fromJson(reply->readAll()).object();
+        if (status == 200) {
+            m_notes = notes;
+            emit changed();
+            emit saved(true, tr("Notes saved."));
+            return;
+        }
+        if (status == 409)
+            m_notes = answer.value("notes").toString();
+        emit changed();
+        emit saved(false, answer.value("detail").toString().isEmpty() ? tr("Couldn't save the notes.") : answer.value("detail").toString());
     });
 }

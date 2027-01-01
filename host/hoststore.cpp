@@ -140,6 +140,18 @@ bool HostStore::open(const QString &file, QString *error) {
             }
         d.commit();
     }
+    if (version < 7) {
+        if (version == 6 && QFileInfo(file).size() > 0)
+            QFile::copy(file, file + QStringLiteral(".v6"));
+        d.transaction();
+        for (const QString &s : {QStringLiteral("ALTER TABLE bots ADD COLUMN notes TEXT"), QStringLiteral("PRAGMA user_version = 7")})
+            if (!q.exec(s)) {
+                *error = q.lastError().text();
+                d.rollback();
+                return false;
+            }
+        d.commit();
+    }
     return true;
 }
 
@@ -277,10 +289,11 @@ void HostStore::setAppToken(const QString &chat, const QString &token) {
 QList<HostStore::Bot> HostStore::bots() const {
     QList<Bot> out;
     QSqlQuery q(db());
-    q.exec(QStringLiteral("SELECT name, display_name, provider, base_url, model, meta, soul, description FROM bots ORDER BY created, name"));
+    q.exec(QStringLiteral("SELECT name, display_name, provider, base_url, model, meta, soul, description, notes FROM bots ORDER BY created, name"));
     while (q.next())
         out << Bot{q.value(0).toString(), q.value(1).toString(), q.value(2).toString(), q.value(3).toString(), q.value(4).toString(),
-                   QJsonDocument::fromJson(q.value(5).toString().toUtf8()).object(), q.value(6).toString(), q.value(7).toString()};
+                   QJsonDocument::fromJson(q.value(5).toString().toUtf8()).object(), q.value(6).toString(), q.value(7).toString(),
+                   q.value(8).toString()};
     return out;
 }
 
@@ -336,6 +349,14 @@ bool HostStore::setBotDetails(const QString &name, const QJsonObject &meta, cons
     q.addBindValue(QString::fromUtf8(QJsonDocument(meta).toJson(QJsonDocument::Compact)));
     q.addBindValue(soul);
     q.addBindValue(description);
+    q.addBindValue(name);
+    return q.exec() && q.numRowsAffected() > 0;
+}
+
+bool HostStore::setBotNotes(const QString &name, const QString &notes) {
+    QSqlQuery q(db());
+    q.prepare(QStringLiteral("UPDATE bots SET notes = ? WHERE name = ?"));
+    q.addBindValue(notes);
     q.addBindValue(name);
     return q.exec() && q.numRowsAffected() > 0;
 }

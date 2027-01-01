@@ -1108,6 +1108,116 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(backend.bots()->count(), 1, 10000);
     }
 
+    // Notes and skills for Bots on this computer, as HQ 2's host keeps them: remember and forget, said to the model in
+    // every later chat, edited in Lookout; a note after a web page asks first; skills from ~/Lookout/Skills.
+    void ownBotsKeepNotesAndSkills() {
+        QTcpServer probe;
+        QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
+        const quint16 modelPort = probe.serverPort();
+        probe.close();
+        QProcess model;
+        model.start("python3", {QFINDTESTDATA("fixtures/gateways/fake-model.py"), "--port", QString::number(modelPort)});
+        QVERIFY(model.waitForStarted());
+        const auto cleanup = qScopeGuard([&] { model.kill(); model.waitForFinished(); });
+        QTRY_VERIFY_WITH_TIMEOUT([&] { QTcpSocket s; s.connectToHost(QHostAddress::LocalHost, modelPort); return s.waitForConnected(200); }(), 5000);
+        QTemporaryDir dir;
+        QDir().mkpath(dir.path() + "/Skills/haiku");
+        QVERIFY(write(dir.path() + "/Skills/haiku/SKILL.md", "---\nname: haiku\ndescription: Answers in a haiku\n---\n\nWrite three lines: 5, 7, 5.\n"));
+        QVERIFY(write(dir.path() + "/Skills/haiku/examples.md", "An old silent pond"));
+        QDir().mkpath(dir.path() + "/Skills/broken");
+        HostServer host(dir.path() + "/host");
+        MemorySecretStore hostSecrets;
+        host.setSecrets(&hostSecrets);
+        host.setBotsHome(dir.path() + "/Bots");
+        QCOMPARE(host.skillsHome(), QDir::cleanPath(dir.path() + "/Skills"));
+        QString error;
+        QVERIFY2(host.start(0, &error), qPrintable(error));
+        host.store().saveBot({"default", "Lookout", "openai", QString("http://127.0.0.1:%1/v1").arg(modelPort), "fixture"});
+        Backend backend;
+        backend.start({"This computer", QUrl(QString("http://127.0.0.1:%1").arg(host.port())), "lookout"}, host.password());
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto *messages = backend.messages();
+        const auto lastText = [&] { return messages->at(messages->count() - 1).text; };
+        const auto replied = [&] { return !backend.busy() && messages->count() > 0 && lastText().contains("The tool said"); };
+        QNetworkAccessManager network;
+        const auto lastSaid = [&] {
+            QNetworkReply *seen = network.get(QNetworkRequest(QUrl(QString("http://127.0.0.1:%1/__state").arg(modelPort))));
+            QSignalSpy got(seen, &QNetworkReply::finished);
+            got.wait(5000);
+            const QJsonArray calls = QJsonDocument::fromJson(seen->readAll()).object().value("seen").toArray();
+            seen->deleteLater();
+            return QString::fromUtf8(QJsonDocument(calls.last().toObject().value("messages").toArray()).toJson());
+        };
+
+        // The model is told of its skills; a folder with no SKILL.md is none.
+        QVERIFY(backend.send("hello"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && lastText().contains("You said: hello"), 10000);
+        QVERIFY(lastSaid().contains("haiku: Answers in a haiku"));
+        QVERIFY(!lastSaid().contains("broken"));
+        // use_skill: its instructions and its files.
+        QVERIFY(backend.send("use the haiku skill"));
+        QTRY_VERIFY_WITH_TIMEOUT(replied(), 10000);
+        QCOMPARE(backend.approvals()->count(), 0);
+        {
+            // What the model read: the instructions and the skill's other file.
+            const QString chat = backend.chatId();
+            const QByteArray rows = QJsonDocument(host.store().rows(chat, 50, 0, false)).toJson();
+            QVERIFY(rows.contains("5, 7, 5"));
+            QVERIFY(rows.contains("examples.md"));
+        }
+
+        // remember: no card, kept, and said to the model in a new chat.
+        QVERIFY(backend.send("remember that please"));
+        QTRY_VERIFY_WITH_TIMEOUT(replied() && lastText().contains("success"), 10000);
+        QCOMPARE(backend.approvals()->count(), 0);
+        QCOMPARE(host.store().bot("default")->notes, QString("- Likes short answers"));
+        QVERIFY(backend.newChat());
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 5000);
+        QVERIFY(backend.send("hello again"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && lastText().contains("You said: hello again"), 10000);
+        QVERIFY(lastSaid().contains("Likes short answers"));
+        // forget takes it out.
+        QVERIFY(backend.send("forget that please"));
+        QTRY_VERIFY_WITH_TIMEOUT(replied() && lastText().contains("success"), 10000);
+        QVERIFY(host.store().bot("default")->notes.isEmpty());
+
+        // After a web page in a chat, a note waits for your yes; a no keeps nothing.
+        QVERIFY(backend.send("open a page"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.approvals()->count(), 1, 10000);
+        QVERIFY(backend.deny(backend.approvals()->items().first().number));
+        QTRY_VERIFY_WITH_TIMEOUT(replied(), 10000);
+        QVERIFY(backend.send("remember that after all"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.approvals()->count(), 1, 10000);
+        QVERIFY(backend.approvals()->items().first().command.contains("Save a note: Likes short answers"));
+        QVERIFY(backend.deny(backend.approvals()->items().first().number));
+        QTRY_VERIFY_WITH_TIMEOUT(replied(), 10000);
+        QVERIFY(host.store().bot("default")->notes.isEmpty());
+
+        // Lookout reads and changes them; a change over notes the Bot changed since is refused.
+        const auto call = [&](const QByteArray &method, const QString &path, const QJsonObject &body = {}) {
+            QNetworkRequest request(QUrl(QString("http://127.0.0.1:%1%2").arg(host.port()).arg(path)));
+            request.setRawHeader("Authorization", "Bearer " + host.password().toLatin1());
+            request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+            QNetworkReply *reply = network.sendCustomRequest(request, method, body.isEmpty() ? QByteArray() : QJsonDocument(body).toJson());
+            QSignalSpy done(reply, &QNetworkReply::finished);
+            done.wait(5000);
+            const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            const QJsonObject answer = QJsonDocument::fromJson(reply->readAll()).object();
+            reply->deleteLater();
+            return std::make_pair(status, answer);
+        };
+        QCOMPARE(call("PUT", "/api/host/notes", {{"name", "default"}, {"notes", "- Lives in Boise"}, {"base", ""}}).first, 200);
+        QCOMPARE(call("GET", "/api/host/notes?name=default").second.value("notes").toString(), QString("- Lives in Boise"));
+        QCOMPARE(call("PUT", "/api/host/notes", {{"name", "default"}, {"notes", "- Other"}, {"base", "stale"}}).first, 409);
+        QCOMPARE(call("PUT", "/api/host/notes", {{"name", "default"}, {"notes", QString(13000, u'x')}}).first, 400);
+        // Capabilities' skills list and a skill's text.
+        const auto listed = call("GET", "/api/skills?profile=default").second.value("skills").toArray();
+        QCOMPARE(listed.size(), 1);
+        QCOMPARE(Capabilities::skills(listed).first().title, QString("haiku"));
+        QVERIFY(call("GET", "/api/skills/content?profile=default&name=haiku").second.value("content").toString().contains("5, 7, 5"));
+        QCOMPARE(call("GET", "/api/skills/content?profile=default&name=nope").first, 404);
+    }
+
     void ownBotsUseToolsAndAsk() {
         QTcpServer probe;
         QVERIFY(probe.listen(QHostAddress::LocalHost, 0));

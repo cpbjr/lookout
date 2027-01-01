@@ -5,6 +5,7 @@
 #include "hostapps.h"
 #include "hostmodel.h"
 #include "hoststore.h"
+#include "hosttools.h"
 #include "secretstore.h"
 
 #include <memory>
@@ -114,6 +115,20 @@ private:
     QHash<QString, QString> m_apps;
     void answerWithApp(const QString &chat, const HostStore::Bot &bot);
 
+    // Notes and skills (hostnotes.cpp).
+    struct Skill {
+        QString name, description, folder, text;
+    };
+    QList<Skill> skills() const;
+    std::optional<Skill> skill(const QString &name) const;
+    QString notesAndSkills(const HostStore::Bot &bot) const;
+    // remember, forget, use_skill and read_skill_file, which the host answers itself; false for any other tool.
+    bool ownTool(const QString &chat, const QString &name, const QJsonObject &args, std::function<void(const QJsonObject &result)> done);
+    void notesHttp(QTcpSocket *socket, const QByteArray &method, const QUrlQuery &query, const QJsonObject &json);
+    void skillsHttp(QTcpSocket *socket, const QByteArray &method, const QString &path, const QUrlQuery &query);
+    QString m_skillsHome;
+    QSet<QString> m_webChats; // chats that opened a web page: a note there asks first
+
     // More than one Bot (hostprofiles.cpp): profiles.create and .configure, setup.runtime_check, /api/profiles.
     QJsonObject profileCall(const QString &method, const QJsonObject &params, int *code, QString *error);
     void profileHttp(QTcpSocket *socket, const QByteArray &method, const QString &path, const QJsonObject &json);
@@ -132,6 +147,9 @@ public:
     static QString displayName(const HostStore::Bot &bot);
     // When a cron line or "every 30m" fires next after `after`; invalid for anything else.
     static QDateTime nextRun(const QString &schedule, const QDateTime &after);
+    // Where skills live; ~/Lookout/Skills beside the Bots' folders by default (tests move it).
+    QString skillsHome() const;
+    void setSkillsHome(const QString &folder) { m_skillsHome = folder; }
     // How often the clock looks (tests make it quicker).
     void setClockInterval(int ms);
 };

@@ -221,6 +221,8 @@ class Backend : public QObject {
     Q_PROPERTY(QString gatewayAddress READ gatewayAddress NOTIFY gatewayChanged)
     // "password" or "nous", for the gateway in use.
     Q_PROPERTY(QString gatewayKind READ gatewayKind NOTIFY gatewayChanged)
+    // The gateway is Bots on this computer.
+    Q_PROPERTY(bool onOwnBots READ onOwnBots NOTIFY gatewayChanged)
     // Why the gateway can't be reached (see GatewayClient::reason), or "network" when this computer
     // has no network at all. Empty while connected.
     Q_PROPERTY(QString offlineReason READ offlineReason NOTIFY retryChanged)
@@ -411,6 +413,7 @@ public:
     QStringList gateways() const;
     QString gatewayAddress() const;
     QString gatewayKind() const { return m_config.kind; }
+    bool onOwnBots() const { return OwnBots::isOwn(m_config); }
     QString offlineReason() const;
     qint64 retryAt() const;
     bool hasOlder() const { return m_hasOlder; }

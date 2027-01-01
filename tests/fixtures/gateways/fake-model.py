@@ -23,7 +23,11 @@ SEEN = []
 TOOL_ASKS = [('write a note', 'write_file', {'path': 'note.txt', 'content': 'Hello from the Bot'}),
              ('list my files', 'list_files', {'path': '.'}),
              ('run echo', 'run_command', {'command': 'echo hi'}),
-             ('leave the folder', 'read_file', {'path': '../../../etc/passwd'})]
+             ('leave the folder', 'read_file', {'path': '../../../etc/passwd'}),
+             ('remember that', 'remember', {'text': 'Likes short answers'}),
+             ('forget that', 'forget', {'text': 'Likes short answers'}),
+             ('use the haiku skill', 'use_skill', {'name': 'haiku'}),
+             ('open a page', 'fetch_url', {'url': 'http://127.0.0.1:9/page'})]
 LOCK = threading.Lock()
 
 

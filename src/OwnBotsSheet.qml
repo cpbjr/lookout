@@ -31,8 +31,12 @@ Dialog {
     function ask() {
         said = ""
         key.text = ""
+        // The Bot on show, when the chat is on this computer; else the first.
+        own.botName = backend.onOwnBots && backend.botProfile.length > 0 ? backend.botProfile : "default"
         own.loadBot()
         own.loadAllowed()
+        own.loadNotes()
+        notesBox.text = ""
         open()
     }
     // The saved Bot, shown as the choice it matches.
@@ -124,6 +128,38 @@ Dialog {
             text: !sheet.installed ? (sheet.choice.provider === "codex" ? qsTr("Codex isn't installed on this computer. Install it and sign in first.")
                                                                          : qsTr("Claude Code isn't installed on this computer. Install it and sign in first."))
                   : qsTr("It runs in the Bot's own folder, signed in as you. Each command and each change to a file asks you first.")
+        }
+        // Its notes: what it keeps for every later chat, as it saved them with remember; yours to change.
+        Label {
+            Layout.topMargin: 8
+            text: qsTr("Notes")
+            color: theme.colors.muted
+            font.pixelSize: 12
+            font.bold: true
+        }
+        ScrollView {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 90
+            contentWidth: availableWidth
+            TextArea {
+                id: notesBox
+                objectName: "ownBotsNotes"
+                wrapMode: TextEdit.Wrap
+                placeholderText: qsTr("Nothing yet. The Bot saves lasting facts here, and you can too.")
+                Connections {
+                    target: sheet.own
+                    function onChanged() { if (!notesBox.activeFocus) notesBox.text = sheet.own.notes }
+                }
+            }
+        }
+        Button {
+            objectName: "ownBotsNotesSave"
+            Layout.alignment: Qt.AlignRight
+            flat: true
+            font.capitalization: Font.MixedCase
+            text: qsTr("Save Notes")
+            enabled: notesBox.text !== sheet.own.notes
+            onClicked: sheet.own.saveNotes(notesBox.text)
         }
         // Always Allow's rules, each taken back with Remove; the Bot then asks again.
         Label {

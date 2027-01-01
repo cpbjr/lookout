@@ -15,6 +15,7 @@ public:
         QString name, displayName, provider, baseUrl, model;
         QJsonObject meta;            // Lookout's ui_meta['hermes-bots']: its title, face, pin, section
         QString soul, description;   // SOUL.md, its instructions; and the words under its name
+        QString notes;               // what it keeps for later chats, a Markdown list
     };
     ~HostStore();
     bool open(const QString &file, QString *error);
@@ -23,6 +24,7 @@ public:
     bool saveBot(const Bot &bot);
     // Not the last one. Its chats, jobs and Always Allow rules go too.
     bool removeBot(const QString &name);
+    bool setBotNotes(const QString &name, const QString &notes);
     bool setBotDetails(const QString &name, const QJsonObject &meta, const QString &soul, const QString &description);
     // Its chats, jobs and rules keep with it.
     bool renameBot(const QString &from, const QString &to);
@@ -64,7 +66,7 @@ public:
     void setChatJob(const QString &chat, const QString &job);
     QJsonArray jobRuns(const QString &job, int limit) const;
 
-    static constexpr int Version = 6;
+    static constexpr int Version = 7;
 
 private:
     QString m_name;

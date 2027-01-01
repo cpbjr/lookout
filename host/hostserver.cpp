@@ -304,6 +304,10 @@ void HostServer::http(QTcpSocket *socket, const QByteArray &method, const QStrin
     }
     if (path.startsWith(u"/api/cron/"))
         return cron(socket, method, path, query, json);
+    if (path == u"/api/host/notes")
+        return notesHttp(socket, method, query, json);
+    if (path == u"/api/skills" || path == u"/api/skills/content")
+        return skillsHttp(socket, method, path, query);
     if (path == u"/api/profiles" || (path.startsWith(u"/api/profiles/") && !path.startsWith(u"/api/profiles/sessions")))
         return profileHttp(socket, method, path, json);
     // A Bot's model and key, from Lookout's Bots on this computer sheet. The key is never sent back.
@@ -749,7 +753,8 @@ void HostServer::answer(const QString &chat) {
                soul + Words::tr("You are %1, a helpful assistant running on this computer through Lookout. You work in the folder %2. "
                                 "Reading files there needs no permission; writing a file, running a command or fetching a page asks the "
                                 "person first, and a no is final: don't try another way.")
-                          .arg(displayName(*b), folder(bot)),
+                          .arg(displayName(*b), folder(bot))
+                   + QStringLiteral("\n\n") + notesAndSkills(*b),
                messages, HostTools::definitions());
 }
 
@@ -774,6 +779,10 @@ void HostServer::step(const QString &chat, const QJsonArray &calls, int at) {
         step(chat, calls, at + 1);
     };
     const qint64 started = QDateTime::currentMSecsSinceEpoch();
+    if (name == u"fetch_url")
+        m_webChats.insert(chat);
+    if (ownTool(chat, name, args, [finish, started](const QJsonObject &result) { finish(result, started); }))
+        return;
     const auto go = [this, where, name, args, finish, started] {
         HostTools::run(&m_network, where, name, args, this, [finish, started](const QJsonObject &result) { finish(result, started); });
     };

@@ -38,7 +38,16 @@ QJsonArray definitions() {
             tool(QStringLiteral("run_command"), QStringLiteral("Run a shell command in your own folder. The person is asked first."),
                  {{"command", text(QStringLiteral("The command, as you would type it in bash."))}}, {"command"}),
             tool(QStringLiteral("fetch_url"), QStringLiteral("Fetch a web page's text over http or https. The person is asked first."),
-                 {{"url", text(QStringLiteral("The page's address."))}}, {"url"})};
+                 {{"url", text(QStringLiteral("The page's address."))}}, {"url"}),
+            tool(QStringLiteral("remember"), QStringLiteral("Keep a lasting fact about the person or the work in your notes, for every later chat."),
+                 {{"text", text(QStringLiteral("The fact, in one line."))}}, {"text"}),
+            tool(QStringLiteral("forget"), QStringLiteral("Take a note out of your notes, by its exact words."),
+                 {{"text", text(QStringLiteral("The note's words, as they are in your notes."))}}, {"text"}),
+            tool(QStringLiteral("use_skill"), QStringLiteral("Read one of your skills: its instructions and the list of its files."),
+                 {{"name", text(QStringLiteral("The skill's name."))}}, {"name"}),
+            tool(QStringLiteral("read_skill_file"), QStringLiteral("Read one file of a skill."),
+                 {{"name", text(QStringLiteral("The skill's name."))}, {"path", text(QStringLiteral("The file, relative to the skill's folder."))}},
+                 {"name", "path"})};
 }
 
 QJsonArray anthropic(const QJsonArray &openai) {
@@ -53,6 +62,12 @@ QJsonArray anthropic(const QJsonArray &openai) {
 bool asks(const QString &name) { return name == u"write_file" || name == u"run_command" || name == u"fetch_url"; }
 
 QString context(const QString &name, const QJsonObject &args) {
+    if (name == u"remember" || name == u"forget")
+        return args.value("text").toString().left(300);
+    if (name == u"use_skill")
+        return args.value("name").toString().left(300);
+    if (name == u"read_skill_file")
+        return args.value("name").toString().left(100) + u'/' + args.value("path").toString().left(200);
     if (name == u"run_command")
         return args.value("command").toString().left(300);
     if (name == u"fetch_url")

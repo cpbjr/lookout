@@ -82,7 +82,15 @@ Bot settings, never from a message. Requests expire after 30 minutes, and silenc
   the model before every chat, Codex's and Claude Code's too. A rename takes the Bot's chats, jobs, rules, key and
   folder with it; a delete takes its chats, jobs, rules and key, leaves its folder with your files, and the last Bot
   can't be deleted. Store version 6. `ownBotsMakeMoreThanOne` covers it.
-- Next: notes and skills; then Tasks, Tiles, Usage and spending limits, and backups, as upstream HQ has them now.
+- Step 4b's second part is in: notes and skills, as HQ 2's host keeps them. Notes are one Markdown list per Bot in
+  `host.db` (store version 7), 12,000 characters at most, said to the model before every chat. The Bot is told that
+  Lookout keeps them and to save lasting facts unasked; it adds with `remember` and takes one out with `forget`. After a
+  chat opened a web page, a note waits for your yes, because it goes into every later chat. Bots on This Computer shows
+  the Bot's notes to read and change; a change over notes the Bot saved since is refused. Skills are folders with a
+  `SKILL.md` (the Agent Skills format) in `~/Lookout/Skills`; every Bot is told each one's name and description,
+  `use_skill` gives the instructions and the list of files, and `read_skill_file` one file. A skill widens nothing: its
+  commands still ask. Capabilities › Skills lists them (`/api/skills`). `ownBotsKeepNotesAndSkills` covers it.
+- Next: Tasks, Tiles, Usage and spending limits, and backups, as upstream HQ has them now; making a skill from Lookout.
 
 ## Order of work
 
