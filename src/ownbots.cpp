@@ -11,6 +11,7 @@
 
 #include <QCoreApplication>
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkReply>
@@ -323,4 +324,56 @@ void OwnBots::reviewSpending(bool shared) {
     const QVariantMap scope = (shared ? m_spending.value("shared") : m_spending.value("scope")).toMap();
     putSpending({{"kind", "review"}, {"bot", shared ? QString() : m_botName}, {"through", scope.value("review").toLongLong()}},
                 tr("Requests can go on."));
+}
+
+void OwnBots::hostPost(const QString &path, const QJsonObject &body, std::function<QString(const QJsonObject &answer)> done) {
+    QNetworkRequest request(QUrl(url().toString() + path));
+    request.setRawHeader("Authorization", "Bearer " + password().toLatin1());
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    request.setTransferTimeout(30 * 60 * 1000); // a big backup takes a while
+    m_busy = true;
+    emit changed();
+    QNetworkReply *reply = m_network.post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, done] {
+        reply->deleteLater();
+        m_busy = false;
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QJsonObject answer = QJsonDocument::fromJson(reply->readAll()).object();
+        emit changed();
+        if (status != 200)
+            return emit saved(false, answer.value("detail").toString().isEmpty() ? tr("Couldn't reach Bots on this computer.")
+                                                                                 : answer.value("detail").toString());
+        emit saved(true, done(answer));
+    });
+}
+
+void OwnBots::backUp(const QUrl &file, const QString &password) {
+    QString path = file.isLocalFile() ? file.toLocalFile() : file.toString();
+    if (!path.endsWith(QLatin1String(".lookout-backup")))
+        path += QStringLiteral(".lookout-backup");
+    hostPost(QStringLiteral("/api/host/backup"), {{"file", path}, {"password", password}}, [](const QJsonObject &a) {
+        return tr("Backed up %n Bots. Keep the password: without it the backup can't be opened, and their keys aren't in it.", "",
+                  a.value("bots").toInt());
+    });
+}
+
+void OwnBots::restore(const QUrl &file, const QString &password) {
+    hostPost(QStringLiteral("/api/host/restore"), {{"file", file.isLocalFile() ? file.toLocalFile() : file.toString()}, {"password", password}},
+             [this](const QJsonObject &a) {
+        loadBot();
+        loadNotes();
+        loadSpending();
+        const int keys = a.value("need_keys").toArray().size();
+        return keys > 0 ? tr("Restored %n Bots. Add their keys again: keys aren't in backups.", "", a.value("bots").toInt())
+                        : tr("Restored %n Bots.", "", a.value("bots").toInt());
+    });
+}
+
+void OwnBots::erase(bool folders) {
+    hostPost(QStringLiteral("/api/host/erase"), {{"confirm", "erase"}, {"folders", folders}}, [this, folders](const QJsonObject &) {
+        loadBot();
+        loadNotes();
+        loadSpending();
+        return folders ? tr("Erased. The Bots' folders are in the trash.") : tr("Erased. The Bots' folders are still in ~/Lookout/Bots.");
+    });
 }

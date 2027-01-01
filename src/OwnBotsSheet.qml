@@ -176,6 +176,11 @@ Dialog {
             Layout.topMargin: 8
             own: sheet.own
         }
+        OwnBotsBackup {
+            Layout.fillWidth: true
+            Layout.topMargin: 8
+            own: sheet.own
+        }
         // Always Allow's rules, each taken back with Remove; the Bot then asks again.
         Label {
             Layout.topMargin: 8

@@ -111,7 +111,17 @@ Bot settings, never from a message. Requests expire after 30 minutes, and silenc
   has `save_tile`, one self-contained HTML page kept in its folder under `.lookout/tiles` (no card, as HQ's), and
   `read_tile`; it ends its reply with the MEDIA line that opens it. After a web page in the chat, a tile asks first.
   `ownBotsMakeTilesAndShowFiles` covers it.
-- Next: backups, as upstream HQ has them now; making a skill from Lookout.
+- Step 4d is in: backups (`host/hostarchive.cpp`, `host/hostbackup.cpp`), as HQ 2's. One file, `*.lookout-backup`: a
+  header (magic, salt, nonce prefix) and AES-256-GCM frames of 1 MB, each nonce the prefix and the frame's number, the
+  header and length authenticated with it, an empty frame at the end and nothing after; the key from the password by
+  scrypt (N 2^17, r 8, p 1), fixed by the format. Inside: the host's database at one moment (`VACUUM INTO`), each Bot's
+  folder and the skills; links and anything but files and folders stay out, and keys stay in the keyring. A restore
+  goes into a Lookout that keeps nothing yet but its first Bot: the whole file is read and checked into a staging
+  folder first, so a wrong password or a damaged file changes nothing; an older backup is migrated; no file is replaced.
+  Erase Everything stops what runs, forgets every row and key and starts again with the first Bot; the folders go to the
+  trash only if ticked. Bots on This Computer › Backup has Back Up…, Restore… and Erase Everything…, the password typed
+  each time and never kept. `ownBotsBackUpRestoreAndErase` covers it. A big backup holds the host until it's done.
+- Next: making a skill from Lookout; then the Nous Marketplace.
 
 ## Order of work
 

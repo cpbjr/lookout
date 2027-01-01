@@ -11,7 +11,7 @@ It's built the way Omarchy's own apps are: one C++ and Qt Quick program, started
 On Omarchy (Arch), with the dependencies:
 
 ```bash
-sudo pacman -S --needed base-devel cmake ninja qt6-base qt6-declarative qt6-websockets qt6-svg qt6-wayland qt6-multimedia qt6-multimedia-ffmpeg libsecret gnome-keyring python syntax-highlighting libdatachannel opus speexdsp
+sudo pacman -S --needed base-devel cmake ninja qt6-base qt6-declarative qt6-websockets qt6-svg qt6-wayland qt6-multimedia qt6-multimedia-ffmpeg libsecret gnome-keyring python syntax-highlighting libdatachannel opus speexdsp openssl
 bin/build
 dbus-run-session -- tests/with-keyring bin/test
 ```

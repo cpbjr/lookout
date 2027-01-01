@@ -131,6 +131,7 @@ private:
     void endSpend(qint64 id, const ModelRun::Usage &usage, double cost, SpendEnd how);
     void spendingHttp(QTcpSocket *socket, const QByteArray &method, const QString &path, const QUrlQuery &query, const QJsonObject &json);
     QHash<qint64, QString> m_pendingSpend; // requests not yet counted, by Bot
+    void backupHttp(QTcpSocket *socket, const QByteArray &method, const QString &path, const QJsonObject &json);
     // Files and tiles (hostfiles.cpp): the Bots' folders as the file pages read them, and save_tile and read_tile.
     void filesHttp(QTcpSocket *socket, const QByteArray &method, const QString &path, const QUrlQuery &query);
     bool tileTool(const QString &chat, const QString &name, const QJsonObject &args, std::function<void(const QJsonObject &result)> done);
@@ -169,6 +170,10 @@ public:
     static QDateTime nextRun(const QString &schedule, const QDateTime &after);
     // Where skills live; ~/Lookout/Skills beside the Bots' folders by default (tests move it).
     QString skillsHome() const;
+    // Backups (hostbackup.cpp): each returns the words of what went wrong, or nothing and what it did in `info`.
+    QString backupTo(const QString &file, const QString &password, QJsonObject *info);
+    QString restoreFrom(const QString &file, const QString &password, QJsonObject *info);
+    QString eraseEverything(bool folders, QJsonObject *info);
     void setSkillsHome(const QString &folder) { m_skillsHome = folder; }
     // How often the clock looks (tests make it quicker).
     void setClockInterval(int ms);

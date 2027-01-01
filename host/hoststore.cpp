@@ -588,3 +588,90 @@ bool HostStore::setDocument(const QString &name, const QJsonObject &value) {
     q.addBindValue(QString::fromUtf8(QJsonDocument(value).toJson(QJsonDocument::Compact)));
     return q.exec();
 }
+
+bool HostStore::snapshot(const QString &file, QString *error) const {
+    QSqlQuery q(db());
+    QString quoted = file;
+    quoted.replace(u'\'', QStringLiteral("''"));
+    if (!q.exec(QStringLiteral("VACUUM INTO '%1'").arg(quoted))) {
+        *error = q.lastError().text();
+        return false;
+    }
+    return true;
+}
+
+bool HostStore::fresh() const {
+    QSqlQuery q(db());
+    for (const char *sql : {"SELECT COUNT(*) FROM chats", "SELECT COUNT(*) FROM jobs", "SELECT COUNT(*) FROM taskdocs",
+                            "SELECT COUNT(*) FROM spend", "SELECT COUNT(*) FROM bots WHERE notes IS NOT NULL AND notes <> ''"})
+        if (!q.exec(QLatin1String(sql)) || !q.next() || q.value(0).toInt() > 0)
+            return false;
+    return bots().size() <= 1;
+}
+
+int HostStore::storedVersion() const {
+    QSqlQuery q(db());
+    return q.exec(QStringLiteral("PRAGMA user_version")) && q.next() ? q.value(0).toInt() : 0;
+}
+
+bool HostStore::replaceWith(const QString &file, QString *error) {
+    {
+        // Brought up to this version first: an older backup comes in too, a newer one doesn't.
+        HostStore copy;
+        if (!copy.open(file, error))
+            return false;
+        if (copy.storedVersion() > Version) {
+            *error = QStringLiteral("newer");
+            return false;
+        }
+    }
+    QSqlDatabase d = db();
+    QSqlQuery q(d);
+    q.prepare(QStringLiteral("ATTACH DATABASE ? AS restored"));
+    q.addBindValue(file);
+    if (!q.exec()) {
+        *error = q.lastError().text();
+        return false;
+    }
+    QStringList tables;
+    q.exec(QStringLiteral("SELECT name FROM main.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"));
+    while (q.next())
+        tables << q.value(0).toString();
+    QStringList theirs;
+    q.exec(QStringLiteral("SELECT name FROM restored.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"));
+    while (q.next())
+        theirs << q.value(0).toString();
+    d.transaction();
+    bool ok = true;
+    for (const QString &t : std::as_const(tables)) {
+        ok = q.exec(QStringLiteral("DELETE FROM main.\"%1\"").arg(t))
+             && (!theirs.contains(t) || q.exec(QStringLiteral("INSERT INTO main.\"%1\" SELECT * FROM restored.\"%1\"").arg(t)));
+        if (!ok) {
+            *error = q.lastError().text();
+            break;
+        }
+    }
+    ok = ok ? d.commit() : (d.rollback(), false);
+    q.exec(QStringLiteral("DETACH DATABASE restored"));
+    return ok;
+}
+
+bool HostStore::eraseAll() {
+    QSqlDatabase d = db();
+    QSqlQuery q(d);
+    QStringList tables;
+    q.exec(QStringLiteral("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name <> 'spend_meta'"));
+    while (q.next())
+        tables << q.value(0).toString();
+    d.transaction();
+    for (const QString &t : std::as_const(tables))
+        if (!q.exec(QStringLiteral("DELETE FROM \"%1\"").arg(t))) {
+            d.rollback();
+            return false;
+        }
+    q.exec(QStringLiteral("UPDATE spend_meta SET revision = revision + 1"));
+    if (!d.commit())
+        return false;
+    q.exec(QStringLiteral("VACUUM")); // nothing of it left in the file's free pages
+    return true;
+}

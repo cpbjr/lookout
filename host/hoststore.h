@@ -103,6 +103,14 @@ public:
     QJsonObject document(const QString &name) const;
     bool setDocument(const QString &name, const QJsonObject &value);
 
+    // Backups (hostbackup.cpp): a copy of everything at one moment; whether nothing is kept yet but the first Bot;
+    // everything replaced by a copy's rows (migrated first, so an older copy comes in too); and everything forgotten.
+    bool snapshot(const QString &file, QString *error) const;
+    bool fresh() const;
+    bool replaceWith(const QString &file, QString *error);
+    bool eraseAll();
+    int storedVersion() const;
+
     static constexpr int Version = 9;
 
 private:

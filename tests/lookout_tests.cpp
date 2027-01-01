@@ -1426,6 +1426,92 @@ private slots:
         QVERIFY(!QFile::exists(tile));
     }
 
+    // Step 4d: an encrypted backup of everything, restored into a Lookout that keeps nothing yet, and erasing it all.
+    void ownBotsBackUpRestoreAndErase() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/outside.txt", "not the Bot's"));
+        QString error;
+        const QString file = dir.path() + "/bots.lookout-backup";
+        QJsonObject info;
+        {
+            HostServer host(dir.path() + "/a/host");
+            MemorySecretStore secrets;
+            host.setSecrets(&secrets);
+            host.setBotsHome(dir.path() + "/a/Bots");
+            host.setSkillsHome(dir.path() + "/a/Skills");
+            QVERIFY2(host.start(0, &error), qPrintable(error));
+            host.store().saveBot({"default", "Keeps The House", "anthropic", "", "claude-sonnet-5"});
+            host.store().setBotNotes("default", "- Likes tea");
+            const QString chat = host.store().createChat("default", "Plants", false);
+            QVERIFY(!chat.isEmpty());
+            host.store().addRow(chat, "user", "Water the plants");
+            QVERIFY(host.store().putTaskDoc("task", {{"id", "t1"}, {"rev", 1}, {"title", "Water plants"}}));
+            QVERIFY(host.store().setPrice("anthropic/claude-sonnet-5", HostStore::Price{3, 15, -1}));
+            QDir().mkpath(dir.path() + "/a/Bots/default/work");
+            QVERIFY(write(dir.path() + "/a/Bots/default/work/list.txt", "eggs"));
+            QDir().mkpath(dir.path() + "/a/Bots/default/empty");
+            QVERIFY(QFile::link(dir.path() + "/outside.txt", dir.path() + "/a/Bots/default/link.txt"));
+            QDir().mkpath(dir.path() + "/a/Skills/haiku");
+            QVERIFY(write(dir.path() + "/a/Skills/haiku/SKILL.md", "---\nname: haiku\n---\n"));
+
+            QCOMPARE(host.backupTo(file, "short", &info), QString("Use a backup password between 12 and 4,096 characters long."));
+            QVERIFY(!QFile::exists(file));
+            QCOMPARE(host.backupTo(file, "correct horse battery", &info), QString());
+            QCOMPARE(info.value("bots").toInt(), 1);
+            QCOMPARE(info.value("skipped").toInt(), 1); // the link
+            QCOMPARE(QFileInfo(file).permissions() & (QFileDevice::ReadOther | QFileDevice::ReadGroup), QFileDevice::Permissions());
+            QCOMPARE(host.backupTo(file, "correct horse battery", &info), QString("Choose a new file for the backup. Lookout won't replace one."));
+            // Nothing in it reads in clear.
+            QFile f(file);
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            const QByteArray raw = f.readAll();
+            for (const char *word : {"Keeps The House", "Likes tea", "eggs", "Water", "list.txt", "haiku", "default"})
+                QVERIFY2(!raw.contains(word), word);
+        }
+
+        HostServer fresh(dir.path() + "/b/host");
+        MemorySecretStore secrets;
+        fresh.setSecrets(&secrets);
+        fresh.setBotsHome(dir.path() + "/b/Bots");
+        fresh.setSkillsHome(dir.path() + "/b/Skills");
+        QVERIFY2(fresh.start(0, &error), qPrintable(error));
+        // A wrong password, or a file cut short, changes nothing.
+        QCOMPARE(fresh.restoreFrom(file, "incorrect horse battery", &info), QString("Check the password and make sure the backup is complete."));
+        {
+            QFile whole(file), cut(dir.path() + "/cut.lookout-backup");
+            QVERIFY(whole.open(QIODevice::ReadOnly) && cut.open(QIODevice::WriteOnly));
+            const QByteArray all = whole.readAll();
+            cut.write(all.left(all.size() - 20));
+        }
+        QCOMPARE(fresh.restoreFrom(dir.path() + "/cut.lookout-backup", "correct horse battery", &info),
+                 QString("Check the password and make sure the backup is complete."));
+        QVERIFY(fresh.store().fresh());
+        QCOMPARE(fresh.store().bot("default")->displayName, QString("Lookout"));
+        // The right one brings back the Bots, chats, notes, tasks, prices, folders and skills; not the link.
+        QCOMPARE(fresh.restoreFrom(file, "correct horse battery", &info), QString());
+        QCOMPARE(fresh.store().bot("default")->displayName, QString("Keeps The House"));
+        QCOMPARE(fresh.store().bot("default")->notes, QString("- Likes tea"));
+        QCOMPARE(fresh.store().taskDocs("task").size(), 1);
+        QVERIFY(fresh.store().price("anthropic/claude-sonnet-5"));
+        QCOMPARE(fresh.store().chats("default").size(), 1);
+        const QString chat = fresh.store().chats("default").first().toObject().value("id").toString();
+        QVERIFY(QJsonDocument(fresh.store().rows(chat, 10, 0, false)).toJson().contains("Water the plants"));
+        QCOMPARE(read(dir.path() + "/b/Bots/default/work/list.txt"), QByteArray("eggs"));
+        QVERIFY(QFileInfo(dir.path() + "/b/Bots/default/empty").isDir());
+        QVERIFY(!QFileInfo::exists(dir.path() + "/b/Bots/default/link.txt"));
+        QVERIFY(QFile::exists(dir.path() + "/b/Skills/haiku/SKILL.md"));
+        QCOMPARE(info.value("need_keys").toArray(), QJsonArray{"default"}); // keys stay in the keyring
+        // Into a Lookout that keeps something, no.
+        QVERIFY(fresh.restoreFrom(file, "correct horse battery", &info).startsWith("Restore into a Lookout that keeps nothing yet"));
+
+        // Erase forgets it all and keeps the folders unless asked.
+        QCOMPARE(fresh.eraseEverything(false, &info), QString());
+        QVERIFY(fresh.store().fresh());
+        QCOMPARE(fresh.store().bot("default")->displayName, QString("Lookout"));
+        QVERIFY(fresh.store().taskDocs("task").isEmpty());
+        QVERIFY(QFile::exists(dir.path() + "/b/Bots/default/work/list.txt"));
+    }
+
     void ownBotsKeepNotesAndSkills() {
         QTcpServer probe;
         QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
@@ -14158,6 +14244,16 @@ private slots:
             QVERIFY(item(form, "ownBotsLimitsSave")->isVisible());
             QVERIFY(item(form, "ownBotsDailyLimit")->isVisible());
             QVERIFY(!item(form, "ownBotsSpendingReview")->isVisible());
+            // Back Up and Restore wait for a password of 12 characters or more; Erase asks first.
+            QVERIFY(!item(form, "ownBotsBackUp")->property("enabled").toBool());
+            item(form, "ownBotsBackupPassword")->setProperty("text", "correct horse battery");
+            QTRY_VERIFY(item(form, "ownBotsBackUp")->property("enabled").toBool());
+            QVERIFY(item(form, "ownBotsRestore")->property("enabled").toBool());
+            QMetaObject::invokeMethod(item(form, "ownBotsErase"), "clicked");
+            auto *erase = window->findChild<QObject *>("ownBotsEraseAsk");
+            QTRY_VERIFY(erase && erase->property("opened").toBool());
+            QMetaObject::invokeMethod(erase, "reject");
+            QTRY_VERIFY(!erase->property("opened").toBool());
             QVERIFY(own->property("height").toDouble() <= window->height());
             QMetaObject::invokeMethod(own, "close");
             QTRY_VERIFY(!own->property("opened").toBool());

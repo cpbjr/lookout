@@ -15,6 +15,7 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(LIBSECRET REQUIRED IMPORTED_TARGET libsecret-1)
 # Bot Screen's VNC client inflates Tight's zlib streams.
 find_package(ZLIB REQUIRED)
+find_package(OpenSSL REQUIRED COMPONENTS Crypto) # lookout-host's encrypted backups
 # GPT-Live talks to OpenAI over WebRTC (Arch's libdatachannel), with the voice in Opus (Arch's opus).
 find_package(LibDataChannel REQUIRED)
 pkg_check_modules(OPUS REQUIRED IMPORTED_TARGET opus)
@@ -64,7 +65,7 @@ file(GLOB lookout_host_sources CONFIGURE_DEPENDS host/*.cpp host/*.h)
 list(REMOVE_ITEM lookout_host_sources ${CMAKE_SOURCE_DIR}/host/main.cpp)
 add_library(lookout_host_core STATIC ${lookout_host_sources})
 target_include_directories(lookout_host_core PUBLIC host)
-target_link_libraries(lookout_host_core PUBLIC Qt6::Core Qt6::Network Qt6::Sql lookout_secrets lookout_jobs)
+target_link_libraries(lookout_host_core PUBLIC Qt6::Core Qt6::Network Qt6::Sql lookout_secrets lookout_jobs OpenSSL::Crypto)
 target_compile_options(lookout_host_core PUBLIC -Wall -Wextra)
 add_executable(lookout-host host/main.cpp)
 target_link_libraries(lookout-host PRIVATE lookout_host_core)

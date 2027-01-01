@@ -59,6 +59,11 @@ public:
     Q_INVOKABLE void saveLimits(bool shared, const QString &daily, const QString &monthly);
     // USD per million tokens; empty cached: as input. All empty takes the price away.
     Q_INVOKABLE void savePrice(const QString &model, const QString &input, const QString &output, const QString &cached);
+    // An encrypted backup of every Bot on this computer, a restore of one into a Lookout that keeps nothing yet, and
+    // forgetting everything (the folders put in the trash only with `folders`). Each ends with saved(ok, words).
+    Q_INVOKABLE void backUp(const QUrl &file, const QString &password);
+    Q_INVOKABLE void restore(const QUrl &file, const QString &password);
+    Q_INVOKABLE void erase(bool folders);
     // Lets requests go on after one whose charge nobody knows.
     Q_INVOKABLE void reviewSpending(bool shared);
     // "$12.50" as 12.5; -1 empty; -2 not an amount.
@@ -96,5 +101,6 @@ private:
     QString m_notes;
     QVariantMap m_spending;
     void putSpending(const QJsonObject &change, const QString &done);
+    void hostPost(const QString &path, const QJsonObject &body, std::function<QString(const QJsonObject &answer)> done);
     bool m_busy = false;
 };
