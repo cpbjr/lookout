@@ -2,6 +2,13 @@
     <qresource prefix="/">
         <file alias="Main.qml">Main.qml</file>
         <file alias="WorkspaceRail.qml">WorkspaceRail.qml</file>
+        <file alias="WindowTabsBar.qml">WindowTabsBar.qml</file>
+        <file alias="icons/chevron-left.svg">../third_party/lucide/icons/chevron-left.svg</file>
+        <file alias="icons/chevron-right.svg">../third_party/lucide/icons/chevron-right.svg</file>
+        <file alias="icons/chevron-down.svg">../third_party/lucide/icons/chevron-down.svg</file>
+        <file alias="icons/plus.svg">../third_party/lucide/icons/plus.svg</file>
+        <file alias="icons/x.svg">../third_party/lucide/icons/x.svg</file>
+        <file alias="icons/message-circle.svg">../third_party/lucide/icons/message-circle.svg</file>
         <file alias="icons/bot.svg">../third_party/lucide/icons/bot.svg</file>
         <file alias="icons/history.svg">../third_party/lucide/icons/history.svg</file>
         <file alias="icons/folder.svg">../third_party/lucide/icons/folder.svg</file>

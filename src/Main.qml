@@ -340,6 +340,9 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+F"; onActivated: win.openFind() }
     Shortcut { sequence: "Ctrl+B"; onActivated: win.toggleSidebar() }
     Shortcut { sequence: "Ctrl+N"; onActivated: backend.newChat() }
+    // Back and Forward through the chats you've been in (HQ 2's window tabs).
+    Shortcut { sequences: ["Alt+Left", "Ctrl+["]; enabled: backend.windowTabs.canGoBack; onActivated: { win.closePages(); backend.goBack() } }
+    Shortcut { sequences: ["Alt+Right", "Ctrl+]"]; enabled: backend.windowTabs.canGoForward; onActivated: { win.closePages(); backend.goForward() } }
     // The next and previous chat tab, round the strip.
     Shortcut { sequences: ["Ctrl+Tab", "Ctrl+PgDown"]; enabled: !win.pageOpen && !win.roomOpen; onActivated: backend.nextChatTab(1) }
     Shortcut { sequences: ["Ctrl+Shift+Tab", "Ctrl+Backtab", "Ctrl+PgUp"]; enabled: !win.pageOpen && !win.roomOpen; onActivated: backend.nextChatTab(-1) }
@@ -654,10 +657,14 @@ ApplicationWindow {
     readonly property bool pageOpen: jobsOpen || briefsOpen || gbrainOpen || kanbanOpen || tasksOpen || tilesOpen || artifactsOpen || capabilitiesOpen || settingsOpen
     readonly property bool sidebarOver: width < 760
     function toggleSidebar() { sidebarOpen = !sidebarOpen }
-    // The rail's Bots, Chats or Projects: every page closes, and that panel shows beside the chat.
-    function showChats(side) {
+    // Every page closes, for the chat.
+    function closePages() {
         backend.jobs.hide(); backend.briefs.hide(); backend.gbrain.hide(); backend.kanban.hide(); backend.tasks.hide()
         backend.tiles.hide(); backend.artifacts.hide(); backend.capabilities.hide(); backend.settings.hide()
+    }
+    // The rail's Bots, Chats or Projects: every page closes, and that panel shows beside the chat.
+    function showChats(side) {
+        closePages()
         sessionsPane.showSide(side || "bots")
         sidebarOpen = true
     }
@@ -738,6 +745,14 @@ ApplicationWindow {
             anchors.margins: 16
             anchors.leftMargin: rail.width + (sessionsPane.visible && !win.sidebarOver ? sessionsPane.width + 16 : 16)
             spacing: 12
+
+            // HQ 2's window tabs across the top: every chat you opened, Back and Forward.
+            WindowTabsBar {
+                Layout.fillWidth: true
+                Layout.topMargin: -8
+                visible: win.connected && backend.windowTabs.count > 0
+                onOpening: win.closePages()
+            }
 
             RowLayout {
                 Layout.fillWidth: true
@@ -3406,6 +3421,8 @@ ApplicationWindow {
                     { keys: "Ctrl+Tab", action: qsTr("Next chat tab (Ctrl+Shift+Tab for the one before)") },
                     { keys: "Ctrl+K", action: qsTr("Search chats, pages, bots and actions") },
                     { keys: "Ctrl+N", action: qsTr("Start a new chat") },
+                    { keys: "Alt+Left", action: qsTr("Go back to the chat before") },
+                    { keys: "Alt+Right", action: qsTr("Go forward again") },
                     { keys: "Ctrl+Shift+A", action: qsTr("Approve the oldest command once") },
                     { keys: "Ctrl+Shift+D", action: qsTr("Deny the oldest command") },
                     { keys: "Ctrl+Shift+S", action: qsTr("Dictate with Hermes, and stop to type the words") },

@@ -9926,6 +9926,174 @@ private slots:
 
     // The strip over a bot's chat: Bot Chat, its other chats with their dots, a tab opening its chat, Ctrl+Tab round
     // the strip, a tab's menu, and Open in New Tab from a chat's menu.
+    // HQ 2's window tabs, the logic: groups, moves within a group, the limit and what goes past it, Back and Forward.
+    void windowTabsKeepHQsOrder() {
+        using WindowTabs::Tab;
+        QList<Tab> tabs;
+        tabs = WindowTabs::remember(tabs, {"default", "", "", false, 1});
+        tabs = WindowTabs::remember(tabs, {"default", "paper", "Paper", false, 2});
+        tabs = WindowTabs::remember(tabs, {"research", "", "", false, 3});
+        // Bots' own chats before other chats.
+        QCOMPARE(WindowTabs::key(tabs.at(0)), WindowTabs::key("default", ""));
+        QCOMPARE(WindowTabs::key(tabs.at(1)), WindowTabs::key("research", ""));
+        QCOMPARE(WindowTabs::key(tabs.at(2)), WindowTabs::key("default", "paper"));
+        // Pinned lead; a move stays within its group.
+        tabs = WindowTabs::pin(tabs, WindowTabs::key("default", "paper"), true, 4);
+        QCOMPARE(WindowTabs::key(tabs.at(0)), WindowTabs::key("default", "paper"));
+        QCOMPARE(WindowTabs::move(tabs, WindowTabs::key("default", "paper"), WindowTabs::key("default", "")).at(0).sid, QString("paper"));
+        tabs = WindowTabs::move(tabs, WindowTabs::key("research", ""), WindowTabs::key("default", ""));
+        QCOMPARE(tabs.at(1).profile, QString("research"));
+        // A title kept, and the newer use.
+        tabs = WindowTabs::remember(tabs, {"default", "paper", "", false, 9});
+        QCOMPARE(tabs.at(0).title, QString("Paper"));
+        QCOMPARE(tabs.at(0).used, qint64(9));
+        // 6 to 10 by width; past it, the quiet unpinned tab used longest ago goes, never the one on show or a busy one.
+        QCOMPARE(WindowTabs::limit(0), 10);
+        QCOMPARE(WindowTabs::limit(800), 6);
+        QCOMPARE(WindowTabs::limit(2400), 10);
+        QList<Tab> many;
+        for (int i = 0; i < 8; ++i)
+            many << Tab{"default", QString("c%1").arg(i), "", i == 0, qint64(i)};
+        const auto trimmed = WindowTabs::trim(many, 6, WindowTabs::key("default", "c1"),
+                                              [](const Tab &t) { return t.sid == "c2"; });
+        QCOMPARE(trimmed.size(), 7);
+        QVERIFY(std::none_of(trimmed.begin(), trimmed.end(), [](const Tab &t) { return t.sid == "c3"; }));
+        QVERIFY(std::any_of(trimmed.begin(), trimmed.end(), [](const Tab &t) { return t.sid == "c0"; }));
+        // Kept and read back; a second of the same tab is dropped.
+        QJsonArray saved = WindowTabs::write(tabs);
+        saved.append(saved.at(0));
+        QCOMPARE(WindowTabs::read(saved).size(), 3);
+        QVERIFY(WindowTabs::read(saved).at(0).pinned);
+        // History: a new place after Back drops what was ahead; the same place twice is one step; 40 at most.
+        WindowTabs::History history;
+        history = WindowTabs::visit(history, "a");
+        history = WindowTabs::visit(history, "b");
+        history = WindowTabs::visit(history, "b");
+        QCOMPARE(history.keys.size(), 2);
+        history.index = 0;
+        history = WindowTabs::visit(history, "c");
+        QCOMPARE(history.keys, (QStringList{"a", "c"}));
+        for (int i = 0; i < 50; ++i)
+            history = WindowTabs::visit(history, QString::number(i));
+        QCOMPARE(history.keys.size(), 40);
+        QCOMPARE(history.index, 39);
+    }
+
+    // The strip along the top: a tab for each chat you open, across bots, Back and Forward, pins, the ▾ menu and
+    // closing; the tabs stay for the gateway in settings.json.
+    void windowShowsWindowTabs() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        const auto uninstall = qScopeGuard([&] { QCoreApplication::removeTranslator(&translator); });
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double now = double(QDateTime::currentSecsSinceEpoch());
+        gateway.post("/__fixture/chats", {{"paper", QJsonObject{{"title", "Paper stock"}, {"last_active", now - 60},
+                                                                {"messages", QJsonArray{QJsonObject{{"role", "user"}, {"content", "About paper"}}}}}},
+                                          {"garden", QJsonObject{{"profile", "research"}, {"title", "Shade garden"}, {"last_active", now - 90},
+                                                                 {"messages", QJsonArray{QJsonObject{{"role", "user"}, {"content", "About shade"}}}}}}});
+        Backend backend;
+        backend.setSettingsPath(dir.path() + "/settings.json");
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1200, 800);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto *tabs = backend.windowTabs();
+        const auto keys = [&] {
+            QStringList out;
+            for (int i = 0; i < tabs->rowCount(); ++i)
+                out << tabs->data(tabs->index(i), WindowTabModel::KeyRole).toString();
+            return out;
+        };
+        const QString home = WindowTabs::key("default", ""), paper = WindowTabs::key("default", "paper"),
+                      research = WindowTabs::key("research", ""), garden = WindowTabs::key("research", "garden");
+
+        // The bot's own chat is the first tab, with its name; Back has nowhere to go yet.
+        QTRY_COMPARE(tabs->count(), 1);
+        QCOMPARE(tabs->current(), home);
+        QTRY_VERIFY(item(window->contentItem(), "windowTabs") && item(window->contentItem(), "windowTabs")->isVisible());
+        QTRY_VERIFY(item(window->contentItem(), "windowTab-0"));
+        QVERIFY(item(window->contentItem(), "windowTab-0")->property("isCurrent").toBool());
+        QVERIFY(!item(window->contentItem(), "tabBack")->isEnabled());
+
+        // Each chat opened adds its tab: bots' own chats first, then the others; across bots.
+        QVERIFY(backend.openChat("default", "paper"));
+        QTRY_COMPARE_WITH_TIMEOUT(tabs->current(), paper, 5000);
+        QVERIFY(backend.openBot("research"));
+        QTRY_COMPARE_WITH_TIMEOUT(tabs->current(), research, 5000);
+        QVERIFY(backend.openChat("research", "garden"));
+        QTRY_COMPARE_WITH_TIMEOUT(tabs->current(), garden, 5000);
+        QCOMPARE(keys(), (QStringList{home, research, paper, garden}));
+        QTRY_COMPARE(tabs->data(tabs->index(2), WindowTabModel::TitleRole).toString(), QString("Paper stock"));
+        QVERIFY(!tabs->data(tabs->index(2), WindowTabModel::DetailRole).toString().isEmpty());
+
+        // Back and Forward, from the bar and from the keys.
+        QTRY_VERIFY(item(window->contentItem(), "tabBack")->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "tabBack"), "clicked"));
+        QTRY_COMPARE_WITH_TIMEOUT(tabs->current(), research, 5000);
+        QTest::keyClick(window, Qt::Key_Left, Qt::AltModifier);
+        QTRY_COMPARE_WITH_TIMEOUT(tabs->current(), paper, 5000);
+        QTRY_VERIFY(tabs->canGoForward());
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "tabForward"), "clicked"));
+        QTRY_COMPARE_WITH_TIMEOUT(tabs->current(), research, 5000);
+        QCOMPARE(keys().size(), 4);
+        // A tab opens its chat, over a page too.
+        backend.jobs()->show();
+        QTRY_VERIFY(backend.jobs()->shown());
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "windowTab-3"), "clicked"));
+        QTRY_COMPARE_WITH_TIMEOUT(tabs->current(), garden, 5000);
+        QTRY_VERIFY(!backend.jobs()->shown());
+
+        // Pin Tab: it leads. ▾ lists every tab, the one on show ticked.
+        backend.pinWindowTab(paper, true);
+        QCOMPARE(keys().first(), paper);
+        QVERIFY(tabs->data(tabs->index(0), WindowTabModel::PinnedRole).toBool());
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "windowTabsAll"), "clicked"));
+        QObject *listed = nullptr;
+        QTRY_VERIFY((listed = window->findChild<QObject *>("windowTabsAll-3")));
+        QVERIFY(listed->property("checked").toBool());
+        QMetaObject::invokeMethod(window->findChild<QObject *>("windowTabsAllMenu"), "close");
+
+        // Closing the tab on show opens its neighbour; Close Other Tabs keeps the pinned one.
+        backend.closeWindowTab(garden);
+        QTRY_COMPARE_WITH_TIMEOUT(tabs->current(), research, 5000);
+        QCOMPARE(keys(), (QStringList{paper, home, research}));
+        backend.closeWindowTab(research, "others");
+        QCOMPARE(keys(), (QStringList{paper, research}));
+        backend.moveWindowTab(research, -1);
+        QCOMPARE(keys(), (QStringList{paper, research}));
+
+        // Kept for this gateway: the next run starts with them.
+        {
+            QFile settings(dir.path() + "/settings.json");
+            QVERIFY(settings.open(QIODevice::ReadOnly));
+            const QJsonObject saved = QJsonDocument::fromJson(settings.readAll()).object().value("window_tabs").toObject();
+            QCOMPARE(saved.value(gateway.config().name).toArray().size(), 2);
+        }
+        // Close Tab from the tab's own button.
+        QTRY_VERIFY(item(window->contentItem(), "windowTabClose-1"));
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "windowTabClose-1"), "clicked"));
+        QTRY_COMPARE_WITH_TIMEOUT(tabs->current(), paper, 5000);
+        QCOMPARE(keys(), (QStringList{paper}));
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
     void windowShowsChatTabs() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
@@ -10120,8 +10288,8 @@ private slots:
 
         // A row's menu renames it, and a delete is asked about first.
         QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "sidebarChats"), "clicked"));
-        auto *first = item(window->contentItem(), "sessionRow-0");
-        QVERIFY(first);
+        QQuickItem *first = nullptr;
+        QTRY_VERIFY((first = item(window->contentItem(), "sessionRow-0")));
         QVERIFY(QMetaObject::invokeMethod(first, "showMenu", Q_ARG(QVariant, 10), Q_ARG(QVariant, 10)));
         auto *rowMenu = window->findChild<QObject *>("sessionMenu");
         QVERIFY(rowMenu);
@@ -23137,8 +23305,8 @@ private slots:
 
         // A chat's menu offers Files and Changes, opening that chat's folder in the workspace, Back to the chat.
         QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "sidebarChats"), "clicked"));
-        auto *row = item(window->contentItem(), "sessionRow-" + QString::number(siteRow));
-        QVERIFY(row);
+        QQuickItem *row = nullptr;
+        QTRY_VERIFY((row = item(window->contentItem(), "sessionRow-" + QString::number(siteRow))));
         QVERIFY(QMetaObject::invokeMethod(row, "showMenu", Q_ARG(QVariant, 10), Q_ARG(QVariant, 10)));
         auto *menu = window->findChild<QObject *>("sessionMenu");
         QTRY_VERIFY(menu->property("opened").toBool());

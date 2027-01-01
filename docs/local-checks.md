@@ -1130,6 +1130,20 @@ Needs a bot with three or more chats besides its own.
 6. Press the gear: Settings opens, and the panel goes. Press Bots: back to the chat.
 7. Make the window narrow (under 760 px wide). The rail stays; Ctrl+B shows the panel over the chat, beside the rail.
 
+## O79: Window tabs (Phase 7)
+
+1. Start Lookout on a gateway with two bots and a few chats. Along the top of the chat is a strip: ‹ and ›, a tab with
+   the bot's name (the chat on show, outlined), + and ▾.
+2. Open one of the bot's other chats, then the second bot, then one of its chats. Each gets a tab: the bots' own chats
+   first, then the other chats. Hover a chat's tab: its bot is named.
+3. Press ‹: the chat before opens. Press Alt+Left: the one before that. Press › (or Alt+Right): forward again.
+4. Open Jobs from the rail, then press a tab: the page closes and that chat opens.
+5. Right-click a chat's tab › Pin Tab: it moves to the front, with a pin. Right-click another › Move Tab Left and Move
+   Tab Right (only within its group). Press ▾: every tab, the one on show ticked; pick one and it opens.
+6. Close the tab on show with its ×: the tab to its right opens (or to its left, at the end). Middle-click a tab:
+   it closes. Right-click › Close Other Tabs: only it and the pinned ones stay.
+7. Quit Lookout and start it again: the tabs are back as you left them. Switch to another gateway: its own tabs show.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

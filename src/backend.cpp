@@ -1736,6 +1736,10 @@ void Backend::start(const GatewayConfig &config, const QString &secret) {
     m_processStates.clear();
     m_creditSeen.clear();
     m_config = config;
+    // This gateway's tabs, as you left them; the history starts afresh.
+    m_windowTabs = WindowTabs::read(m_windowTabsSaved.value(config.name).toArray());
+    m_tabHistory = {};
+    m_windowRoute.clear();
     m_capabilities.setRecoveryStore(m_secrets, config.name);
     m_connectApps.setScope(config.name);
     m_terminal.setComputerName(config.name);
@@ -4748,6 +4752,7 @@ void Backend::readSettings() {
     m_readingSettings = true;
     m_projects.setSaved(settings.value("projects").toObject());
     m_botOrders = settings.value("bot_orders").toObject();
+    m_windowTabsSaved = settings.value("window_tabs").toObject();
     m_chatColors = settings.value("chat_colors").toObject();
     m_chatOrders = settings.value("chat_orders").toObject();
     if (settings.contains("prompt_library"))
@@ -5215,6 +5220,10 @@ void Backend::writeSettings() {
         settings.remove("chat_colors");
     else
         settings.insert("chat_colors", m_chatColors);
+    if (m_windowTabsSaved.isEmpty())
+        settings.remove("window_tabs");
+    else
+        settings.insert("window_tabs", m_windowTabsSaved);
     if (m_botOrders.isEmpty())
         settings.remove("bot_orders");
     else
@@ -9241,6 +9250,174 @@ void Backend::paintChatTabs() {
     main.unread = !onBotChat() && m_tabUnread.contains(profile + u'\n' + m_botChatId);
     m_chatTabs.set(selection.tabs, int(all.size() - (!current.isEmpty() && !listed.contains(current) ? 1 : 0)), false, current, main,
                    m_chatTabsOn);
+    paintWindowTabs();
+}
+
+void Backend::paintWindowTabs() {
+    const bool there = m_client.status() == GatewayClient::Status::Connected && m_botModel.find(m_profile.isEmpty() ? QStringLiteral("default") : m_profile);
+    const QString profile = m_profile.isEmpty() ? QStringLiteral("default") : m_profile;
+    const QString route = there ? WindowTabs::key(profile, onBotChat() ? QString() : m_storedId) : QString();
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    bool moved = false;
+    // A new place on show: its tab, and a step in the history.
+    if (!route.isEmpty() && route != m_windowRoute) {
+        WindowTabs::Tab tab;
+        tab.profile = profile;
+        tab.sid = onBotChat() ? QString() : m_storedId;
+        tab.used = now;
+        m_windowTabs = WindowTabs::remember(m_windowTabs, tab);
+        // Back and Forward set the place first, so the history stays as it was.
+        m_tabHistory = WindowTabs::visit(m_tabHistory, route);
+        moved = true;
+    }
+    if (!route.isEmpty())
+        m_windowRoute = route;
+    // Names as they are now: a bot's own, a chat's title from the list or the chat on show.
+    QHash<QString, const Sessions::Row *> rows;
+    for (const Sessions::Row &row : std::as_const(m_sessionRows))
+        rows.insert(WindowTabs::key(row.profile, row.id), &row);
+    QSet<QString> working;
+    for (const Away &away : std::as_const(m_away))
+        if (away.working)
+            working.insert(WindowTabs::key(away.profile, away.id == m_botChatId ? QString() : away.id));
+    if (m_busy && !route.isEmpty())
+        working.insert(route);
+    const auto busy = [&](const WindowTabs::Tab &t) { return working.contains(WindowTabs::key(t)); };
+    const int most = WindowTabs::limit(m_windowTabRoom);
+    if (moved)
+        m_windowTabs = WindowTabs::trim(m_windowTabs, most, route, busy);
+    QList<WindowTabModel::Row> shown;
+    for (WindowTabs::Tab &t : m_windowTabs) {
+        WindowTabModel::Row row;
+        const BotModel::Bot *bot = m_botModel.find(t.profile);
+        const QString botName = bot ? bot->name : t.profile;
+        if (t.sid.isEmpty())
+            t.title = botName;
+        else if (WindowTabs::key(t) == route && !m_chatTitle.isEmpty())
+            t.title = m_chatTitle;
+        else if (const Sessions::Row *found = rows.value(WindowTabs::key(t)))
+            t.title = Sessions::titleOf(*found);
+        if (t.title.isEmpty())
+            t.title = tr("New chat");
+        row.tab = t;
+        row.detail = t.sid.isEmpty() ? QString() : botName;
+        row.working = busy(t);
+        const Sessions::Row *listed = rows.value(WindowTabs::key(t));
+        row.unread = WindowTabs::key(t) != route && ((listed && listed->unread) || m_tabUnread.contains(t.profile + u'\n' + t.sid));
+        shown << row;
+    }
+    m_windowTabModel.set(shown, route, m_tabHistory.index > 0, m_tabHistory.index >= 0 && m_tabHistory.index < m_tabHistory.keys.size() - 1);
+    if (moved && !m_config.name.isEmpty()) {
+        m_windowTabsSaved.insert(m_config.name, WindowTabs::write(m_windowTabs));
+        writeSettings();
+    }
+}
+
+bool Backend::openRoute(const QString &key) {
+    const QString profile = key.section(u'\n', 0, 0), sid = key.section(u'\n', 1);
+    if (profile.isEmpty())
+        return false;
+    return sid.isEmpty() ? openBot(profile) : openChat(profile, sid);
+}
+
+bool Backend::openWindowTab(const QString &key) {
+    if (key == m_windowRoute)
+        return true;
+    return openRoute(key);
+}
+
+void Backend::closeWindowTab(const QString &key, const QString &mode) {
+    qsizetype at = -1;
+    for (qsizetype i = 0; i < m_windowTabs.size(); ++i)
+        if (WindowTabs::key(m_windowTabs.at(i)) == key)
+            at = i;
+    if (at < 0 && mode != u"all" && mode != u"inactive")
+        return;
+    QSet<QString> gone;
+    for (qsizetype i = 0; i < m_windowTabs.size(); ++i) {
+        const WindowTabs::Tab &t = m_windowTabs.at(i);
+        const QString k = WindowTabs::key(t);
+        if (mode == u"one" ? k == key
+            : mode == u"others" ? k != key && !t.pinned
+            : mode == u"right" ? i > at && !t.pinned
+            : mode == u"inactive" ? k != m_windowRoute && !t.pinned
+            : mode == u"all" ? !t.pinned : false)
+            gone.insert(k);
+    }
+    if (gone.isEmpty())
+        return;
+    // The one on show closing: its neighbour opens, the next one right, or left at the end.
+    QString next;
+    if (gone.contains(m_windowRoute)) {
+        for (qsizetype i = at + 1; i < m_windowTabs.size() && next.isEmpty(); ++i)
+            if (!gone.contains(WindowTabs::key(m_windowTabs.at(i))))
+                next = WindowTabs::key(m_windowTabs.at(i));
+        for (qsizetype i = at - 1; i >= 0 && next.isEmpty(); --i)
+            if (!gone.contains(WindowTabs::key(m_windowTabs.at(i))))
+                next = WindowTabs::key(m_windowTabs.at(i));
+    }
+    m_windowTabs.removeIf([&](const WindowTabs::Tab &t) { return gone.contains(WindowTabs::key(t)); });
+    m_tabHistory.keys.removeIf([&](const QString &k) { return gone.contains(k) && k != m_windowRoute; });
+    m_tabHistory.index = int(m_tabHistory.keys.indexOf(m_windowRoute));
+    if (!m_config.name.isEmpty()) {
+        m_windowTabsSaved.insert(m_config.name, WindowTabs::write(m_windowTabs));
+        writeSettings();
+    }
+    if (!next.isEmpty())
+        openRoute(next);
+    paintWindowTabs();
+}
+
+void Backend::pinWindowTab(const QString &key, bool pinned) {
+    m_windowTabs = WindowTabs::pin(m_windowTabs, key, pinned, QDateTime::currentMSecsSinceEpoch());
+    if (!m_config.name.isEmpty()) {
+        m_windowTabsSaved.insert(m_config.name, WindowTabs::write(m_windowTabs));
+        writeSettings();
+    }
+    paintWindowTabs();
+}
+
+void Backend::moveWindowTab(const QString &key, int by) {
+    for (qsizetype i = 0; i < m_windowTabs.size(); ++i)
+        if (WindowTabs::key(m_windowTabs.at(i)) == key) {
+            const qsizetype to = i + by;
+            if (to < 0 || to >= m_windowTabs.size())
+                return;
+            m_windowTabs = WindowTabs::move(m_windowTabs, key, WindowTabs::key(m_windowTabs.at(to)));
+            break;
+        }
+    if (!m_config.name.isEmpty()) {
+        m_windowTabsSaved.insert(m_config.name, WindowTabs::write(m_windowTabs));
+        writeSettings();
+    }
+    paintWindowTabs();
+}
+
+bool Backend::goBack() {
+    // A place that's gone (a chat deleted, a bot removed) is stepped over.
+    for (int i = m_tabHistory.index - 1; i >= 0; --i) {
+        const int was = m_tabHistory.index;
+        m_tabHistory.index = i;
+        if (openRoute(m_tabHistory.keys.at(i)))
+            return true;
+        m_tabHistory.index = was;
+    }
+    return false;
+}
+
+bool Backend::goForward() {
+    for (int i = m_tabHistory.index + 1; i < m_tabHistory.keys.size(); ++i) {
+        const int was = m_tabHistory.index;
+        m_tabHistory.index = i;
+        if (openRoute(m_tabHistory.keys.at(i)))
+            return true;
+        m_tabHistory.index = was;
+    }
+    return false;
+}
+
+void Backend::setWindowTabRoom(double width) {
+    m_windowTabRoom = width;
 }
 
 bool Backend::openChatTab(const QString &id) {

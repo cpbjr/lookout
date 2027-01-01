@@ -18,6 +18,7 @@
 #include <QUrl>
 
 #include "chattabs.h"
+#include "windowtabs.h"
 #include "attachments.h"
 #include "browser.h"
 #include "browserwatch.h"
@@ -391,6 +392,8 @@ class Backend : public QObject {
     Q_PROPERTY(QString chatId READ chatId NOTIFY chatChanged)
     // Chat tabs over a bot's chat (HQ's SessionStrip, chattabs.h), and whether they show (Settings, on unless off).
     Q_PROPERTY(ChatTabModel *chatTabs READ chatTabs CONSTANT)
+    // HQ 2's window tabs: every chat you opened, across bots, with Back and Forward.
+    Q_PROPERTY(WindowTabModel *windowTabs READ windowTabs CONSTANT)
     Q_PROPERTY(bool chatTabsOn READ chatTabsOn WRITE setChatTabsOn NOTIFY chatTabsOnChanged)
     // Starred models, "provider::model", kept on this computer: they only order the list.
     Q_PROPERTY(QStringList favoriteModels READ favoriteModels NOTIFY favoriteModelsChanged)
@@ -758,6 +761,18 @@ public:
     QString chatTitle() const;
     bool onBotChat() const { return m_storedId.isEmpty() || m_storedId == m_botChatId; }
     ChatTabModel *chatTabs() { return &m_chatTabs; }
+    WindowTabModel *windowTabs() { return &m_windowTabModel; }
+    Q_INVOKABLE bool openWindowTab(const QString &key);
+    // "one", "others" (all but this and the pinned), "right" (after this, but the pinned), "inactive" (all but the
+    // one on show and the pinned) or "all" (every unpinned tab).
+    Q_INVOKABLE void closeWindowTab(const QString &key, const QString &mode = QStringLiteral("one"));
+    Q_INVOKABLE void pinWindowTab(const QString &key, bool pinned);
+    // Left (-1) or right (+1), within pinned or not, bots or chats.
+    Q_INVOKABLE void moveWindowTab(const QString &key, int by);
+    Q_INVOKABLE bool goBack();
+    Q_INVOKABLE bool goForward();
+    // How wide the strip is: past the tabs that fit, the quiet tab used longest ago goes.
+    Q_INVOKABLE void setWindowTabRoom(double width);
     bool chatTabsOn() const { return m_chatTabsOn; }
     void setChatTabsOn(bool on);
     QString chatId() const { return m_storedId; }
@@ -1007,6 +1022,14 @@ private:
         bool working = true;
     };
     ChatTabModel m_chatTabs;
+    WindowTabModel m_windowTabModel;
+    QList<WindowTabs::Tab> m_windowTabs;
+    WindowTabs::History m_tabHistory;
+    QString m_windowRoute;      // the chat on show, as a tab key
+    double m_windowTabRoom = 0;
+    QJsonObject m_windowTabsSaved; // by gateway
+    void paintWindowTabs();
+    bool openRoute(const QString &key);
     QHash<QString, ChatTabs::Order> m_tabOrders;
     QHash<QString, Away> m_away;
     QSet<QString> m_tabUnread;
