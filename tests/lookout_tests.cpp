@@ -1612,9 +1612,24 @@ private slots:
         QCOMPARE(call("GET", "/api/host/notes?name=default").second.value("notes").toString(), QString("- Lives in Boise"));
         QCOMPARE(call("PUT", "/api/host/notes", {{"name", "default"}, {"notes", "- Other"}, {"base", "stale"}}).first, 409);
         QCOMPARE(call("PUT", "/api/host/notes", {{"name", "default"}, {"notes", QString(13000, u'x')}}).first, 400);
+        // save_skill: always asked, only for this once; a yes writes it where every Bot reads skills.
+        QVERIFY(backend.send("name it badly"));
+        QTRY_VERIFY_WITH_TIMEOUT(replied() && lastText().contains("small letters"), 10000);
+        QVERIFY(backend.send("keep this as a skill"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.approvals()->count(), 1, 10000);
+        QVERIFY(backend.approvals()->items().first().command.startsWith("Save a new skill: Name: limerick"));
+        QVERIFY(backend.approvals()->items().first().command.contains("Write five lines: AABBA."));
+        QVERIFY(backend.deny(backend.approvals()->items().first().number));
+        QTRY_VERIFY_WITH_TIMEOUT(replied(), 10000);
+        QVERIFY(!QFile::exists(dir.path() + "/Skills/limerick/SKILL.md"));
+        QVERIFY(backend.send("keep this as a skill"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.approvals()->count(), 1, 10000);
+        QVERIFY(backend.approve(backend.approvals()->items().first().number));
+        QTRY_VERIFY_WITH_TIMEOUT(replied() && lastText().contains("success"), 10000);
+        QVERIFY(read(dir.path() + "/Skills/limerick/SKILL.md").contains("description: Answers in a limerick"));
         // Capabilities' skills list and a skill's text.
         const auto listed = call("GET", "/api/skills?profile=default").second.value("skills").toArray();
-        QCOMPARE(listed.size(), 1);
+        QCOMPARE(listed.size(), 2); // haiku, and the limerick the Bot saved
         QCOMPARE(Capabilities::skills(listed).first().title, QString("haiku"));
         QVERIFY(call("GET", "/api/skills/content?profile=default&name=haiku").second.value("content").toString().contains("5, 7, 5"));
         QCOMPARE(call("GET", "/api/skills/content?profile=default&name=nope").first, 404);

@@ -121,7 +121,10 @@ Bot settings, never from a message. Requests expire after 30 minutes, and silenc
   Erase Everything stops what runs, forgets every row and key and starts again with the first Bot; the folders go to the
   trash only if ticked. Bots on This Computer › Backup has Back Up…, Restore… and Erase Everything…, the password typed
   each time and never kept. `ownBotsBackUpRestoreAndErase` covers it. A big backup holds the host until it's done.
-- Next: making a skill from Lookout; then the Nous Marketplace.
+- `save_skill` is in too: the Bot writes a new skill, or changes one, in `~/Lookout/Skills` with its name (small letters,
+  numbers and single hyphens), when to use it and all of its instructions. The card shows all of it and offers only
+  this once, never always, because every Bot follows a skill from then on.
+- Next: the Nous Marketplace.
 
 ## Order of work
 

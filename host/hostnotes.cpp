@@ -149,6 +149,45 @@ bool HostServer::ownTool(const QString &chat, const QString &name, const QJsonOb
         save();
         return true;
     }
+    if (name == u"save_skill") {
+        // A skill changes what every Bot does from then on: the person reads all of it and decides, every time.
+        static const QRegularExpression rule(QStringLiteral("^[a-z0-9]+(-[a-z0-9]+)*$"));
+        const QString skillName = args.value("name").toString().trimmed();
+        const QString description = args.value("description").toString().simplified();
+        const QString instructions = args.value("instructions").toString().trimmed();
+        if (skillName.size() > 64 || !rule.match(skillName).hasMatch()) {
+            done({{"error", Words::tr("Name it with small letters, numbers and single hyphens, up to 64 characters.")}});
+            return true;
+        }
+        if (description.isEmpty() || description.size() > 1024 || instructions.isEmpty() || instructions.size() > 60000) {
+            done({{"error", Words::tr("Give what it does and when to use it (up to 1,024 characters), and its instructions (up to 60,000).")}});
+            return true;
+        }
+        const auto old = skill(skillName);
+        const QString folder = old ? old->folder : skillsHome() + u'/' + skillName;
+        const QString text = QStringLiteral("---\nname: %1\ndescription: %2\n---\n\n%3\n").arg(skillName, description, instructions);
+        QFile before(folder + QStringLiteral("/SKILL.md"));
+        if (old && before.open(QIODevice::ReadOnly) && QString::fromUtf8(before.readAll()) == text) {
+            done({{"success", true}, {"said", Words::tr("This skill already says exactly that.")}});
+            return true;
+        }
+        const QString title = old ? Words::tr("Change a skill") : Words::tr("Save a new skill");
+        const QString detail = Words::tr("Name: %1\n\nWhen to use it: %2\n\nInstructions:\n%3").arg(skillName, description, instructions.left(8000))
+                               + (instructions.size() > 8000 ? QStringLiteral("\n…") : QString());
+        askFirstWith(chat, name, {{"command", title + QStringLiteral(": ") + detail},
+                                  {"description", Words::tr("Every Bot on this computer follows what it says from now on")}, {"once_only", true}},
+                     [this, folder, text, old, done](const QString &choice) {
+            if (choice != u"once")
+                return done({{"error", Words::tr("The person said no to this skill. Don't save it another way; go on without it.")}});
+            QDir().mkpath(folder);
+            QFile f(folder + QStringLiteral("/SKILL.md"));
+            if (QFileInfo(f.fileName()).isSymLink() || !f.open(QIODevice::WriteOnly | QIODevice::Truncate) || f.write(text.toUtf8()) < 0)
+                return done({{"error", Words::tr("Couldn't save the skill.")}});
+            done({{"success", true},
+                  {"said", old ? Words::tr("Changed the skill. It counts from the next message.") : Words::tr("Saved the skill. You have it from the next message.")}});
+        });
+        return true;
+    }
     if (name == u"use_skill" || name == u"read_skill_file") {
         const auto s = skill(args.value("name").toString().trimmed());
         if (!s) {

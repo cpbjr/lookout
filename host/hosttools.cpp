@@ -48,6 +48,12 @@ QJsonArray definitions() {
             tool(QStringLiteral("read_skill_file"), QStringLiteral("Read one file of a skill."),
                  {{"name", text(QStringLiteral("The skill's name."))}, {"path", text(QStringLiteral("The file, relative to the skill's folder."))}},
                  {"name", "path"}),
+            tool(QStringLiteral("save_skill"), QStringLiteral("Write a new skill, or change one, so this kind of work goes the same way next time. "
+                                                             "The person reads all of it and decides."),
+                 {{"name", text(QStringLiteral("Small letters, numbers and single hyphens, up to 64 characters. A skill's own name changes that one."))},
+                  {"description", text(QStringLiteral("What it does and when to use it, up to 1,024 characters."))},
+                  {"instructions", text(QStringLiteral("All of the instructions, in Markdown; for a change, the whole new text."))}},
+                 {"name", "description", "instructions"}),
             tool(QStringLiteral("save_tile"), QStringLiteral("Make a tile for the person's Tiles page, or replace one you made, as one "
                                                             "self-contained HTML page. It needs no permission. Returns the line to end your reply with."),
                  {{"name", text(QStringLiteral("The tile's name, in a few words; the same name replaces it."))},
@@ -88,7 +94,7 @@ bool asks(const QString &name) { return name == u"write_file" || name == u"run_c
 QString context(const QString &name, const QJsonObject &args) {
     if (name == u"remember" || name == u"forget")
         return args.value("text").toString().left(300);
-    if (name == u"use_skill")
+    if (name == u"use_skill" || name == u"save_skill")
         return args.value("name").toString().left(300);
     if (name == u"tasks_add" || name == u"tasks_update")
         return (args.value("title").toString().isEmpty() ? args.value("status").toString() : args.value("title").toString()).left(300);

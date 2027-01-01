@@ -848,10 +848,12 @@ void HostServer::askFirst(const QString &chat, const QString &name, const QJsonO
 
 void HostServer::askFirstWith(const QString &chat, const QString &name, const QJsonObject &words, std::function<void(const QString &)> done) {
     const QString requestId = token(12), srq = QStringLiteral("srq-") + token(9);
+    // Some asks are only ever for this once: a skill, say, which every Bot follows afterwards.
+    const bool once = words.value("once_only").toBool();
     const QJsonObject params{{"session_id", chat}, {"request_id", requestId}, {"command", words.value("command")},
-                             {"description", words.value("description")}, {"pattern_key", name}, {"allow_permanent", true},
-                             {"allow_session", true}, {"smart_denied", false}, {"choices", QJsonArray{"once", "session", "always", "deny"}},
-                             {"tool_name", name}};
+                             {"description", words.value("description")}, {"pattern_key", name}, {"allow_permanent", !once},
+                             {"allow_session", !once}, {"smart_denied", false},
+                             {"choices", once ? QJsonArray{"once", "deny"} : QJsonArray{"once", "session", "always", "deny"}}, {"tool_name", name}};
     m_asks.insert(requestId, Ask{srq, chat, params, std::move(done)});
     const QByteArray frame = QJsonDocument(QJsonObject{{"jsonrpc", "2.0"}, {"id", srq}, {"method", "approval"}, {"params", params}})
                                  .toJson(QJsonDocument::Compact);
