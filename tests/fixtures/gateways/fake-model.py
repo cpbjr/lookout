@@ -30,7 +30,9 @@ TOOL_ASKS = [('write a note', 'write_file', {'path': 'note.txt', 'content': 'Hel
              ('use the haiku skill', 'use_skill', {'name': 'haiku'}),
              ('open a page', 'fetch_url', {'url': 'http://127.0.0.1:9/page'}),
              ('add a task', 'tasks_add', {'title': 'Buy milk', 'who': 'me'}),
-             ('list the tasks', 'tasks_list', {})]
+             ('list the tasks', 'tasks_list', {}),
+             ('make a tile', 'save_tile', {'name': 'Weather Now', 'html': '<html><title>Weather</title><body>Sunny</body></html>'}),
+             ('read my tile', 'read_tile', {'tile': 'Weather Now'})]
 # Changing a task takes its id from what a tool said earlier in the chat: "mark it ready" the first task seen,
 # "finish call mom" the one called Call mom.
 TASK_CHANGES = [('mark it ready', None, {'status': 'ready', 'status_note': 'Have a look'}),

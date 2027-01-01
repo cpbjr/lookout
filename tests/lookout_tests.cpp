@@ -1344,6 +1344,88 @@ private slots:
         QCOMPARE(tasks().size(), 2);
     }
 
+    // Step 4c: a Bot's tiles and files open in Lookout as any gateway's do, from inside the Bots' folders only.
+    void ownBotsMakeTilesAndShowFiles() {
+        QTcpServer probe;
+        QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
+        const quint16 modelPort = probe.serverPort();
+        probe.close();
+        QProcess model;
+        model.start("python3", {QFINDTESTDATA("fixtures/gateways/fake-model.py"), "--port", QString::number(modelPort)});
+        QVERIFY(model.waitForStarted());
+        const auto cleanup = qScopeGuard([&] { model.kill(); model.waitForFinished(); });
+        QTRY_VERIFY_WITH_TIMEOUT([&] { QTcpSocket s; s.connectToHost(QHostAddress::LocalHost, modelPort); return s.waitForConnected(200); }(), 5000);
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/secret.txt", "not yours"));
+        HostServer host(dir.path() + "/host");
+        MemorySecretStore hostSecrets;
+        host.setSecrets(&hostSecrets);
+        host.setBotsHome(dir.path() + "/Bots");
+        QString error;
+        QVERIFY2(host.start(0, &error), qPrintable(error));
+        host.store().saveBot({"default", "Lookout", "openai", QString("http://127.0.0.1:%1/v1").arg(modelPort), "fixture"});
+        Backend backend;
+        backend.start({"This computer", QUrl(QString("http://127.0.0.1:%1").arg(host.port())), "lookout"}, host.password());
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto *messages = backend.messages();
+        const auto lastText = [&] { return messages->at(messages->count() - 1).text; };
+        const auto replied = [&] { return !backend.busy() && messages->count() > 0 && lastText().contains("The tool said"); };
+        QNetworkAccessManager network;
+        const auto get = [&](const QString &path) {
+            QNetworkRequest request(QUrl(QString("http://127.0.0.1:%1%2").arg(host.port()).arg(path)));
+            request.setRawHeader("Authorization", "Bearer " + host.password().toLatin1());
+            QNetworkReply *reply = network.get(request);
+            QSignalSpy done(reply, &QNetworkReply::finished);
+            done.wait(5000);
+            const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            const QByteArray body = reply->readAll();
+            reply->deleteLater();
+            return std::make_pair(status, body);
+        };
+        const auto json = [](const QByteArray &body) { return QJsonDocument::fromJson(body).object(); };
+
+        // save_tile: no card; a page of its own in the Bot's folder, and the MEDIA line to end the reply with.
+        QVERIFY(backend.send("make a tile please"));
+        QTRY_VERIFY_WITH_TIMEOUT(replied(), 10000);
+        QCOMPARE(backend.approvals()->count(), 0);
+        const QString tile = QDir::cleanPath(dir.path() + "/Bots/default/.lookout/tiles/weather-now.html");
+        QVERIFY(QFile::exists(tile));
+        QVERIFY(QJsonDocument(host.store().rows(backend.chatId(), 50, 0, true)).toJson().contains("MEDIA:"));
+        QVERIFY(backend.send("read my tile"));
+        QTRY_VERIFY_WITH_TIMEOUT(replied() && lastText().contains("Sunny"), 10000);
+
+        // The file pages read it, relative to the Bot's folder or by its whole path.
+        const auto text = json(get("/api/fs/read-text?profile=default&path=.lookout/tiles/weather-now.html").second);
+        QVERIFY(text.value("text").toString().contains("Sunny"));
+        const auto whole = get("/api/fs/download?path=" + QString::fromUtf8(QUrl::toPercentEncoding(tile)));
+        QCOMPARE(whole.first, 200);
+        QVERIFY(whole.second.contains("<title>Weather</title>"));
+        QVERIFY(json(get("/api/fs/read-data-url?profile=default&path=.lookout/tiles/weather-now.html").second).value("dataUrl").toString()
+                    .startsWith("data:text/html;base64,"));
+        const auto listed = json(get("/api/fs/list?profile=default&path=.lookout/tiles").second).value("entries").toArray();
+        QCOMPARE(listed.size(), 1);
+        QCOMPARE(listed.first().toObject().value("name").toString(), QString("weather-now.html"));
+        QCOMPARE(json(get("/api/fs/default-cwd?profile=default").second).value("cwd").toString(), QDir::cleanPath(dir.path() + "/Bots/default"));
+        // Nothing outside the Bots' folders.
+        QCOMPARE(get("/api/fs/download?path=" + QString::fromUtf8(QUrl::toPercentEncoding(dir.path() + "/secret.txt"))).first, 404);
+        QCOMPARE(get("/api/fs/read-text?profile=default&path=../../secret.txt").first, 404);
+        QCOMPARE(json(get("/api/fs/list?path=" + QString::fromUtf8(QUrl::toPercentEncoding(dir.path()))).second).value("error").toString(),
+                 QString("EACCES: permission denied"));
+
+        // After a web page in the chat, a tile waits for your yes.
+        QVERIFY(backend.send("open a page"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.approvals()->count(), 1, 10000);
+        QVERIFY(backend.deny(backend.approvals()->items().first().number));
+        QTRY_VERIFY_WITH_TIMEOUT(replied(), 10000);
+        QVERIFY(QFile::remove(tile));
+        QVERIFY(backend.send("make a tile again"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.approvals()->count(), 1, 10000);
+        QVERIFY(backend.approvals()->items().first().command.contains("Save a tile: weather-now"));
+        QVERIFY(backend.deny(backend.approvals()->items().first().number));
+        QTRY_VERIFY_WITH_TIMEOUT(replied(), 10000);
+        QVERIFY(!QFile::exists(tile));
+    }
+
     void ownBotsKeepNotesAndSkills() {
         QTcpServer probe;
         QVERIFY(probe.listen(QHostAddress::LocalHost, 0));

@@ -96,7 +96,7 @@ QString HostServer::notesAndSkills(const HostStore::Bot &bot) const {
             lines << QStringLiteral("- %1: %2").arg(s.name, s.description.isEmpty() ? Words::tr("(no description)") : s.description);
         parts << Words::tr("Your skills. When one fits, read it with use_skill first, then follow it:") + u'\n' + lines.join(u'\n');
     }
-    parts << taskWords();
+    parts << tileWords() << taskWords();
     return parts.join(QStringLiteral("\n\n"));
 }
 
@@ -104,6 +104,8 @@ bool HostServer::ownTool(const QString &chat, const QString &name, const QJsonOb
                          std::function<void(const QJsonObject &result)> done) {
     if (name.startsWith(u"tasks_"))
         return taskTool(chat, name, args, done);
+    if (name == u"save_tile" || name == u"read_tile")
+        return tileTool(chat, name, args, done);
     if (name == u"remember" || name == u"forget") {
         const QString bot = m_runs.value(chat).bot;
         const QString line = args.value("text").toString().trimmed().replace(u'\n', u' ');

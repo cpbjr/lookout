@@ -105,8 +105,13 @@ Bot settings, never from a message. Requests expire after 30 minutes, and silenc
   `since=`, and a change over one made meanwhile coming back to merge. The Bot is told how the list works and uses
   `tasks_list`, `tasks_add` (after you agree) and `tasks_update` on its own tasks only: one it made, one it was given,
   one from its chat. After a web page in the chat, a change asks first. `ownBotsShareTasks` covers it.
-- Next: Tiles for these Bots and opening their files, and backups, as upstream HQ has them now; making a skill from
-  Lookout.
+- Step 4c's third part is in: tiles and files (`host/hostfiles.cpp`). The host answers the file pages' routes
+  (`/api/fs/list`, `read-text`, `download`, `read-data-url`, `default-cwd`) from inside the Bots' folders only, relative
+  to the Bot's folder or by a whole path there; a link out of them shows nothing. The Bot is told of the Tiles page and
+  has `save_tile`, one self-contained HTML page kept in its folder under `.lookout/tiles` (no card, as HQ's), and
+  `read_tile`; it ends its reply with the MEDIA line that opens it. After a web page in the chat, a tile asks first.
+  `ownBotsMakeTilesAndShowFiles` covers it.
+- Next: backups, as upstream HQ has them now; making a skill from Lookout.
 
 ## Order of work
 

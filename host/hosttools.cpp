@@ -48,6 +48,13 @@ QJsonArray definitions() {
             tool(QStringLiteral("read_skill_file"), QStringLiteral("Read one file of a skill."),
                  {{"name", text(QStringLiteral("The skill's name."))}, {"path", text(QStringLiteral("The file, relative to the skill's folder."))}},
                  {"name", "path"}),
+            tool(QStringLiteral("save_tile"), QStringLiteral("Make a tile for the person's Tiles page, or replace one you made, as one "
+                                                            "self-contained HTML page. It needs no permission. Returns the line to end your reply with."),
+                 {{"name", text(QStringLiteral("The tile's name, in a few words; the same name replaces it."))},
+                  {"html", text(QStringLiteral("The whole page."))}},
+                 {"name", "html"}),
+            tool(QStringLiteral("read_tile"), QStringLiteral("Read one of your tiles as it is now, to change it with save_tile. Without tile it lists your tiles."),
+                 {{"tile", text(QStringLiteral("The tile's name."))}}, {}),
             tool(QStringLiteral("tasks_list"), QStringLiteral("List the tasks you share with the person, not done ones unless asked."),
                  {{"include_done", QJsonObject{{"type", "boolean"}, {"description", QStringLiteral("Also list done tasks.")}}}}, {}),
             tool(QStringLiteral("tasks_add"), QStringLiteral("Add a task to the list you share with the person, once they agree."),
@@ -87,6 +94,8 @@ QString context(const QString &name, const QJsonObject &args) {
         return (args.value("title").toString().isEmpty() ? args.value("status").toString() : args.value("title").toString()).left(300);
     if (name == u"tasks_list")
         return QString();
+    if (name == u"save_tile" || name == u"read_tile")
+        return (args.value("name").toString().isEmpty() ? args.value("tile").toString() : args.value("name").toString()).left(300);
     if (name == u"read_skill_file")
         return args.value("name").toString().left(100) + u'/' + args.value("path").toString().left(200);
     if (name == u"run_command")

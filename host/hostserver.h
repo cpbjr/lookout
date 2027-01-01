@@ -131,6 +131,12 @@ private:
     void endSpend(qint64 id, const ModelRun::Usage &usage, double cost, SpendEnd how);
     void spendingHttp(QTcpSocket *socket, const QByteArray &method, const QString &path, const QUrlQuery &query, const QJsonObject &json);
     QHash<qint64, QString> m_pendingSpend; // requests not yet counted, by Bot
+    // Files and tiles (hostfiles.cpp): the Bots' folders as the file pages read them, and save_tile and read_tile.
+    void filesHttp(QTcpSocket *socket, const QByteArray &method, const QString &path, const QUrlQuery &query);
+    bool tileTool(const QString &chat, const QString &name, const QJsonObject &args, std::function<void(const QJsonObject &result)> done);
+    QString tileWords() const;
+    QString botFile(const QUrlQuery &query) const;
+    QString botsHome() const;
     // Tasks (hosttasks.cpp): HQ's hermes-hq-push tasks and goals, and the Bots' tasks_ tools.
     void tasksHttp(QTcpSocket *socket, const QByteArray &method, const QString &path, const QUrlQuery &query, const QJsonObject &json);
     bool taskTool(const QString &chat, const QString &name, const QJsonObject &args, std::function<void(const QJsonObject &result)> done);
