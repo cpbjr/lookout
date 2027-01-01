@@ -53,6 +53,7 @@
 #include "sheets.h"
 #include "workbook.h"
 #include "hostserver.h"
+#include "hostmodel.h"
 #include "gbrain.h"
 #include "gptlive.h"
 #include "echo.h"
@@ -842,6 +843,89 @@ private slots:
         QVERIFY(listed.wait(5000));
         QCOMPARE(chats->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(), 401);
         chats->deleteLater();
+    }
+
+    // A Bot on this computer uses tools: reading in its folder needs no yes; writing, running and fetching ask with
+    // Lookout's own approval card, and a no is final. A path out of its folder is refused.
+    void ownBotsUseToolsAndAsk() {
+        QTcpServer probe;
+        QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
+        const quint16 modelPort = probe.serverPort();
+        probe.close();
+        QProcess model;
+        model.start("python3", {QFINDTESTDATA("fixtures/gateways/fake-model.py"), "--port", QString::number(modelPort)});
+        QVERIFY(model.waitForStarted());
+        const auto cleanup = qScopeGuard([&] { model.kill(); model.waitForFinished(); });
+        QTRY_VERIFY_WITH_TIMEOUT([&] { QTcpSocket s; s.connectToHost(QHostAddress::LocalHost, modelPort); return s.waitForConnected(200); }(), 5000);
+        QTemporaryDir dir;
+        HostServer host(dir.path() + "/host");
+        host.setBotsHome(dir.path() + "/Bots");
+        QString error;
+        QVERIFY2(host.start(0, &error), qPrintable(error));
+        host.store().saveBot({"default", "Lookout", "openai", QString("http://127.0.0.1:%1/v1").arg(modelPort), "fixture"});
+        Backend backend;
+        backend.start({"This computer", QUrl(QString("http://127.0.0.1:%1").arg(host.port())), "lookout"}, host.password());
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto *messages = backend.messages();
+        const auto lastText = [&] { return messages->at(messages->count() - 1).text; };
+        const auto replied = [&] { return !backend.busy() && messages->count() > 0 && lastText().contains("The tool said"); };
+
+        // Listing its folder asks nothing.
+        QVERIFY(backend.send("list my files"));
+        QTRY_VERIFY_WITH_TIMEOUT(replied(), 10000);
+        QCOMPARE(backend.approvals()->count(), 0);
+        QVERIFY(lastText().contains("entries"));
+        QVERIFY(QFileInfo(dir.path() + "/Bots/default").isDir());
+        QCOMPARE(QFileInfo(dir.path() + "/Bots/default").permissions() & (QFile::ReadOther | QFile::ReadGroup), QFile::Permissions());
+
+        // Writing a file waits for your yes.
+        QVERIFY(backend.send("write a note please"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.approvals()->count(), 1, 10000);
+        QVERIFY(!QFile::exists(dir.path() + "/Bots/default/note.txt"));
+        QCOMPARE(backend.approvals()->items().first().command, QString("Write note.txt"));
+        QVERIFY(backend.approve(backend.approvals()->items().first().number));
+        QTRY_VERIFY_WITH_TIMEOUT(replied() && lastText().contains("success"), 10000);
+        QFile note(dir.path() + "/Bots/default/note.txt");
+        QVERIFY(note.open(QIODevice::ReadOnly));
+        QCOMPARE(note.readAll(), QByteArray("Hello from the Bot"));
+        note.close();
+
+        // A no is final: the command doesn't run, and the model hears so.
+        QVERIFY(backend.send("run echo"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.approvals()->count(), 1, 10000);
+        QCOMPARE(backend.approvals()->items().first().command, QString("echo hi"));
+        QVERIFY(backend.deny(backend.approvals()->items().first().number));
+        QTRY_VERIFY_WITH_TIMEOUT(replied() && lastText().contains("said no"), 10000);
+        QCOMPARE(backend.approvals()->count(), 0);
+
+        // Allowed, it runs in the Bot's folder.
+        QVERIFY(backend.send("run echo again"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.approvals()->count(), 1, 10000);
+        QVERIFY(backend.approve(backend.approvals()->items().first().number));
+        QTRY_VERIFY_WITH_TIMEOUT(replied() && lastText().contains("hi\\n"), 10000);
+
+        // Out of its folder, nothing is read, and nobody is asked.
+        QVERIFY(backend.send("leave the folder"));
+        QTRY_VERIFY_WITH_TIMEOUT(replied() && lastText().contains("outside your folder"), 10000);
+        QCOMPARE(backend.approvals()->count(), 0);
+
+        // The host keeps the steps: an assistant row with its call, then the tool's result.
+        const QString chat = host.store().chats("default").first().toObject().value("id").toString();
+        bool sawCall = false, sawResult = false;
+        for (const QJsonValue &row : host.store().rows(chat, 100, 0, false)) {
+            sawCall = sawCall || row.toObject().contains("tool_calls");
+            sawResult = sawResult || (row.toObject().value("role").toString() == "tool" && row.toObject().value("tool_name").toString() == "write_file");
+        }
+        QVERIFY(sawCall && sawResult);
+        // The tools as an Anthropic model reads them, and its tool results.
+        const QJsonArray wire = ModelRun::anthropicMessages(QJsonArray{
+            QJsonObject{{"role", "user"}, {"content", "hi"}},
+            QJsonObject{{"role", "assistant"}, {"content", ""}, {"tool_calls", QJsonArray{QJsonObject{{"id", "c1"}, {"type", "function"},
+                {"function", QJsonObject{{"name", "list_files"}, {"arguments", "{\"path\":\".\"}"}}}}}}},
+            QJsonObject{{"role", "tool"}, {"tool_call_id", "c1"}, {"content", "{}"}}});
+        QCOMPARE(wire.size(), 3);
+        QCOMPARE(wire.at(1).toObject().value("content").toArray().at(0).toObject().value("type").toString(), QString("tool_use"));
+        QCOMPARE(wire.at(2).toObject().value("content").toArray().at(0).toObject().value("tool_use_id").toString(), QString("c1"));
     }
 
     // Run Bots on this computer from Lookout: it starts the program, saves "This computer" and sets the model.

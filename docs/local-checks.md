@@ -1083,6 +1083,7 @@ Needs a model: Ollama running on this computer (`ollama serve`, with a model pul
 3. Send a message: the reply streams in. Stop ends it partway, and what it said stays.
 4. Quit Lookout and open it again: it starts the Bots again by itself and the chat is still there.
 5. Settings: Bots on this computer… shows the model; a saved key is never shown again.
+6. With a model that uses tools (most do), ask: "make a file called hello.txt saying hi". An approval card asks first; after Allow, ~/Lookout/Bots/default/hello.txt holds it. Ask it to run `ls`: Deny, and it says it didn't.
 
 ## What to send back
 

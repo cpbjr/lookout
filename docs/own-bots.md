@@ -46,7 +46,12 @@ Bot settings, never from a message. Requests expire after 30 minutes, and silenc
   saves it as the gateway This computer with its password in the keyring, and opens Bots on This Computer to pick
   the provider, model and key. Opening Lookout on that gateway starts the host again by itself. `runsBotsOnThisComputer`
   covers it.
-- Next: the systemd unit beside Lookout's, so jobs run with Lookout closed; then step 2.
+- Step 2's tools are in: `list_files` and `read_file` in the Bot's folder ask nothing; `write_file`, `run_command`
+  (bash in the folder, two minutes at most) and `fetch_url` (http and https) each send Lookout's approval card first,
+  with Allow once, Allow for this chat (the same command, file or page) and Deny. A no, or nobody answering in 30
+  minutes, is final and the model hears so. A path out of the folder, links included, is refused. A reply stops after
+  25 steps. Stop ends a waiting card as a no. `ownBotsUseToolsAndAsk` covers it.
+- Next: the systemd unit beside Lookout's, so jobs run with Lookout closed; then step 3.
 
 ## Order of work
 

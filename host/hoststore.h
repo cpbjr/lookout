@@ -29,10 +29,11 @@ public:
     bool removeChat(const QString &id);
     // Rows oldest first; `offset` counts back from the newest when `latest`.
     QJsonArray rows(const QString &chat, int limit, int offset, bool latest) const;
-    qint64 addRow(const QString &chat, const QString &role, const QString &content);
+    // `extra` may hold tool_calls (an assistant's), tool_call_id and tool_name (a tool's result).
+    qint64 addRow(const QString &chat, const QString &role, const QString &content, const QJsonObject &extra = {});
     int rowCount(const QString &chat) const;
 
-    static constexpr int Version = 1;
+    static constexpr int Version = 2;
 
 private:
     QString m_name;

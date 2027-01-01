@@ -5,6 +5,7 @@
 #include <QDateTime>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QUuid>
@@ -64,6 +65,20 @@ bool HostStore::open(const QString &file, QString *error) {
             QStringLiteral("CREATE INDEX IF NOT EXISTS rows_by_chat ON rows (chat_id, id)"),
             QStringLiteral("PRAGMA user_version = 1")};
         for (const QString &s : steps)
+            if (!q.exec(s)) {
+                *error = q.lastError().text();
+                d.rollback();
+                return false;
+            }
+        d.commit();
+    }
+    if (version < 2) {
+        // Tool steps: an assistant row's calls, and a tool row's call and tool.
+        if (version == 1 && QFileInfo(file).size() > 0)
+            QFile::copy(file, file + QStringLiteral(".v1"));
+        d.transaction();
+        for (const QString &s : {QStringLiteral("ALTER TABLE rows ADD COLUMN tool_calls TEXT"), QStringLiteral("ALTER TABLE rows ADD COLUMN tool_call_id TEXT"),
+                                 QStringLiteral("ALTER TABLE rows ADD COLUMN tool_name TEXT"), QStringLiteral("PRAGMA user_version = 2")})
             if (!q.exec(s)) {
                 *error = q.lastError().text();
                 d.rollback();
@@ -186,27 +201,40 @@ bool HostStore::removeChat(const QString &id) {
 
 QJsonArray HostStore::rows(const QString &chat, int limit, int offset, bool latest) const {
     QSqlQuery q(db());
-    q.prepare(latest ? QStringLiteral("SELECT id, role, content, timestamp FROM (SELECT * FROM rows WHERE chat_id = ? ORDER BY id DESC "
-                                      "LIMIT ? OFFSET ?) ORDER BY id")
-                     : QStringLiteral("SELECT id, role, content, timestamp FROM rows WHERE chat_id = ? ORDER BY id LIMIT ? OFFSET ?"));
+    q.prepare(latest ? QStringLiteral("SELECT id, role, content, timestamp, tool_calls, tool_call_id, tool_name FROM (SELECT * FROM rows "
+                                      "WHERE chat_id = ? ORDER BY id DESC LIMIT ? OFFSET ?) ORDER BY id")
+                     : QStringLiteral("SELECT id, role, content, timestamp, tool_calls, tool_call_id, tool_name FROM rows WHERE chat_id = ? "
+                                      "ORDER BY id LIMIT ? OFFSET ?"));
     q.addBindValue(chat);
     q.addBindValue(limit);
     q.addBindValue(offset);
     QJsonArray out;
     if (q.exec())
-        while (q.next())
-            out << QJsonObject{{"id", q.value(0).toLongLong()}, {"session_id", chat}, {"role", q.value(1).toString()},
-                               {"content", q.value(2).toString()}, {"timestamp", q.value(3).toDouble()}};
+        while (q.next()) {
+            QJsonObject row{{"id", q.value(0).toLongLong()}, {"session_id", chat}, {"role", q.value(1).toString()},
+                            {"content", q.value(2).toString()}, {"timestamp", q.value(3).toDouble()}};
+            if (!q.value(4).isNull())
+                row.insert("tool_calls", QJsonDocument::fromJson(q.value(4).toString().toUtf8()).array());
+            if (!q.value(5).isNull())
+                row.insert("tool_call_id", q.value(5).toString());
+            if (!q.value(6).isNull())
+                row.insert("tool_name", q.value(6).toString());
+            out << row;
+        }
     return out;
 }
 
-qint64 HostStore::addRow(const QString &chat, const QString &role, const QString &content) {
+qint64 HostStore::addRow(const QString &chat, const QString &role, const QString &content, const QJsonObject &extra) {
     QSqlQuery q(db());
-    q.prepare(QStringLiteral("INSERT INTO rows (chat_id, role, content, timestamp) VALUES (?, ?, ?, ?)"));
+    q.prepare(QStringLiteral("INSERT INTO rows (chat_id, role, content, timestamp, tool_calls, tool_call_id, tool_name) VALUES (?, ?, ?, ?, ?, ?, ?)"));
     q.addBindValue(chat);
     q.addBindValue(role);
     q.addBindValue(content);
     q.addBindValue(now());
+    q.addBindValue(extra.contains("tool_calls") ? QVariant(QString::fromUtf8(QJsonDocument(extra.value("tool_calls").toArray()).toJson(QJsonDocument::Compact)))
+                                                : QVariant());
+    q.addBindValue(extra.contains("tool_call_id") ? QVariant(extra.value("tool_call_id").toString()) : QVariant());
+    q.addBindValue(extra.contains("tool_name") ? QVariant(extra.value("tool_name").toString()) : QVariant());
     if (!q.exec())
         return -1;
     const qint64 id = q.lastInsertId().toLongLong();

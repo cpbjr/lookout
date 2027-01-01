@@ -23,8 +23,13 @@ public:
         QString key;      // empty for Ollama on this computer
     };
     ModelRun(QNetworkAccessManager *network, QObject *parent = nullptr);
-    // messages: [{role: user|assistant, content}], oldest first.
-    void start(const Spec &spec, const QString &system, const QJsonArray &messages);
+    // messages, oldest first, in OpenAI's shape: {role: user|assistant, content}, an assistant's tool_calls
+    // [{id, type: function, function: {name, arguments}}] and {role: tool, tool_call_id, content}. `tools` too.
+    void start(const Spec &spec, const QString &system, const QJsonArray &messages, const QJsonArray &tools = {});
+    // The calls the model asked for when it finished: [{id, name, arguments (an object)}].
+    QJsonArray toolCalls() const;
+    // OpenAI's messages as Anthropic's: tool calls as tool_use blocks, results as tool_result blocks.
+    static QJsonArray anthropicMessages(const QJsonArray &messages);
     void stop();
     QString text() const { return m_text; }
     // Words for a failure a person can act on: a refused key, an address that doesn't answer, an unknown model.
@@ -42,5 +47,9 @@ private:
     QPointer<QNetworkReply> m_reply;
     QByteArray m_buffer, m_errorBody;
     QString m_text, m_provider, m_failure;
+    struct Call {
+        QString id, name, arguments;
+    };
+    QList<Call> m_calls;
     bool m_done = false;
 };

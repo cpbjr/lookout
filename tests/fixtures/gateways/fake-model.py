@@ -8,6 +8,9 @@
                               "wrong-key" is refused (401)
   POST /v1/messages           Anthropic's streamed Messages API, the same words
   GET  /__state               every request seen: path, model, key, messages
+  A message with "write a note", "list my files", "run echo" or "leave the folder" first gets a tool call
+  (write_file, list_files, run_command, read_file outside the folder); after the tool's result, "Done. The tool
+  said: <result>".
 """
 import argparse
 import json
@@ -16,6 +19,11 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SEEN = []
+# What a message asks for, as a tool call the fake makes before it answers.
+TOOL_ASKS = [('write a note', 'write_file', {'path': 'note.txt', 'content': 'Hello from the Bot'}),
+             ('list my files', 'list_files', {'path': '.'}),
+             ('run echo', 'run_command', {'command': 'echo hi'}),
+             ('leave the folder', 'read_file', {'path': '../../../etc/passwd'})]
 LOCK = threading.Lock()
 
 
@@ -52,8 +60,25 @@ class Handler(BaseHTTPRequestHandler):
         if key == 'wrong-key':
             return self.reply(401, {'error': {'message': 'Incorrect API key provided.'}})
         last = next((m.get('content') for m in reversed(messages) if m.get('role') == 'user'), '')
-        text = f'Hi from your own Bot. You said: {last}.'
-        slow = 'slow reply' in last
+        # Tool steps: after a tool's result, say what it was; before one, ask for it.
+        final = messages[-1] if messages else {}
+        result = None
+        if final.get('role') == 'tool':
+            result = final.get('content') or ''
+        elif final.get('role') == 'user' and isinstance(final.get('content'), list):
+            blocks = [b for b in final['content'] if isinstance(b, dict) and b.get('type') == 'tool_result']
+            if blocks:
+                result = blocks[-1].get('content') or ''
+        call = None
+        if result is None:
+            for words, name, args in TOOL_ASKS:
+                if words in (last or ''):
+                    call = (name, args)
+        if result is not None:
+            text = f'Done. The tool said: {result[:80]}'
+        else:
+            text = f'Hi from your own Bot. You said: {last}.'
+        slow = 'slow reply' in (last or '')
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
         self.send_header('Connection', 'close')
@@ -61,6 +86,26 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if anthropic:
                 self.wfile.write(b'event: message_start\ndata: {"type":"message_start"}\n\n')
+            if call is not None:
+                name, args = call
+                raw = json.dumps(args)
+                if anthropic:
+                    self.wfile.write(b'data: ' + json.dumps({'type': 'content_block_start', 'index': 1, 'content_block':
+                                                             {'type': 'tool_use', 'id': 'toolu_1', 'name': name, 'input': {}}}).encode() + b'\n\n')
+                    for i in range(0, len(raw), 10):
+                        self.wfile.write(b'data: ' + json.dumps({'type': 'content_block_delta', 'index': 1, 'delta':
+                                                                 {'type': 'input_json_delta', 'partial_json': raw[i:i + 10]}}).encode() + b'\n\n')
+                    self.wfile.write(b'data: {"type":"message_stop"}\n\n')
+                else:
+                    self.wfile.write(b'data: ' + json.dumps({'choices': [{'index': 0, 'delta': {'tool_calls': [
+                        {'index': 0, 'id': 'call_1', 'type': 'function', 'function': {'name': name, 'arguments': ''}}]}}]}).encode() + b'\n\n')
+                    for i in range(0, len(raw), 10):
+                        self.wfile.write(b'data: ' + json.dumps({'choices': [{'index': 0, 'delta': {'tool_calls': [
+                            {'index': 0, 'function': {'arguments': raw[i:i + 10]}}]}}]}).encode() + b'\n\n')
+                    self.wfile.write(b'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n')
+                self.wfile.flush()
+                self.close_connection = True
+                return
             for i in range(0, len(text), 8):
                 piece = text[i:i + 8]
                 event = ({'type': 'content_block_delta', 'index': 0, 'delta': {'type': 'text_delta', 'text': piece}} if anthropic

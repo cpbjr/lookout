@@ -2,13 +2,17 @@
 // Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
 #include "hostserver.h"
 
+#include "hosttools.h"
+
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRandomGenerator>
+#include <QTimer>
 #include <QSaveFile>
 #include <QTcpSocket>
 #include <QUrl>
@@ -407,8 +411,19 @@ void HostServer::emitEvent(const QString &type, const QString &session, const QJ
 }
 
 void HostServer::rpc(QTcpSocket *socket, const QJsonObject &message) {
+    // An answer to an approval card this program sent: {"id": srq, "result": {"choice": ...}}.
+    if (message.contains("id") && !message.contains("method")) {
+        const QString srq = message.value("id").toString();
+        for (auto it = m_asks.cbegin(); it != m_asks.cend(); ++it)
+            if (it.value().srq == srq) {
+                const QString choice = message.value("result").toObject().value("choice").toString();
+                settle(it.key(), choice.isEmpty() ? QStringLiteral("deny") : choice, QStringLiteral("resolved"));
+                break;
+            }
+        return;
+    }
     if (!message.contains("id") || !message.value("method").isString())
-        return; // an answer to nothing, or an event: nothing asked
+        return; // an event: nothing asked
     int code = 0;
     QString error;
     const QJsonObject result = call(message.value("method").toString(), message.value("params").toObject(), &code, &error);
@@ -443,7 +458,7 @@ QJsonObject HostServer::call(const QString &method, const QJsonObject &params, i
         return QJsonObject();
     };
     if (method == u"client.capabilities")
-        return {{"server_requests", QJsonArray()}, {"declines_not_shown", true}};
+        return {{"server_requests", QJsonArray{"approval"}}, {"declines_not_shown", true}};
     if (method == u"gateway.ping")
         return {{"ok", true}};
     if (method == u"profiles.list")
@@ -504,7 +519,7 @@ QJsonObject HostServer::call(const QString &method, const QJsonObject &params, i
             m_runs[id].waiting << text;
             receipt.insert("status", "queued");
         } else {
-            m_runs.insert(id, Run{nullptr, chat.value("profile").toString(), {}});
+            m_runs.insert(id, Run{nullptr, chat.value("profile").toString(), {}, {}, 0, false});
             QMetaObject::invokeMethod(this, [this, id] { answer(id); }, Qt::QueuedConnection);
         }
         m_receipts.insert(submission, receipt);
@@ -513,24 +528,58 @@ QJsonObject HostServer::call(const QString &method, const QJsonObject &params, i
     if (method == u"session.interrupt") {
         const QString id = params.value("session_id").toString();
         if (m_runs.contains(id)) {
-            m_runs[id].waiting.clear();
-            if (ModelRun *run = m_runs.value(id).model) {
-                const QString partial = run->text();
-                run->stop();
-                if (!partial.isEmpty())
-                    m_store.addRow(id, QStringLiteral("assistant"), partial);
-                m_runs.remove(id);
-                emitEvent(QStringLiteral("message.complete"), id, {{"text", partial}, {"status", "interrupted"}});
-                emitEvent(QStringLiteral("session.info"), id, {{"running", false}});
-            }
+            Run &run = m_runs[id];
+            run.waiting.clear();
+            run.stopped = true;
+            const QString partial = run.model ? run.model->text() : QString();
+            if (run.model)
+                run.model->stop();
+            if (!partial.isEmpty())
+                m_store.addRow(id, QStringLiteral("assistant"), partial);
+            const QString said = run.text + partial;
+            m_runs.remove(id);
+            // A card that waits for this chat ends as a no.
+            for (const QString &r : m_asks.keys())
+                if (m_asks.value(r).chat == id)
+                    settle(r, QStringLiteral("deny"), QStringLiteral("stopped"));
+            emitEvent(QStringLiteral("message.complete"), id, {{"text", said}, {"status", "interrupted"}});
+            emitEvent(QStringLiteral("session.info"), id, {{"running", false}});
         }
         return {{"status", "interrupted"}};
     }
     if (method == u"session.events.since")
         return {{"events", QJsonArray()}, {"latest_seq", 0}, {"truncated", false}, {"count", 0}, {"open_requests", QJsonArray()}};
-    if (method == u"approval.pending")
-        return {{"pending", QJsonArray()}};
+    if (method == u"approval.pending") {
+        QJsonArray approvals;
+        for (const Ask &a : std::as_const(m_asks))
+            if (params.value("session_id").toString().isEmpty() || a.chat == params.value("session_id").toString())
+                approvals << a.params;
+        return {{"approvals", approvals}};
+    }
+    if (method == u"approval.respond") {
+        const QString id = params.value("request_id").toString();
+        QStringList targets;
+        if (!id.isEmpty())
+            targets << id;
+        else if (!m_asks.isEmpty())
+            targets << m_asks.cbegin().key();
+        int resolved = 0;
+        for (const QString &t : targets)
+            if (m_asks.contains(t)) {
+                settle(t, params.value("choice").toString().isEmpty() ? QStringLiteral("deny") : params.value("choice").toString(),
+                       QStringLiteral("resolved"));
+                ++resolved;
+            }
+        return {{"resolved", resolved}};
+    }
     return refuse(-32601, Words::tr("Bots on this computer can't do this yet."));
+}
+
+QString HostServer::folder(const QString &bot) const {
+    const QString home = m_botsHome.isEmpty() ? QDir::homePath() + QStringLiteral("/Lookout/Bots") : m_botsHome;
+    QString name = bot;
+    name.replace(u'/', u'_');
+    return home + u'/' + (name.isEmpty() || name.startsWith(u'.') ? QStringLiteral("default") : name);
 }
 
 void HostServer::answer(const QString &chat) {
@@ -543,42 +592,153 @@ void HostServer::answer(const QString &chat) {
         emitEvent(QStringLiteral("error"), chat, {{"message", Words::tr("This Bot is gone.")}});
         return;
     }
+    // The chat so far, tool steps included, as the model heard it.
     QJsonArray messages;
-    const QJsonArray rows = m_store.rows(chat, 200, 0, true);
-    for (const QJsonValue &v : rows) {
+    for (const QJsonValue &v : m_store.rows(chat, 400, 0, true)) {
         const QJsonObject r = v.toObject();
-        if (r.value("role").toString() == u"user" || r.value("role").toString() == u"assistant")
-            messages << QJsonObject{{"role", r.value("role")}, {"content", r.value("content")}};
+        const QString role = r.value("role").toString();
+        if (role == u"tool")
+            messages << QJsonObject{{"role", "tool"}, {"tool_call_id", r.value("tool_call_id")}, {"content", r.value("content")}};
+        else if (role == u"assistant" && r.contains("tool_calls"))
+            messages << QJsonObject{{"role", "assistant"}, {"content", r.value("content")}, {"tool_calls", r.value("tool_calls")}};
+        else if (role == u"user" || role == u"assistant")
+            messages << QJsonObject{{"role", role}, {"content", r.value("content")}};
     }
+    // A reply that ends with tool calls leaves their results for the model: a call that had none (a stop, a crash)
+    // reads as not done, so the model never waits on it.
     auto *run = new ModelRun(&m_network, this);
-    m_runs[chat].model = run;
-    emitEvent(QStringLiteral("session.info"), chat, {{"running", true}});
-    emitEvent(QStringLiteral("message.start"), chat);
-    connect(run, &ModelRun::delta, this, [this, chat](const QString &text) { emitEvent(QStringLiteral("message.delta"), chat, {{"text", text}}); });
-    const auto next = [this, chat, run] {
-        run->deleteLater();
+    Run &state = m_runs[chat];
+    state.model = run;
+    const bool first = state.steps == 0;
+    ++state.steps;
+    if (first) {
+        emitEvent(QStringLiteral("session.info"), chat, {{"running", true}});
+        emitEvent(QStringLiteral("message.start"), chat);
+    }
+    auto started = std::make_shared<bool>(false);
+    connect(run, &ModelRun::delta, this, [this, chat, started](const QString &text) {
         if (!m_runs.contains(chat))
             return;
+        QString piece = text;
+        // A later step's words start a paragraph of their own.
+        if (!*started && !m_runs[chat].text.isEmpty() && !m_runs[chat].text.endsWith(QStringLiteral("\n\n")))
+            piece.prepend(QStringLiteral("\n\n"));
+        *started = true;
+        m_runs[chat].text += piece;
+        emitEvent(QStringLiteral("message.delta"), chat, {{"text", piece}});
+    });
+    connect(run, &ModelRun::finished, this, [this, chat, run](const QString &text) {
+        run->deleteLater();
+        if (!m_runs.contains(chat) || m_runs[chat].stopped)
+            return;
+        const QJsonArray calls = run->toolCalls();
+        if (!calls.isEmpty() && m_runs[chat].steps < MaxSteps) {
+            QJsonArray wire;
+            for (const QJsonValue &c : calls) {
+                const QJsonObject call = c.toObject();
+                wire << QJsonObject{{"id", call.value("id")}, {"type", "function"},
+                                    {"function", QJsonObject{{"name", call.value("name")},
+                                                             {"arguments", QString::fromUtf8(QJsonDocument(call.value("arguments").toObject()).toJson(QJsonDocument::Compact))}}}};
+            }
+            m_store.addRow(chat, QStringLiteral("assistant"), text, {{"tool_calls", wire}});
+            m_runs[chat].model = nullptr;
+            return step(chat, calls, 0);
+        }
+        m_store.addRow(chat, QStringLiteral("assistant"), text);
+        if (!calls.isEmpty())
+            m_runs[chat].text += (m_runs[chat].text.isEmpty() ? QString() : QStringLiteral("\n\n"))
+                                 + Words::tr("I stopped after %1 steps. Tell me to go on if there's more to do.").arg(MaxSteps);
+        emitEvent(QStringLiteral("message.complete"), chat, {{"text", m_runs[chat].text}});
         if (m_runs[chat].waiting.isEmpty()) {
             m_runs.remove(chat);
             emitEvent(QStringLiteral("session.info"), chat, {{"running", false}});
             return;
         }
-        m_runs[chat].waiting.clear(); // they are saved already; one reply answers them all
-        m_runs[chat].model = nullptr;
+        // What was sent meanwhile is saved already: one more reply answers it.
+        const QString bot = m_runs[chat].bot;
+        m_runs[chat] = Run{nullptr, bot, {}, {}, 0, false};
         answer(chat);
-    };
-    connect(run, &ModelRun::finished, this, [this, chat, next](const QString &text) {
-        m_store.addRow(chat, QStringLiteral("assistant"), text);
-        emitEvent(QStringLiteral("message.complete"), chat, {{"text", text}});
-        next();
     });
-    connect(run, &ModelRun::failed, this, [this, chat](const QString &words) {
+    connect(run, &ModelRun::failed, this, [this, chat, run](const QString &words) {
+        run->deleteLater();
+        if (!m_runs.contains(chat))
+            return;
         m_runs.remove(chat);
         emitEvent(QStringLiteral("error"), chat, {{"message", words}});
         emitEvent(QStringLiteral("session.info"), chat, {{"running", false}});
     });
     run->start({b->provider, b->baseUrl, b->model, keyFor(bot)},
-               Words::tr("You are %1, a helpful assistant running on this computer through Lookout.").arg(b->displayName.isEmpty() ? b->name : b->displayName),
-               messages);
+               Words::tr("You are %1, a helpful assistant running on this computer through Lookout. You work in the folder %2. "
+                         "Reading files there needs no permission; writing a file, running a command or fetching a page asks the "
+                         "person first, and a no is final: don't try another way.")
+                   .arg(b->displayName.isEmpty() ? b->name : b->displayName, folder(bot)),
+               messages, HostTools::definitions());
+}
+
+// One tool call after another, each shown as a step, each that changes something asked first.
+void HostServer::step(const QString &chat, const QJsonArray &calls, int at) {
+    if (!m_runs.contains(chat) || m_runs[chat].stopped)
+        return;
+    if (at >= calls.size())
+        return answer(chat); // the model reads the results and goes on
+    const QJsonObject call = calls.at(at).toObject();
+    const QString id = call.value("id").toString(), name = call.value("name").toString();
+    const QJsonObject args = call.value("arguments").toObject();
+    const QString where = folder(m_runs[chat].bot);
+    emitEvent(QStringLiteral("tool.start"), chat, {{"tool_id", id}, {"name", name}, {"context", HostTools::context(name, args)}, {"args", args}});
+    auto finish = [this, chat, calls, at, id, name, args](const QJsonObject &result, qint64 started) {
+        if (!m_runs.contains(chat))
+            return;
+        emitEvent(QStringLiteral("tool.complete"), chat, {{"tool_id", id}, {"name", name}, {"args", args},
+                                                           {"duration_s", (QDateTime::currentMSecsSinceEpoch() - started) / 1000.0}, {"result", result}});
+        m_store.addRow(chat, QStringLiteral("tool"), QString::fromUtf8(QJsonDocument(result).toJson(QJsonDocument::Compact)),
+                       {{"tool_call_id", id}, {"tool_name", name}});
+        step(chat, calls, at + 1);
+    };
+    const qint64 started = QDateTime::currentMSecsSinceEpoch();
+    const auto go = [this, where, name, args, finish, started] {
+        HostTools::run(&m_network, where, name, args, this, [finish, started](const QJsonObject &result) { finish(result, started); });
+    };
+    if (!HostTools::asks(name))
+        return go();
+    const QString key = chat + u'\x1F' + name + u'\x1F' + HostTools::context(name, args);
+    if (m_allowed.contains(key))
+        return go();
+    askFirst(chat, name, args, [this, key, go, finish, started](const QString &choice) {
+        if (choice == u"once" || choice == u"session") {
+            if (choice == u"session")
+                m_allowed.insert(key);
+            return go();
+        }
+        finish({{"error", choice == u"timeout" ? Words::tr("Nobody answered within %1 minutes, so this was not done. Don't try another way; "
+                                                           "finish what you can and say what is left.").arg(AskMinutes)
+                                               : Words::tr("The person said no, so this was not done. Don't try another way.")}},
+               started);
+    });
+}
+
+void HostServer::askFirst(const QString &chat, const QString &name, const QJsonObject &args, std::function<void(const QString &)> done) {
+    const QString requestId = token(12), srq = QStringLiteral("srq-") + token(9);
+    const QJsonObject words = HostTools::request(name, args);
+    const QJsonObject params{{"session_id", chat}, {"request_id", requestId}, {"command", words.value("command")},
+                             {"description", words.value("description")}, {"pattern_key", name}, {"allow_permanent", false},
+                             {"allow_session", true}, {"smart_denied", false}, {"choices", QJsonArray{"once", "session", "deny"}},
+                             {"tool_name", name}};
+    m_asks.insert(requestId, Ask{srq, chat, params, std::move(done)});
+    const QByteArray frame = QJsonDocument(QJsonObject{{"jsonrpc", "2.0"}, {"id", srq}, {"method", "approval"}, {"params", params}})
+                                 .toJson(QJsonDocument::Compact);
+    for (const Client &c : std::as_const(m_clients))
+        if (c.websocket)
+            sendText(c.socket, frame);
+    // Silence is never a yes.
+    QTimer::singleShot(AskMinutes * 60 * 1000, this, [this, requestId] { settle(requestId, QStringLiteral("timeout"), QStringLiteral("timeout")); });
+}
+
+void HostServer::settle(const QString &requestId, const QString &choice, const QString &reason) {
+    if (!m_asks.contains(requestId))
+        return;
+    const Ask ask = m_asks.take(requestId);
+    emitEvent(QStringLiteral("request.cancel"), ask.chat, {{"id", ask.srq}, {"method", "approval"}, {"reason", reason}});
+    if (ask.done)
+        ask.done(choice == u"once" || choice == u"session" || choice == u"timeout" ? choice : QStringLiteral("deny"));
 }

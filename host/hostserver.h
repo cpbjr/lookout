@@ -33,6 +33,10 @@ public:
     HostStore &store() { return m_store; }
     // The key a Bot's model takes, from keys.json (0600), by Bot.
     QString keyFor(const QString &bot) const;
+    // Where each Bot works: <home>/<bot>. ~/Lookout/Bots unless set.
+    void setBotsHome(const QString &home) { m_botsHome = home; }
+    static constexpr int MaxSteps = 25;
+    static constexpr int AskMinutes = 30;
 
 signals:
     void quitAsked();
@@ -47,7 +51,20 @@ private:
         QPointer<ModelRun> model;
         QString bot;
         QStringList waiting; // messages sent while it answered, taken one by one afterwards
+        QString text;        // what the reply has said so far, across its steps
+        int steps = 0;
+        bool stopped = false;
     };
+    // An approval card Lookout shows: one tool call waiting for your yes.
+    struct Ask {
+        QString srq, chat;
+        QJsonObject params;
+        std::function<void(const QString &choice)> done;
+    };
+    void step(const QString &chat, const QJsonArray &calls, int at);
+    void askFirst(const QString &chat, const QString &name, const QJsonObject &args, std::function<void(const QString &)> done);
+    void settle(const QString &requestId, const QString &choice, const QString &reason);
+    QString folder(const QString &bot) const;
     void readable(QTcpSocket *socket);
     void http(QTcpSocket *socket, const QByteArray &method, const QString &target, const QHash<QByteArray, QByteArray> &headers,
               const QByteArray &body);
@@ -71,4 +88,7 @@ private:
     QSet<QString> m_sessions, m_tickets;
     QHash<QString, Run> m_runs;            // by chat
     QHash<QString, QJsonObject> m_receipts; // prompt.submit answers, by submission id
+    QHash<QString, Ask> m_asks;             // by request id
+    QSet<QString> m_allowed;                // "chat\x1Ftool\x1Fwhat", allowed for this chat until the program ends
+    QString m_botsHome;
 };
