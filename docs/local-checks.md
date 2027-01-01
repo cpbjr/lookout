@@ -1114,19 +1114,21 @@ Needs a bot with three or more chats besides its own.
 
 ## O78: HQ's rail (Phase 7)
 
-1. Start Lookout on a gateway. Down the left edge is a narrow rail: a chat bubble (Chats) at the top, lit; under a
-   line, Kanban (when the gateway has it), Jobs and Artifacts; a ⋯ (More); and the gear (Settings) at the foot. The
-   chats list is beside the rail. Hover each icon: its name shows. The icons follow the Omarchy theme's colours; switch
-   themes and they follow.
-2. Press Jobs. The Jobs page fills the window and the chats list goes; Jobs is lit on the rail, Chats isn't. Press the
-   chat bubble: the page closes and the chats list is back.
-3. Press ⋯. A list of every page shows, each with a pin. Press Briefs: it opens, and ⋯ is lit. Open ⋯ again and press
+1. Start Lookout on a gateway. Down the left edge is a narrow rail: a bot (Bots) at the top, lit, then a clock with an
+   arrow (Chats) and a folder (Projects); under a line, Kanban (when the gateway has it), Jobs and Artifacts; a ⋯
+   (More); and the gear (Settings) at the foot. Hover each icon: its name shows. The icons follow the Omarchy theme's
+   colours; switch themes and they follow.
+2. The panel beside the rail is titled Bots and lists the bots and group chats, the whole height. Press Chats: the
+   panel is titled Chats and lists every chat, with the search and ⇅. Press Projects: the projects. Press Bots again:
+   the bots are back. Ctrl+F in the chats list (or Ctrl+K › Search what was said) goes to Chats by itself.
+3. Press Jobs. The Jobs page fills the window and the panel goes; Jobs is lit on the rail. Press Chats: the page
+   closes and the chats list is back.
+4. Press ⋯. A list of every page shows, each with a pin. Press Briefs: it opens, and ⋯ is lit. Open ⋯ again and press
    Briefs' pin: Briefs joins the rail under Artifacts.
-4. Right-click Briefs on the rail: Move Up, Move Down and Unpin. Move Up: it goes above Artifacts. Quit and start
+5. Right-click Briefs on the rail: Move Up, Move Down and Unpin. Move Up: it goes above Artifacts. Quit and start
    Lookout again: the rail is as you left it. Right-click Briefs › Unpin: it leaves the rail and stays in ⋯.
-5. Press the gear: Settings opens, and the chats list goes. Press the chat bubble: back to the chat.
-6. Make the window narrow (under 760 px wide). The rail stays; Ctrl+B shows the chats list over the chat, beside the
-   rail.
+6. Press the gear: Settings opens, and the panel goes. Press Bots: back to the chat.
+7. Make the window narrow (under 760 px wide). The rail stays; Ctrl+B shows the panel over the chat, beside the rail.
 
 ## What to send back
 

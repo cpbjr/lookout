@@ -346,8 +346,7 @@ ApplicationWindow {
     Connections {
         target: backend
         function onBotChatsAsked() {
-            win.sidebarOpen = true
-            sessionsPane.side = "chats"
+            win.showChats("chats")
         }
     }
     Shortcut {
@@ -360,7 +359,7 @@ ApplicationWindow {
     CommandPalette {
         id: palette
         onSearchSaid: (text) => {
-            win.sidebarOpen = true
+            win.showChats("chats")
             sessionsPane.searchFor(text)
         }
         onSwitchGateway: gatewayMenu.open()
@@ -655,14 +654,12 @@ ApplicationWindow {
     readonly property bool pageOpen: jobsOpen || briefsOpen || gbrainOpen || kanbanOpen || tasksOpen || tilesOpen || artifactsOpen || capabilitiesOpen || settingsOpen
     readonly property bool sidebarOver: width < 760
     function toggleSidebar() { sidebarOpen = !sidebarOpen }
-    // The rail's Chats: every page closes, and the chats show beside the chat.
-    function showChats() {
+    // The rail's Bots, Chats or Projects: every page closes, and that panel shows beside the chat.
+    function showChats(side) {
         backend.jobs.hide(); backend.briefs.hide(); backend.gbrain.hide(); backend.kanban.hide(); backend.tasks.hide()
         backend.tiles.hide(); backend.artifacts.hide(); backend.capabilities.hide(); backend.settings.hide()
-        sessionsPane.showSide("chats")
+        sessionsPane.showSide(side || "bots")
         sidebarOpen = true
-        if (!sidebarOver)
-            composer.forceActiveFocus()
     }
     Connections {
         target: backend.groups
@@ -688,7 +685,7 @@ ApplicationWindow {
                 win.closeFind()
         }
         function onChatListRequested() {
-            win.sidebarOpen = true
+            win.showChats("chats")
             sessionsPane.focusSearch()
         }
     }
@@ -706,7 +703,8 @@ ApplicationWindow {
             anchors.bottom: parent.bottom
             anchors.left: parent.left
             width: implicitWidth
-            onChatsAsked: win.showChats()
+            side: sessionsPane.side
+            onSideAsked: key => win.showChats(key)
             onOpened: {
                 if (win.sidebarOver)
                     win.sidebarOpen = false

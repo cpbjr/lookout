@@ -11,6 +11,7 @@
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QProcess>
 #include <QRandomGenerator>
 #include <QTimer>
 #include <QSaveFile>
@@ -60,6 +61,13 @@ HostServer::HostServer(const QString &dataDir, QObject *parent) : QObject(parent
 }
 
 HostServer::~HostServer() {
+    // A command still running ends here, before the store it would report to: a QObject child outlives the members.
+    for (QProcess *process : findChildren<QProcess *>(Qt::FindDirectChildrenOnly)) {
+        process->disconnect();
+        process->kill();
+        process->waitForFinished(2000);
+        delete process;
+    }
     // Sockets end before the lists they report to.
     for (auto it = m_clients.begin(); it != m_clients.end(); ++it) {
         it.key()->disconnect(this);

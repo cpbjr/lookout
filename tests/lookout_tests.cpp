@@ -9753,7 +9753,20 @@ private slots:
         auto *pane = item(window->contentItem(), "sessionsPane");
         QVERIFY(rail && rail->isVisible() && pane->isVisible());
         QVERIFY(pane->x() >= rail->width());
-        QVERIFY(item(window->contentItem(), "railChats")->property("highlighted").toBool());
+        // Bots first, as HQ opens: the bots panel, titled Bots; Chats and Projects show theirs.
+        QVERIFY(item(window->contentItem(), "railBots")->property("highlighted").toBool());
+        QCOMPARE(item(window->contentItem(), "paneTitle")->property("text").toString(), QString("Bots"));
+        QVERIFY(item(window->contentItem(), "chatsSideScroll")->isVisible());
+        QVERIFY(!item(window->contentItem(), "sessionList")->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "sidebarChats"), "clicked"));
+        QTRY_COMPARE(item(window->contentItem(), "paneTitle")->property("text").toString(), QString("Chats"));
+        QVERIFY(item(window->contentItem(), "sessionList")->isVisible() && !item(window->contentItem(), "chatsSideScroll")->isVisible());
+        QVERIFY(item(window->contentItem(), "sidebarChats")->property("highlighted").toBool());
+        QVERIFY(!item(window->contentItem(), "railBots")->property("highlighted").toBool());
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "sidebarProjects"), "clicked"));
+        QTRY_COMPARE(item(window->contentItem(), "paneTitle")->property("text").toString(), QString("Projects"));
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "railBots"), "clicked"));
+        QTRY_COMPARE(item(window->contentItem(), "paneTitle")->property("text").toString(), QString("Bots"));
         QVERIFY(item(window->contentItem(), "jobsPlace")->isVisible() && item(window->contentItem(), "artifactsPlace")->isVisible());
         QVERIFY(!item(window->contentItem(), "briefsPlace"));
         QVERIFY(item(window->contentItem(), "settingsPlace")->y() > item(window->contentItem(), "railMore")->y());
@@ -9763,9 +9776,10 @@ private slots:
         QTRY_VERIFY(backend.jobs()->shown());
         QTRY_VERIFY(!pane->isVisible());
         QVERIFY(item(window->contentItem(), "jobsPlace")->property("highlighted").toBool());
-        QVERIFY(!item(window->contentItem(), "railChats")->property("highlighted").toBool());
-        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "railChats"), "clicked"));
+        QVERIFY(!item(window->contentItem(), "railBots")->property("highlighted").toBool());
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "sidebarChats"), "clicked"));
         QTRY_VERIFY(!backend.jobs()->shown() && pane->isVisible());
+        QCOMPARE(item(window->contentItem(), "paneTitle")->property("text").toString(), QString("Chats"));
 
         // More lists every page with a pin; pinned, Briefs joins the rail after Files and stays in settings.json.
         openFromMore(window, "briefs");
@@ -9797,7 +9811,7 @@ private slots:
 
         QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "settingsPlace"), "clicked"));
         QTRY_VERIFY(backend.settings()->shown() && !pane->isVisible());
-        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "railChats"), "clicked"));
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "railBots"), "clicked"));
         QTRY_VERIFY(!backend.settings()->shown() && pane->isVisible());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
@@ -9853,6 +9867,7 @@ private slots:
         // Bots, Group chats and Chats each fold away, and stay folded in settings.json. The pages are on the rail.
         QVERIFY(!item(window->contentItem(), "placesSection"));
         QVERIFY(item(window->contentItem(), "jobsPlace")->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "sidebarChats"), "clicked"));
         QMetaObject::invokeMethod(item(window->contentItem(), "foldChats"), "clicked");
         QTRY_VERIFY(!item(window->contentItem(), "sessionList")->isVisible());
         QVERIFY(!item(window->contentItem(), "sessionSearch")->isVisible());
@@ -9864,6 +9879,7 @@ private slots:
         }
         QMetaObject::invokeMethod(item(window->contentItem(), "foldChats"), "clicked");
         QTRY_VERIFY(item(window->contentItem(), "sessionList")->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "railBots"), "clicked"));
         QMetaObject::invokeMethod(item(window->contentItem(), "foldBots"), "clicked");
         QTRY_VERIFY(!item(window->contentItem(), "botsSection")->isVisible());
         QMetaObject::invokeMethod(item(window->contentItem(), "foldBots"), "clicked");
@@ -9871,6 +9887,7 @@ private slots:
         // Recent: the pinned chat first, then by date.
         QCOMPARE(drawn().first(), QString("Pinned:plan"));
         // Group By › Bot, from the menu: each bot's chats under its name.
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "sidebarChats"), "clicked"));
         QMetaObject::invokeMethod(item(window->contentItem(), "chatsViewButton"), "clicked");
         QObject *byBot = nullptr;
         QTRY_VERIFY((byBot = window->findChild<QObject *>("chatsGroup-bot")));
@@ -10000,6 +10017,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(backend.chatId() == "board" && backend.ready() && backend.chatTabs()->find("board"), 5000);
         QVERIFY(backend.chatTabs()->find("paper"));
         // Its place in a chat's own menu.
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "sidebarChats"), "clicked"));
         QTRY_VERIFY(item(window->contentItem(), "sessionRow-0"));
         QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "sessionRow-0"), "showMenu", Q_ARG(QVariant, 10), Q_ARG(QVariant, 10)));
         auto *rowMenu = window->findChild<QObject *>("sessionMenu");
@@ -10062,6 +10080,7 @@ private slots:
         QVERIFY(pane && title);
         QVERIFY(pane->isVisible()); // room for both at the window's size
         QVERIFY(!title->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "sidebarChats"), "clicked"));
         QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "sessionRow-1"), 5000);
 
         // A press opens the chat, which goes by its name in the header.
@@ -10094,11 +10113,13 @@ private slots:
         QTest::keyClick(window, Qt::Key_N, Qt::ControlModifier);
         QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && backend.messages()->count() == 0, 5000);
         QCOMPARE(title->property("text").toString(), QString("· New chat"));
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "railBots"), "clicked"));
         QMetaObject::invokeMethod(item(window->contentItem(), "botRow-0"), "clicked");
         QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && backend.onBotChat(), 5000);
         QVERIFY(!title->isVisible());
 
         // A row's menu renames it, and a delete is asked about first.
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "sidebarChats"), "clicked"));
         auto *first = item(window->contentItem(), "sessionRow-0");
         QVERIFY(first);
         QVERIFY(QMetaObject::invokeMethod(first, "showMenu", Q_ARG(QVariant, 10), Q_ARG(QVariant, 10)));
@@ -10147,6 +10168,7 @@ private slots:
         item(window->contentItem(), "composer")->forceActiveFocus();
 
         // A bot's menu pins it: a tile at the top.
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "railBots"), "clicked"));
         auto *botRow = item(window->contentItem(), "botRow-1");
         QVERIFY(botRow);
         auto *botMenu = window->findChild<QObject *>("botMenu");
@@ -17195,6 +17217,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(backend.bots()->count(), 2, 5000);
         QTRY_COMPARE(backend.sessions()->count(), 2);
 
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "sidebarChats"), "clicked"));
         QTRY_VERIFY(item(window->contentItem(), "sessionBotChips") && item(window->contentItem(), "sessionBotChips")->isVisible());
         auto *research = item(window->contentItem(), "sessionBotChip-research");
         QTRY_VERIFY(research && research->isVisible());
@@ -17998,7 +18021,7 @@ private slots:
         QTRY_VERIFY(item(window->contentItem(), "projectRow-0") && item(window->contentItem(), "projectRow-0")->isVisible());
         // Back on Chats, every chat shows.
         QMetaObject::invokeMethod(item(window->contentItem(), "sidebarChats"), "clicked");
-        QTRY_VERIFY(chatsSide->isVisible());
+        QTRY_VERIFY(item(window->contentItem(), "sessionList")->isVisible() && !chatsSide->isVisible());
         QTRY_COMPARE(backend.sessions()->count(), 2);
 
         // A chat's menu moves it, after asking.
@@ -18178,6 +18201,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(backend.projects()->model()->count(), 1, 5000);
         QTRY_COMPARE(backend.sessions()->count(), 7);
 
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "sidebarChats"), "clicked"));
         backend.setGroupByProject(true);
         QTRY_COMPARE(backend.sessions()->count(), 6);
         QQuickItem *more = nullptr;
@@ -23112,6 +23136,7 @@ private slots:
         QVERIFY(siteRow >= 0);
 
         // A chat's menu offers Files and Changes, opening that chat's folder in the workspace, Back to the chat.
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "sidebarChats"), "clicked"));
         auto *row = item(window->contentItem(), "sessionRow-" + QString::number(siteRow));
         QVERIFY(row);
         QVERIFY(QMetaObject::invokeMethod(row, "showMenu", Q_ARG(QVariant, 10), Q_ARG(QVariant, 10)));

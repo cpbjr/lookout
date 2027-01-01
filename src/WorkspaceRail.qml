@@ -4,13 +4,15 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// HQ's rail (WorkspaceRail): Chats first, the pinned pages under it, More for every page with a pin for each, and
+// HQ's rail (WorkspaceRail): Bots, Chats (HQ's Sessions) and Projects first, the pinned pages under it, More for every page with a pin for each, and
 // Settings at the foot. A pin's right-click menu moves it or takes it off.
 Rectangle {
     id: rail
     objectName: "workspaceRail"
-    // The chats side, with no page over it.
-    signal chatsAsked()
+    // The panel beside the rail shows `side` ("bots", "chats" or "projects"), with no page over it.
+    signal sideAsked(string side)
+    // Which side the panel shows now.
+    property string side: "bots"
     // Any other place opened: the window closes an overlaid sidebar and gives the composer the keyboard.
     signal opened()
     implicitWidth: 56
@@ -118,12 +120,27 @@ Rectangle {
         anchors.rightMargin: 1
         spacing: 6
 
+        // HQ's first two, Bots and Sessions, and Projects: each shows its panel beside the chat.
         RailButton {
-            objectName: "railChats"
-            iconName: "message-circle"
+            objectName: "railBots"
+            iconName: "bot"
+            label: qsTr("Bots")
+            highlighted: !win.pageOpen && rail.side === "bots"
+            onClicked: rail.sideAsked("bots")
+        }
+        RailButton {
+            objectName: "sidebarChats"
+            iconName: "history"
             label: qsTr("Chats")
-            highlighted: !win.pageOpen
-            onClicked: rail.chatsAsked()
+            highlighted: !win.pageOpen && rail.side === "chats"
+            onClicked: rail.sideAsked("chats")
+        }
+        RailButton {
+            objectName: "sidebarProjects"
+            iconName: "folder"
+            label: qsTr("Projects")
+            highlighted: !win.pageOpen && rail.side === "projects"
+            onClicked: rail.sideAsked("projects")
         }
         Rectangle {
             Layout.alignment: Qt.AlignHCenter

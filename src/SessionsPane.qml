@@ -12,8 +12,9 @@ Rectangle {
     signal opened()
     // Hidden bots are folded away until asked for, for this run.
     property bool showHiddenBots: false
-    // Which side of the switch shows: "chats" or "projects".
-    property string side: "chats"
+    // What the panel shows, as the rail picks it: "bots" (the bots and group chats, HQ's Bots panel), "chats" (every
+    // chat, HQ's Sessions) or "projects" (each project's chats).
+    property string side: "bots"
     // The open project's Default Bot, or empty when New chat should ask (see ProjectList::resolvedDefaultBot).
     property string hereDefaultBot: {
         backend.projects.settingsRevision
@@ -62,7 +63,12 @@ Rectangle {
     // So is deleting a group chat, which goes for every device.
     signal groupDeleteAsked(string roomKey, string name)
     color: theme.background
-    function focusSearch() { search.forceActiveFocus(); search.selectAll() }
+    function focusSearch() {
+        if (pane.side !== "chats")
+            pane.showSide("chats")
+        search.forceActiveFocus()
+        search.selectAll()
+    }
     // Ctrl+K's "Search what was said": the chats side, searching for `text`.
     function searchFor(text) {
         if (pane.side !== "chats")
@@ -93,35 +99,14 @@ Rectangle {
 
         RowLayout {
             Layout.fillWidth: true
-            // HQ's switch: Chats (the bots, group chats and every chat) or Projects (each project's chats).
-            Row {
+            // The panel's title, as HQ's: the rail picks Bots, Chats or Projects.
+            Label {
+                objectName: "paneTitle"
                 Layout.fillWidth: true
-                spacing: 4
-                Repeater {
-                    model: [{ key: "chats", label: qsTr("Chats") }, { key: "projects", label: qsTr("Projects") }]
-                    delegate: AbstractButton {
-                        id: sideButton
-                        required property var modelData
-                        readonly property bool chosen: pane.side === modelData.key
-                        objectName: modelData.key === "chats" ? "sidebarChats" : "sidebarProjects"
-                        height: 30
-                        leftPadding: 12
-                        rightPadding: 12
-                        Accessible.name: modelData.label
-                        onClicked: pane.showSide(modelData.key)
-                        background: Rectangle {
-                            radius: height / 2
-                            color: sideButton.chosen ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.16) : "transparent"
-                        }
-                        contentItem: Label {
-                            text: sideButton.modelData.label
-                            font.pixelSize: 15
-                            font.bold: true
-                            color: sideButton.chosen ? theme.accent : theme.colors.muted
-                            verticalAlignment: Text.AlignVCenter
-                        }
-                    }
-                }
+                text: pane.side === "bots" ? qsTr("Bots") : pane.side === "projects" ? qsTr("Projects") : qsTr("Chats")
+                font.pixelSize: 17
+                font.bold: true
+                elide: Text.ElideRight
             }
             Button {
                 objectName: "chatsMoreButton"
@@ -161,15 +146,13 @@ Rectangle {
             }
         }
 
-        // The Chats side: bots and group chats, over every chat. The pages are on the rail beside it.
+        // The Bots side: the bots and group chats, the whole height. The chats and the pages are on the rail beside it.
         Flickable {
             id: sideScroll
             objectName: "chatsSideScroll"
             Layout.fillWidth: true
-            visible: pane.side === "chats"
-            // Pages, bots and group chats scroll on their own once they'd take more than half the pane from the chats.
-            Layout.preferredHeight: pane.folded("chats") ? contentHeight : Math.min(contentHeight, Math.max(160, pane.height * 0.55))
-            Layout.maximumHeight: pane.folded("chats") ? Number.POSITIVE_INFINITY : Math.max(160, pane.height * 0.55)
+            Layout.fillHeight: true
+            visible: pane.side === "bots"
             contentWidth: width
             contentHeight: chatsSide.implicitHeight
             clip: true
@@ -1142,7 +1125,7 @@ Rectangle {
                 width: ListView.view.width
                 // A flat run (a project's Sort: Newest) has no heading.
                 visible: section.length > 0
-                height: visible ? implicitHeight : 0
+                height: section.length > 0 ? implicitHeight : 0
                 topPadding: 12
                 bottomPadding: 4
                 text: section
