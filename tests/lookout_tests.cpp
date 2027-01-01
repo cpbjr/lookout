@@ -13868,6 +13868,25 @@ private slots:
         QCoreApplication::removeTranslator(&translator);
     }
 
+    void modelPickInANewChatSendsGenerationZero() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/fence", {{"on", true}, {"generation", 0}});
+        Backend backend;
+        QSignalSpy notices(&backend, &Backend::notice);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QVERIFY(backend.newChat());
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 5000);
+        QVERIFY(backend.switchModel("gpt-5.5", "openai-codex"));
+        QTRY_VERIFY_WITH_TIMEOUT(notices.count() >= 2, 5000);
+        QCOMPARE(notices.last().first().toString(), QString("Model changed to GPT-5.5."));
+        const QJsonObject pick = gateway.state().value("mutates").toArray().last().toObject();
+        QVERIFY(pick.contains("expected_generation"));
+        QCOMPARE(pick.value("expected_generation").toInt(), 0);
+        QCOMPARE(backend.model(), QString("gpt-5.5"));
+    }
+
     void windowShowsModelPrices() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");

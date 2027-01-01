@@ -4022,6 +4022,8 @@ void Backend::leaveGateway() {
     m_reasoning.clear();
     m_fast = false;
     m_switching = false;
+    m_revision = 0;
+    m_generation = 0;
     m_catalog.clear();
     m_catalogRaw.clear();
     m_modelsError.clear();
@@ -6396,8 +6398,8 @@ void Backend::mutateModel(const QJsonObject &payload, const QString &id, const Q
                            {"expected_revision", m_revision},
                            {"operation", QStringLiteral("model")},
                            {"payload", payload}};
-        if (m_generation > 0)
-            params.insert(QStringLiteral("expected_generation"), m_generation);
+        // Hermes requires expected_generation for a model pick, even when the new chat's is 0.
+        params.insert(QStringLiteral("expected_generation"), m_generation);
         m_client.call(QStringLiteral("session.mutate"), params,
                       [this, payload, id, provider, label, beforeModel, beforeProvider, attempt, failed](
                           const QJsonValue &value, const QJsonObject &error) {
