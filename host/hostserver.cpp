@@ -108,16 +108,11 @@ bool HostServer::start(quint16 port, QString *error) {
     if (m_store.bots().isEmpty())
         m_store.saveBot({QStringLiteral("default"), QStringLiteral("Lookout"), QStringLiteral("openai"),
                          QStringLiteral("http://127.0.0.1:11434/v1"), QStringLiteral("llama3.2")});
-    // Jobs missed while this program was off run at their next time, not all at once now.
-    const qint64 now = QDateTime::currentSecsSinceEpoch();
-    for (HostStore::Job j : m_store.jobs())
-        if (j.enabled && j.next > 0 && j.next < now - 60) {
-            j.next = nextRun(j.schedule, QDateTime::currentDateTime()).toSecsSinceEpoch();
-            m_store.saveJob(j);
-        }
+    // A job missed while this program was off runs once, soon after it starts, as HQ's do; then at its times again.
     m_clock = new QTimer(this);
     connect(m_clock, &QTimer::timeout, this, &HostServer::cronTick);
     m_clock->start(20000);
+    QTimer::singleShot(2000, this, &HostServer::cronTick);
     // This computer only.
     if (!m_server.listen(QHostAddress::LocalHost, port)) {
         *error = m_server.errorString();

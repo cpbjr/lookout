@@ -989,17 +989,20 @@ private slots:
         // Another Bot's job isn't this one's.
         QCOMPARE(call("GET", "/api/cron/jobs/" + id + "?profile=research").first, 404);
 
-        // A run missed while the host was off waits for its next time, not now.
+        // A run missed while the host was off runs once when it's back, as HQ's do, however many times it missed.
         HostStore::Job missed = *host->store().job(id);
-        missed.next = double(QDateTime::currentSecsSinceEpoch() - 3600);
+        missed.next = double(QDateTime::currentSecsSinceEpoch() - 3 * 86400);
         host->store().saveJob(missed);
         host.reset();
         auto again = std::make_unique<HostServer>(dir.path() + "/host");
         again->setSecrets(&hostSecrets);
         again->setBotsHome(dir.path() + "/Bots");
         QVERIFY2(again->start(0, &error), qPrintable(error));
+        QTRY_COMPARE_WITH_TIMEOUT(again->store().jobRuns(id, 10).size(), 3, 10000);
         QVERIFY(again->store().job(id)->next > QDateTime::currentSecsSinceEpoch());
-        QCOMPARE(again->store().jobRuns(id, 10).size(), 2);
+        QTest::qWait(500);
+        QCOMPARE(again->store().jobRuns(id, 10).size(), 3);
+        QTRY_VERIFY_WITH_TIMEOUT(!again->store().job(id)->lastStatus.isEmpty() && again->store().jobRuns(id, 1).size() == 1, 10000);
         host = std::move(again);
         QCOMPARE(call("DELETE", "/api/cron/jobs/" + id + "?profile=default").first, 200);
         QVERIFY(!host->store().job(id));

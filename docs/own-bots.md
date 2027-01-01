@@ -70,8 +70,8 @@ Bot settings, never from a message. Requests expire after 30 minutes, and silenc
   is a cron line or "every" minutes or hours, five minutes at least. The host's clock looks every 20 seconds and sets a
   job's next time before it starts the run, so a long run never starts twice. A run is a hidden chat of the job's Bot,
   answered as any chat is: a command or a change still waits for your yes on the card. Nothing is sent elsewhere; the
-  answer is in the job's run history. A run missed while the host was off waits for its next time instead of starting
-  at once. `ownBotsRunScheduledJobs` covers it. Jobs run while the host runs: from when Lookout first starts it until you log out, or from login with its unit.
+  answer is in the job's run history. A job missed while the host was off runs once when it's back, however many times
+  it was missed, as HQ's do. `ownBotsRunScheduledJobs` covers it. Jobs run while the host runs: from when Lookout first starts it until you log out, or from login with its unit.
 - In too: `lookout-host.service`, installed beside Lookout's unit. Once the host's folder exists (you've run Bots on
   this computer), `lookout setup` offers to enable it, so the host starts at login and jobs run with Lookout closed;
   `lookout teardown` disables it. `setupAndTeardownTakeBackWhatTheyAdd` covers both.
