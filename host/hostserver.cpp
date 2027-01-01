@@ -108,6 +108,16 @@ bool HostServer::start(quint16 port, QString *error) {
     if (m_store.bots().isEmpty())
         m_store.saveBot({QStringLiteral("default"), QStringLiteral("Lookout"), QStringLiteral("openai"),
                          QStringLiteral("http://127.0.0.1:11434/v1"), QStringLiteral("llama3.2")});
+    // Jobs missed while this program was off run at their next time, not all at once now.
+    const qint64 now = QDateTime::currentSecsSinceEpoch();
+    for (HostStore::Job j : m_store.jobs())
+        if (j.enabled && j.next > 0 && j.next < now - 60) {
+            j.next = nextRun(j.schedule, QDateTime::currentDateTime()).toSecsSinceEpoch();
+            m_store.saveJob(j);
+        }
+    m_clock = new QTimer(this);
+    connect(m_clock, &QTimer::timeout, this, &HostServer::cronTick);
+    m_clock->start(20000);
     // This computer only.
     if (!m_server.listen(QHostAddress::LocalHost, port)) {
         *error = m_server.errorString();
@@ -297,6 +307,8 @@ void HostServer::http(QTcpSocket *socket, const QByteArray &method, const QStrin
         }
         return respond(socket, 405, {{"detail", "Method not allowed"}});
     }
+    if (path.startsWith(u"/api/cron/"))
+        return cron(socket, method, path, query, json);
     // A Bot's model and key, from Lookout's Bots on this computer sheet. The key is never sent back.
     if (path == u"/api/host/bot") {
         const QString name = (method == "GET" ? query.queryItemValue(QStringLiteral("name")) : json.value("name").toString()).trimmed();
@@ -452,6 +464,13 @@ void HostServer::sendText(QTcpSocket *socket, const QByteArray &text) {
 }
 
 void HostServer::emitEvent(const QString &type, const QString &session, const QJsonObject &payload) {
+    // A job's run ends when its chat stops running; what went wrong on the way is its error.
+    if (m_jobRuns.contains(session)) {
+        if (type == u"error")
+            m_jobErrors.insert(session, payload.value("message").toString());
+        else if (type == u"session.info" && !payload.value("running").toBool(true))
+            QMetaObject::invokeMethod(this, [this, session] { jobEnded(session); }, Qt::QueuedConnection);
+    }
     const QByteArray text = QJsonDocument(QJsonObject{{"jsonrpc", "2.0"}, {"method", "event"},
                                                       {"params", QJsonObject{{"type", type}, {"session_id", session}, {"payload", payload}}}})
                                 .toJson(QJsonDocument::Compact);

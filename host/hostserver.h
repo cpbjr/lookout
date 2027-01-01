@@ -16,6 +16,8 @@
 #include <QPointer>
 #include <QSet>
 #include <QTcpServer>
+#include <QTimer>
+#include <QUrlQuery>
 
 class QTcpSocket;
 
@@ -111,4 +113,19 @@ private:
     QString m_botsHome;
     QHash<QString, QString> m_apps;
     void answerWithApp(const QString &chat, const HostStore::Bot &bot);
+
+    // Scheduled jobs (hostcron.cpp): Hermes' /api/cron routes, the clock that starts them, and each run's end.
+    void cron(QTcpSocket *socket, const QByteArray &method, const QString &path, const QUrlQuery &query, const QJsonObject &json);
+    QJsonObject jobJson(const HostStore::Job &job) const;
+    void cronTick();
+    void runJob(const QString &id);
+    void jobEnded(const QString &chat);
+    QTimer *m_clock = nullptr;
+    QHash<QString, QString> m_jobRuns;   // chat -> job, while it runs
+    QHash<QString, QString> m_jobErrors; // chat -> what went wrong, while it runs
+public:
+    // When a cron line or "every 30m" fires next after `after`; invalid for anything else.
+    static QDateTime nextRun(const QString &schedule, const QDateTime &after);
+    // How often the clock looks (tests make it quicker).
+    void setClockInterval(int ms);
 };

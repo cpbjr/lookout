@@ -112,6 +112,21 @@ bool HostStore::open(const QString &file, QString *error) {
             }
         d.commit();
     }
+    if (version < 5) {
+        if (version == 4 && QFileInfo(file).size() > 0)
+            QFile::copy(file, file + QStringLiteral(".v4"));
+        d.transaction();
+        for (const QString &s : {QStringLiteral("CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, bot TEXT NOT NULL, name TEXT, prompt TEXT, "
+                                                "schedule TEXT, model TEXT, provider TEXT, enabled INTEGER DEFAULT 1, created REAL, next_run REAL, "
+                                                "last_run REAL, last_status TEXT, last_error TEXT)"),
+                                 QStringLiteral("ALTER TABLE chats ADD COLUMN job_id TEXT"), QStringLiteral("PRAGMA user_version = 5")})
+            if (!q.exec(s)) {
+                *error = q.lastError().text();
+                d.rollback();
+                return false;
+            }
+        d.commit();
+    }
     return true;
 }
 
@@ -149,6 +164,85 @@ QList<HostStore::Allowed> HostStore::allowed() const {
     if (q.exec(QStringLiteral("SELECT bot, tool, what, created FROM always_allowed ORDER BY created DESC")))
         while (q.next())
             out << Allowed{q.value(0).toString(), q.value(1).toString(), q.value(2).toString(), q.value(3).toDouble()};
+    return out;
+}
+
+namespace {
+HostStore::Job jobOf(const QSqlQuery &q) {
+    HostStore::Job j;
+    j.id = q.value(0).toString();
+    j.bot = q.value(1).toString();
+    j.name = q.value(2).toString();
+    j.prompt = q.value(3).toString();
+    j.schedule = q.value(4).toString();
+    j.model = q.value(5).toString();
+    j.provider = q.value(6).toString();
+    j.enabled = q.value(7).toBool();
+    j.created = q.value(8).toDouble();
+    j.next = q.value(9).toDouble();
+    j.last = q.value(10).toDouble();
+    j.lastStatus = q.value(11).toString();
+    j.lastError = q.value(12).toString();
+    return j;
+}
+const char *JobColumns = "id, bot, name, prompt, schedule, model, provider, enabled, created, next_run, last_run, last_status, last_error";
+} // namespace
+
+QList<HostStore::Job> HostStore::jobs(const QString &bot) const {
+    QSqlQuery q(db());
+    q.prepare(QStringLiteral("SELECT %1 FROM jobs %2 ORDER BY created").arg(QLatin1String(JobColumns), bot.isEmpty() ? QString() : QStringLiteral("WHERE bot = ?")));
+    if (!bot.isEmpty())
+        q.addBindValue(bot);
+    QList<Job> out;
+    if (q.exec())
+        while (q.next())
+            out << jobOf(q);
+    return out;
+}
+
+std::optional<HostStore::Job> HostStore::job(const QString &id) const {
+    QSqlQuery q(db());
+    q.prepare(QStringLiteral("SELECT %1 FROM jobs WHERE id = ?").arg(QLatin1String(JobColumns)));
+    q.addBindValue(id);
+    if (q.exec() && q.next())
+        return jobOf(q);
+    return std::nullopt;
+}
+
+bool HostStore::saveJob(const Job &j) {
+    QSqlQuery q(db());
+    q.prepare(QStringLiteral("INSERT OR REPLACE INTO jobs (%1) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").arg(QLatin1String(JobColumns)));
+    for (const QVariant &v : {QVariant(j.id), QVariant(j.bot), QVariant(j.name), QVariant(j.prompt), QVariant(j.schedule), QVariant(j.model),
+                              QVariant(j.provider), QVariant(j.enabled ? 1 : 0), QVariant(j.created), QVariant(j.next), QVariant(j.last),
+                              QVariant(j.lastStatus), QVariant(j.lastError)})
+        q.addBindValue(v);
+    return q.exec();
+}
+
+bool HostStore::removeJob(const QString &id) {
+    QSqlQuery q(db());
+    q.prepare(QStringLiteral("DELETE FROM jobs WHERE id = ?"));
+    q.addBindValue(id);
+    return q.exec();
+}
+
+void HostStore::setChatJob(const QString &chat, const QString &job) {
+    QSqlQuery q(db());
+    q.prepare(QStringLiteral("UPDATE chats SET job_id = ? WHERE id = ?"));
+    q.addBindValue(job);
+    q.addBindValue(chat);
+    q.exec();
+}
+
+QJsonArray HostStore::jobRuns(const QString &job, int limit) const {
+    QSqlQuery q(db());
+    q.prepare(QStringLiteral("SELECT id FROM chats WHERE job_id = ? ORDER BY started DESC LIMIT ?"));
+    q.addBindValue(job);
+    q.addBindValue(limit);
+    QJsonArray out;
+    if (q.exec())
+        while (q.next())
+            out << chat(q.value(0).toString());
     return out;
 }
 
@@ -210,7 +304,7 @@ QJsonObject HostStore::chat(const QString &id) const {
     QSqlQuery q(db());
     q.prepare(QStringLiteral("SELECT c.id, c.profile, c.title, c.hidden, c.archived, c.pinned, c.started, c.last_active, "
                              "(SELECT COUNT(*) FROM rows r WHERE r.chat_id = c.id), "
-                             "(SELECT content FROM rows r WHERE r.chat_id = c.id AND r.role = 'user' ORDER BY r.id LIMIT 1), b.model "
+                             "(SELECT content FROM rows r WHERE r.chat_id = c.id AND r.role = 'user' ORDER BY r.id LIMIT 1), b.model, c.job_id "
                              "FROM chats c LEFT JOIN bots b ON b.name = c.profile WHERE c.id = ?"));
     q.addBindValue(id);
     if (!q.exec() || !q.next())
@@ -220,7 +314,7 @@ QJsonObject HostStore::chat(const QString &id) const {
             {"hidden", q.value(3).toBool()}, {"archived", q.value(4).toBool()}, {"pinned", q.value(5).toBool()},
             {"started_at", q.value(6).toDouble()}, {"last_active", q.value(7).toDouble()}, {"ended_at", QJsonValue()},
             {"message_count", q.value(8).toInt()}, {"tool_call_count", 0}, {"preview", preview.isEmpty() ? QJsonValue() : preview},
-            {"source", "desktop"}, {"model", q.value(10).toString()}, {"is_default_profile", q.value(1).toString() == u"default"},
+            {"source", q.value(11).isNull() ? "desktop" : "cron"}, {"model", q.value(10).toString()}, {"is_default_profile", q.value(1).toString() == u"default"},
             {"unread", false}, {"cwd", QJsonValue()}, {"project_id", QJsonValue()}};
 }
 

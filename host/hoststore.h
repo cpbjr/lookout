@@ -45,8 +45,20 @@ public:
     bool allow(const QString &bot, const QString &tool, const QString &what);
     bool disallow(const QString &bot, const QString &tool, const QString &what);
     QList<Allowed> allowed() const;
+    // Scheduled jobs (docs/own-bots.md, step 4): each a Bot, a prompt and a cron line; each run a hidden chat.
+    struct Job {
+        QString id, bot, name, prompt, schedule, model, provider, lastStatus, lastError;
+        bool enabled = true;
+        double created = 0, next = 0, last = 0; // seconds since 1970, 0 for none
+    };
+    QList<Job> jobs(const QString &bot = {}) const;
+    std::optional<Job> job(const QString &id) const;
+    bool saveJob(const Job &job);
+    bool removeJob(const QString &id);
+    void setChatJob(const QString &chat, const QString &job);
+    QJsonArray jobRuns(const QString &job, int limit) const;
 
-    static constexpr int Version = 4;
+    static constexpr int Version = 5;
 
 private:
     QString m_name;

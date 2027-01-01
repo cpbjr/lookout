@@ -65,7 +65,14 @@ Bot settings, never from a message. Requests expire after 30 minutes, and silenc
   card, and its other questions are refused as HQ 2 refuses them. Its thread ends with its process, so each turn hands
   it the recent chat, as does a chat that moves between providers. Not installed is said in words.
   `ownBotsRunClaudeCodeAndCodex` covers both with stand-ins for the two apps.
-- Next: the systemd unit beside Lookout's, so jobs run with Lookout closed; then step 4.
+- Step 4a is in: scheduled jobs. The host answers Hermes' `/api/cron` routes as Lookout's Jobs page uses them (list,
+  New Job, edit, Pause and Resume, Run Now, Delete and the run history), kept in `host.db` (store version 5). A schedule
+  is a cron line or "every" minutes or hours, five minutes at least. The host's clock looks every 20 seconds and sets a
+  job's next time before it starts the run, so a long run never starts twice. A run is a hidden chat of the job's Bot,
+  answered as any chat is: a command or a change still waits for your yes on the card. Nothing is sent elsewhere; the
+  answer is in the job's run history. A run missed while the host was off waits for its next time instead of starting
+  at once. `ownBotsRunScheduledJobs` covers it. Jobs run while the host runs, which is while Lookout is open for now.
+- Next: the systemd unit beside Lookout's, so jobs run with Lookout closed; then the rest of step 4.
 
 ## Order of work
 

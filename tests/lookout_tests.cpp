@@ -903,6 +903,108 @@ private slots:
 
     // A Bot on this computer uses tools: reading in its folder needs no yes; writing, running and fetching ask with
     // Lookout's own approval card, and a no is final. A path out of its folder is refused.
+    // Scheduled jobs for Bots on this computer: Hermes' /api/cron routes, the host's clock that starts them, and each
+    // run a hidden chat of the Bot, in its run history; a missed run waits for its next time.
+    void ownBotsRunScheduledJobs() {
+        // When a schedule fires next: a cron line, or "every" minutes or hours (five minutes at least).
+        const QDateTime at(QDate(2027, 1, 4), QTime(8, 30), QTimeZone::systemTimeZone());
+        QCOMPARE(HostServer::nextRun("every 30m", at), at.addSecs(1800));
+        QCOMPARE(HostServer::nextRun("Every 2 hours", at), at.addSecs(7200));
+        QVERIFY(!HostServer::nextRun("every 1m", at).isValid());
+        QCOMPARE(HostServer::nextRun("0 9 * * *", at).time(), QTime(9, 0));
+        QVERIFY(!HostServer::nextRun("whenever", at).isValid());
+
+        QTcpServer probe;
+        QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
+        const quint16 modelPort = probe.serverPort();
+        probe.close();
+        QProcess model;
+        model.start("python3", {QFINDTESTDATA("fixtures/gateways/fake-model.py"), "--port", QString::number(modelPort)});
+        QVERIFY(model.waitForStarted());
+        const auto cleanup = qScopeGuard([&] { model.kill(); model.waitForFinished(); });
+        QTRY_VERIFY_WITH_TIMEOUT([&] { QTcpSocket s; s.connectToHost(QHostAddress::LocalHost, modelPort); return s.waitForConnected(200); }(), 5000);
+        QTemporaryDir dir;
+        auto host = std::make_unique<HostServer>(dir.path() + "/host");
+        MemorySecretStore hostSecrets;
+        host->setSecrets(&hostSecrets);
+        host->setBotsHome(dir.path() + "/Bots");
+        QString error;
+        QVERIFY2(host->start(0, &error), qPrintable(error));
+        host->store().saveBot({"default", "Lookout", "openai", QString("http://127.0.0.1:%1/v1").arg(modelPort), "fixture"});
+        QNetworkAccessManager network;
+        const auto call = [&](const QByteArray &method, const QString &path, const QJsonObject &body = {}) {
+            QNetworkRequest request(QUrl(QString("http://127.0.0.1:%1%2").arg(host->port()).arg(path)));
+            request.setRawHeader("Authorization", "Bearer " + host->password().toLatin1());
+            request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+            QNetworkReply *reply = network.sendCustomRequest(request, method, body.isEmpty() ? QByteArray() : QJsonDocument(body).toJson());
+            QSignalSpy done(reply, &QNetworkReply::finished);
+            done.wait(5000);
+            const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            const QJsonObject answer = QJsonDocument::fromJson(reply->readAll()).object();
+            reply->deleteLater();
+            return std::make_pair(status, answer);
+        };
+
+        // Made as Lookout's Jobs page makes one; a schedule it can't read is refused with words.
+        QCOMPARE(call("POST", "/api/cron/jobs?profile=default", {{"prompt", "Say hello"}, {"schedule", "whenever"}}).first, 400);
+        auto [made, job] = call("POST", "/api/cron/jobs?profile=default", {{"prompt", "Say hello"}, {"schedule", "every 30m"}, {"name", "Hello"}});
+        QCOMPARE(made, 200);
+        const QString id = job.value("id").toString();
+        QVERIFY(!id.isEmpty());
+        QCOMPARE(job.value("state").toString(), QString("scheduled"));
+        QVERIFY(!job.value("next_run_at").toString().isEmpty());
+        const auto listed = call("GET", "/api/cron/jobs?profile=default").second.value("jobs").toArray();
+        QCOMPARE(listed.size(), 1);
+        QVERIFY(Jobs::jobFromJson(listed.at(0)).has_value());
+        QCOMPARE(Jobs::jobFromJson(listed.at(0))->name, QString("Hello"));
+
+        // Run Now: a hidden chat of the Bot answers the prompt, and the run history has it.
+        QCOMPARE(call("POST", "/api/cron/jobs/" + id + "/trigger?profile=default").first, 200);
+        QTRY_VERIFY_WITH_TIMEOUT(host->store().job(id)->lastStatus == "ok", 10000);
+        const auto runs = call("GET", "/api/cron/jobs/" + id + "/runs?profile=default").second.value("runs").toArray();
+        QCOMPARE(runs.size(), 1);
+        QCOMPARE(runs.at(0).toObject().value("source").toString(), QString("cron"));
+        QVERIFY(host->store().chat(runs.at(0).toObject().value("id").toString()).value("hidden").toBool());
+        const QJsonArray rows = host->store().rows(runs.at(0).toObject().value("id").toString(), 50, 0, false);
+        QVERIFY(QJsonDocument(rows).toJson().contains("You said: Say hello"));
+
+        // The clock starts a job once its time comes, and sets the next time first.
+        HostStore::Job due = *host->store().job(id);
+        due.next = double(QDateTime::currentSecsSinceEpoch() - 5);
+        host->store().saveJob(due);
+        host->setClockInterval(100);
+        QTRY_COMPARE_WITH_TIMEOUT(host->store().jobRuns(id, 10).size(), 2, 10000);
+        QVERIFY(host->store().job(id)->next > QDateTime::currentSecsSinceEpoch() + 60);
+        QTRY_VERIFY_WITH_TIMEOUT(!call("GET", "/api/cron/jobs/" + id + "?profile=default").second.value("state").toString().contains("running"), 10000);
+
+        // Pause and Resume; a paused job has no next time and doesn't run.
+        QCOMPARE(call("POST", "/api/cron/jobs/" + id + "/pause?profile=default").second.value("state").toString(), QString("paused"));
+        QVERIFY(call("GET", "/api/cron/jobs/" + id + "?profile=default").second.value("next_run_at").isNull());
+        QCOMPARE(call("POST", "/api/cron/jobs/" + id + "/resume?profile=default").second.value("state").toString(), QString("scheduled"));
+        // Edit: only what changed; a bad schedule is refused and nothing moves.
+        QCOMPARE(call("PUT", "/api/cron/jobs/" + id + "?profile=default", {{"updates", QJsonObject{{"schedule", "never"}}}}).first, 400);
+        QCOMPARE(host->store().job(id)->schedule, QString("every 30m"));
+        QCOMPARE(call("PUT", "/api/cron/jobs/" + id + "?profile=default", {{"updates", QJsonObject{{"schedule", "0 9 * * *"}}}}).first, 200);
+        QCOMPARE(host->store().job(id)->schedule, QString("0 9 * * *"));
+        // Another Bot's job isn't this one's.
+        QCOMPARE(call("GET", "/api/cron/jobs/" + id + "?profile=research").first, 404);
+
+        // A run missed while the host was off waits for its next time, not now.
+        HostStore::Job missed = *host->store().job(id);
+        missed.next = double(QDateTime::currentSecsSinceEpoch() - 3600);
+        host->store().saveJob(missed);
+        host.reset();
+        auto again = std::make_unique<HostServer>(dir.path() + "/host");
+        again->setSecrets(&hostSecrets);
+        again->setBotsHome(dir.path() + "/Bots");
+        QVERIFY2(again->start(0, &error), qPrintable(error));
+        QVERIFY(again->store().job(id)->next > QDateTime::currentSecsSinceEpoch());
+        QCOMPARE(again->store().jobRuns(id, 10).size(), 2);
+        host = std::move(again);
+        QCOMPARE(call("DELETE", "/api/cron/jobs/" + id + "?profile=default").first, 200);
+        QVERIFY(!host->store().job(id));
+    }
+
     void ownBotsUseToolsAndAsk() {
         QTcpServer probe;
         QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
