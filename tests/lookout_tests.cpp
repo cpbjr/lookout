@@ -6040,8 +6040,9 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(find(orderName + "-status")->property("text").toString(), QString("You approved $140.39"), 8000);
         QVERIFY(!find(orderName + "-pay"));
         QVERIFY(opened.isEmpty()); // no approval page: nothing opened
-        const QString prompt = gateway.state().value("prompts").toArray().last().toObject().value("text").toString();
-        QVERIFY2(prompt.startsWith("[Hermes HQ order o-"), qPrintable(prompt));
+        // The card says approved as the order goes up; the gateway may see it a moment later.
+        const auto lastPrompt = [&] { return gateway.state().value("prompts").toArray().last().toObject().value("text").toString(); };
+        QTRY_VERIFY2_WITH_TIMEOUT(lastPrompt().startsWith("[Hermes HQ order o-"), qPrintable(lastPrompt()), 5000);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
