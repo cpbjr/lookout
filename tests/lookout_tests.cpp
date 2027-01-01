@@ -8983,6 +8983,16 @@ private slots:
         QVERIFY(!ControlServer::ask(dir.path() + "/nothing.sock", {{"command", "status"}}, 200));
     }
 
+    void openRequestAnswersBeforeOpeningTheWindow() {
+        Backend backend;
+        QSignalSpy opened(&backend, &Backend::openRequested);
+        QCOMPARE(backend.control({{"command", "open"}}).value("ok").toBool(), true);
+        // The control socket gets its answer before the window loads QML, so a slow first open
+        // never times the caller out into starting a second Lookout.
+        QCOMPARE(opened.count(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(), 1, 1000);
+    }
+
     void notifierKeepsTheCommandAsPlainText() {
         // A command can look like an option; it must stay the body, never a button's words.
         const QStringList arguments = Notifier::approvalArguments("/usr/bin/lookout", 3, "--exec rm -rf ~", "Approve once",
