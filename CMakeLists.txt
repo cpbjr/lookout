@@ -94,8 +94,9 @@ install(FILES LICENSE NOTICE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/looko
 install(CODE "
   set(LOOKOUT_BINDIR \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}\")
   configure_file(\"${CMAKE_SOURCE_DIR}/share/lookout.service.in\" \"${CMAKE_BINARY_DIR}/lookout.service\" @ONLY)
+  configure_file(\"${CMAKE_SOURCE_DIR}/share/lookout-host.service.in\" \"${CMAKE_BINARY_DIR}/lookout-host.service\" @ONLY)
   message(STATUS \"Lookout's user unit runs \${LOOKOUT_BINDIR}/lookout\")
 ")
-install(FILES ${CMAKE_BINARY_DIR}/lookout.service DESTINATION ${CMAKE_INSTALL_DATADIR}/systemd/user)
+install(FILES ${CMAKE_BINARY_DIR}/lookout.service ${CMAKE_BINARY_DIR}/lookout-host.service DESTINATION ${CMAKE_INSTALL_DATADIR}/systemd/user)
 # The bar widget, which `lookout setup` puts in ~/.config/omarchy/plugins and on the bar.
 install(DIRECTORY share/omarchy-plugin/lookout.bar DESTINATION ${CMAKE_INSTALL_DATADIR}/lookout/omarchy-plugin)

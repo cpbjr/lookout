@@ -1089,7 +1089,8 @@ Needs a model: Ollama running on this computer (`ollama serve`, with a model pul
 8. If Codex is installed and signed in: pick Codex on this computer and Save. Ask it to run `ls`: a card shows the command; Allow, and it answers with the files. It knows what was said earlier in the chat.
 9. `ls ~/.local/share/lookout/host/` shows no `token` or `keys.json`. `secret-tool search application lookout gateway "lookout-host key default"` shows the key you saved in step 2 (if you saved one). If you ran an earlier Lookout, its two files are gone after this first start.
 10. Ask the Bot to run `ls` again. The card has Approve once, Allow for This Chat, Always Allow… and Deny. Press Always Allow…: a dialog asks "Always Allow This Command?" and names the command. Press Always Allow. Ask for `ls` once more, in a new chat too: it runs with no card. Settings: Bots on this computer… lists it under Always allowed; press Remove, and the next `ls` asks again.
-11. Open Jobs from the rail with This computer as the gateway. Press New Job: prompt "Say hello", Every 15 minutes (or Custom, `every 5m`). Save: the job shows, Scheduled, with its next time. Press Run Now: it runs, and its run history shows a run whose chat says hello. Pause it: no next time. Resume: the next time is back. Edit the schedule to `0 9 * * *`: it says 9:00 AM. Delete it. (Jobs run while Lookout is open, for now.)
+11. Open Jobs from the rail with This computer as the gateway. Press New Job: prompt "Say hello", Every 15 minutes (or Custom, `every 5m`). Save: the job shows, Scheduled, with its next time. Press Run Now: it runs, and its run history shows a run whose chat says hello. Pause it: no next time. Resume: the next time is back. Edit the schedule to `0 9 * * *`: it says 9:00 AM. Delete it.
+12. Run `lookout setup`: it offers "Start Bots on this computer now and at every login" (lookout-host.service). Say yes, make a job that runs every 5 minutes, close Lookout and run `systemctl --user stop lookout`, and wait: after it's due, open Lookout, and Jobs shows a run made while it was closed. `lookout teardown` offers to stop it again.
 
 ## O76: Chat tabs (Phase 7)
 
@@ -1170,6 +1171,7 @@ If Lookout is still installed, run `lookout teardown --yes` first. Then:
 
 ```bash
 systemctl --user disable --now lookout
+systemctl --user disable --now lookout-host
 secret-tool clear application lookout gateway Fixture
 secret-tool clear application lookout gateway lookout-host
 secret-tool clear application lookout gateway "lookout-host key default"

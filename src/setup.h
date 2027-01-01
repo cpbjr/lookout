@@ -10,13 +10,16 @@
 
 // `lookout setup` and `lookout teardown`: what the package can't do for you, because it lives in your
 // own home folder. Setup adds the SUPER + SHIFT + L keybind, puts the bar widget on Omarchy's bar, and
-// starts Lookout at login; teardown takes each of them away again. Each step is shown before it runs,
+// starts Lookout at login, and Bots on this computer too once you use them, so their jobs run with Lookout closed;
+// teardown takes each of them away again. Each step is shown before it runs,
 // and only steps still needed are offered, so running either twice changes nothing the second time.
 namespace Setup {
 
 struct Environment {
     QString config;        // ~/.config, or $XDG_CONFIG_HOME
     QString pluginSource;  // the installed bar widget, share/lookout/omarchy-plugin/lookout.bar
+    // Bots on this computer's folder, ~/.local/share/lookout/host: once it's there, their program starts at login too.
+    QString hostData;
     // Runs a program and gives its exit code (-1 when it can't start).
     std::function<int(const QString &program, const QStringList &arguments)> run;
     // Whether a program is on PATH.

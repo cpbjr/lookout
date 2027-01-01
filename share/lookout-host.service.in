@@ -1,0 +1,11 @@
+[Unit]
+Description=Lookout's Bots on this computer (runs their scheduled jobs while Lookout is closed)
+After=graphical-session.target
+
+[Service]
+ExecStart=@LOOKOUT_BINDIR@/lookout-host
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

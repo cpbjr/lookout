@@ -35,7 +35,7 @@ lookout use Work         # move to another; Ctrl+G or the name in the header doe
 lookout remove-gateway Work                                     # also takes its password out of the keyring
 ```
 
-Then `lookout setup` adds what lives in your home folder: SUPER + SHIFT + L to open Lookout (in `~/.config/hypr/bindings.lua`, unless that key is taken), the bar widget on Omarchy's bar, and the `lookout.service` user unit that keeps `lookout --background` running from login. It shows each change and asks before making it; `lookout teardown` takes each one back and leaves your gateways alone. [docs/local-checks.md](docs/local-checks.md) walks through the checks that need a real Omarchy desktop.
+Then `lookout setup` adds what lives in your home folder: SUPER + SHIFT + L to open Lookout (in `~/.config/hypr/bindings.lua`, unless that key is taken), the bar widget on Omarchy's bar, and the `lookout.service` user unit that keeps `lookout --background` running from login; once you run Bots on this computer, the `lookout-host.service` unit too, so their scheduled jobs run with Lookout closed. It shows each change and asks before making it; `lookout teardown` takes each one back and leaves your gateways alone. [docs/local-checks.md](docs/local-checks.md) walks through the checks that need a real Omarchy desktop.
 
 ### As an Arch package
 

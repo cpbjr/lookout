@@ -9070,7 +9070,7 @@ private slots:
         environment.run = [&](const QString &program, const QStringList &arguments) {
             ran << (program + " " + arguments.join(' '));
             if (arguments.contains("is-enabled"))
-                return enabled ? 0 : 1;
+                return enabled && arguments.last() == "lookout.service" ? 0 : 1;
             if (arguments.contains("enable"))
                 enabled = true;
             if (arguments.contains("disable"))
@@ -9116,6 +9116,38 @@ private slots:
         steps = Setup::setupSteps(environment, &notes);
         QVERIFY(std::none_of(steps.cbegin(), steps.cend(), [](const Setup::Step &s) { return s.what.contains("SUPER + SHIFT + L"); }));
         QVERIFY(notes.join('\n').contains("already bound"));
+
+        // Once Bots on this computer have their folder, setup starts them at login too, and teardown stops them.
+        QStringList enabledUnits;
+        Setup::Environment host;
+        host.config = dir.path();
+        host.pluginSource = environment.pluginSource;
+        host.has = [](const QString &program) { return program == "systemctl"; };
+        host.run = [&](const QString &, const QStringList &arguments) {
+            const QString unit = arguments.last();
+            if (arguments.contains("is-enabled"))
+                return enabledUnits.contains(unit) || unit == "lookout.service" ? 0 : 1;
+            if (arguments.contains("enable"))
+                enabledUnits << unit;
+            if (arguments.contains("disable"))
+                enabledUnits.removeAll(unit);
+            return 0;
+        };
+        notes.clear();
+        steps = Setup::setupSteps(host, &notes);
+        QVERIFY(std::none_of(steps.cbegin(), steps.cend(), [](const Setup::Step &s) { return s.what.contains("lookout-host"); }));
+        host.hostData = dir.path() + "/lookout/host";
+        QDir().mkpath(host.hostData);
+        steps = Setup::setupSteps(host, &notes);
+        QCOMPARE(steps.size(), 1);
+        QVERIFY(steps.first().what.contains("systemctl --user enable --now lookout-host.service"));
+        QVERIFY(apply(steps));
+        QCOMPARE(enabledUnits, QStringList{"lookout-host.service"});
+        QVERIFY(Setup::setupSteps(host, &notes).isEmpty());
+        steps = Setup::teardownSteps(host, &notes);
+        QVERIFY(std::any_of(steps.cbegin(), steps.cend(), [](const Setup::Step &s) { return s.what.contains("disable --now lookout-host.service"); }));
+        QVERIFY(apply(steps));
+        QVERIFY(enabledUnits.isEmpty());
     }
 
     void aRefusedPasswordIsPostedOnce() {

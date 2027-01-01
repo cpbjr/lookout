@@ -12,6 +12,7 @@ namespace {
 
 const QString PluginId = QStringLiteral("lookout.bar");
 const QString Service = QStringLiteral("lookout.service");
+const QString HostService = QStringLiteral("lookout-host.service");
 const QString Marker = QStringLiteral("-- Lookout (added by `lookout setup`; `lookout teardown` takes it out)");
 
 QString bindingsPath(const Environment &environment) {
@@ -41,9 +42,20 @@ bool write(const QString &path, const QString &text, QString *error) {
     return true;
 }
 
-bool serviceEnabled(const Environment &environment) {
+bool serviceEnabled(const Environment &environment, const QString &service = Service) {
     return environment.run(QStringLiteral("systemctl"), {QStringLiteral("--user"), QStringLiteral("--quiet"),
-                                                         QStringLiteral("is-enabled"), Service}) == 0;
+                                                         QStringLiteral("is-enabled"), service}) == 0;
+}
+
+// A systemctl --user enable --now or disable --now step.
+Step serviceStep(const Environment &environment, const QString &what, const QString &verb, const QString &service) {
+    const auto run = environment.run;
+    return {what.arg(QStringLiteral("systemctl --user %1 --now %2").arg(verb, service)), [run, verb, service](QString *error) {
+                if (run(QStringLiteral("systemctl"), {QStringLiteral("--user"), verb, QStringLiteral("--now"), service}) == 0)
+                    return true;
+                *error = QStringLiteral("systemctl --user %1 --now %2 failed").arg(verb, service);
+                return false;
+            }};
 }
 
 } // namespace
@@ -114,6 +126,11 @@ QList<Step> setupSteps(const Environment &environment, QStringList *notes) {
                           return false;
                       }});
     }
+    // Bots on this computer, once you've used them: their jobs run at their times with Lookout closed.
+    if (environment.has(QStringLiteral("systemctl")) && !environment.hostData.isEmpty() && QFileInfo(environment.hostData).isDir()
+        && !serviceEnabled(environment, HostService))
+        steps << serviceStep(environment, QStringLiteral("Start Bots on this computer now and at every login, so their jobs run with Lookout closed (%1)"),
+                             QStringLiteral("enable"), HostService);
     return steps;
 }
 
@@ -163,6 +180,9 @@ QList<Step> teardownSteps(const Environment &environment, QStringList *notes) {
                           return false;
                       }});
     }
+    if (environment.has(QStringLiteral("systemctl")) && serviceEnabled(environment, HostService))
+        steps << serviceStep(environment, QStringLiteral("Stop Bots on this computer and no longer start them at login (%1)"),
+                             QStringLiteral("disable"), HostService);
     *notes << QStringLiteral("Your saved gateways stay, with their passwords in the keyring. "
                              "`lookout remove-gateway NAME` removes one.");
     return steps;

@@ -438,6 +438,7 @@ int setUp(bool teardown, bool yes) {
     environment.config = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
     environment.pluginSource = QDir(QCoreApplication::applicationDirPath()
                                     + QStringLiteral("/../share/lookout/omarchy-plugin/lookout.bar")).absolutePath();
+    environment.hostData = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/lookout/host");
     environment.run = [](const QString &program, const QStringList &arguments) {
         QProcess process;
         process.setProcessChannelMode(QProcess::ForwardedErrorChannel);
