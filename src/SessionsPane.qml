@@ -162,10 +162,23 @@ Rectangle {
         }
 
         // The Chats side: places, bots and group chats, over every chat.
-        ColumnLayout {
-            objectName: "chatsSide"
+        Flickable {
+            id: sideScroll
+            objectName: "chatsSideScroll"
             Layout.fillWidth: true
             visible: pane.side === "chats"
+            // Pages, bots and group chats scroll on their own once they'd take more than half the pane from the chats.
+            Layout.preferredHeight: pane.folded("chats") ? contentHeight : Math.min(contentHeight, Math.max(160, pane.height * 0.55))
+            Layout.maximumHeight: pane.folded("chats") ? Number.POSITIVE_INFINITY : Math.max(160, pane.height * 0.55)
+            contentWidth: width
+            contentHeight: chatsSide.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar { policy: sideScroll.contentHeight > sideScroll.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
+        ColumnLayout {
+            id: chatsSide
+            objectName: "chatsSide"
+            width: sideScroll.width
             spacing: 8
         FoldHeading {
             objectName: "foldPlaces"
@@ -758,6 +771,7 @@ Rectangle {
             }
         }
 
+        }
         }
 
         // The Projects side: each project, a folder on the computer running Hermes that any bot can work in, and

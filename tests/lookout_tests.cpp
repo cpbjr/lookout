@@ -21154,6 +21154,14 @@ private slots:
         // Rename… in the row's menu opens a dialog whose field has the focus and the name selected.
         auto *groupRow = item(window->contentItem(), "groupRow-0");
         QVERIFY(groupRow);
+        // The pages, bots and group chats scroll on their own: bring the row into view first.
+        if (auto *scroll = item(window->contentItem(), "chatsSideScroll")) {
+            auto *content = scroll->property("contentItem").value<QQuickItem *>();
+            const qreal top = groupRow->mapToItem(content, QPointF(0, 0)).y();
+            const qreal most = qMax(0.0, scroll->property("contentHeight").toReal() - scroll->height());
+            scroll->setProperty("contentY", qMin(most, qMax(0.0, top - 8)));
+            QTest::qWait(50);
+        }
         QTest::mouseClick(window, Qt::RightButton, Qt::NoModifier,
                           groupRow->mapToScene(QPointF(groupRow->width() / 2, groupRow->height() / 2)).toPoint());
         auto *groupMenu = window->findChild<QObject *>("groupMenu");
