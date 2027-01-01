@@ -2333,6 +2333,10 @@ void Backend::runSlash(const QString &command, bool shown) {
         runSideSlash(name, QStringLiteral("background"), arg, shown);
         return;
     }
+    if (name == QLatin1String("queue") || name == QLatin1String("q")) {
+        runQueueSlash(name, arg, shown);
+        return;
+    }
     runGatewaySlash(name, arg, command, shown);
 }
 
@@ -2419,6 +2423,167 @@ void Backend::runGatewaySlash(const QString &name, const QString &arg, const QSt
             finish(Diagnostics::failed(tr("Couldn’t run /%1: %2").arg(name, reason)));
         });
     });
+}
+
+void Backend::runQueueSlash(const QString &name, const QString &arg, bool shown) {
+    const auto say = [this, name, shown](const QString &text) {
+        if (text.isEmpty())
+            return;
+        m_messages.append(MessageModel::Message{QStringLiteral("slash"), shown ? QStringLiteral("/") + name + u'\n' + text : text, false});
+        saveCache();
+    };
+    const auto preview = [](const QString &text) {
+        const QString flat = text.simplified();
+        return flat.size() > 80 ? flat.left(80) + QStringLiteral("...") : flat;
+    };
+    const auto list = [this, &say, &preview] {
+        if (m_queue.isEmpty()) {
+            say(tr("The queue is empty."));
+            return;
+        }
+        QStringList lines;
+        int number = 1;
+        for (const QueueModel::Item &item : m_queue.items())
+            lines << QStringLiteral("%1. %2").arg(number++).arg(preview(item.text));
+        say(lines.join(u'\n'));
+    };
+    const auto enqueue = [this, &say, &preview](const QString &prompt) {
+        const QString text = prompt.trimmed();
+        if (text.isEmpty()) {
+            say(tr("Use /queue add <prompt>."));
+            return;
+        }
+        say(tr("Queued: %1").arg(preview(text)));
+        send(text, QStringLiteral("queue"));
+    };
+    const auto usage = [&say] {
+        say(tr("Type a prompt after /queue, or use list, edit N <prompt>, rm N, move A B or clear."));
+    };
+    const auto index = [](const QString &token, bool *ok) {
+        const QString t = token.trimmed();
+        bool number = !t.isEmpty();
+        for (const QChar c : t)
+            number = number && c.isDigit();
+        const int value = number ? t.toInt(ok) : 0;
+        if (!number)
+            *ok = false;
+        return value;
+    };
+
+    const QString payload = arg.trimmed();
+    if (payload.isEmpty()) {
+        list();
+        return;
+    }
+    const int space = payload.indexOf(QRegularExpression(QStringLiteral("\\s")));
+    const QString verb = (space < 0 ? payload : payload.left(space)).toLower();
+    const QString rest = space < 0 ? QString() : payload.mid(space + 1).trimmed();
+    if (verb == QLatin1String("add")) {
+        if (rest.isEmpty())
+            say(tr("Use /queue add <prompt>."));
+        else
+            enqueue(rest);
+        return;
+    }
+    const bool listVerb = verb == QLatin1String("list") || verb == QLatin1String("ls") || verb == QLatin1String("show");
+    const bool clearVerb = verb == QLatin1String("clear");
+    const bool editVerb = verb == QLatin1String("edit") || verb == QLatin1String("set");
+    const bool removeVerb = verb == QLatin1String("rm") || verb == QLatin1String("remove") || verb == QLatin1String("delete")
+                            || verb == QLatin1String("del") || verb == QLatin1String("pop");
+    const bool moveVerb = verb == QLatin1String("move");
+    // Like Hermes: a verb stands alone (or an index follows it) to manage the queue; anything else is a prompt.
+    bool management = false;
+    if (listVerb || clearVerb)
+        management = rest.isEmpty();
+    else if (editVerb || removeVerb || moveVerb) {
+        const int gap = rest.indexOf(QRegularExpression(QStringLiteral("\\s")));
+        const QString first = gap < 0 ? rest : rest.left(gap);
+        bool digits = !first.isEmpty();
+        for (const QChar c : first)
+            digits = digits && c.isDigit();
+        management = rest.isEmpty() || digits;
+    }
+    if (!management) {
+        enqueue(payload);
+        return;
+    }
+    if (listVerb) {
+        list();
+        return;
+    }
+    if (clearVerb) {
+        const int cleared = m_queue.count();
+        m_queue.clear();
+        saveCache();
+        say(tr("Cleared the queue (%1).").arg(cleared));
+        return;
+    }
+    if (editVerb) {
+        const int gap = rest.indexOf(QRegularExpression(QStringLiteral("\\s")));
+        bool valid = false;
+        const int number = gap < 0 ? 0 : index(rest.left(gap), &valid);
+        const QString text = gap < 0 ? QString() : rest.mid(gap + 1).trimmed();
+        if (!valid || number < 1 || text.isEmpty()) {
+            say(tr("Use /queue edit N <prompt>."));
+            return;
+        }
+        if (number > m_queue.count()) {
+            say(tr("There is no queued message %1.").arg(number));
+            return;
+        }
+        const QueueModel::Item item = m_queue.items().at(number - 1);
+        if (item.id == m_queue.sendingId()) {
+            say(tr("Message %1 has already started.").arg(number));
+            return;
+        }
+        m_queue.setText(item.id, text);
+        saveCache();
+        say(tr("Updated %1: %2").arg(number).arg(preview(text)));
+        drainSoon();
+        return;
+    }
+    if (removeVerb) {
+        const QStringList bits = rest.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+        bool valid = false;
+        const int number = bits.size() == 1 ? index(bits.first(), &valid) : 0;
+        if (!valid) {
+            say(tr("Use /queue rm N."));
+            return;
+        }
+        if (number < 1 || number > m_queue.count()) {
+            say(tr("There is no queued message %1.").arg(number));
+            return;
+        }
+        const QueueModel::Item item = m_queue.items().at(number - 1);
+        if (item.id == m_queue.sendingId()) {
+            say(tr("Message %1 has already started.").arg(number));
+            return;
+        }
+        m_queue.remove(item.id);
+        saveCache();
+        say(tr("Removed %1: %2").arg(number).arg(preview(item.text)));
+        drainSoon();
+        return;
+    }
+    if (moveVerb) {
+        const QStringList bits = rest.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+        bool validFrom = false, validTo = false;
+        const int from = bits.size() == 2 ? index(bits.at(0), &validFrom) : 0;
+        const int to = bits.size() == 2 ? index(bits.at(1), &validTo) : 0;
+        if (!validFrom || !validTo) {
+            say(tr("Use /queue move A B."));
+            return;
+        }
+        if (from < 1 || from > m_queue.count() || to < 1 || to > m_queue.count()) {
+            say(tr("Can’t move message %1 to %2.").arg(from).arg(to));
+            return;
+        }
+        m_queue.move(from - 1, to - 1);
+        saveCache();
+        say(tr("Moved %1 to %2.").arg(from).arg(to));
+        drainSoon();
+        return;
+    }
 }
 
 void Backend::runBranchSlash(const QString &name, const QString &title, bool shown) {

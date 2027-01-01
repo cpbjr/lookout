@@ -525,6 +525,7 @@ The fake gateway lists a few commands (/new, /retry, /compress, /status, /reason
 14. Send `/btw what's the port?` while a reply runs: the row says "Asking on the side… the answer will show here." and the reply keeps streaming. Run `curl -s -X POST http://127.0.0.1:9400/__fixture/emit -d '{"type": "btw.complete", "payload": {"task_id": "side-1", "text": "**8080**.", "question": "what's the port?"}}'`: the start row becomes "By the way: what's the port?" opened on the Markdown answer. Do the same with `/bg run the tests` and `background.complete` (`side-2`, text `Built.`): its row lands closed as "Background task finished: run the tests".
 15. Send `/resume`: the sidebar opens with Search chats focused. Send `/resume zebra` with a chat named Zebra: that chat opens. Send `/resume qqqq`: "No chat matches “qqqq”.".
 16. In a chat with messages, send `/branch fix`: a copy opens with "fix" as its title (or "(branch)"), and going back to the old chat shows "Branched to a new chat.".
+17. While a reply runs, send `/queue first prompt` and `/queue second prompt`: both show "Queued: …" rows and join the queue card. Send `/queue list` to number them; `/queue edit 1 edited`, `/queue move 2 1`, `/queue rm 1`, and `/queue clear` change the queue card to match. `/queue hello` while idle sends "hello" as the next message; `/q` does the same as `/queue`.
 
 ## O27: webhooks (Phase 4)
 
