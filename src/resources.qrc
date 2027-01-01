@@ -38,6 +38,8 @@
         <file alias="AccentButton.qml">AccentButton.qml</file>
         <file alias="PromptCard.qml">PromptCard.qml</file>
         <file alias="StepRun.qml">StepRun.qml</file>
+        <file alias="ToolBubbles.qml">ToolBubbles.qml</file>
+        <file alias="StepsSheet.qml">StepsSheet.qml</file>
         <file alias="QueueCard.qml">QueueCard.qml</file>
         <file alias="AttachmentList.qml">AttachmentList.qml</file>
         <file alias="AttachmentTray.qml">AttachmentTray.qml</file>

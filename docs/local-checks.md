@@ -1208,3 +1208,16 @@ Give a bot a face in HQ 2 on another computer or phone, in each theme in turn: H
 2. Switch Omarchy between a light and a dark theme. An HQ head's colours and eyes change with the page as HQ's do; Matrix lamps are brighter on dark, and a Robot, Dots, Orb, Pixel or Emoji head sits on its own tile either way.
 3. Send a message to a bot with a Matrix or Dots face. While it replies, its eyes look up and its lamps change as HQ's do at rest with no motion.
 4. An Emoji face shows its emoji (or its one or two letters) in the middle of its tile.
+
+## O83: How tool calls show (Phase 7)
+
+Open Settings. Under Tool calls, Show tool steps is on, Live tool calls reads One line, and Show completed tool summaries is on.
+
+1. Ask a bot to run a command and read a file. While it works, one line above its reply names the step under way ("Running npm test"); once it answers, the line reads "Worked for … · N steps" or what it did, and pressing it lists the thinking and each step. A step opens its details.
+2. Choose Rows. Each run of steps is its own quiet line between the reply's words, as before.
+3. Choose Bubbles. Each run is a bubble with a line for each call ("🔍 Searching the web for …", "📖 Reading app.ts"), a command under its line as a small block of code.
+4. Choose At the bottom and ask again. While it works, no line shows above the reply; the line just above the message box says "<bot> is running …" for each step. Once it answers, the one line shows above its words.
+5. Choose In header and ask again. No steps show in the chat. By the bot's name, the step under way shows ("💻 npm test ›"); pressing it opens Steps, which lists each call as it comes, with Copy. Right-click the reply afterwards and choose Show Steps for the same sheet.
+6. Choose One line again and turn off Show completed tool summaries. Ask again: the steps show while it works and clear when it answers. Right-click the reply and choose Show Steps to bring them back, then Hide Steps.
+7. On HQ on another computer or your phone, the same Tool Call Style shows a minute later, and a change made there reaches Lookout.
+

@@ -509,6 +509,19 @@ ApplicationWindow {
             onTriggered: backend.branchFrom(textMenu.message.key)
         }
         MenuItem {
+            objectName: "messageShowSteps"
+            // After Reply › Hide clears a finished reply's steps; In Header keeps them out of the chat (spec 1x-activity, §10.4-5).
+            text: textMenu.message.stepsShown ? qsTr("Hide Steps") : qsTr("Show Steps")
+            visible: textMenu.message.kind === "assistant" && (!!textMenu.message.stepsHidden || !!textMenu.message.stepsShown)
+            height: visible ? implicitHeight : 0
+            onTriggered: {
+                if (backend.toolStyle === "header")
+                    stepsSheet.show(textMenu.message.key, false)
+                else
+                    backend.messages.showSteps(textMenu.message.key, !textMenu.message.stepsShown)
+            }
+        }
+        MenuItem {
             objectName: "messageReadAloud"
             text: backend.reader.readingKey === textMenu.message.key && textMenu.message.key !== 0
                   ? qsTr("Stop reading") : qsTr("Read aloud")
@@ -851,6 +864,18 @@ ApplicationWindow {
                          : backend.status === "sign-in-failed" || backend.status === "no-password" ? theme.colors.red
                          : theme.colors.muted
                 }
+                // In Header (spec 1x-activity, §10.4): the step under way, which opens the reply's Steps.
+                ItemDelegate {
+                    objectName: "headerStep"
+                    visible: !win.roomOpen && !win.pageOpen && !win.watchOpen && backend.toolStyle === "header"
+                             && (backend.liveStep.words || "").length > 0
+                    Layout.maximumWidth: 320
+                    padding: 2
+                    text: (backend.liveStep.words || "") + "  ›"
+                    palette.buttonText: theme.colors.muted
+                    background: null
+                    onClicked: stepsSheet.show(backend.messages.streamingKey(), true)
+                }
                 // What the open chat's bot is doing outside its chat (spec 3x-presence).
                 Label {
                     objectName: "chatPresence"
@@ -1173,6 +1198,10 @@ ApplicationWindow {
                         required property bool streaming
                         // A reply with tool steps or thoughts, in pieces: its words with the steps between them.
                         required property var parts
+                        // Steps After Reply › Hide cleared or In Header keeps out (Show Steps), and ones brought back.
+                        required property bool stepsHidden
+                        required property bool stepsShown
+                        required property var stepLines
                         // Tapbacks, one chip per emoji: {emoji, count, mine}.
                         required property var reactions
                         // Photos and files it carried: {kind, name, path, local, url}.
@@ -1471,7 +1500,16 @@ ApplicationWindow {
                                                          ? (modelData.card.kind === "flights" || modelData.card.kind === "hotels" ? travelPiece
                                                             : modelData.card.kind === "draft" ? draftPiece
                                                             : modelData.card.kind === "ask" ? askPiece : shoppingPiece)
+                                                         : modelData.kind === "bubbles" ? bubblesPiece
                                                          : stepPiece
+                                        Component {
+                                            id: bubblesPiece
+                                            ToolBubbles {
+                                                part: piece.modelData
+                                                name: "bubbles-" + row.index + "-" + piece.index
+                                                onOpenStep: step => stepDetails.show(step)
+                                            }
+                                        }
                                         Component {
                                             id: shoppingPiece
                                             ShoppingCard {
@@ -1551,7 +1589,8 @@ ApplicationWindow {
                                                 }
                                                 TapHandler {
                                                     acceptedButtons: Qt.RightButton
-                                                    onTapped: win.showTextMenu(words, { key: row.key, kind: row.kind, text: row.text })
+                                                    onTapped: win.showTextMenu(words, { key: row.key, kind: row.kind, text: row.text, stepsHidden: row.stepsHidden,
+                                                                                         stepsShown: row.stepsShown, stepLines: row.stepLines })
                                                 }
                                             }
                                         }
@@ -1610,7 +1649,8 @@ ApplicationWindow {
                                 }
                                 TapHandler {
                                     acceptedButtons: Qt.RightButton
-                                    onTapped: win.showTextMenu(body, { key: row.key, kind: row.kind, text: row.text })
+                                    onTapped: win.showTextMenu(body, { key: row.key, kind: row.kind, text: row.text, stepsHidden: row.stepsHidden,
+                                                                                   stepsShown: row.stepsShown, stepLines: row.stepLines })
                                 }
                                 selectionColor: theme.accent
                                 selectedTextColor: theme.accentForeground
@@ -2447,6 +2487,24 @@ ApplicationWindow {
                     }
                 }
 
+                // At the Bottom (spec 1x-activity, §10.1): while the bot works, the line under the chat names each step.
+                Label {
+                    id: bottomStep
+                    objectName: "bottomStep"
+                    visible: !win.roomOpen && backend.toolStyle === "bottom" && (backend.liveStep.doing || "").length > 0
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 8
+                    text: backend.liveStep.doing || ""
+                    color: theme.colors.muted
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    SequentialAnimation on opacity {
+                        running: bottomStep.visible
+                        loops: Animation.Infinite
+                        NumberAnimation { to: 0.5; duration: 700; easing.type: Easing.InOutQuad }
+                        NumberAnimation { to: 1; duration: 700; easing.type: Easing.InOutQuad }
+                    }
+                }
                 RowLayout {
                     objectName: "composerRow"
                     Layout.fillWidth: true
@@ -3342,6 +3400,11 @@ ApplicationWindow {
             if (backend.attachmentFolders.createError.length > 0)
                 folderCreateError.open()
         }
+    }
+
+    StepsSheet {
+        id: stepsSheet
+        onOpenStep: step => stepDetails.show(step)
     }
 
     // A step's details: its command or input, what it printed, and how it ended (spec 03, §8.8).

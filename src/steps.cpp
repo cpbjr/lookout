@@ -318,8 +318,14 @@ QVariantMap runView(const QList<QJsonObject> &tools, bool live) {
         steps.append(stepView(tool, live));
     }
     const QString title = summarize(tools, running);
+    QVariantList calls;
+    for (const QJsonObject &tool : tools)
+        calls.append(QVariantMap{{"name", tool.value("name").toString()}, {"args", tool.value("args").toVariant()},
+                                 {"running", live && tool.value("status").toString() == QLatin1String("running")},
+                                 {"failed", tool.value("status").toString() == QLatin1String("failed")},
+                                 {"exit", tool.contains("exit") ? tool.value("exit").toVariant() : QVariant()}});
     return {{"kind", "run"}, {"title", running ? title : withDuration(title, tools)}, {"running", running},
-            {"failed", failed}, {"steps", steps}};
+            {"failed", failed}, {"steps", steps}, {"calls", calls}};
 }
 
 QVariantMap thoughtView(const QJsonObject &step, bool live) {
@@ -594,6 +600,324 @@ QVariantList parts(const QString &text, const QJsonArray &steps, bool live) {
     addText(int(text.size()));
     flushRun();
     return result;
+}
+
+
+// ---- Tool Call Style (spec 1x-activity, §10) -----------------------------------------------------------------
+namespace {
+const QHash<QString, QString> &lineEmoji() {
+    static const QHash<QString, QString> all{
+        {"terminal", "💻"}, {"execute_code", "🐍"}, {"process_manage", "⚙️"}, {"read_terminal", "🖥️"}, {"close_terminal", "🖥️"},
+        {"read_file", "📖"}, {"write_file", "✍️"}, {"patch", "🔧"}, {"search_files", "🔎"}, {"web_search", "🔍"}, {"web_extract", "📄"},
+        {"x_search", "🐦"}, {"browser_navigate", "🌐"}, {"browser_snapshot", "📸"}, {"browser_click", "👆"}, {"browser_type", "⌨️"},
+        {"browser_press", "⌨️"}, {"browser_scroll", "📜"}, {"browser_back", "◀️"}, {"browser_get_images", "🖼️"}, {"browser_vision", "👁️"},
+        {"browser_console", "🖥️"}, {"browser_exec", "🌐"}, {"browser_cdp", "🧪"}, {"browser_dialog", "💬"}, {"image_generate", "🎨"},
+        {"video_generate", "🎬"}, {"video_analyze", "🎬"}, {"vision_analyze", "👁️"}, {"desktop_preview", "🖼️"}, {"skill_view", "📚"},
+        {"skills_list", "📚"}, {"skill_manage", "📝"}, {"delegate_task", "🔀"}, {"cronjob_manage", "⏰"}, {"clarify", "❓"}, {"memory", "🧠"},
+        {"todo_list", "📋"}, {"todo", "📋"}, {"react_to_message", "💛"}, {"message_agent", "💬"}, {"tool_describe", "📖"},
+        {"hermes_tool_search", "🔎"}};
+    return all;
+}
+const QHash<QString, QString> &lineVerb() {
+    static const QHash<QString, QString> all{
+        {"web_search", "Searching the web"}, {"web_extract", "Reading"}, {"browser_navigate", "Browsing"}, {"browser_click", "Clicking"},
+        {"browser_type", "Typing"}, {"read_file", "Reading"}, {"write_file", "Writing"}, {"patch", "Editing"}, {"search_files", "Searching files"},
+        {"terminal", "Running"}, {"execute_code", "Running code"}, {"image_generate", "Generating image"}, {"video_generate", "Generating video"},
+        {"text_to_speech", "Generating speech"}, {"vision_analyze", "Looking at the image"}, {"session_search", "Searching past sessions"},
+        {"skill_view", "Reading skill"}, {"skills_list", "Listing skills"}, {"skill_manage", "Updating skill"}, {"delegate_task", "Delegating"},
+        {"cronjob_manage", "Scheduling"}, {"clarify", "Asking"}, {"memory", "Updating memory"}, {"todo_list", "Updating tasks"},
+        {"message_agent", "Messaging"}, {"tool_describe", "Checking tool instructions"}, {"hermes_tool_search", "Finding the right tool"}};
+    return all;
+}
+const QHash<QString, QString> &linePrimary() {
+    static const QHash<QString, QString> all{
+        {"terminal", "command"}, {"web_search", "query"}, {"web_extract", "urls"}, {"read_file", "path"}, {"write_file", "path"}, {"patch", "path"},
+        {"search_files", "pattern"}, {"browser_navigate", "url"}, {"browser_click", "ref"}, {"browser_type", "text"}, {"image_generate", "prompt"},
+        {"text_to_speech", "text"}, {"vision_analyze", "question"}, {"skill_view", "name"}, {"skills_list", "category"}, {"cronjob_manage", "action"},
+        {"execute_code", "code"}, {"browser_exec", "code"}, {"delegate_task", "goal"}, {"skill_manage", "name"}, {"message_agent", "target"}};
+    return all;
+}
+
+QString oneLine(const QString &value) { return value.simplified(); }
+
+// JavaScript's String(value), for the plain values a line shows.
+std::optional<QString> scalar(const QJsonValue &value) {
+    if (value.isString())
+        return value.toString();
+    if (value.isBool())
+        return value.toBool() ? QStringLiteral("true") : QStringLiteral("false");
+    if (value.isDouble()) {
+        const double n = value.toDouble();
+        return n == std::floor(n) && std::abs(n) < 1e15 ? QString::number(qint64(n)) : QString::number(n, 'g', 15);
+    }
+    return std::nullopt;
+}
+
+QString preview(const QString &tool, const QJsonObject &args) {
+    if (tool == u"delegate_task" && args.value("tasks").isArray() && !args.value("tasks").toArray().isEmpty()) {
+        const QJsonArray tasks = args.value("tasks").toArray();
+        if (tasks.size() == 1)
+            return oneLine(scalar(tasks.at(0).toObject().value("goal")).value_or(QString()));
+        return QStringLiteral("%1 tasks").arg(tasks.size());
+    }
+    QString key = linePrimary().value(tool);
+    if (key.isEmpty())
+        for (const char *fallback : {"query", "text", "command", "path", "name", "prompt", "code", "goal"})
+            if (args.contains(QLatin1String(fallback))) {
+                key = QLatin1String(fallback);
+                break;
+            }
+    if (key.isEmpty() || !args.contains(key))
+        return {};
+    QJsonValue value = args.value(key);
+    if (value.isArray()) {
+        if (value.toArray().isEmpty())
+            return {};
+        value = value.toArray().at(0);
+    }
+    const auto raw = scalar(value);
+    if (!raw)
+        return {};
+    QString text = oneLine(*raw);
+    if (tool == u"read_file" || tool == u"write_file" || tool == u"patch") {
+        QString path = QString(text).replace(u'\\', u'/');
+        while (path.endsWith(u'/'))
+            path.chop(1);
+        const QString last = path.section(u'/', -1);
+        return last.isEmpty() ? text : last;
+    }
+    if (tool == u"browser_navigate" || tool == u"web_extract") {
+        static const QRegularExpression scheme(QStringLiteral("^https?://(?:www\\.)?"), QRegularExpression::CaseInsensitiveOption);
+        text.remove(scheme);
+        if (text.endsWith(u'/'))
+            text.chop(1);
+    }
+    return text;
+}
+
+const QStringList &cardTools() {
+    static const QStringList all{"clarify", "delegate_task", "image_generate", "manage_catalog", "manage_connections"};
+    return all;
+}
+bool isCardRun(const QVariantMap &part) {
+    const QVariantList calls = part.value("calls").toList();
+    return calls.size() == 1 && cardTools().contains(calls.first().toMap().value("name").toString());
+}
+bool isStep(const QVariantMap &part) {
+    const QString kind = part.value("kind").toString();
+    return kind == u"thought" || (kind == u"run" && !isCardRun(part));
+}
+
+QString workedFor(double seconds) {
+    const int whole = qRound(seconds);
+    if (whole < 60)
+        return QStringLiteral("%1s").arg(whole);
+    if (whole % 60 == 0)
+        return QStringLiteral("%1m").arg(whole / 60);
+    return QStringLiteral("%1m %2s").arg(whole / 60).arg(whole % 60);
+}
+} // namespace
+
+QString ToolLine::statusWords() const {
+    if (!code.isEmpty()) {
+        for (const QString &line : code.split(u'\n'))
+            if (!line.trimmed().isEmpty())
+                return emoji + u' ' + line.trimmed();
+    }
+    return emoji + u' ' + text;
+}
+
+QString ToolLine::copyText() const { return code.isEmpty() ? emoji + u' ' + text : emoji + u' ' + text + u'\n' + code; }
+
+ToolLine toolLine(const QString &toolName, const QJsonValue &args) {
+    const QString tool = toolName.startsWith(QLatin1String("functions.")) ? toolName.mid(10) : toolName;
+    QJsonObject values;
+    if (args.isObject())
+        values = args.toObject();
+    else if (args.isString())
+        values = QJsonDocument::fromJson(args.toString().toUtf8()).object();
+    const QString mark = lineEmoji().value(tool, QStringLiteral("⚙️"));
+    if (tool == u"terminal" || tool == u"execute_code") {
+        const QString command = scalar(values.value(tool == u"terminal" ? QLatin1String("command") : QLatin1String("code"))).value_or(QString()).trimmed();
+        if (!command.isEmpty())
+            return {mark, tool == u"terminal" ? QStringLiteral("terminal") : QStringLiteral("Running code"), command};
+    }
+    static const QSet<QString> noPreview{"skills_list", "session_search", "memory", "todo_list", "tool_describe", "hermes_tool_search"};
+    const QString shown = noPreview.contains(tool) ? QString() : preview(tool, values);
+    const QString words = lineVerb().value(tool);
+    if (words.isEmpty())
+        return {mark, shown.isEmpty() ? tool + QStringLiteral("…") : tool + QStringLiteral(": “") + shown + QStringLiteral("”"), {}};
+    const bool joiner = tool == u"web_search" || tool == u"search_files";
+    return {mark, shown.isEmpty() ? words : words + (joiner ? QStringLiteral(" for ") : QStringLiteral(" ")) + shown, {}};
+}
+
+QString doneWords(const QString &text) {
+    static const QList<std::pair<QString, QString>> past = [] {
+        QList<std::pair<QString, QString>> list{
+            {"Searching the web", "Searched the web"}, {"Reading", "Read"}, {"Browsing", "Browsed"}, {"Clicking", "Clicked"},
+            {"Typing", "Typed"}, {"Writing", "Wrote"}, {"Editing", "Edited"}, {"Searching files", "Searched files"}, {"Running", "Ran"},
+            {"Running code", "Ran code"}, {"Generating image", "Generated image"}, {"Generating video", "Generated video"},
+            {"Generating speech", "Generated speech"}, {"Looking at the image", "Looked at the image"},
+            {"Searching past sessions", "Searched past sessions"}, {"Reading skill", "Read skill"}, {"Listing skills", "Listed skills"},
+            {"Updating skill", "Updated skill"}, {"Delegating", "Delegated"}, {"Scheduling", "Scheduled"}, {"Asking", "Asked"},
+            {"Updating memory", "Updated memory"}, {"Updating tasks", "Updated tasks"}, {"Messaging", "Messaged"},
+            {"Checking tool instructions", "Checked tool instructions"}, {"Finding the right tool", "Found the right tool"}};
+        std::stable_sort(list.begin(), list.end(), [](const auto &a, const auto &b) { return a.first.size() > b.first.size(); });
+        return list;
+    }();
+    for (const auto &[present, done] : past)
+        if (text.startsWith(present) && (text.size() == present.size() || text.at(present.size()) == u' '))
+            return done + text.mid(present.size());
+    return text;
+}
+
+std::optional<ToolLine> liveLine(const QString &text, const QJsonArray &steps) {
+    for (qsizetype i = steps.size() - 1; i >= 0; --i) {
+        const QJsonObject step = steps.at(i).toObject();
+        if (hidden(step))
+            continue;
+        if (!text.mid(step.value("at").toInt()).trimmed().isEmpty())
+            return std::nullopt; // it is writing
+        if (step.value("type").toString() != QLatin1String("tool"))
+            return std::nullopt;
+        return toolLine(step.value("name").toString(), step.value("args"));
+    }
+    return std::nullopt;
+}
+
+QVariantList parts(const QString &text, const QJsonArray &steps, bool live, const Look &look, bool *hidden) {
+    if (hidden)
+        *hidden = false;
+    QVariantList all = parts(text, steps, live);
+    if (all.isEmpty())
+        return all;
+    // A reply whose newest failed call has no words after it stays failed: its steps stay in view.
+    int lastFailed = -1;
+    for (const QJsonValue &value : steps) {
+        const QJsonObject step = value.toObject();
+        if (step.value("type").toString() == QLatin1String("tool") && step.value("status").toString() == QLatin1String("failed"))
+            lastFailed = step.value("at").toInt();
+    }
+    const bool failed = lastFailed >= 0 && text.mid(lastFailed).trimmed().isEmpty();
+    const bool header = look.style == u"header";
+    const bool clears = header || !look.steps || (look.hide && !look.working && !failed && !look.shown);
+    QVariantList kept;
+    for (const QVariant &value : std::as_const(all)) {
+        const QVariantMap part = value.toMap();
+        if (clears && isStep(part) && !(!header && !look.steps && part.value("failed").toBool())) {
+            if (hidden)
+                *hidden = true;
+            continue;
+        }
+        kept.append(part);
+    }
+    // Words with only steps gone between them read as one.
+    const auto joined = [](const QVariantList &list) {
+        QVariantList out;
+        for (const QVariant &value : list) {
+            const QVariantMap part = value.toMap();
+            if (part.value("kind").toString() == QLatin1String("text") && !out.isEmpty() && out.last().toMap().value("kind").toString() == QLatin1String("text")) {
+                QVariantMap last = out.last().toMap();
+                const QString words = last.value("text").toString() + QStringLiteral("\n\n") + part.value("text").toString();
+                last.insert("text", words);
+                last.insert("markdown", Transcript::prepareMarkdown(words));
+                out.last() = last;
+            } else {
+                out.append(part);
+            }
+        }
+        return out;
+    };
+    if (header || clears || look.style == u"rows")
+        return joined(kept);
+    if (look.style == u"bubbles") {
+        QVariantList out;
+        for (const QVariant &value : std::as_const(kept)) {
+            QVariantMap part = value.toMap();
+            if (part.value("kind").toString() == QLatin1String("run") && !isCardRun(part)) {
+                QVariantList lines;
+                const QVariantList calls = part.value("calls").toList(), views = part.value("steps").toList();
+                for (int i = 0; i < calls.size(); ++i) {
+                    const QVariantMap call = calls.at(i).toMap();
+                    const ToolLine line = toolLine(call.value("name").toString(), QJsonValue::fromVariant(call.value("args")));
+                    lines.append(QVariantMap{{"emoji", line.emoji}, {"text", line.text}, {"code", line.code}, {"failed", call.value("failed")},
+                                             {"exit", call.value("exit")}, {"running", call.value("running")}, {"step", views.value(i)}});
+                }
+                // Past eight lines, the newest seven, under a line that shows the rest.
+                const int earlier = lines.size() > 8 ? int(lines.size()) - 7 : 0;
+                part = {{"kind", "bubbles"}, {"lines", lines}, {"earlier", earlier}, {"running", part.value("running")}};
+            }
+            out.append(part);
+        }
+        return out;
+    }
+    // One Line and At the Bottom: a reply's thoughts and steps as one line above its words.
+    QVariantList rest, gathered;
+    QString thought;
+    bool thinking = false;
+    for (const QVariant &value : std::as_const(kept)) {
+        const QVariantMap part = value.toMap();
+        if (!isStep(part)) {
+            rest.append(part);
+            continue;
+        }
+        if (part.value("kind").toString() == QLatin1String("thought")) {
+            if (!part.value("text").toString().isEmpty())
+                thought += (thought.isEmpty() ? QString() : QStringLiteral("\n\n")) + part.value("text").toString();
+            thinking = thinking || part.value("running").toBool();
+            gathered.append(part);
+        } else {
+            gathered.append(part);
+        }
+    }
+    if (gathered.isEmpty() || (look.style == u"bottom" && look.working))
+        return joined(rest);
+    QList<QJsonObject> tools;
+    int failures = 0;
+    double seconds = 0;
+    bool timed = true;
+    for (const QJsonValue &value : steps) {
+        const QJsonObject step = value.toObject();
+        if (step.value("type").toString() != QLatin1String("tool") || Steps::hidden(step) || cardTools().contains(step.value("name").toString())
+            || Shopping::isTool(step.value("name").toString()) || Travel::isTool(step.value("name").toString())
+            || step.value("name").toString() == Drafts::Tool || step.value("name").toString() == Asks::Tool)
+            continue;
+        tools << step;
+        failures += step.value("status").toString() == QLatin1String("failed");
+        timed = timed && step.contains("duration");
+        seconds += step.value("duration").toDouble();
+    }
+    QVariantList views;
+    for (const QVariant &value : std::as_const(gathered))
+        if (value.toMap().value("kind").toString() == QLatin1String("run"))
+            views += value.toMap().value("steps").toList();
+    QString title;
+    bool running = false;
+    const auto now = live ? liveLine(text, steps) : std::nullopt;
+    if (live && thinking) {
+        title = QObject::tr("Thinking");
+        running = true;
+    } else if (now) {
+        // The step under way, in its own row's words.
+        for (qsizetype i = views.size() - 1; i >= 0; --i)
+            if (views.at(i).toMap().value("running").toBool()) {
+                title = views.at(i).toMap().value("title").toString();
+                break;
+            }
+        running = !title.isEmpty();
+    }
+    if (title.isEmpty()) {
+        if (tools.isEmpty())
+            title = gathered.last().toMap().value("title").toString(); // thoughts only
+        else if (timed && seconds >= 1)
+            title = QObject::tr("Worked for %1 · %n steps", "", int(tools.size())).arg(workedFor(seconds));
+        else
+            title = summarize(tools, false);
+    }
+    QVariantList out{QVariantMap{{"kind", "line"}, {"title", title}, {"running", running}, {"failed", failures},
+                                 {"thought", thought}, {"steps", views}}};
+    out += rest;
+    return joined(out);
 }
 
 } // namespace Steps

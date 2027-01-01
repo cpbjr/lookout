@@ -3,6 +3,7 @@
 #pragma once
 
 #include <QAbstractListModel>
+#include "steps.h"
 #include <functional>
 #include <memory>
 #include <QCache>
@@ -102,7 +103,8 @@ class MessageModel : public QAbstractListModel {
 
 public:
     enum Role { KindRole = Qt::UserRole + 1, TextRole, StreamingRole, MarkdownRole, PartsRole, KeyRole, RowIdRole, ReactionsRole,
-                AttachmentsRole, SideBodyRole, SideOpenRole, SideMarkdownRole, MemoRole, VoiceChatRole, QuietRole };
+                AttachmentsRole, SideBodyRole, SideOpenRole, SideMarkdownRole, MemoRole, VoiceChatRole, QuietRole, StepsHiddenRole,
+                StepsShownRole, StepsRole };
     struct Message {
         QString kind; // "user", "assistant", "notice", "error", "slash", "btw", "background" or "cron"
         QString text;
@@ -132,6 +134,13 @@ public:
     void setSteps(int row, const QJsonArray &steps);
     // The gateway's display.show_reasoning: when off, thoughts aren't drawn.
     void setShowReasoning(bool show);
+    // Tool Call Style and After Reply (Steps::Look): how a reply's steps are drawn, and whether the chat runs.
+    void setToolLook(const QString &style, bool hide, bool steps);
+    void setRunning(bool running);
+    // Show Steps and Hide Steps on one reply, by its key, while the app runs.
+    Q_INVOKABLE void showSteps(int key, bool shown);
+    Q_INVOKABLE QVariantList stepLines(int key) const;
+    Q_INVOKABLE int streamingKey() const;
     void remove(int row);
     void insert(int row, const Message &message);
     // Everything at once, as when the gateway's stored transcript replaces what was painted.
@@ -162,6 +171,11 @@ private:
     QString m_shoppingMark;
     QList<Message> m_messages;
     bool m_showReasoning = true;
+    Steps::Look m_look;
+    bool m_running = false;
+    QSet<int> m_shownSteps;
+    Steps::Look lookFor(int row) const;
+    QJsonArray drawnSteps(const Message &message) const;
     QSet<int> m_folded; // rows a voice chat's record folds into its line
     void refold();
     int m_nextKey = 1;
@@ -276,6 +290,14 @@ class Backend : public QObject {
     Q_PROPERTY(bool wordsHere READ wordsHere NOTIFY voiceConfigChanged)
     // Words as You Speak: on unless turned off here; it works where the gateway offers live transcription.
     Q_PROPERTY(bool liveWordsOn READ liveWordsOn WRITE setLiveWordsOn NOTIFY voiceConfigChanged)
+    // HQ 2's Settings › Tool calls: Show tool steps, Live tool calls (line, rows, bubbles, bottom, header) and Show
+    // completed tool summaries (After Reply › Keep), the last two shared with HQ on every device.
+    Q_PROPERTY(bool showToolSteps READ showToolSteps WRITE setShowToolSteps NOTIFY toolLookChanged)
+    Q_PROPERTY(QString toolStyle READ toolStyle WRITE setToolStyle NOTIFY toolLookChanged)
+    Q_PROPERTY(bool keepToolSteps READ keepToolSteps WRITE setKeepToolSteps NOTIFY toolLookChanged)
+    // The step under way in the reply, while it runs: {emoji, text, code, words (In Header's), doing (the line under
+    // the chat's, "Hermes is running npm test…")}; empty while it writes or between steps.
+    Q_PROPERTY(QVariantMap liveStep READ liveStep NOTIFY liveStepChanged)
     Q_PROPERTY(bool liveWordsOffered READ liveWordsOffered NOTIFY voiceConfigChanged)
     // Word Fixes (spec 3x-live-words §5): words this computer writes in place of what was heard, newest first:
     // [{heard, meant}], at most 200. Every listening's words are tidied with them (Tidy).
@@ -533,6 +555,13 @@ public:
     static bool englishHere();
     bool liveWordsOn() const { return m_liveWordsOn; }
     void setLiveWordsOn(bool on);
+    bool showToolSteps() const { return m_showToolSteps; }
+    void setShowToolSteps(bool show);
+    QString toolStyle() const { return m_toolStyle; }
+    void setToolStyle(const QString &style);
+    bool keepToolSteps() const { return m_keepToolSteps; }
+    void setKeepToolSteps(bool keep);
+    QVariantMap liveStep() const { return m_liveStep; }
     QVariantList wordFixes() const;
     Q_INVOKABLE bool addWordFix(const QString &heard, const QString &meant);
     Q_INVOKABLE void removeWordFix(const QString &heard);
@@ -870,6 +899,8 @@ public:
     void setCompressTimeout(int ms) { m_compressTimeoutMs = ms; }
 
 signals:
+    void toolLookChanged();
+    void liveStepChanged();
     void chatTabsOnChanged();
     void sidebarFoldedChanged();
     void inspectorChanged();
@@ -1095,6 +1126,12 @@ private:
     WordsListener *m_listener = &m_words;
     QString m_wordsSource = QStringLiteral("computer");
     bool m_liveWordsOn = true;
+    bool m_showToolSteps = true;
+    QString m_toolStyle = QStringLiteral("line");
+    bool m_keepToolSteps = true;
+    QVariantMap m_liveStep;
+    void applyToolLook();
+    void updateLiveStep();
     bool m_wordsOffered = false;
     // What Live Words heard for a take, by its file: done, and the words (empty: transcribe the file).
     struct Heard {

@@ -594,6 +594,73 @@ Item {
                 onToggled: backend.chatTabsOn = checked
             }
 
+            // HQ 2's Tool calls (Settings › Chat): the steps a reply ran, and how they show.
+            Label {
+                Layout.leftMargin: 16
+                Layout.topMargin: 12
+                text: qsTr("Tool calls")
+                color: theme.colors.muted
+                font.pixelSize: 12
+                font.bold: true
+            }
+            Switch {
+                objectName: "settingsShowSteps"
+                Layout.leftMargin: 8
+                text: qsTr("Show tool steps")
+                checked: backend.showToolSteps
+                onToggled: backend.showToolSteps = checked
+            }
+            RowLayout {
+                visible: backend.showToolSteps
+                Layout.leftMargin: 16
+                Layout.rightMargin: 16
+                spacing: 12
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Live tool calls")
+                }
+                ComboBox {
+                    id: toolStyleBox
+                    objectName: "settingsToolStyle"
+                    readonly property var styles: ["line", "rows", "bubbles", "bottom", "header"]
+                    model: [qsTr("One line"), qsTr("Rows"), qsTr("Bubbles"), qsTr("At the bottom"), qsTr("In header")]
+                    currentIndex: Math.max(0, styles.indexOf(backend.toolStyle))
+                    onActivated: index => backend.toolStyle = styles[index]
+                }
+            }
+            Label {
+                visible: backend.showToolSteps
+                Layout.leftMargin: 16
+                Layout.rightMargin: 16
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: theme.colors.muted
+                font.pixelSize: 12
+                text: ({"line": qsTr("A reply’s steps fold into one line above its words, such as “Worked for 42s · 5 steps”."),
+                        "rows": qsTr("Each run of steps is a quiet line you press to open."),
+                        "bubbles": qsTr("Each step in its own bubble, commands in a code block, as Hermes posts them in Telegram."),
+                        "bottom": qsTr("While the bot works, the line under the chat names each step as it runs. Then they fold into one line."),
+                        "header": qsTr("Steps stay out of the chat. The line by the bot’s name shows the step it’s on.")})[backend.toolStyle] || ""
+            }
+            Switch {
+                objectName: "settingsKeepSteps"
+                visible: backend.showToolSteps && backend.toolStyle !== "header"
+                Layout.leftMargin: 8
+                text: qsTr("Show completed tool summaries")
+                checked: backend.keepToolSteps
+                onToggled: backend.keepToolSteps = checked
+            }
+            Label {
+                visible: backend.showToolSteps && backend.toolStyle !== "header"
+                Layout.leftMargin: 16
+                Layout.rightMargin: 16
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: theme.colors.muted
+                font.pixelSize: 12
+                text: qsTr("When off, each step shows while the bot works and clears when it replies. A step that failed stays. Right-click a reply and choose Show Steps to see them again.")
+            }
+
             Label {
                 Layout.leftMargin: 16
                 Layout.topMargin: 12

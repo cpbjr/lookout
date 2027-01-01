@@ -6,22 +6,25 @@ import QtQuick.Layouts
 
 // One quiet row for a run of tool calls ("Ran 2 commands, explored app.ts"), a file edit, or a thought
 // (HQ's spec 03, §8.4, and spec 1x-activity, §9). A run opens to list its steps; a step, or a run of
-// one, opens its details; a thought opens to its words.
+// one, opens its details; a thought opens to its words. One Line's line (spec 1x-activity, §10.7) is a run of
+// all a reply's steps, "Worked for 42s · 5 steps", that opens on its thinking and then every step.
 ColumnLayout {
     id: run
     property var part: ({})
     property string name: ""
     property bool expanded: false
     readonly property bool thought: part.kind === "thought"
+    readonly property bool line: part.kind === "line"
     readonly property var steps: part.steps || []
+    readonly property string lineThought: line ? (part.thought || "") : ""
     signal openStep(var step)
 
     spacing: 2
 
     function activate() {
-        if (!thought && steps.length === 1)
+        if (!thought && steps.length === 1 && lineThought.length === 0)
             openStep(steps[0])
-        else if (thought ? (part.text || "").length > 0 : steps.length > 1)
+        else if (thought ? (part.text || "").length > 0 : steps.length > 1 || lineThought.length > 0)
             expanded = !expanded
     }
 
@@ -60,14 +63,23 @@ ColumnLayout {
                 }
             }
             Label {
-                visible: !!run.part.failed && run.steps.length === 1
-                text: qsTr("Failed")
+                visible: run.line ? run.part.failed > 0 : !!run.part.failed && run.steps.length === 1
+                text: run.line ? qsTr("%n Failed", "", run.part.failed || 0) : qsTr("Failed")
                 color: theme.colors.red
             }
         }
     }
 
-    // A thought's words.
+    // A thought's words, and the thinking on top of One Line's steps.
+    Label {
+        visible: run.line && run.expanded && run.lineThought.length > 0
+        Layout.fillWidth: true
+        Layout.leftMargin: 18
+        text: run.lineThought
+        color: theme.colors.muted
+        wrapMode: Text.Wrap
+        textFormat: Text.PlainText
+    }
     Label {
         visible: run.thought && run.expanded
         Layout.fillWidth: true

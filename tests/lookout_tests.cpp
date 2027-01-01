@@ -3564,10 +3564,11 @@ private slots:
             for (const int side : {24, 96}) {
                 const QImage image = Heads::render(head, side, "idle", true);
                 QCOMPARE(image.size(), QSize(side, side));
+                // A small Matrix head is a grid of lamps a pixel or two across, so a mostly drawn pixel counts.
                 int solid = 0;
                 for (int y = side / 4; y < side * 3 / 4; ++y)
                     for (int x = side / 4; x < side * 3 / 4; ++x)
-                        solid += qAlpha(image.pixel(x, y)) > 200;
+                        solid += qAlpha(image.pixel(x, y)) > (theme == u"matrix" ? 40 : 200);
 #if QT_VERSION < QT_VERSION_CHECK(6, 7, 0)
                 if (theme == u"matrix")
                     continue; // drawn through masks, which QtSvg reads from 6.7 on
@@ -4021,6 +4022,7 @@ private slots:
         gateway.post("/__fixture/sync", {{"meta", QJsonObject{{"hermes-hq-sync.settings", QJsonObject{{"v", 1}, {"at", 1000}, {"by", "iPhone"},
             {"data", QJsonObject{{"hqn.sendWhileBusy", QJsonObject{{"at", later}, {"v", QJsonObject{{"s", "queue"}}}}},
                                  {"hq.voice.memoSpeed", QJsonObject{{"at", later}, {"v", QJsonObject{{"n", 1.5}}}}},
+                                 {"hq.chat.toolCallStyle", QJsonObject{{"at", later}, {"v", QJsonObject{{"s", "bubbles"}}}}},
                                  {"hqn.appearance", QJsonObject{{"at", later}, {"v", QJsonObject{{"s", "dark"}}}}}}}}}}}});
         Backend backend;
         backend.setSettingsPath(dir.path() + "/settings.json");
@@ -4029,6 +4031,11 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
         QTRY_COMPARE_WITH_TIMEOUT(backend.sendMode(), QString("queue"), 5000);
         QCOMPARE(backend.memoPlayer()->speed(), 1.5);
+        QCOMPARE(backend.toolStyle(), QString("bubbles")); // HQ's Tool Call Style
+        // Show completed tool summaries turned off here goes up as After Reply › Hide.
+        backend.setKeepToolSteps(false);
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.post("/__fixture/sync").value("meta").toObject().value("hermes-hq-sync.settings").toObject().value("data").toObject()
+                                      .value("hq.chat.toolCallsAfterReply").toObject().value("v").toObject().value("s").toString(), QString("hide"), 5000);
         // Read Replies Aloud turned on here goes up, newer, with the phone's settings as they were.
         backend.setReadRepliesAloud(true);
         const auto data = [&] {
@@ -9464,6 +9471,7 @@ private slots:
             return messages->data(messages->index(messages->count() - 1), MessageModel::PartsRole).toList().value(i).toMap();
         };
 
+        backend.setToolStyle("rows"); // each run its own row, as HQ's Rows draws them
         QVERIFY(backend.send("use tools please"));
         // While it thinks, the row says so.
         QTRY_VERIFY_WITH_TIMEOUT(kinds() == QStringList({"thought"}), 5000);
@@ -9485,11 +9493,125 @@ private slots:
         QCOMPARE(part(0).value("title").toString(), QString("Thought"));
         QCOMPARE(part(2).value("title").toString(), QString("Ran 2 commands, explored app.ts"));
 
+        // HQ's Tool Call Style (spec 1x-activity, §10). One Line, the default: the thinking and every step as one line
+        // above the words, which read as one.
+        backend.setToolStyle("line");
+        QCOMPARE(kinds(), QStringList({"line", "text"}));
+        QCOMPARE(part(0).value("title").toString(), QString("Ran 2 commands, explored app.ts, edited app.ts"));
+        QCOMPARE(part(0).value("thought").toString(), QString("Checking the repo"));
+        QCOMPARE(part(0).value("steps").toList().size(), 4);
+        QCOMPARE(part(1).value("text").toString(), QString("Let me look.\n\nFixed it."));
+        backend.setToolStyle("bottom");
+        QCOMPARE(kinds(), QStringList({"line", "text"}));
+        // Bubbles: each run a bubble of lines in Hermes's own words, a command as code.
+        backend.setToolStyle("bubbles");
+        QCOMPARE(kinds(), QStringList({"thought", "text", "bubbles", "bubbles", "text"}));
+        const QVariantList lines = part(2).value("lines").toList();
+        QCOMPARE(lines.size(), 3);
+        QCOMPARE(lines.at(0).toMap().value("emoji").toString(), QString("💻"));
+        QCOMPARE(lines.at(0).toMap().value("text").toString(), QString("terminal"));
+        QCOMPARE(lines.at(0).toMap().value("code").toString(), QString("git status"));
+        QCOMPARE(lines.at(2).toMap().value("text").toString(), QString("Reading app.ts"));
+        QCOMPARE(part(3).value("lines").toList().at(0).toMap().value("text").toString(), QString("Editing app.ts"));
+        // In Header: no steps in the chat, and Show Steps on the reply opens its sheet.
+        backend.setToolStyle("header");
+        QCOMPARE(kinds(), QStringList({"text"}));
+        const QModelIndex reply = messages->index(messages->count() - 1);
+        QVERIFY(messages->data(reply, MessageModel::StepsHiddenRole).toBool());
+        const QVariantList sheet = messages->data(reply, MessageModel::StepsRole).toList();
+        QCOMPARE(sheet.size(), 4);
+        QCOMPARE(sheet.at(1).toMap().value("code").toString(), QString("npm test"));
+        QCOMPARE(sheet.at(2).toMap().value("text").toString(), QString("Read app.ts"));
+        QCOMPARE(sheet.at(1).toMap().value("copy").toString(), QString("💻 terminal\nnpm test"));
+        // After Reply › Hide: a finished reply's steps go, and Show Steps brings them back for it.
+        backend.setToolStyle("rows");
+        backend.setKeepToolSteps(false);
+        QCOMPARE(kinds(), QStringList({"text"}));
+        QVERIFY(messages->data(reply, MessageModel::StepsHiddenRole).toBool());
+        messages->showSteps(messages->at(messages->count() - 1).key, true);
+        QCOMPARE(kinds(), QStringList({"thought", "text", "run", "run", "text"}));
+        QVERIFY(messages->data(reply, MessageModel::StepsShownRole).toBool());
+        messages->showSteps(messages->at(messages->count() - 1).key, false);
+        // While a reply works its steps stay, and the step under way is named for In Header and At the Bottom.
+        backend.setToolStyle("bottom");
+        QVERIFY(backend.send("use tools please"));
+        QTRY_VERIFY_WITH_TIMEOUT(backend.liveStep().value("doing").toString().startsWith("Hermes is running"), 5000);
+        QVERIFY(backend.liveStep().value("words").toString().startsWith("💻 "));
+        QVERIFY(!kinds().contains("line")); // At the Bottom draws no line above a reply while it runs
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 8000);
+        QVERIFY(backend.liveStep().isEmpty());
+        QCOMPARE(kinds(), QStringList({"text"})); // and Hide clears them once it's done
+        backend.setKeepToolSteps(true);
+        QCOMPARE(kinds(), QStringList({"line", "text"}));
+        // Show tool steps off: no steps at all.
+        backend.setShowToolSteps(false);
+        QCOMPARE(kinds(), QStringList({"text"}));
+        backend.setShowToolSteps(true);
+        backend.setToolStyle("rows");
+
         // With the gateway's reasoning display off, thoughts aren't drawn.
         gateway.post("/__fixture/display", {{"show_reasoning", false}});
         backend.reconnect();
         QTRY_VERIFY_WITH_TIMEOUT(backend.ready(), 10000);
         QTRY_COMPARE_WITH_TIMEOUT(kinds(), QStringList({"text", "run", "run", "text"}), 5000);
+    }
+
+    void toolLinesAreWordedAsHermesWordsThem() {
+        // HQ's ToolLineTests (spec 1x-activity, §10.3), case for case.
+        using Steps::ToolLine;
+        const auto line = [](const char *name, const QJsonValue &args) { return Steps::toolLine(name, args); };
+        QCOMPARE(line("web_search", QJsonObject{{"query", "chat export  markdown"}}), (ToolLine{"🔍", "Searching the web for chat export markdown", {}}));
+        QCOMPARE(line("search_files", QJsonObject{{"pattern", "exportChat"}, {"path", "/src"}}), (ToolLine{"🔎", "Searching files for exportChat", {}}));
+        QCOMPARE(line("browser_navigate", QJsonObject{{"url", "https://www.example.org/changelog/"}}), (ToolLine{"🌐", "Browsing example.org/changelog", {}}));
+        QCOMPARE(line("web_extract", QJsonObject{{"urls", QJsonArray{"https://example.org/a"}}}), (ToolLine{"📄", "Reading example.org/a", {}}));
+        QCOMPARE(line("read_file", QJsonObject{{"path", "/home/hermes/app/CHANGELOG.md"}}), (ToolLine{"📖", "Reading CHANGELOG.md", {}}));
+        QCOMPARE(line("write_file", QJsonValue("{\"path\":\"/a/b/notes.md\",\"content\":\"x\"}")), (ToolLine{"✍️", "Writing notes.md", {}}));
+        QCOMPARE(line("patch", QJsonObject{{"path", "C:\\repo\\main.ts"}}), (ToolLine{"🔧", "Editing main.ts", {}}));
+        QCOMPARE(line("terminal", QJsonObject{{"command", "npm test"}}), (ToolLine{"💻", "terminal", "npm test"}));
+        QCOMPARE(line("execute_code", QJsonObject{{"code", "print(1)"}}), (ToolLine{"🐍", "Running code", "print(1)"}));
+        QCOMPARE(Steps::doneWords("Reading big.txt"), QString("Read big.txt"));
+        QCOMPARE(Steps::doneWords("Searching the web for x"), QString("Searched the web for x"));
+        QCOMPARE(Steps::doneWords("Running code"), QString("Ran code"));
+        QCOMPARE(Steps::doneWords("Reading skill pdf"), QString("Read skill pdf"));
+        QCOMPARE(Steps::doneWords("Readingly odd"), QString("Readingly odd"));
+        QCOMPARE(Steps::doneWords("my_tool: “x”"), QString("my_tool: “x”"));
+        QCOMPARE(line("mcp_github_create_issue", QJsonObject{{"title", "Bug"}}), (ToolLine{"⚙️", "mcp_github_create_issue…", {}}));
+        QCOMPARE(line("custom_tool", QJsonObject{{"query", "q"}}), (ToolLine{"⚙️", "custom_tool: “q”", {}}));
+        QCOMPARE(line("terminal", QJsonValue("{\"comm")), (ToolLine{"💻", "Running", {}}));
+        QCOMPARE(line("web_search", QJsonValue()), (ToolLine{"🔍", "Searching the web", {}}));
+        QCOMPARE(line("memory", QJsonObject{{"action", "add"}, {"content", "secret"}}), (ToolLine{"🧠", "Updating memory", {}}));
+        QCOMPARE(line("delegate_task", QJsonObject{{"tasks", QJsonArray{QJsonObject{{"goal", "a"}}, QJsonObject{{"goal", "b"}}}}}),
+                 (ToolLine{"🔀", "Delegating 2 tasks", {}}));
+        QCOMPARE(line("terminal", QJsonObject{{"command", "npm test\nnpm run lint"}}).statusWords(), QString("💻 npm test"));
+        QCOMPARE(line("web_search", QJsonObject{{"query", "kv cache"}}).statusWords(), QString("🔍 Searching the web for kv cache"));
+
+        // One Line's words: the time it worked when every step says, and "N Failed" at the end.
+        QJsonArray steps{QJsonObject{{"type", "tool"}, {"at", 0}, {"name", "terminal"}, {"args", QJsonObject{{"command", "ls"}}}, {"status", "done"}, {"duration", 30.2}},
+                         QJsonObject{{"type", "tool"}, {"at", 0}, {"name", "read_file"}, {"args", QJsonObject{{"path", "a.md"}}}, {"status", "failed"}, {"duration", 12}}};
+        Steps::Look look;
+        look.style = "line";
+        QVariantList drawn = Steps::parts("Done.", steps, false, look);
+        QCOMPARE(drawn.size(), 2);
+        QCOMPARE(drawn.at(0).toMap().value("title").toString(), QString("Worked for 42s · 2 steps"));
+        QCOMPARE(drawn.at(0).toMap().value("failed").toInt(), 1);
+        // A reply whose last failed step has no words after it keeps its steps under Hide.
+        look.style = "rows";
+        look.hide = true;
+        QCOMPARE(Steps::parts("", steps, false, look).size(), 1);
+        bool hidden = false;
+        QCOMPARE(Steps::parts("Done.", steps, false, look, &hidden).size(), 1);
+        QVERIFY(hidden);
+        // Past eight calls, a bubble shows the newest seven.
+        QJsonArray many;
+        for (int i = 0; i < 10; ++i)
+            many.append(QJsonObject{{"type", "tool"}, {"at", 0}, {"name", "read_file"}, {"args", QJsonObject{{"path", QString("f%1").arg(i)}}}, {"status", "done"}});
+        look = {};
+        look.style = "bubbles";
+        QCOMPARE(Steps::parts("", many, false, look).at(0).toMap().value("earlier").toInt(), 3);
+        // The step under way: its line, or nothing while the reply writes.
+        QJsonArray running{QJsonObject{{"type", "tool"}, {"at", 4}, {"name", "terminal"}, {"args", QJsonObject{{"command", "npm test"}}}, {"status", "running"}}};
+        QCOMPARE(Steps::liveLine("Ok. ", running)->statusWords(), QString("💻 npm test"));
+        QVERIFY(!Steps::liveLine("Ok. Now", running));
     }
 
     void notificationsComeAndGo() {
@@ -23238,7 +23360,8 @@ private slots:
         QCOMPARE(locks.at(2).toObject().value("answer").toString(), QString("v2"));
         QTRY_VERIFY(item(window->contentItem(), "composerRow")->isVisible());
 
-        // Tool steps: a quiet row for the run that opens to its steps, and a step opens its details.
+        // Tool steps, drawn as Rows: a quiet row for the run that opens to its steps, and a step opens its details.
+        backend.setToolStyle("rows");
         QTRY_VERIFY(backend.ready() && !backend.busy());
         QVERIFY(backend.send("use tools"));
         QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 8000);
@@ -23253,6 +23376,14 @@ private slots:
         QCOMPARE(window->findChild<QObject *>("stepDetailsTitle")->property("text").toString(), QString("Ran npm test"));
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!details->property("visible").toBool());
+        // Bubbles: the run as a bubble of lines; One Line: every step as one line on top.
+        backend.setToolStyle("bubbles");
+        QTRY_VERIFY(item(window->contentItem(), "bubbles-" + last + "-2-line-1"));
+        QVERIFY(item(window->contentItem(), "bubbles-" + last + "-2-line-1")->isVisible());
+        backend.setToolStyle("line");
+        QTRY_VERIFY(item(window->contentItem(), "steps-" + last + "-0"));
+        QVERIFY(!item(window->contentItem(), "bubbles-" + last + "-2-line-1"));
+        backend.setToolStyle("rows");
 
         auto *help = window->findChild<QObject *>("help");
         QTest::keyClick(window, Qt::Key_Slash, Qt::ControlModifier);

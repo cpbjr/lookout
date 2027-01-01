@@ -144,14 +144,22 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const {
                 return words;
         }
         return message.kind == QLatin1String("assistant") ? Transcript::prepareMarkdown(message.text) : message.text;
+    case StepsHiddenRole:
+    case StepsShownRole: {
+        // Show Steps on a reply whose steps After Reply › Hide cleared, or In Header keeps out; Hide Steps once shown.
+        if (message.kind != QLatin1String("assistant") || message.steps.isEmpty())
+            return false;
+        if (role == StepsShownRole)
+            return m_look.style != u"header" && m_shownSteps.contains(message.key);
+        bool hidden = false;
+        Steps::parts(message.text, drawnSteps(message), message.streaming, lookFor(index.row()), &hidden);
+        return hidden;
+    }
+    case StepsRole: return stepLines(message.key);
     case PartsRole: {
         if (message.steps.isEmpty())
             return QVariantList();
-        QJsonArray steps;
-        for (const QJsonValue &step : message.steps)
-            if (m_showReasoning || step.toObject().value("type").toString() != QLatin1String("thought"))
-                steps.append(step);
-        QVariantList parts = Steps::parts(message.text, steps, message.streaming);
+        QVariantList parts = Steps::parts(message.text, drawnSteps(message), message.streaming, lookFor(index.row()));
         std::optional<Shopping::Answers> answers;
         std::optional<Travel::Answers> trips;
         std::optional<QMap<QString, std::pair<Drafts::State, QString>>> drafts;
@@ -220,7 +228,8 @@ QHash<int, QByteArray> MessageModel::roleNames() const {
             {PartsRole, "parts"}, {KeyRole, "key"}, {RowIdRole, "rowId"}, {ReactionsRole, "reactions"},
             {AttachmentsRole, "attachments"}, {SideBodyRole, "sideBody"}, {SideOpenRole, "sideOpen"},
             {SideMarkdownRole, "sideMarkdown"}, {MemoRole, "memo"},
-            {VoiceChatRole, "voiceChat"}, {QuietRole, "quiet"}};
+            {VoiceChatRole, "voiceChat"}, {QuietRole, "quiet"}, {StepsHiddenRole, "stepsHidden"}, {StepsShownRole, "stepsShown"},
+            {StepsRole, "stepLines"}};
 }
 
 MessageModel::Message MessageModel::keyed(Message message) {
@@ -490,7 +499,8 @@ void MessageModel::update(int row, const QString &text, bool streaming) {
     const bool settled = m_messages.at(row).streaming && !streaming;
     m_messages[row].text = text;
     m_messages[row].streaming = streaming;
-    emit dataChanged(index(row), index(row), {TextRole, StreamingRole, MarkdownRole, PartsRole, MemoRole, VoiceChatRole, QuietRole});
+    emit dataChanged(index(row), index(row), {TextRole, StreamingRole, MarkdownRole, PartsRole, MemoRole, VoiceChatRole, QuietRole,
+                                              StepsHiddenRole, StepsRole});
     if (settled || text.startsWith(VoiceRecord::MarkLead))
         refold();
 }
@@ -499,12 +509,101 @@ void MessageModel::setSteps(int row, const QJsonArray &steps) {
     if (row < 0 || row >= m_messages.size())
         return;
     m_messages[row].steps = steps;
-    emit dataChanged(index(row), index(row), {PartsRole});
+    emit dataChanged(index(row), index(row), {PartsRole, StepsHiddenRole, StepsRole});
     for (const QJsonValue &step : steps)
         if (const QString name = step.toObject().value("name").toString(); Shopping::isTool(name) || Travel::isTool(name) || name == Drafts::Tool || name == Asks::Tool) {
             refold(); // a new order card replaces an older one
             break;
         }
+}
+
+QVariantList MessageModel::stepLines(int key) const {
+    // A reply's calls as lines, in order, for the Steps sheet: each with its step for its own sheet.
+    const int row = rowOfKey(key);
+    if (row < 0)
+        return {};
+    const Message &message = m_messages.at(row);
+    QVariantList lines;
+    for (const QVariant &value : Steps::parts(message.text, message.steps, message.streaming)) {
+        const QVariantMap part = value.toMap();
+        const QVariantList calls = part.value("calls").toList(), views = part.value("steps").toList();
+        for (int i = 0; i < calls.size(); ++i) {
+            const QVariantMap call = calls.at(i).toMap();
+            const Steps::ToolLine line = Steps::toolLine(call.value("name").toString(), QJsonValue::fromVariant(call.value("args")));
+            lines.append(QVariantMap{{"emoji", line.emoji}, {"text", call.value("running").toBool() ? line.text : Steps::doneWords(line.text)},
+                                     {"code", line.code}, {"copy", line.copyText()}, {"running", call.value("running")},
+                                     {"failed", call.value("failed")}, {"step", views.value(i)}});
+        }
+    }
+    return lines;
+}
+
+int MessageModel::streamingKey() const {
+    const int row = streamingRow();
+    return row >= 0 ? m_messages.at(row).key : 0;
+}
+
+QJsonArray MessageModel::drawnSteps(const Message &message) const {
+    QJsonArray steps;
+    for (const QJsonValue &step : message.steps)
+        if (m_showReasoning || step.toObject().value("type").toString() != QLatin1String("thought"))
+            steps.append(step);
+    return steps;
+}
+
+Steps::Look MessageModel::lookFor(int row) const {
+    Steps::Look look = m_look;
+    const Message &message = m_messages.at(row);
+    look.shown = m_shownSteps.contains(message.key);
+    // A reply is still working while it streams, or while the chat runs and it is the newest since you wrote.
+    look.working = message.streaming;
+    if (!look.working && m_running) {
+        for (int i = int(m_messages.size()) - 1; i >= 0; --i) {
+            if (m_messages.at(i).kind == QLatin1String("user"))
+                break;
+            if (m_messages.at(i).kind == QLatin1String("assistant")) {
+                look.working = i == row;
+                break;
+            }
+        }
+    }
+    return look;
+}
+
+void MessageModel::setToolLook(const QString &style, bool hide, bool steps) {
+    if (style == m_look.style && hide == m_look.hide && steps == m_look.steps)
+        return;
+    m_look.style = style;
+    m_look.hide = hide;
+    m_look.steps = steps;
+    if (!m_messages.isEmpty())
+        emit dataChanged(index(0), index(int(m_messages.size()) - 1), {PartsRole, StepsHiddenRole, StepsShownRole});
+}
+
+void MessageModel::setRunning(bool running) {
+    if (running == m_running)
+        return;
+    m_running = running;
+    for (int i = int(m_messages.size()) - 1; i >= 0; --i) {
+        if (m_messages.at(i).kind == QLatin1String("user"))
+            break;
+        if (m_messages.at(i).kind == QLatin1String("assistant")) {
+            emit dataChanged(index(i), index(i), {PartsRole, StepsHiddenRole, StepsShownRole});
+            break;
+        }
+    }
+}
+
+void MessageModel::showSteps(int key, bool shown) {
+    if (shown == m_shownSteps.contains(key))
+        return;
+    if (shown)
+        m_shownSteps.insert(key);
+    else
+        m_shownSteps.remove(key);
+    const int row = rowOfKey(key);
+    if (row >= 0)
+        emit dataChanged(index(row), index(row), {PartsRole, StepsHiddenRole, StepsShownRole});
 }
 
 void MessageModel::setShowReasoning(bool show) {
@@ -871,6 +970,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         connect(model, &QAbstractItemModel::rowsRemoved, this, waiting);
     }
     connect(&m_talk, &TalkDock::startAsked, this, &Backend::startTalk);
+    applyToolLook(); // One Line until the settings say otherwise
     m_talk.setLive(&m_live);
     m_live.setVoiceFactory([](const QString &engine, QObject *parent) -> LiveVoice * {
         if (engine == QLatin1String("gpt-live"))
@@ -1847,6 +1947,8 @@ void Backend::setBusy(bool busy) {
     if (m_busy == busy)
         return;
     m_busy = busy;
+    m_messages.setRunning(busy);
+    updateLiveStep();
     if (!busy)
         m_steerSealedText.clear();
     if (!busy && m_resyncAfterTurn) {
@@ -3244,6 +3346,8 @@ void Backend::onEvent(const QString &type, const QString &sessionId, const QJson
             row = m_messages.count() - 1;
         }
         m_messages.update(row, m_messages.at(row).text + payload.value("text").toString(), true);
+        if (!m_liveStep.isEmpty())
+            updateLiveStep();
         if (m_live.running())
             m_live.partial(m_messages.at(row).key, ReadAloud::speechText(m_messages.at(row).text));
     } else if (type == QLatin1String("message.complete")) {
@@ -3506,6 +3610,7 @@ void Backend::onStep(const QString &type, const QJsonObject &payload) {
             steps.append(step);
     }
     m_messages.setSteps(row, steps);
+    updateLiveStep();
 }
 
 void Backend::endThought(int row) {
@@ -4811,6 +4916,15 @@ void Backend::readSettings() {
         if (was != readRepliesAloud())
             emit readRepliesAloudChanged();
     }
+    {
+        const QJsonObject tools = settings.value("tool_calls").toObject();
+        m_showToolSteps = tools.value("show").toBool(true);
+        static const QStringList styles{"line", "rows", "bubbles", "bottom", "header"};
+        m_toolStyle = styles.contains(tools.value("style").toString()) ? tools.value("style").toString() : QStringLiteral("line");
+        m_keepToolSteps = tools.value("after_reply").toString() != QLatin1String("hide");
+        applyToolLook();
+        emit toolLookChanged();
+    }
     m_memoPlayer.setSpeed(settings.value("memos").toObject().value("speed").toDouble(1));
     m_capabilities.setSavedSettings(settings.value("capabilities").toObject());
     m_connectApps.setSaved(settings.value("connect_apps").toObject());
@@ -4856,7 +4970,8 @@ void Backend::rememberChat() {
 namespace {
 const QString FavoritesKey = QStringLiteral("hermes.desktop.favorite-models|{account}");
 const QStringList SettingKeys{QStringLiteral("hqn.sendWhileBusy"), QStringLiteral("hq.voice.readRepliesAloud"),
-                              QStringLiteral("hq.voice.liveWords"), QStringLiteral("hq.voice.memoSpeed"), FavoritesKey};
+                              QStringLiteral("hq.voice.liveWords"), QStringLiteral("hq.voice.memoSpeed"), QStringLiteral("hq.chat.toolCallStyle"),
+                              QStringLiteral("hq.chat.toolCallsAfterReply"), FavoritesKey};
 
 // A string list kept as HQ keeps it: the JSON of the list, as data.
 QJsonObject dataList(const QStringList &list) {
@@ -4923,6 +5038,10 @@ QJsonObject Backend::sharedSettings(bool library) const {
         out.insert("hq.voice.liveWords", QJsonObject{{"b", false}});
     if (m_memoPlayer.speed() != 1.0)
         out.insert("hq.voice.memoSpeed", QJsonObject{{"n", m_memoPlayer.speed()}});
+    if (m_toolStyle != QLatin1String("line"))
+        out.insert("hq.chat.toolCallStyle", QJsonObject{{"s", m_toolStyle}});
+    if (!m_keepToolSteps)
+        out.insert("hq.chat.toolCallsAfterReply", QJsonObject{{"s", "hide"}});
     if (!m_favorites.isEmpty())
         out.insert(FavoritesKey, dataList(m_favorites)); // per gateway account, as HQ keeps it
     return out;
@@ -5032,6 +5151,10 @@ void Backend::adoptSettings(const QJsonObject &doc, bool library, int merge, con
             setReadRepliesAloud(v.value("b").toBool(false));
         else if (key == u"hq.voice.liveWords")
             setLiveWordsOn(v.value("b").toBool(true));
+        else if (key == u"hq.chat.toolCallStyle")
+            setToolStyle(v.value("s").toString(QStringLiteral("line")));
+        else if (key == u"hq.chat.toolCallsAfterReply")
+            setKeepToolSteps(v.value("s").toString() != QLatin1String("hide"));
         else if (key == u"hq.voice.memoSpeed") {
             const double speed = v.value("n").toDouble(1);
             m_memoPlayer.setSpeed(speed == 1.5 || speed == 2 ? speed : 1);
@@ -5162,6 +5285,19 @@ void Backend::writeSettings() {
         settings = QJsonDocument::fromJson(current.readAll()).object(); // what this version doesn't know stays
     current.close();
     settings.insert("send_while_replying", m_sendMode);
+    {
+        QJsonObject tools;
+        if (!m_showToolSteps)
+            tools.insert("show", false);
+        if (m_toolStyle != QLatin1String("line"))
+            tools.insert("style", m_toolStyle);
+        if (!m_keepToolSteps)
+            tools.insert("after_reply", QStringLiteral("hide"));
+        if (tools.isEmpty())
+            settings.remove("tool_calls");
+        else
+            settings.insert("tool_calls", tools);
+    }
     if (m_chatTabsOn)
         settings.remove("chat_tabs");
     else
@@ -5615,6 +5751,69 @@ void Backend::removeAllWordFixes() {
     m_wordFixes.clear();
     writeSettings();
     emit wordFixesChanged();
+}
+
+void Backend::applyToolLook() {
+    m_messages.setToolLook(m_toolStyle, !m_keepToolSteps, m_showToolSteps);
+}
+
+void Backend::setShowToolSteps(bool show) {
+    if (show == m_showToolSteps)
+        return;
+    m_showToolSteps = show;
+    applyToolLook();
+    writeSettings();
+    emit toolLookChanged();
+    updateLiveStep();
+}
+
+void Backend::setToolStyle(const QString &style) {
+    static const QStringList styles{"line", "rows", "bubbles", "bottom", "header"};
+    if (!styles.contains(style) || style == m_toolStyle)
+        return;
+    m_toolStyle = style;
+    applyToolLook();
+    writeSettings();
+    emit toolLookChanged();
+    noteSharedSettings();
+    updateLiveStep();
+}
+
+void Backend::setKeepToolSteps(bool keep) {
+    if (keep == m_keepToolSteps)
+        return;
+    m_keepToolSteps = keep;
+    applyToolLook();
+    writeSettings();
+    emit toolLookChanged();
+    noteSharedSettings();
+}
+
+void Backend::updateLiveStep() {
+    QVariantMap step;
+    const int row = m_messages.streamingRow();
+    if (m_busy && m_showToolSteps && row >= 0) {
+        const MessageModel::Message &message = m_messages.at(row);
+        if (const auto line = Steps::liveLine(message.text, message.steps)) {
+            // At the Bottom's line under the chat: the step as its own row words it, in the present.
+            QString doing;
+            const QVariantList parts = Steps::parts(message.text, message.steps, true);
+            for (qsizetype i = parts.size() - 1; i >= 0 && doing.isEmpty(); --i) {
+                const QVariantList steps = parts.at(i).toMap().value("steps").toList();
+                for (qsizetype j = steps.size() - 1; j >= 0 && doing.isEmpty(); --j)
+                    if (steps.at(j).toMap().value("running").toBool())
+                        doing = steps.at(j).toMap().value("title").toString();
+            }
+            if (doing.isEmpty())
+                doing = line->text;
+            step = {{"emoji", line->emoji}, {"text", line->text}, {"code", line->code}, {"words", line->statusWords()},
+                    {"doing", tr("%1 is %2…").arg(m_botName, doing.left(1).toLower() + doing.mid(1))}};
+        }
+    }
+    if (step == m_liveStep)
+        return;
+    m_liveStep = step;
+    emit liveStepChanged();
 }
 
 void Backend::setLiveWordsOn(bool on) {
