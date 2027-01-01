@@ -62,6 +62,22 @@ std::optional<Head> parse(const QJsonObject &raw);
 QJsonObject toJson(const Head &head);
 // The head a profile row wears: its saved head, else its default.
 Head forProfile(const QString &profile, const QJsonObject &uiMeta);
+// What HQ 2 writes to the gateway (storedHead): the head at its version, no hat, a Matrix head with no robot parts,
+// and `headset` for older builds.
+QJsonObject storedHead(const Head &head);
+// The head carried into another theme, as HQ 2's face editor carries it (themed).
+Head themed(const Head &head, const QString &theme);
+// A fresh head in a theme, as HQ 2's Shuffle rolls one (rollHead).
+Head rollHead(Random &random, const QString &theme);
+// A colour still offered in the editor: retired ones read as their nearest.
+QString offeredColor(const QString &color);
+// The head's colour as one CSS colour, for the bot's accent (headInk).
+QString headInk(const Head &head);
+// Every value a head's parts can take, as HQ 2's editor offers them.
+namespace Words {
+extern const QStringList OfferedThemes, HqColors, ShapeColors, ThemeColors, HqForms, ShapeForms, Outlines, OfferedShapes, Visors, Shells,
+    Antennas, Ears, Patterns;
+}
 // One emoji, or up to two letters or digits: all an Emoji head draws.
 QString cleanGlyph(const QString &text);
 bool isEmoji(const QString &text);
@@ -79,6 +95,8 @@ Picture draw(const Head &head, const QString &state = QStringLiteral("idle"), bo
 // HQ 2's markup for a head that isn't a Shapes head (render.ts headMarkup), as HQ writes it, CSS colours and all:
 // `instance` keeps its ids apart, `size` is the picture's size in points, `pose` an activity such as "thinking".
 QString markup(const Head &head, const QString &instance, int size, const QString &pose = {}, bool front = false);
+// The markup as Lookout draws it: HQ's, except a Matrix head's lamps, which are circles rather than masked caps.
+QString drawable(const Head &head, const QString &instance, int size, const QString &pose = {});
 // The markup with its CSS colours (light-dark, color-mix, oklch relative colours, var fallbacks) worked out for a
 // light or dark page, as plain colours an SVG renderer draws.
 QString resolveColors(const QString &markup, bool dark);

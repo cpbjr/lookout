@@ -4,6 +4,7 @@
 
 #include <QAbstractListModel>
 #include "steps.h"
+#include "faces.h"
 #include <functional>
 #include <memory>
 #include <QCache>
@@ -292,6 +293,8 @@ class Backend : public QObject {
     Q_PROPERTY(bool liveWordsOn READ liveWordsOn WRITE setLiveWordsOn NOTIFY voiceConfigChanged)
     // HQ 2's Settings › Tool calls: Show tool steps, Live tool calls (line, rows, bubbles, bottom, header) and Show
     // completed tool summaries (After Reply › Keep), the last two shared with HQ on every device.
+    // HQ 2's face editor's choices (faces.h).
+    Q_PROPERTY(QObject *faces READ faces CONSTANT)
     Q_PROPERTY(bool showToolSteps READ showToolSteps WRITE setShowToolSteps NOTIFY toolLookChanged)
     Q_PROPERTY(QString toolStyle READ toolStyle WRITE setToolStyle NOTIFY toolLookChanged)
     Q_PROPERTY(bool keepToolSteps READ keepToolSteps WRITE setKeepToolSteps NOTIFY toolLookChanged)
@@ -555,6 +558,10 @@ public:
     static bool englishHere();
     bool liveWordsOn() const { return m_liveWordsOn; }
     void setLiveWordsOn(bool on);
+    QObject *faces() { return &m_faces; }
+    // Edit Face: a bot's face as the editor starts from it ({...head, saved}), and saving one, or its default.
+    Q_INVOKABLE QVariantMap botFace(const QString &profile) const;
+    Q_INVOKABLE void saveFace(const QString &profile, const QVariantMap &face, bool reset = false);
     bool showToolSteps() const { return m_showToolSteps; }
     void setShowToolSteps(bool show);
     QString toolStyle() const { return m_toolStyle; }
@@ -1126,6 +1133,7 @@ private:
     WordsListener *m_listener = &m_words;
     QString m_wordsSource = QStringLiteral("computer");
     bool m_liveWordsOn = true;
+    Faces m_faces;
     bool m_showToolSteps = true;
     QString m_toolStyle = QStringLiteral("line");
     bool m_keepToolSteps = true;

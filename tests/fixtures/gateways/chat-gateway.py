@@ -156,6 +156,7 @@ BOTS = {}        # more bots, by profile name: their ui_meta and description (PO
 SOULS = {'default': {'content': 'You are Hermes, a helpful assistant.\n', 'rev': 1}}
 PROFILE_FAIL = {'soul': False}
 PROFILE_CONFIGURE = {'applied_false': False, 'refuse': '', 'code': 5064}   # POST /__fixture/profiles-configure
+META_REVISIONS = {}  # profile -> {ui_meta key: revision}, as Hermes counts each write of a key
 DELETED_PROFILES = set()   # deleted here: gone from every list, even if a late chat still names it
 PROFILE_NAME = re.compile(r'^[a-z0-9][a-z0-9_-]*$')
 # Hermes 0.22.3's revision fence on session edits, off unless POST /__fixture/fence turns it on: every PATCH and
@@ -2345,9 +2346,11 @@ def rpc(sock, method, params):
                    'started_at': 1797508800, 'last_active': 1797508800}
         return {'active': 'default', 'profiles': [{'name': 'default', 'is_active': True, 'model': 'fixture-model',
                                                    'canonical_session': session, 'sessions': [session],
-                                                   'ui_meta': DEFAULT_META, 'description': DEFAULT_PROFILE['description']}]
+                                                   'ui_meta': DEFAULT_META, 'description': DEFAULT_PROFILE['description'],
+                                                   'ui_meta_revisions': dict(META_REVISIONS.get('default', {}))}]
                 + [dict({'name': name, 'is_active': False, 'model': 'fixture-model',
-                         'ui_meta': {'hermes-bots': {'display_name': name.title()}}}, **BOTS.get(name, {}))
+                         'ui_meta': {'hermes-bots': {'display_name': name.title()}},
+                         'ui_meta_revisions': dict(META_REVISIONS.get(name, {}))}, **BOTS.get(name, {}))
                    for name in sorted(({chat['profile'] for chat in CHATS.values()} | set(BOTS)) - {'default', '__fail_configure'} - DELETED_PROFILES)]}
     if method == 'profiles.configure':
         if set(params) - {'name', 'ui_meta', 'ui_meta_expected_revisions', 'description'} or not params.get('name'):
@@ -2362,6 +2365,13 @@ def rpc(sock, method, params):
                 return {'ok': True, 'applied': {'ui_meta': False}}
             name = params['name']
             updates = params.get('ui_meta') or {}
+            # A write that names the revisions it read is refused when another device wrote since.
+            revisions = META_REVISIONS.setdefault(name, {})
+            for key, expected in (params.get('ui_meta_expected_revisions') or {}).items():
+                if revisions.get(key, 0) != expected:
+                    raise RpcError(4090, f'ui_meta {key} changed since it was read')
+            for key in updates:
+                revisions[key] = revisions.get(key, 0) + 1
             if name == 'default':
                 for key, value in updates.items():
                     if value is None:
@@ -5372,6 +5382,13 @@ def handler(gateway):
                         state[key] = {'is_set': False}
                     sync_toolset_configured(profile)
                     return self.reply(200, {'ok': True, 'profile': profile, 'key': key, 'is_set': bool(value)})
+            if path == '/__fixture/meta-revision':
+                # Another device wrote the key: its revision moves on.
+                body = self.body_json()
+                with LOCK:
+                    revisions = META_REVISIONS.setdefault(body.get('profile', 'default'), {})
+                    revisions[body.get('key', 'dispatch-head')] = revisions.get(body.get('key', 'dispatch-head'), 0) + 1
+                    return self.reply(200, dict(revisions))
             if path == '/__fixture/profiles-configure':
                 body = self.body_json()
                 with LOCK:

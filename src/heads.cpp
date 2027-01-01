@@ -286,6 +286,10 @@ const QStringList Hairs{"bob", "long", "twin", "pixie", "buns", "pony"};
 const QStringList Patterns{"face", "grid", "bloom", "ring", "spark", "wave"};
 const QStringList Hats{"none", "crown", "halo", "sprout", "party", "bow", "beanie"};
 
+const QStringList ShapeColors{"red", "coral", "peach", "butter", "lime", "grass", "mint", "teal", "sky", "cobalt", "lilac", "grape",
+                              "rose", "pink", "magenta", "plum", "denim", "forest", "wine", "cocoa", "caramel", "ink", "slate", "paper"};
+const QStringList ThemeColors{"ink", "mint", "teal", "sky", "lilac", "pink", "coral", "peach", "butter", "lime", "paper"};
+
 QString matrixOutline(const QString &value) {
     if (value == u"pill")
         return QStringLiteral("tall");
@@ -568,6 +572,150 @@ Picture draw(const Head &head, const QString &state, bool compact, std::optional
     return picture;
 }
 
+
+namespace Words {
+const QStringList OfferedThemes{"hq", "shape", "matrix", "robot", "dots", "orb", "pixel", "glyph"};
+const QStringList HqColors = Heads::HqColors;
+const QStringList ShapeColors = Heads::ShapeColors;
+const QStringList ThemeColors = Heads::ThemeColors;
+const QStringList HqForms = Heads::HqForms;
+const QStringList ShapeForms = Heads::Forms;
+const QStringList Outlines = Heads::Outlines;
+const QStringList OfferedShapes = RobotShapes.mid(0, 8);
+const QStringList Visors = Heads::Visors;
+const QStringList Shells = Heads::Shells;
+const QStringList Antennas = Heads::Antennas;
+const QStringList Ears = Heads::Ears;
+const QStringList Patterns = Heads::Patterns;
+} // namespace Words
+
+QJsonObject storedHead(const Head &raw) {
+    Head head = raw.theme == u"persona" ? themed(raw, QStringLiteral("shape")) : raw;
+    head.hat = QStringLiteral("none");
+    if (head.theme == u"matrix") {
+        head.specs = QStringLiteral("none");
+        head.antenna = QStringLiteral("none");
+        head.ears = QStringLiteral("none");
+    }
+    return toJson(head);
+}
+
+Head themed(const Head &head, const QString &theme) {
+    if (theme == head.theme)
+        return head;
+    Head next = head;
+    next.theme = theme;
+    if (theme == u"hq") {
+        next.tile = QStringLiteral("none");
+        next.form = HqForms.contains(head.form) ? head.form : QStringLiteral("cloud");
+        next.accentDot = false;
+        return next;
+    }
+    const auto shapeForm = [](const QString &form) -> QString {
+        if (form == u"flower" || form == u"clover")
+            return QStringLiteral("cloud");
+        if (form == u"house" || form == u"ghost" || form == u"shield")
+            return QStringLiteral("square");
+        if (form == u"cat" || form == u"bear" || form == u"bunny" || form == u"arch")
+            return QStringLiteral("round");
+        if (form == u"sparkle" || form == u"sun" || form == u"crown")
+            return QStringLiteral("star");
+        if (form == u"tall" || form == u"wide")
+            return QStringLiteral("pill");
+        if (form == u"pebble" || form == u"mushroom")
+            return QStringLiteral("blob");
+        if (form == u"leaf" || form == u"flame")
+            return QStringLiteral("drop");
+        if (form == u"octagon")
+            return QStringLiteral("hex");
+        return form;
+    };
+    next.form = theme == u"matrix" ? matrixOutline(head.form) : shapeForm(head.form);
+    next.tile = theme == u"shape" || theme == u"matrix" ? QStringLiteral("none") : head.tile == u"none" ? QStringLiteral("dark") : head.tile;
+    next.accentDot = false;
+    return next;
+}
+
+QString offeredColor(const QString &color) {
+    static const QHash<QString, QString> retired{{"butter", "peach"}, {"lime", "grass"}, {"rose", "pink"}, {"caramel", "cocoa"}};
+    return retired.value(color, color);
+}
+
+Head rollHead(Random &random, const QString &theme) {
+    const auto any = [&random](const QStringList &list) { return list.at(int(std::floor(random.next() * list.size()))); };
+    const auto weighted = [&random](const QList<std::pair<const char *, double>> &list) {
+        double total = 0;
+        for (const auto &entry : list)
+            total += entry.second;
+        double left = random.next() * total;
+        for (const auto &entry : list)
+            if ((left -= entry.second) < 0)
+                return QString::fromLatin1(entry.first);
+        return QString::fromLatin1(list.first().first);
+    };
+    const bool persona = theme == u"persona";
+    const bool silhouette = theme == u"shape" || theme == u"hq";
+    Head head;
+    head.theme = theme;
+    head.color = any(theme == u"hq" ? HqColors : silhouette ? ShapeColors : ThemeColors);
+    head.seed = 1 + int(std::floor(random.next() * 1e6));
+    head.shape = any(Words::OfferedShapes);
+    head.face = persona ? weighted({{"visor", 5}, {"happy", 2}, {"content", 1.5}, {"wink", 1.5}, {"surprised", 1}, {"side", 1}, {"sleepy", .8},
+                                    {"sparkle", .8}, {"angry", .6}, {"worried", .6}, {"heart", .5}})
+                        : weighted({{"visor", 3}, {"pill", 3}, {"dots", 2}, {"happy", 2}, {"content", 1.5}, {"bars", 1.2}, {"side", 1}, {"wink", 1},
+                                    {"angry", .8}, {"worried", .8}, {"surprised", 1}, {"sleepy", .8}, {"sparkle", .7}, {"heart", .5}, {"dizzy", .4},
+                                    {"scanner", .8}});
+    head.visor = weighted({{"band", 5}, {"goggles", 2}, {"screen", 2}, {"none", 1}});
+    head.shell = persona ? weighted({{"ink", 4}, {"color", 4}, {"chrome", 1.5}, {"duo", 2}}) : weighted({{"ink", 5}, {"color", 2}, {"duo", 1.5}, {"chrome", 1}});
+    head.antenna = weighted({{"bulb", 4}, {"none", 2.5}, {"twin", 1.5}, {"bolt", 1}, {"ring", 1}});
+    head.ears = weighted({{"none", 4}, {"headset", 3}, {"bolts", 1.5}, {"fins", 1.5}});
+    head.mouth = persona ? weighted({{"smile", 4}, {"none", 2}, {"cat", 1.5}, {"open", 1}}) : weighted({{"none", 7}, {"smile", 1.5}, {"grille", 1}, {"open", .5}, {"cat", .5}});
+    head.blush = random.next() < (persona ? .5 : .15);
+    head.hair = any(Hairs);
+    head.pattern = any(Patterns);
+    head.tile = weighted({{"dark", 3}, {"light", 2}, {"color", 2}});
+    head.eyes = random.next() < .5;
+    static const QStringList glyphs{"✨", "🦊", "🧠", "🛰️", "🌵", "🐙", "⚡️", "🍋", "🪐", "🔧", "📚", "🎧", "🦉", "🧪", "🚀", "🎨", "🧭", "🫧"};
+    head.glyph = any(glyphs);
+    head.form = any(theme == u"hq" ? HqForms : Forms);
+    head.look = weighted({{"slits", 6}, {"dots", 2}, {"ovals", 2}});
+    head.specs = QStringLiteral("none");
+    head.hat = QStringLiteral("none");
+    if (silhouette) {
+        head.tile = weighted({{"none", 8}, {"dark", 1.5}, {"color", 1}, {"light", .5}});
+        head.look = weighted({{"slits", 5}, {"dots", 1.5}, {"ovals", 1.5}, {"googly", 1.5}, {"happy", 1}, {"sleepy", .7}, {"stars", .6}, {"hearts", .6}});
+        head.specs = weighted({{"none", 6}, {"shades", 1.5}, {"aviators", .7}, {"round", .9}, {"monocle", .5}});
+        random.next(); // a retired hat
+        head.mouth = weighted({{"none", 5}, {"smile", 2.5}, {"open", .7}, {"cat", .7}, {"grille", .5}});
+        head.blush = random.next() < .25;
+        if (theme == u"hq") {
+            head.tile = QStringLiteral("none");
+            head.accentDot = false;
+        }
+    }
+    if (theme == u"dots") {
+        if (random.next() < .45)
+            head.pattern = QStringLiteral("face");
+        head.mouth = weighted({{"smile", 4}, {"none", 2}, {"cat", 1}, {"open", 1}, {"grille", 1}});
+        head.blush = random.next() < .2;
+    }
+    if (theme == u"matrix") {
+        QStringList colors = ShapeColors;
+        colors.removeAll(QStringLiteral("slate"));
+        colors.removeAll(QStringLiteral("paper"));
+        head.color = any(colors);
+        head.tile = QStringLiteral("none");
+        head.form = any(Outlines);
+        head.look = weighted({{"slits", 5}, {"ovals", 2}, {"dots", 2}, {"happy", 1}, {"googly", 1}, {"sleepy", .7}, {"stars", .6}, {"hearts", .6}});
+        head.antenna = head.ears = QStringLiteral("none");
+        random.next(); // a retired mouth
+        head.mouth = QStringLiteral("none");
+        head.blush = random.next() < .15;
+    }
+    head.color = offeredColor(head.color);
+    return head;
+}
+
 QString poseFor(const QString &state) {
     if (state == u"thinking")
         return QStringLiteral("thinking");
@@ -591,7 +739,7 @@ QImage render(const Head &head, int side, const QString &state, bool dark) {
         renderer.render(&painter, QRectF(0, 0, side, side));
         return image;
     }
-    QString svg = resolveColors(markup(head, QStringLiteral("p"), side, poseFor(state)), dark);
+    QString svg = resolveColors(drawable(head, QStringLiteral("p"), side, poseFor(state)), dark);
     // An Emoji head's text is drawn here: an SVG renderer doesn't set text on its middle line as a browser does.
     static const QRegularExpression text(QStringLiteral("<text ([^>]*)>([^<]*)</text>"));
     const QRegularExpressionMatch found = text.match(svg);

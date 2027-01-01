@@ -164,6 +164,9 @@ public:
         Heads::Head head;
         QJsonObject meta;  // ui_meta['hermes-bots'], as the gateway keeps it
         double lastActive = 0; // when its own chat last said something
+        int headRevision = 0;  // ui_meta_revisions['dispatch-head']: the face it was drawn from
+        int metaRevision = 0;  // ui_meta_revisions['hermes-bots']
+        bool savedHead = false; // a face of its own, not its default
         // Drawn from the meta: pinned bots first, as tiles (six at most); then the Pinned section; the user's
         // sections; the rest; and hidden bots last.
         bool pinned() const { return meta.value("pinned").toBool(); }

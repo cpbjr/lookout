@@ -512,6 +512,10 @@ Rectangle {
             }
         }
 
+        FaceEditor {
+            id: faceEditor
+            parent: Overlay.overlay
+        }
         Menu {
             id: botMenu
             objectName: "botMenu"
@@ -546,6 +550,13 @@ Rectangle {
                 text: qsTr("Terminal…")
                 enabled: backend.status === "connected"
                 onTriggered: backend.openTerminal(botMenu.profile)
+            }
+            MenuItem {
+                objectName: "botEditFace"
+                // HQ 2's Edit Face.
+                text: qsTr("Edit Face…")
+                enabled: backend.status === "connected"
+                onTriggered: faceEditor.show(botMenu.profile, backend.botDetails(botMenu.profile).name || botMenu.profile)
             }
             MenuItem {
                 objectName: "botPin"

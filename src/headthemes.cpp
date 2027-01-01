@@ -11,6 +11,7 @@
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QRectF>
 #include <QRegularExpression>
 #include <QtMath>
 #include <algorithm>
@@ -574,7 +575,10 @@ QString matrixEffect(const QString &pose) {
     return QStringLiteral("<rect class=\"dh-pulse\" width=\"20\" height=\"20\"/>");
 }
 
-QString matrixMarkup(const Head &head, const QString &accent, const QString &id, int size, bool forward, const QString &pose) {
+// `plain`: the same picture without masks, each lamp a circle, for an SVG renderer that draws no zero-length round
+// caps in a mask (Qt's): the lamps that the eyes cut out are left out, and the gradients span the grid as before.
+QString matrixMarkup(const Head &head, const QString &accent, const QString &id, int size, bool forward, const QString &pose,
+                     bool plain = false) {
     static const QHash<QString, std::array<int, 3>> gaze{
         {"thinking", {1, -1, 4}}, {"reading", {-1, 0, 3}}, {"searching", {0, 0, 5}}, {"running", {0, 1, 3}},
         {"writing", {-1, 1, 3}},  {"browsing", {-1, 1, 4}}, {"messaging", {2, 0, 4}}, {"creating", {-1, -1, 4}},
@@ -610,6 +614,39 @@ QString matrixMarkup(const Head &head, const QString &accent, const QString &id,
     const QString highlight = QStringLiteral("color-mix(in oklab,") + lit + QStringLiteral(" 70%,white)");
     const QString hole = ink ? QStringLiteral("none") : QStringLiteral("light-dark(#1b1b23,transparent)");
     const QString flare = QStringLiteral("color-mix(in oklab,") + lit + QStringLiteral(" 40%,light-dark(black,white))");
+    if (plain) {
+        // Which cells the eyes take, as the eyes mask cuts them.
+        QList<QRectF> cut;
+        for (const int col : {left, right}) {
+            const double start = small ? col + std::min(x, 1) - (col == left ? 1 : 0) : std::floor((col + .5) * 4 / 3) + x;
+            cut << QRectF(start, top, width, small ? std::max(1, height - 1) : height);
+        }
+        // Every lamp shows the hole's colour; the lit ones, all but the eyes', the lamps' light over it.
+        QString circles, all;
+        for (int y = 0; y < grid; ++y)
+            for (int x = 0; x < grid; ++x) {
+                if (!(rows[y] & (1 << (grid - x - 1))))
+                    continue;
+                const QPointF at(x + .5, y + .5);
+                const QString lamp = QStringLiteral("<circle cx=\"") + N(at.x()) + QStringLiteral("\" cy=\"") + N(at.y()) + QStringLiteral("\" r=\"")
+                                   + N(full / 2) + QStringLiteral("\"/>");
+                all += lamp;
+                if (std::none_of(cut.begin(), cut.end(), [&at](const QRectF &r) { return r.contains(at); }))
+                    circles += lamp;
+            }
+        const auto user = [&](double cx, double cy, double r) {
+            return QStringLiteral(" gradientUnits=\"userSpaceOnUse\" cx=\"") + N(cx * grid) + QStringLiteral("\" cy=\"") + N(cy * grid)
+                 + QStringLiteral("\" r=\"") + N(r * grid) + u'"';
+        };
+        return QStringLiteral("<g transform=\"scale(") + N(1024.0 / grid) + QStringLiteral(")\"><defs><radialGradient id=\"") + id + QStringLiteral("lamp\"")
+             + user(.75, .1, 1.02) + QStringLiteral("><stop offset=\".6\" stop-color=\"") + lit + QStringLiteral("\"/><stop offset=\".97\" stop-color=\"") + dim
+             + QStringLiteral("\"/></radialGradient><radialGradient id=\"") + id + QStringLiteral("hot\"") + user(.66, .25, .31)
+             + QStringLiteral("><stop offset=\"0\" stop-color=\"") + highlight + QStringLiteral("\"/><stop offset=\"1\" stop-color=\"") + highlight
+             + QStringLiteral("\" stop-opacity=\"0\"/></radialGradient></defs>")
+             + (hole == u"none" ? QString() : QStringLiteral("<g fill=\"") + hole + QStringLiteral("\">") + all + QStringLiteral("</g>"))
+             + QStringLiteral("<g fill=\"url(#") + id + QStringLiteral("lamp)\">") + circles + QStringLiteral("</g><g fill=\"url(#") + id
+             + QStringLiteral("hot)\">") + circles + QStringLiteral("</g></g>");
+    }
     const QString g = N(grid);
     const QString box = QStringLiteral("maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"") + g + QStringLiteral("\" height=\"") + g + u'"';
     return QStringLiteral("<g class=\"dh-body\"><g transform=\"scale(") + N(1024.0 / grid) + QStringLiteral(")\">\n    <defs>\n      <mask id=\"") + id + QStringLiteral("led\" ")
@@ -1099,6 +1136,23 @@ QString resolveColors(const QString &markup, bool dark) {
         out += m.captured(1) + QStringLiteral("=\"") + result + u'"' + extra;
     }
     return out + markup.mid(from);
+}
+
+QString drawable(const Head &head, const QString &instance, int size, const QString &pose) {
+    if (head.theme != u"matrix" || !tones().contains(head.color))
+        return markup(head, instance, size, pose);
+    static const QRegularExpression unsafe(QStringLiteral("[^a-z0-9_-]"), QRegularExpression::CaseInsensitiveOption);
+    const QString id = QStringLiteral("dh") + QString(instance).remove(unsafe) + u'-';
+    return matrixMarkup(head, tones().find(head.color)->accent, id, size, !pose.isEmpty(), pose, true);
+}
+
+QString headInk(const Head &head) {
+    if (head.color == u"ink")
+        return Ink;
+    const auto tone = tones().find(head.color);
+    if (tone == tones().end())
+        return Ink;
+    return head.color == u"paper" ? tone->panel : tone->accent;
 }
 
 QString markup(const Head &raw, const QString &instance, int size, const QString &pose, bool front) {

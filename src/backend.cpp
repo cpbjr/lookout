@@ -2013,6 +2013,9 @@ QList<BotModel::Bot> Backend::rosterFrom(const QJsonObject &list, QJsonObject *c
         if (line.isEmpty())
             line = tr("No messages yet");
         BotModel::Bot entry{name, shown, canonical.value("id").toString(), line, Heads::forProfile(name, uiMeta), meta};
+        entry.headRevision = profile.value("ui_meta_revisions").toObject().value("dispatch-head").toInt();
+        entry.metaRevision = profile.value("ui_meta_revisions").toObject().value("hermes-bots").toInt();
+        entry.savedHead = bool(Heads::parse(uiMeta.value("dispatch-head").toObject()));
         const bool said = canonical.value("message_count").isDouble() ? canonical.value("message_count").toInt() > 0 : !preview.isEmpty();
         entry.lastActive = said ? canonical.value("last_active").toDouble() : 0;
         if (entry.lastActive <= 0)
@@ -8634,6 +8637,68 @@ void Backend::writeBotMeta(const QString &profile, const QJsonObject &patch, con
         apply(before);
         emit notice(QStringLiteral("%1 %2").arg(failed, error.value("message").toString()).trimmed());
     });
+}
+
+void Backend::saveFace(const QString &profile, const QVariantMap &face, bool reset) {
+    // HQ 2's Edit Face (v2/electron/profiles.ts editParams): the head as HQ stores it, the bot's colour from it,
+    // drawn as a shape, with the face's revision as it was read, so a face changed meanwhile elsewhere isn't written
+    // over. The bot's other details go whole, as every other write of them does.
+    const BotModel::Bot *bot = m_botModel.find(profile);
+    if (!bot || m_client.status() != GatewayClient::Status::Connected)
+        return;
+    const Heads::Head head = reset ? Heads::defaultHead(profile) : Faces::fromMap(face);
+    QJsonObject meta = bot->meta;
+    meta.insert("custom", true);
+    meta.insert("color", Heads::headInk(head));
+    meta.insert("imageKind", QStringLiteral("shape"));
+    if (reset)
+        meta.remove("shape");
+    meta.remove("image");
+    meta.remove("chat");
+    const QJsonObject uiMeta{{"hermes-bots", meta}, {"dispatch-head", reset ? QJsonValue() : QJsonValue(Heads::storedHead(head))}};
+    const QJsonObject params{{"name", profile}, {"ui_meta", uiMeta},
+                             {"ui_meta_expected_revisions", QJsonObject{{"dispatch-head", bot->headRevision}}}};
+    const BotModel::Bot before = *bot;
+    const auto apply = [this, profile](const BotModel::Bot &value) {
+        QList<BotModel::Bot> bots = m_botModel.bots();
+        for (BotModel::Bot &each : bots)
+            if (each.profile == profile) {
+                each.head = value.head;
+                each.meta = value.meta;
+                each.savedHead = value.savedHead;
+            }
+        m_botModel.set(bots);
+        showBots();
+        emit botChanged();
+    };
+    BotModel::Bot after = before;
+    after.head = head;
+    after.meta = meta;
+    after.savedHead = !reset;
+    apply(after);
+    m_botWriting = true;
+    emit botWritingChanged();
+    m_client.call(QStringLiteral("profiles.configure"), params, [this, apply, before, profile](const QJsonValue &result, const QJsonObject &error) {
+        m_botWriting = false;
+        emit botWritingChanged();
+        const QJsonObject applied = result.toObject().value("applied").toObject();
+        if (error.isEmpty() && !(applied.value("ui_meta").isBool() && !applied.value("ui_meta").toBool())) {
+            emit botSaved(profile);
+            refreshBots(); // read again for the revision the gateway gave it
+            return;
+        }
+        apply(before);
+        refreshBots(); // the face another device saved, at its revision
+        emit botWriteFailed(tr("Couldn’t Save the Face"),
+                            error.isEmpty() ? tr("Hermes didn’t keep the new face.") : error.value("message").toString());
+    });
+}
+
+QVariantMap Backend::botFace(const QString &profile) const {
+    const BotModel::Bot *bot = m_botModel.find(profile);
+    QVariantMap out = Faces::toMap(bot ? bot->head : Heads::defaultHead(profile));
+    out.insert("saved", bot && bot->savedHead);
+    return out;
 }
 
 QVariantMap Backend::botDetails(const QString &profile) const {

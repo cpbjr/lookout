@@ -99,6 +99,7 @@
 #include "hermesupdate.h"
 #include "providers.h"
 #include "heads.h"
+#include "faces.h"
 #include "headprovider.h"
 #include "mediaprovider.h"
 #include "modelnames.h"
@@ -3569,10 +3570,6 @@ private slots:
                 for (int y = side / 4; y < side * 3 / 4; ++y)
                     for (int x = side / 4; x < side * 3 / 4; ++x)
                         solid += qAlpha(image.pixel(x, y)) > (theme == u"matrix" ? 40 : 200);
-#if QT_VERSION < QT_VERSION_CHECK(6, 7, 0)
-                if (theme == u"matrix")
-                    continue; // drawn through masks, which QtSvg reads from 6.7 on
-#endif
                 QVERIFY2(solid > side * side / 8, qPrintable(QString("%1 at %2: %3").arg(theme).arg(side).arg(solid)));
             }
         }
@@ -3582,6 +3579,80 @@ private slots:
         QCOMPARE(Heads::fromSource(Heads::source(robot, "thinking"), &state), robot);
         QCOMPARE(state, QString("thinking"));
         QVERIFY(Heads::source(Heads::defaultHead("ivy")).startsWith("image://head/hq?"));
+    }
+
+    void facesAreEditedAsHQ2EditsThem() {
+        // HQ 2's Edit Face: the theme's choices, each drawn; Save writes the head HQ stores with the revision it read.
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/bots", {{"research", QJsonObject{{"ui_meta", QJsonObject{{"hermes-bots", QJsonObject{{"display_name", "Research"}}}}}}}});
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && backend.bots()->count() == 2, 10000);
+        auto *faces = qobject_cast<Faces *>(backend.faces());
+        QVariantMap face = backend.botFace("research");
+        QVERIFY(!face.value("saved").toBool());
+        face.remove("saved");
+        QCOMPARE(face.value("theme").toString(), QString("hq")); // its default
+        const auto kinds = [&](const QVariantMap &head) {
+            QStringList out;
+            for (const QVariant &section : faces->sections(head))
+                out << section.toMap().value("kind").toString() + ":" + section.toMap().value("field").toString();
+            return out;
+        };
+        QCOMPARE(kinds(face), QStringList({"themes:", "variants:form", "colors:", "toggle:accentDot"}));
+        const QVariantList themes = faces->sections(face).at(0).toMap().value("options").toList();
+        QCOMPARE(themes.size(), 8);
+        QCOMPARE(themes.at(3).toMap().value("label").toString(), QString("Robot"));
+        QVERIFY(themes.at(0).toMap().value("selected").toBool());
+        // HQ's colours are the More icon's six and Ink.
+        QCOMPARE(faces->sections(face).at(2).toMap().value("options").toList().size(), 7);
+        // A robot offers its head, visor, shell, antenna and ears; carried over, it keeps what it can.
+        QVariantMap robot = faces->with(face, "theme", "robot");
+        QCOMPARE(robot.value("theme").toString(), QString("robot"));
+        QCOMPARE(robot.value("tile").toString(), QString("dark"));
+        QCOMPARE(kinds(robot), QStringList({"themes:", "variants:shape", "colors:", "variants:visor", "variants:shell", "select:antenna", "select:ears"}));
+        robot = faces->with(robot, "shape", "cat");
+        robot = faces->with(robot, "antenna", "twin");
+        robot = faces->with(robot, "color", "teal");
+        QCOMPARE(kinds(faces->with(face, "theme", "pixel")).last(), QString("remix:"));
+        QCOMPARE(kinds(faces->with(face, "theme", "glyph")).at(1), QString("glyph:"));
+        QCOMPARE(faces->with(faces->with(face, "theme", "glyph"), "glyph", "  hi 🦊").value("glyph").toString(), QString("🦊"));
+        QCOMPARE(kinds(faces->with(face, "theme", "matrix")), QStringList({"themes:", "variants:form", "colors:"}));
+        const QVariantMap shuffled = faces->shuffle(robot);
+        QCOMPARE(shuffled.value("theme").toString(), QString("robot"));
+
+        backend.saveFace("research", robot);
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("configures").toArray().size(), 1, 5000);
+        const QJsonObject wrote = gateway.state().value("configures").toArray().at(0).toObject();
+        const QJsonObject stored = wrote.value("ui_meta").toObject().value("dispatch-head").toObject();
+        QCOMPARE(stored.value("theme").toString(), QString("robot"));
+        QCOMPARE(stored.value("shape").toString(), QString("cat"));
+        QCOMPARE(stored.value("antenna").toString(), QString("twin"));
+        QCOMPARE(stored.value("v").toInt(), 6);
+        QCOMPARE(stored.value("hat").toString(), QString("none"));
+        QCOMPARE(wrote.value("ui_meta").toObject().value("hermes-bots").toObject().value("color").toString(), QString("#057E93"));
+        QCOMPARE(wrote.value("ui_meta_expected_revisions").toObject().value("dispatch-head").toInt(), 0);
+        // Read back, the bot wears it, at its new revision.
+        QTRY_VERIFY_WITH_TIMEOUT(backend.botFace("research").value("saved").toBool(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.botFace("research").value("shape").toString(), QString("cat"), 5000);
+
+        // A face changed meanwhile on another device isn't written over: the save is refused and the face goes back.
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.botWriting(), 5000);
+        QTest::qWait(300);
+        gateway.post("/__fixture/meta-revision", {{"profile", "research"}, {"key", "dispatch-head"}});
+        QSignalSpy refused(&backend, &Backend::botWriteFailed);
+        backend.saveFace("research", faces->with(robot, "shape", "ghost"));
+        QTRY_COMPARE_WITH_TIMEOUT(refused.count(), 1, 5000);
+        QCOMPARE(backend.botFace("research").value("shape").toString(), QString("cat"));
+
+        // Use Default takes its own face off, once the face is read again at its revision.
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.botWriting(), 5000);
+        QTest::qWait(500);
+        backend.saveFace("research", {}, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.botFace("research").value("saved").toBool(), 5000);
+        const QJsonArray all = gateway.state().value("configures").toArray();
+        QVERIFY(all.last().toObject().value("ui_meta").toObject().value("dispatch-head").isNull());
     }
 
     void botsAreListedWithTheirHeadsAndOpen() {
@@ -11553,6 +11624,23 @@ private slots:
             return count;
         };
         QTRY_COMPARE_WITH_TIMEOUT(pinWrites(), 1, 5000);
+        item(window->contentItem(), "composer")->forceActiveFocus();
+
+        // Edit Face on a bot's menu: the themes, a theme's parts as pictures, and Save.
+        QVERIFY(QMetaObject::invokeMethod(botMenu, "show", Q_ARG(QVariant, QVariant::fromValue<QObject *>(item(window->contentItem(), "botTile-0"))),
+                                          Q_ARG(QVariant, 5), Q_ARG(QVariant, 5)));
+        QTRY_VERIFY(botMenu->property("opened").toBool());
+        QVERIFY(QMetaObject::invokeMethod(botMenu->findChild<QQuickItem *>("botEditFace"), "triggered"));
+        auto *editor = window->findChild<QObject *>("faceEditor");
+        QTRY_VERIFY(editor && editor->property("opened").toBool());
+        QTRY_VERIFY(item(window->contentItem(), "face-theme-robot"));
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "face-theme-robot"), "clicked"));
+        QTRY_VERIFY(item(window->contentItem(), "face-shape-cat"));
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "face-shape-cat"), "clicked"));
+        QTRY_COMPARE(editor->property("head").toMap().value("shape").toString(), QString("cat"));
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "faceSave"), "clicked"));
+        QTRY_VERIFY_WITH_TIMEOUT(!editor->property("visible").toBool(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.botFace("research").value("shape").toString(), QString("cat"), 5000);
         item(window->contentItem(), "composer")->forceActiveFocus();
 
         // Ctrl+B hides the list, and the chat takes the room.

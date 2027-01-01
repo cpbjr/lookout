@@ -1221,3 +1221,12 @@ Open Settings. Under Tool calls, Show tool steps is on, Live tool calls reads On
 6. Choose One line again and turn off Show completed tool summaries. Ask again: the steps show while it works and clear when it answers. Right-click the reply and choose Show Steps to bring them back, then Hide Steps.
 7. On HQ on another computer or your phone, the same Tool Call Style shows a minute later, and a change made there reaches Lookout.
 
+## O84: Edit a bot's face (Phase 7)
+
+1. Right-click a bot and choose Edit Face…. Its face shows large, with Shuffle face under its name, then Themes: HQ, Shapes, Matrix, Robot, Dots, Orb, Pixel and Emoji, each drawn as this bot would look in it.
+2. Choose Robot. Head, Color, Visor and Shell show, each choice drawn, then Antenna and Ears. Pick the cat head, a colour and Twin; the big face follows each pick.
+3. Choose Emoji and type an emoji or two letters; choose Pixel and press New creature; choose HQ and turn the accent dot on or off.
+4. Press Save. The sheet closes and the bot's head in the list, the header and its rows shows the new face. In HQ on another computer or your phone, the same face shows a moment later.
+5. Change the face in HQ on your phone, then without reopening the sheet in Lookout, try saving another face for the same bot. Lookout says it couldn't save the face and shows the phone's.
+6. Open Edit Face… again and press Use Default. The bot goes back to the face HQ picks from its name.
+
