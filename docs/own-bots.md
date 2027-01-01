@@ -75,7 +75,14 @@ Bot settings, never from a message. Requests expire after 30 minutes, and silenc
 - In too: `lookout-host.service`, installed beside Lookout's unit. Once the host's folder exists (you've run Bots on
   this computer), `lookout setup` offers to enable it, so the host starts at login and jobs run with Lookout closed;
   `lookout teardown` disables it. `setupAndTeardownTakeBackWhatTheyAdd` covers both.
-- Next: the rest of step 4 (more than one Bot, notes and skills).
+- Step 4b, first part, is in: more than one Bot. The host answers Hermes' profile calls as Lookout makes them: New Bot
+  (`profiles.create`: the model and key of the Bot it's cloned from, a folder of its own, and its SOUL.md), Edit Bot and
+  the bots list's pin, hide and sections (`profiles.configure`, kept as the Bot's meta), `setup.runtime_check`, and
+  Settings › Bot Profiles (`/api/profiles`: the list, rename, delete, and SOUL.md read and written). SOUL.md is said to
+  the model before every chat, Codex's and Claude Code's too. A rename takes the Bot's chats, jobs, rules, key and
+  folder with it; a delete takes its chats, jobs, rules and key, leaves its folder with your files, and the last Bot
+  can't be deleted. Store version 6. `ownBotsMakeMoreThanOne` covers it.
+- Next: notes and skills; then Tasks, Tiles, Usage and spending limits, and backups, as upstream HQ has them now.
 
 ## Order of work
 

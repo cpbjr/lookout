@@ -13,13 +13,19 @@ class HostStore {
 public:
     struct Bot {
         QString name, displayName, provider, baseUrl, model;
+        QJsonObject meta;            // Lookout's ui_meta['hermes-bots']: its title, face, pin, section
+        QString soul, description;   // SOUL.md, its instructions; and the words under its name
     };
     ~HostStore();
     bool open(const QString &file, QString *error);
     QList<Bot> bots() const;
     std::optional<Bot> bot(const QString &name) const;
     bool saveBot(const Bot &bot);
+    // Not the last one. Its chats, jobs and Always Allow rules go too.
     bool removeBot(const QString &name);
+    bool setBotDetails(const QString &name, const QJsonObject &meta, const QString &soul, const QString &description);
+    // Its chats, jobs and rules keep with it.
+    bool renameBot(const QString &from, const QString &to);
     // Chats, newest first, as Hermes lists them; and one by its id.
     QJsonArray chats(const QString &profile, bool hidden = false) const;
     QJsonObject chat(const QString &id) const;
@@ -58,7 +64,7 @@ public:
     void setChatJob(const QString &chat, const QString &job);
     QJsonArray jobRuns(const QString &job, int limit) const;
 
-    static constexpr int Version = 5;
+    static constexpr int Version = 6;
 
 private:
     QString m_name;

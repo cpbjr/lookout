@@ -127,6 +127,19 @@ bool HostStore::open(const QString &file, QString *error) {
             }
         d.commit();
     }
+    if (version < 6) {
+        if (version == 5 && QFileInfo(file).size() > 0)
+            QFile::copy(file, file + QStringLiteral(".v5"));
+        d.transaction();
+        for (const QString &s : {QStringLiteral("ALTER TABLE bots ADD COLUMN meta TEXT"), QStringLiteral("ALTER TABLE bots ADD COLUMN soul TEXT"),
+                                 QStringLiteral("ALTER TABLE bots ADD COLUMN description TEXT"), QStringLiteral("PRAGMA user_version = 6")})
+            if (!q.exec(s)) {
+                *error = q.lastError().text();
+                d.rollback();
+                return false;
+            }
+        d.commit();
+    }
     return true;
 }
 
@@ -264,9 +277,10 @@ void HostStore::setAppToken(const QString &chat, const QString &token) {
 QList<HostStore::Bot> HostStore::bots() const {
     QList<Bot> out;
     QSqlQuery q(db());
-    q.exec(QStringLiteral("SELECT name, display_name, provider, base_url, model FROM bots ORDER BY created, name"));
+    q.exec(QStringLiteral("SELECT name, display_name, provider, base_url, model, meta, soul, description FROM bots ORDER BY created, name"));
     while (q.next())
-        out << Bot{q.value(0).toString(), q.value(1).toString(), q.value(2).toString(), q.value(3).toString(), q.value(4).toString()};
+        out << Bot{q.value(0).toString(), q.value(1).toString(), q.value(2).toString(), q.value(3).toString(), q.value(4).toString(),
+                   QJsonDocument::fromJson(q.value(5).toString().toUtf8()).object(), q.value(6).toString(), q.value(7).toString()};
     return out;
 }
 
@@ -297,7 +311,52 @@ bool HostStore::removeBot(const QString &name) {
     QSqlQuery q(db());
     q.prepare(QStringLiteral("DELETE FROM bots WHERE name = ?"));
     q.addBindValue(name);
+    if (!q.exec() || q.numRowsAffected() == 0)
+        return false;
+    // Its chats, jobs and Always Allow rules go with it; its folder stays, with your files.
+    QStringList gone;
+    q.prepare(QStringLiteral("SELECT id FROM chats WHERE profile = ?"));
+    q.addBindValue(name);
+    if (q.exec())
+        while (q.next())
+            gone << q.value(0).toString();
+    for (const QString &chat : std::as_const(gone))
+        removeChat(chat);
+    for (const char *sql : {"DELETE FROM jobs WHERE bot = ?", "DELETE FROM always_allowed WHERE bot = ?"}) {
+        q.prepare(QLatin1String(sql));
+        q.addBindValue(name);
+        q.exec();
+    }
+    return true;
+}
+
+bool HostStore::setBotDetails(const QString &name, const QJsonObject &meta, const QString &soul, const QString &description) {
+    QSqlQuery q(db());
+    q.prepare(QStringLiteral("UPDATE bots SET meta = ?, soul = ?, description = ? WHERE name = ?"));
+    q.addBindValue(QString::fromUtf8(QJsonDocument(meta).toJson(QJsonDocument::Compact)));
+    q.addBindValue(soul);
+    q.addBindValue(description);
+    q.addBindValue(name);
     return q.exec() && q.numRowsAffected() > 0;
+}
+
+bool HostStore::renameBot(const QString &from, const QString &to) {
+    if (!bot(from) || bot(to))
+        return false;
+    QSqlDatabase d = db();
+    d.transaction();
+    QSqlQuery q(d);
+    for (const char *sql : {"UPDATE bots SET name = ? WHERE name = ?", "UPDATE chats SET profile = ? WHERE profile = ?",
+                            "UPDATE jobs SET bot = ? WHERE bot = ?", "UPDATE always_allowed SET bot = ? WHERE bot = ?"}) {
+        q.prepare(QLatin1String(sql));
+        q.addBindValue(to);
+        q.addBindValue(from);
+        if (!q.exec()) {
+            d.rollback();
+            return false;
+        }
+    }
+    return d.commit();
 }
 
 QJsonObject HostStore::chat(const QString &id) const {

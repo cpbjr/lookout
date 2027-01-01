@@ -1008,6 +1008,106 @@ private slots:
         QVERIFY(!host->store().job(id));
     }
 
+    // More than one Bot on this computer: New Bot as Lookout makes one (its model and key from the first, a folder of its
+    // own, its SOUL.md said to the model first), Edit Bot's meta, Bot Profiles' list, rename and delete.
+    void ownBotsMakeMoreThanOne() {
+        QTcpServer probe;
+        QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
+        const quint16 modelPort = probe.serverPort();
+        probe.close();
+        QProcess model;
+        model.start("python3", {QFINDTESTDATA("fixtures/gateways/fake-model.py"), "--port", QString::number(modelPort)});
+        QVERIFY(model.waitForStarted());
+        const auto cleanup = qScopeGuard([&] { model.kill(); model.waitForFinished(); });
+        QTRY_VERIFY_WITH_TIMEOUT([&] { QTcpSocket s; s.connectToHost(QHostAddress::LocalHost, modelPort); return s.waitForConnected(200); }(), 5000);
+        QTemporaryDir dir;
+        HostServer host(dir.path() + "/host");
+        MemorySecretStore hostSecrets;
+        host.setSecrets(&hostSecrets);
+        host.setBotsHome(dir.path() + "/Bots");
+        QString error;
+        QVERIFY2(host.start(0, &error), qPrintable(error));
+        host.store().saveBot({"default", "Lookout", "openai", QString("http://127.0.0.1:%1/v1").arg(modelPort), "fixture"});
+        QVERIFY(hostSecrets.store(HostServer::keyEntry("default"), "sk-first", &error));
+        Backend backend;
+        backend.start({"This computer", QUrl(QString("http://127.0.0.1:%1").arg(host.port())), "lookout"}, host.password());
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QCOMPARE(backend.bots()->count(), 1);
+
+        // New Bot: listed, with the first one's model and key, a folder of its own and its instructions.
+        backend.createBot("research", "Researcher", "Finds sources");
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.botWriting() && backend.botProfile() == "research", 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.bots()->count(), 2, 5000);
+        const auto made = host.store().bot("research");
+        QVERIFY(made);
+        QCOMPARE(made->model, QString("fixture"));
+        QCOMPARE(hostSecrets.lookup(HostServer::keyEntry("research")).value_or(QString()), QString("sk-first"));
+        QVERIFY(QFileInfo(dir.path() + "/Bots/research").isDir());
+        QVERIFY(made->soul.contains("**Role:** Researcher"));
+        QCOMPARE(made->meta.value("title").toString(), QString("Researcher"));
+        QCOMPARE(HostServer::displayName(*made), QString("Researcher"));
+
+        // Its chat: the model hears its SOUL.md first, with its own key.
+        QVERIFY(backend.send("hello there"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && backend.messages()->count() >= 2
+                                 && backend.messages()->at(backend.messages()->count() - 1).text.contains("You said: hello there"), 10000);
+        QNetworkAccessManager network;
+        QNetworkReply *seen = network.get(QNetworkRequest(QUrl(QString("http://127.0.0.1:%1/__state").arg(modelPort))));
+        QSignalSpy got(seen, &QNetworkReply::finished);
+        QVERIFY(got.wait(5000));
+        const QJsonArray calls = QJsonDocument::fromJson(seen->readAll()).object().value("seen").toArray();
+        seen->deleteLater();
+        QVERIFY(!calls.isEmpty());
+        const QJsonObject last = calls.last().toObject();
+        QVERIFY(QJsonDocument(last.value("messages").toArray()).toJson().contains("Researcher"));
+        QVERIFY(QJsonDocument(last.value("messages").toArray()).toJson().contains("persistent named agent"));
+
+        const auto call = [&](const QByteArray &method, const QString &path, const QJsonObject &body = {}) {
+            QNetworkRequest request(QUrl(QString("http://127.0.0.1:%1%2").arg(host.port()).arg(path)));
+            request.setRawHeader("Authorization", "Bearer " + host.password().toLatin1());
+            request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+            QNetworkReply *reply = network.sendCustomRequest(request, method, body.isEmpty() ? QByteArray() : QJsonDocument(body).toJson());
+            QSignalSpy done(reply, &QNetworkReply::finished);
+            done.wait(5000);
+            const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            const QJsonObject answer = QJsonDocument::fromJson(reply->readAll()).object();
+            reply->deleteLater();
+            return std::make_pair(status, answer);
+        };
+        // Bot Profiles: both, the first as the default; its SOUL.md read and written.
+        const QList<BotProfiles::Row> rows = BotProfiles::rows(call("GET", "/api/profiles").second);
+        QCOMPARE(rows.size(), 2);
+        QVERIFY(rows.first().isDefault);
+        QCOMPARE(rows.last().displayName, QString("Researcher"));
+        QVERIFY(call("GET", "/api/profiles/research/soul").second.value("content").toString().contains("Researcher"));
+        QCOMPARE(call("PUT", "/api/profiles/research/soul", {{"content", "# Researcher\n\nAlways cite."}}).first, 200);
+        QCOMPARE(host.store().bot("research")->soul, QString("# Researcher\n\nAlways cite."));
+        // A name taken, or not a name, is refused with words.
+        QCOMPARE(call("PATCH", "/api/profiles/research", {{"new_name", "default"}}).first, 409);
+        QCOMPARE(call("PATCH", "/api/profiles/research", {{"new_name", "Big Name"}}).first, 400);
+
+        // Rename: its chats, key and folder go with it.
+        const int chats = host.store().chats("research", true).size();
+        QVERIFY(chats > 0);
+        QCOMPARE(call("PATCH", "/api/profiles/research", {{"new_name", "scout"}}).first, 200);
+        QVERIFY(!host.store().bot("research") && host.store().bot("scout"));
+        QCOMPARE(host.store().chats("scout", true).size(), chats);
+        QCOMPARE(hostSecrets.lookup(HostServer::keyEntry("scout")).value_or(QString()), QString("sk-first"));
+        QVERIFY(!hostSecrets.lookup(HostServer::keyEntry("research")));
+        QVERIFY(QFileInfo(dir.path() + "/Bots/scout").isDir() && !QFileInfo::exists(dir.path() + "/Bots/research"));
+
+        // Delete: its chats and key go, its folder stays; the last Bot can't go.
+        QCOMPARE(call("DELETE", "/api/profiles/scout").first, 200);
+        QVERIFY(!host.store().bot("scout"));
+        QCOMPARE(host.store().chats("scout", true).size(), 0);
+        QVERIFY(!hostSecrets.lookup(HostServer::keyEntry("scout")));
+        QVERIFY(QFileInfo(dir.path() + "/Bots/scout").isDir());
+        QCOMPARE(call("DELETE", "/api/profiles/default").first, 400);
+        // Read again, as Bot Profiles asks after a delete, the list has one.
+        emit backend.profilesPage()->deleted("scout");
+        QTRY_COMPARE_WITH_TIMEOUT(backend.bots()->count(), 1, 10000);
+    }
+
     void ownBotsUseToolsAndAsk() {
         QTcpServer probe;
         QVERIFY(probe.listen(QHostAddress::LocalHost, 0));

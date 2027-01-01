@@ -114,6 +114,10 @@ private:
     QHash<QString, QString> m_apps;
     void answerWithApp(const QString &chat, const HostStore::Bot &bot);
 
+    // More than one Bot (hostprofiles.cpp): profiles.create and .configure, setup.runtime_check, /api/profiles.
+    QJsonObject profileCall(const QString &method, const QJsonObject &params, int *code, QString *error);
+    void profileHttp(QTcpSocket *socket, const QByteArray &method, const QString &path, const QJsonObject &json);
+
     // Scheduled jobs (hostcron.cpp): Hermes' /api/cron routes, the clock that starts them, and each run's end.
     void cron(QTcpSocket *socket, const QByteArray &method, const QString &path, const QUrlQuery &query, const QJsonObject &json);
     QJsonObject jobJson(const HostStore::Job &job) const;
@@ -124,6 +128,8 @@ private:
     QHash<QString, QString> m_jobRuns;   // chat -> job, while it runs
     QHash<QString, QString> m_jobErrors; // chat -> what went wrong, while it runs
 public:
+    // The name a Bot shows: the title Edit Bot gave it, or its name.
+    static QString displayName(const HostStore::Bot &bot);
     // When a cron line or "every 30m" fires next after `after`; invalid for anything else.
     static QDateTime nextRun(const QString &schedule, const QDateTime &after);
     // How often the clock looks (tests make it quicker).

@@ -304,6 +304,8 @@ void HostServer::http(QTcpSocket *socket, const QByteArray &method, const QStrin
     }
     if (path.startsWith(u"/api/cron/"))
         return cron(socket, method, path, query, json);
+    if (path == u"/api/profiles" || (path.startsWith(u"/api/profiles/") && !path.startsWith(u"/api/profiles/sessions")))
+        return profileHttp(socket, method, path, json);
     // A Bot's model and key, from Lookout's Bots on this computer sheet. The key is never sent back.
     if (path == u"/api/host/bot") {
         const QString name = (method == "GET" ? query.queryItemValue(QStringLiteral("name")) : json.value("name").toString()).trimmed();
@@ -509,9 +511,13 @@ QJsonObject HostServer::profiles() const {
     QJsonArray out;
     const QString active = defaultBot();
     for (const HostStore::Bot &b : m_store.bots())
-        out << QJsonObject{{"name", b.name}, {"is_active", b.name == active}, {"model", b.model}, {"description", ""},
-                           {"sessions", m_store.chats(b.name)},
-                           {"ui_meta", QJsonObject{{"hermes-bots", QJsonObject{{"display_name", b.displayName.isEmpty() ? b.name : b.displayName}}}}}};
+    {
+        QJsonObject meta = b.meta;
+        if (!meta.contains("display_name"))
+            meta.insert("display_name", displayName(b));
+        out << QJsonObject{{"name", b.name}, {"is_active", b.name == active}, {"model", b.model}, {"description", b.description},
+                           {"sessions", m_store.chats(b.name)}, {"ui_meta", QJsonObject{{"hermes-bots", meta}}}};
+    }
     return {{"active", active}, {"profiles", out}};
 }
 
@@ -527,6 +533,8 @@ QJsonObject HostServer::call(const QString &method, const QJsonObject &params, i
         return {{"ok", true}};
     if (method == u"profiles.list")
         return profiles();
+    if (method == u"profiles.create" || method == u"profiles.configure" || method == u"setup.runtime_check")
+        return profileCall(method, params, code, error);
     if (method == u"model.options") {
         const auto b = m_store.bot(params.value("profile").toString().isEmpty() ? defaultBot() : params.value("profile").toString());
         if (!b)
@@ -735,11 +743,13 @@ void HostServer::answer(const QString &chat) {
         emitEvent(QStringLiteral("error"), chat, {{"message", words}});
         emitEvent(QStringLiteral("session.info"), chat, {{"running", false}});
     });
+    // Its SOUL.md first, then how this computer works.
+    const QString soul = b->soul.trimmed().isEmpty() ? QString() : b->soul.trimmed() + QStringLiteral("\n\n");
     run->start({b->provider, b->baseUrl, b->model, keyFor(bot)},
-               Words::tr("You are %1, a helpful assistant running on this computer through Lookout. You work in the folder %2. "
-                         "Reading files there needs no permission; writing a file, running a command or fetching a page asks the "
-                         "person first, and a no is final: don't try another way.")
-                   .arg(b->displayName.isEmpty() ? b->name : b->displayName, folder(bot)),
+               soul + Words::tr("You are %1, a helpful assistant running on this computer through Lookout. You work in the folder %2. "
+                                "Reading files there needs no permission; writing a file, running a command or fetching a page asks the "
+                                "person first, and a no is final: don't try another way.")
+                          .arg(displayName(*b), folder(bot)),
                messages, HostTools::definitions());
 }
 
@@ -903,9 +913,10 @@ void HostServer::answerWithApp(const QString &chat, const HostStore::Bot &bot) {
     });
     const QString where = folder(bot.name);
     run->start(where, bot.model, token, said.join(QStringLiteral("\n\n")),
-               Words::tr("You are %1, running on this computer through Lookout, in the folder %2. Anything that changes a file or runs a "
-                         "command is asked first; a no is final: don't try another way.")
-                   .arg(bot.displayName.isEmpty() ? bot.name : bot.displayName, where),
+               (bot.soul.trimmed().isEmpty() ? QString() : bot.soul.trimmed() + QStringLiteral("\n\n"))
+                   + Words::tr("You are %1, running on this computer through Lookout, in the folder %2. Anything that changes a file or runs a "
+                               "command is asked first; a no is final: don't try another way.")
+                         .arg(displayName(bot), where),
                [this, chat, botName = bot.name](const QString &tool, const QJsonObject &words, std::function<void(const QString &)> answer) {
         const QString what = words.value("command").toString(), key = chat + u'\x1F' + tool + u'\x1F' + what;
         if (m_allowed.contains(key) || m_store.isAllowed(botName, tool, what))
