@@ -23,6 +23,8 @@ for line in sys.stdin:
     method, params = m.get("method"), m.get("params", {})
     if method == "initialize":
         out({"id": m["id"], "result": {"userAgent": "fake"}})
+    elif method == "config/read":
+        out({"id": m["id"], "result": {"config": {"mcp_servers": {"mine": {"command": "x"}}}}})
     elif method == "thread/start":
         note({"app": "codex", "thread": params})
         out({"id": m["id"], "result": {"thread": {"id": "th-1"}}})

@@ -6,6 +6,7 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QUuid>
@@ -120,10 +121,41 @@ void AppRun::start(const QString &folder, const QString &model, const QString &t
                   {"capabilities", QJsonObject{{"experimentalApi", false}}}},
                  [this](const QJsonObject &) {
         send({{"method", "initialized"}});
+        // Its own MCP servers stay off, as HQ 2 keeps them: only what is asked here runs.
+        codexRequest(QStringLiteral("config/read"), {}, [this](const QJsonObject &read) {
+            QJsonObject servers;
+            for (const QString &name : read.value("config").toObject().value("mcp_servers").toObject().keys())
+                servers.insert(name, QJsonObject{{"enabled", false}});
+            QJsonObject projects;
+            for (const QString &f : QStringList{m_folder, QFileInfo(m_folder).canonicalFilePath()})
+                if (!f.isEmpty())
+                    projects.insert(f, QJsonObject{{"trust_level", "untrusted"}});
+            const QJsonObject config{
+                {"skills", QJsonObject{{"include_instructions", false}, {"bundled", QJsonObject{{"enabled", false}}}}},
+                {"mcp_servers", servers},
+                {"agents", QJsonObject{{"enabled", false}}},
+                // An unknown name is ignored, so older and newer versions both take these.
+                {"features", QJsonObject{{"hooks", false}, {"apps", false}, {"plugins", false}, {"goals", false}, {"memories", false},
+                                         {"tool_suggest", false}, {"browser_use", false}, {"computer_use", false}, {"in_app_browser", false},
+                                         {"unbounded_connection_retries", false}}},
+                // Lookout has already put the Bot's instructions together.
+                {"project_doc_max_bytes", 0},
+                // Codex doesn't ask before it opens a page, so it keeps to what is saved already.
+                {"web_search", "cached"},
+                // A folder can bring a `.codex` folder with programs to start; nobody said to trust it.
+                {"projects", projects},
+                {"sandbox_workspace_write", QJsonObject{{"network_access", false}, {"writable_roots", QJsonArray()}}}};
+            startThread(config);
+        });
+    });
+}
+
+void AppRun::startThread(const QJsonObject &config) {
+    {
         // Codex keeps its saved chats beside the ChatGPT app's; a Bot's chat belongs in Lookout only.
         codexRequest(QStringLiteral("thread/start"),
                      {{"cwd", m_folder}, {"approvalPolicy", "untrusted"}, {"sandbox", "workspace-write"}, {"ephemeral", true},
-                      {"developerInstructions", m_instructions}},
+                      {"developerInstructions", m_instructions}, {"config", config}},
                      [this](const QJsonObject &result) {
             m_token = result.value("thread").toObject().value("id").toString();
             QJsonObject turn{{"threadId", m_token}, {"input", QJsonArray{QJsonObject{{"type", "text"}, {"text", m_prompt}, {"text_elements", QJsonArray()}}}},
@@ -136,7 +168,7 @@ void AppRun::start(const QString &folder, const QString &model, const QString &t
                 m_turn = started.value("turn").toObject().value("id").toString();
             });
         });
-    });
+    }
 }
 
 void AppRun::stop() {

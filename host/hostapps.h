@@ -44,6 +44,7 @@ private:
     void send(const QJsonObject &message);
     void codexRequest(const QString &method, const QJsonObject &params, std::function<void(const QJsonObject &)> then);
     void end(const QString &failure);
+    void startThread(const QJsonObject &config);
     bool readOnly(const QString &tool, const QJsonObject &input) const;
 
     Kind m_kind;

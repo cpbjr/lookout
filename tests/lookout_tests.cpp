@@ -1006,6 +1006,12 @@ private slots:
         }
         QVERIFY(thread.value("ephemeral").toBool());
         QCOMPARE(thread.value("approvalPolicy").toString(), QString("untrusted"));
+        // Its own MCP servers, hooks and live web stay off, and the folder isn't trusted.
+        const QJsonObject config = thread.value("config").toObject();
+        QVERIFY(!config.value("mcp_servers").toObject().value("mine").toObject().value("enabled").toBool(true));
+        QVERIFY(!config.value("features").toObject().value("hooks").toBool(true));
+        QCOMPARE(config.value("web_search").toString(), QString("cached"));
+        QCOMPARE(config.value("projects").toObject().value(folder).toObject().value("trust_level").toString(), QString("untrusted"));
         QVERIFY(turn.value("text").toString().contains("[The chat so far]"));
         QVERIFY(turn.value("text").toString().contains("Person: write a note"));
         QVERIFY(turn.value("text").toString().endsWith("run something"));
