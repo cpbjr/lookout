@@ -1087,6 +1087,7 @@ Needs a model: Ollama running on this computer (`ollama serve`, with a model pul
 6. With a model that uses tools (most do), ask: "make a file called hello.txt saying hi". An approval card asks first; after Allow, ~/Lookout/Bots/default/hello.txt holds it. Ask it to run `ls`: Deny, and it says it didn't.
 7. If Claude Code is installed and signed in: Settings: Bots on this computer…, pick Claude Code on this computer and Save. Ask it to make hello2.txt: an approval card shows the file's path; after Allow, the file is in ~/Lookout/Bots/default. Ask "what does hello2.txt say?": it reads it with no card. Its chat doesn't show in Claude Code's own list of recent sessions as one you started by hand; that's fine either way, tell me which.
 8. If Codex is installed and signed in: pick Codex on this computer and Save. Ask it to run `ls`: a card shows the command; Allow, and it answers with the files. It knows what was said earlier in the chat.
+9. `ls ~/.local/share/lookout/host/` shows no `token` or `keys.json`. `secret-tool search application lookout gateway "lookout-host key default"` shows the key you saved in step 2 (if you saved one). If you ran an earlier Lookout, its two files are gone after this first start.
 
 ## O76: Chat tabs (Phase 7)
 
@@ -1121,6 +1122,8 @@ If Lookout is still installed, run `lookout teardown --yes` first. Then:
 ```bash
 systemctl --user disable --now lookout
 secret-tool clear application lookout gateway Fixture
+secret-tool clear application lookout gateway lookout-host
+secret-tool clear application lookout gateway "lookout-host key default"
 rm -r ~/.config/lookout
 xargs rm < build/install_manifest.txt
 ```

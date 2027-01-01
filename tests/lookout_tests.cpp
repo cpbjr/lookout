@@ -774,10 +774,13 @@ private slots:
 
         QTemporaryDir dir;
         HostServer host(dir.path() + "/host");
+        MemorySecretStore hostSecrets;
+        host.setSecrets(&hostSecrets);
         QString error;
         QVERIFY2(host.start(0, &error), qPrintable(error));
-        // Only this computer, with its own password, kept 0600.
-        QCOMPARE(QFileInfo(dir.path() + "/host/token").permissions() & (QFile::ReadGroup | QFile::ReadOther), QFile::Permissions());
+        // Only this computer, with its own password, kept in the keyring and in no file.
+        QVERIFY(!QFile::exists(dir.path() + "/host/token"));
+        QCOMPARE(hostSecrets.lookup(HostServer::PasswordEntry).value_or(QString()), host.password());
         QCOMPARE(QFileInfo(dir.path() + "/host/host.db").permissions() & (QFile::ReadGroup | QFile::ReadOther), QFile::Permissions());
         QVERIFY(host.password().size() >= 20);
         QCOMPARE(host.store().bots().size(), 1);
@@ -811,16 +814,13 @@ private slots:
         QCOMPARE(host.store().rowCount(chat), 4);
 
         // A refused key is said in words.
-        QFile keys(dir.path() + "/host/keys.json");
-        QVERIFY(keys.open(QIODevice::WriteOnly));
-        keys.write(R"({"default": "wrong-key"})");
-        keys.close();
+        hostSecrets.store(HostServer::keyEntry("default"), "wrong-key");
         QVERIFY(backend.send("one more"));
         QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && messages->at(messages->count() - 1).kind == "error", 10000);
         QCOMPARE(messages->at(messages->count() - 1).text, QString("The model provider refused the key. Check it in Bots on this computer."));
 
         // Stop ends a reply, and what it said so far stays.
-        keys.remove();
+        hostSecrets.remove(HostServer::keyEntry("default"));
         QVERIFY(backend.send("slow reply please"));
         QTRY_VERIFY_WITH_TIMEOUT(messages->at(messages->count() - 1).kind == "assistant" && !messages->at(messages->count() - 1).text.isEmpty(), 10000);
         backend.stop();
@@ -845,6 +845,54 @@ private slots:
         chats->deleteLater();
     }
 
+    // Earlier versions kept the host's password in a token file and the Bots' keys in keys.json. Both move to the
+    // keyring on start, and the files are wiped; a keyring that can't be reached stops the start with words.
+    void ownBotsMoveOldSecretsToTheKeyring() {
+        QTemporaryDir dir;
+        QDir().mkpath(dir.path() + "/host");
+        const QString password = "an-old-password-of-thirty-two-c";
+        for (const auto &[name, body] : {std::pair{QString("token"), password.toLatin1()},
+                                         std::pair{QString("keys.json"), QByteArray(R"({"default": "sk-old", "writer": "sk-two"})")}}) {
+            QFile f(dir.path() + "/host/" + name);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(body);
+        }
+        MemorySecretStore secrets;
+        {
+            HostServer host(dir.path() + "/host");
+            host.setSecrets(&secrets);
+            QString error;
+            QVERIFY2(host.start(0, &error), qPrintable(error));
+            QCOMPARE(host.password(), password);
+            QCOMPARE(host.keyFor("default"), QString("sk-old"));
+            QCOMPARE(host.keyFor("writer"), QString("sk-two"));
+        }
+        QVERIFY(!QFile::exists(dir.path() + "/host/token"));
+        QVERIFY(!QFile::exists(dir.path() + "/host/keys.json"));
+        QCOMPARE(secrets.lookup(HostServer::PasswordEntry).value_or(QString()), password);
+        // Started again, it keeps the same password.
+        {
+            HostServer host(dir.path() + "/host");
+            host.setSecrets(&secrets);
+            QString error;
+            QVERIFY2(host.start(0, &error), qPrintable(error));
+            QCOMPARE(host.password(), password);
+        }
+        // No keyring: no start, and nothing written to a file in its place.
+        struct NoKeyring : SecretStore {
+            bool store(const QString &, const QString &, QString *error) override { if (error) *error = "no keyring"; return false; }
+            std::optional<QString> lookup(const QString &, QString *error) override { if (error) *error = "no keyring"; return std::nullopt; }
+            bool remove(const QString &, QString *error) override { if (error) *error = "no keyring"; return false; }
+        } none;
+        QTemporaryDir other;
+        HostServer host(other.path() + "/host");
+        host.setSecrets(&none);
+        QString error;
+        QVERIFY(!host.start(0, &error));
+        QVERIFY(error.contains("keyring"));
+        QVERIFY(!QFile::exists(other.path() + "/host/token"));
+    }
+
     // A Bot on this computer uses tools: reading in its folder needs no yes; writing, running and fetching ask with
     // Lookout's own approval card, and a no is final. A path out of its folder is refused.
     void ownBotsUseToolsAndAsk() {
@@ -859,6 +907,8 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT([&] { QTcpSocket s; s.connectToHost(QHostAddress::LocalHost, modelPort); return s.waitForConnected(200); }(), 5000);
         QTemporaryDir dir;
         HostServer host(dir.path() + "/host");
+        MemorySecretStore hostSecrets;
+        host.setSecrets(&hostSecrets);
         host.setBotsHome(dir.path() + "/Bots");
         QString error;
         QVERIFY2(host.start(0, &error), qPrintable(error));
@@ -945,6 +995,8 @@ private slots:
             return all;
         };
         HostServer host(dir.path() + "/host");
+        MemorySecretStore hostSecrets;
+        host.setSecrets(&hostSecrets);
         host.setBotsHome(dir.path() + "/Bots");
         host.setAppProgram("claude-code", QFINDTESTDATA("fixtures/apps/fake-claude.py"));
         host.setAppProgram("codex", QFINDTESTDATA("fixtures/apps/fake-codex.py"));
@@ -1035,6 +1087,8 @@ private slots:
         const QString program = QStandardPaths::findExecutable("lookout-host", {QCoreApplication::applicationDirPath()});
         if (program.isEmpty())
             QSKIP("lookout-host isn't built beside the tests");
+        if (!KeyringSecretStore::available())
+            QSKIP("no keyring here; lookout-host keeps its password and keys there");
         QTcpServer probe;
         QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
         const quint16 modelPort = probe.serverPort();
@@ -1049,7 +1103,12 @@ private slots:
         OwnBots *own = backend.ownBots();
         own->setDataDir(dir.path() + "/host");
         own->setProgram(program);
-        const auto stopHost = qScopeGuard([&] { own->quit(); QTest::qWait(300); });
+        const auto stopHost = qScopeGuard([&] {
+            own->quit();
+            QTest::qWait(300);
+            KeyringSecretStore().remove(HostServer::keyEntry("default"));
+            KeyringSecretStore().remove(HostServer::PasswordEntry);
+        });
         QVERIFY(own->available());
         backend.runOwnBots();
         QTRY_COMPARE_WITH_TIMEOUT(backend.status(), QString("connected"), 15000);
@@ -1066,7 +1125,9 @@ private slots:
         QVERIFY2(saved[0][0].toBool(), qPrintable(saved[0][1].toString()));
         QTRY_VERIFY(own->bot().value("has_key").toBool());
         QVERIFY(!own->bot().contains("key"));
-        QCOMPARE(QFileInfo(dir.path() + "/host/keys.json").permissions() & (QFile::ReadGroup | QFile::ReadOther), QFile::Permissions());
+        // The key is in the keyring, and in no file.
+        QVERIFY(!QFile::exists(dir.path() + "/host/keys.json"));
+        QCOMPARE(KeyringSecretStore().lookup(HostServer::keyEntry("default")).value_or(QString()), QString("sk-test"));
         QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
         QVERIFY(backend.send("hi"));
         auto *messages = backend.messages();

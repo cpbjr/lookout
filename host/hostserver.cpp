@@ -44,27 +44,6 @@ const char *reason(int status) {
     }
 }
 constexpr qsizetype MaxRequest = 8 * 1024 * 1024;
-// A file only you can read, made that way before anything is written to it.
-bool writePrivate(const QString &path, const QByteArray &data, QString *error) {
-    const QString temp = path + QStringLiteral(".new");
-    QFile::remove(temp);
-    QFile out(temp);
-    if (!out.open(QIODevice::WriteOnly | QIODevice::NewOnly, QFile::ReadOwner | QFile::WriteOwner) || out.write(data) != data.size()
-        || !out.flush()) {
-        if (error)
-            *error = out.errorString();
-        out.remove();
-        return false;
-    }
-    out.close();
-    QFile::remove(path);
-    if (!QFile::rename(temp, path)) {
-        if (error)
-            *error = QStringLiteral("Couldn't save %1.").arg(path);
-        return false;
-    }
-    return true;
-}
 } // namespace
 
 HostServer::HostServer(const QString &dataDir, QObject *parent) : QObject(parent), m_dir(dataDir) {
@@ -96,16 +75,26 @@ HostServer::~HostServer() {
 bool HostServer::start(quint16 port, QString *error) {
     QDir().mkpath(m_dir);
     QFile::setPermissions(m_dir, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
-    QFile tokenFile(m_dir + QStringLiteral("/token"));
-    if (tokenFile.open(QIODevice::ReadOnly))
-        m_password = QString::fromLatin1(tokenFile.readAll()).trimmed();
-    tokenFile.close();
-    if (m_password.size() < 20) {
-        m_password = token(32);
-        if (!writePrivate(m_dir + QStringLiteral("/token"), m_password.toLatin1(), error))
-            return false;
+    if (!m_secrets) {
+        m_keyring = std::make_unique<KeyringSecretStore>();
+        m_secrets = m_keyring.get();
     }
-    QFile::setPermissions(m_dir + QStringLiteral("/token"), QFile::ReadOwner | QFile::WriteOwner);
+    // Its password lives in the keyring, as Lookout's gateway passwords do, never in a file.
+    if (!moveOldSecrets(error))
+        return false;
+    QString why;
+    m_password = m_secrets->lookup(PasswordEntry, &why).value_or(QString());
+    if (m_password.size() < 20) {
+        if (!why.isEmpty()) {
+            *error = Words::tr("Couldn't reach your keyring, where Bots on this computer keep their password: %1").arg(why);
+            return false;
+        }
+        m_password = token(32);
+        if (!m_secrets->store(PasswordEntry, m_password, &why)) {
+            *error = Words::tr("Couldn't save the password for Bots on this computer in your keyring: %1").arg(why);
+            return false;
+        }
+    }
     if (!m_store.open(m_dir + QStringLiteral("/host.db"), error))
         return false;
     if (m_store.bots().isEmpty())
@@ -125,10 +114,49 @@ bool HostServer::start(quint16 port, QString *error) {
 }
 
 QString HostServer::keyFor(const QString &bot) const {
-    QFile file(m_dir + QStringLiteral("/keys.json"));
-    if (!file.open(QIODevice::ReadOnly))
-        return {};
-    return QJsonDocument::fromJson(file.readAll()).object().value(bot).toString();
+    return m_secrets ? m_secrets->lookup(keyEntry(bot)).value_or(QString()) : QString();
+}
+
+namespace {
+// A file that held a secret: its bytes overwritten, then gone.
+void shred(const QString &path) {
+    QFile file(path);
+    if (file.open(QIODevice::ReadWrite)) {
+        file.write(QByteArray(int(file.size()), '\0'));
+        file.flush();
+        file.close();
+    }
+    QFile::remove(path);
+}
+} // namespace
+
+bool HostServer::moveOldSecrets(QString *error) {
+    const QString tokenPath = m_dir + QStringLiteral("/token"), keysPath = m_dir + QStringLiteral("/keys.json");
+    QString why;
+    if (QFile::exists(tokenPath)) {
+        QFile file(tokenPath);
+        const QString old = file.open(QIODevice::ReadOnly) ? QString::fromLatin1(file.readAll()).trimmed() : QString();
+        file.close();
+        if (old.size() >= 20 && !m_secrets->lookup(PasswordEntry).has_value() && !m_secrets->store(PasswordEntry, old, &why)) {
+            *error = Words::tr("Couldn't move the password for Bots on this computer to your keyring: %1").arg(why);
+            return false;
+        }
+        shred(tokenPath);
+    }
+    if (QFile::exists(keysPath)) {
+        QFile file(keysPath);
+        const QJsonObject keys = file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object() : QJsonObject();
+        file.close();
+        for (auto it = keys.begin(); it != keys.end(); ++it) {
+            const QString key = it.value().toString();
+            if (!key.isEmpty() && !m_secrets->store(keyEntry(it.key()), key, &why)) {
+                *error = Words::tr("Couldn't move the Bots' keys to your keyring: %1").arg(why);
+                return false;
+            }
+        }
+        shred(keysPath);
+    }
+    return true;
 }
 
 QString HostServer::defaultBot() const {
@@ -277,18 +305,13 @@ void HostServer::http(QTcpSocket *socket, const QByteArray &method, const QStrin
             if (!m_store.saveBot(b))
                 return respond(socket, 500, {{"detail", "Couldn't save the Bot. Check that the disk has room."}});
             if (json.contains("key")) {
-                QFile file(m_dir + QStringLiteral("/keys.json"));
-                QJsonObject keys;
-                if (file.open(QIODevice::ReadOnly))
-                    keys = QJsonDocument::fromJson(file.readAll()).object();
-                file.close();
+                // The key goes to the keyring; an empty one takes it out.
                 const QString key = json.value("key").toString().trimmed();
-                if (key.isEmpty())
-                    keys.remove(bot);
-                else
-                    keys.insert(bot, key);
-                if (!writePrivate(m_dir + QStringLiteral("/keys.json"), QJsonDocument(keys).toJson(QJsonDocument::Compact), nullptr))
-                    return respond(socket, 500, {{"detail", "Couldn't save the key."}});
+                QString why;
+                const bool ok = key.isEmpty() ? (m_secrets->remove(keyEntry(bot), &why) || why.isEmpty())
+                                              : m_secrets->store(keyEntry(bot), key, &why);
+                if (!ok)
+                    return respond(socket, 500, {{"detail", Words::tr("Couldn't save the key in your keyring: %1").arg(why)}});
             }
             return respond(socket, 200, {{"ok", true}, {"name", bot}, {"has_key", !keyFor(bot).isEmpty()}});
         }

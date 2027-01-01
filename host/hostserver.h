@@ -5,6 +5,9 @@
 #include "hostapps.h"
 #include "hostmodel.h"
 #include "hoststore.h"
+#include "secretstore.h"
+
+#include <memory>
 
 #include <QHash>
 #include <QJsonObject>
@@ -22,7 +25,7 @@ class QTcpSocket;
 class HostServer : public QObject {
     Q_OBJECT
 public:
-    // `dataDir` holds host.db, token and keys.json; created 0700 if missing.
+    // `dataDir` holds host.db and the port; created 0700 if missing. Its password and the Bots' keys are in the keyring.
     explicit HostServer(const QString &dataDir, QObject *parent = nullptr);
     ~HostServer() override;
     bool start(quint16 port, QString *error);
@@ -32,8 +35,13 @@ public:
     // The port Lookout starts it on, so its saved address stays the same.
     static constexpr quint16 Port = 18942;
     HostStore &store() { return m_store; }
-    // The key a Bot's model takes, from keys.json (0600), by Bot.
+    // The key a Bot's model takes, from the keyring, by Bot.
     QString keyFor(const QString &bot) const;
+    // The keyring entries: its own password, and each Bot's key.
+    static inline const QString PasswordEntry = QStringLiteral("lookout-host");
+    static QString keyEntry(const QString &bot) { return QStringLiteral("lookout-host key ") + bot; }
+    // The desktop's keyring unless set (tests), before start().
+    void setSecrets(SecretStore *secrets) { m_secrets = secrets; }
     // Where each Bot works: <home>/<bot>. ~/Lookout/Bots unless set.
     void setBotsHome(const QString &home) { m_botsHome = home; }
     // Where Claude Code and Codex are: on PATH unless set (tests).
@@ -87,6 +95,10 @@ private:
     QString defaultBot() const;
 
     QString m_dir, m_password;
+    std::unique_ptr<SecretStore> m_keyring;
+    SecretStore *m_secrets = nullptr;
+    // Lookout's earlier versions kept the password and keys in files; they move to the keyring, and the files go.
+    bool moveOldSecrets(QString *error);
     QTcpServer m_server;
     HostStore m_store;
     QNetworkAccessManager m_network;

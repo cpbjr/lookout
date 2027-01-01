@@ -553,6 +553,7 @@
   "Bots on This Computer": "Bots på denne computer",
   "Bots on this computer aren't running. Open Lookout again to start them.": "Bots på denne computer kører ikke. Åbn Lookout igen for at starte dem.",
   "Bots on this computer didn't start. Another program may be using port %1.": "Bots på denne computer startede ikke. Et andet program bruger måske port %1.",
+  "Bots on this computer keep their password and keys in your keyring, and it can't be reached. Check that gnome-keyring is running.": "Bots på denne computer gemmer deres adgangskode og nøgler i din nøglering, og den kan ikke nås. Tjek at gnome-keyring kører.",
   "Bots on this computer…": "Bots på denne computer…",
   "Bots stop for a moment while it restarts.": "Bots stopper et øjeblik, mens den genstarter.",
   "Bots that use it stop working until you add it again.": "Bots, der bruger den, holder op med at virke, indtil du tilføjer den igen.",

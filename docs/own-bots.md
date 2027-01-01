@@ -22,12 +22,14 @@ Bots on this computer, and the host saves as one more gateway, **This computer**
 - **One program**, `lookout-host`, in the same package. Lookout starts it the first time you choose Run Bots on this
   computer, and `lookout setup` adds it to the systemd user session beside Lookout's own service, so jobs run with
   Lookout closed.
-- **Only this computer.** It listens on 127.0.0.1, on a port it picks, and takes a token from
-  `~/.local/share/lookout/host/token` (0600). The port and token never leave the computer; a phone or another computer
-  can't reach it.
+- **Only this computer.** It listens on 127.0.0.1 and takes one password, a random one it keeps in your keyring
+  (the Secret Service entry `application=lookout gateway=lookout-host`), as Lookout keeps a gateway's. The port and
+  password never leave the computer; a phone or another computer can't reach it. No keyring, no start: it never falls
+  back to a file.
 - **Data** lives in `~/.local/share/lookout/host/`: `host.db` (SQLite through Qt SQL, WAL, 0600, `user_version`
-  migrated once per step, an older file copied first). API keys are never in the database: for now they are in
-  `keys.json` (0600) beside it, by Bot, and they move to the keyring with the setup sheet.
+  migrated once per step, an older file copied first) and the port. API keys are in your keyring too, one entry per
+  Bot (`gateway=lookout-host key <bot>`), and in no file. Earlier versions kept the password in `token` and the keys in
+  `keys.json`: the first start moves them to the keyring, then overwrites and deletes both files.
 - **Folders:** each Bot works in `~/Lookout/Bots/<bot>` unless you pick another.
 
 ## What a Bot can do

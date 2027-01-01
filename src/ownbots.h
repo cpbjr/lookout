@@ -13,6 +13,8 @@ struct GatewayConfig;
 
 // Run Bots on this computer (docs/own-bots.md), from Lookout's side: starts lookout-host when it isn't running,
 // reads its password, and sets the Bot's model and key through it. The host answers on 127.0.0.1 only.
+class SecretStore;
+
 class OwnBots : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool available READ available CONSTANT)
@@ -28,6 +30,9 @@ public:
     // Where it keeps its chats and password; and the program, beside Lookout or on PATH.
     void setDataDir(const QString &dir) { m_dir = dir; }
     void setProgram(const QString &program) { m_program = program; }
+    // Where lookout-host keeps its password: the desktop's keyring unless set (tests).
+    void setSecrets(SecretStore *secrets) { m_secrets = secrets; }
+    static inline const QString PasswordEntry = QStringLiteral("lookout-host");
     QString dataDir() const { return m_dir; }
     QString program() const;
     bool available() const { return !program().isEmpty(); }
@@ -53,6 +58,7 @@ signals:
 
 private:
     QString password() const;
+    SecretStore *m_secrets = nullptr;
     void wait(int left, std::function<void(const QString &)> done);
     QNetworkAccessManager m_network;
     QString m_dir, m_program, m_error;

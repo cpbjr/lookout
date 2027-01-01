@@ -24,14 +24,18 @@ pkg_check_modules(SPEEXDSP REQUIRED IMPORTED_TARGET speexdsp)
 # Everything but main.cpp, shared by the app and the tests, so each source
 # compiles once and a new file in src/ needs no line here.
 file(GLOB lookout_sources CONFIGURE_DEPENDS src/*.cpp src/*.h)
-list(REMOVE_ITEM lookout_sources ${CMAKE_SOURCE_DIR}/src/main.cpp)
+list(REMOVE_ITEM lookout_sources ${CMAKE_SOURCE_DIR}/src/main.cpp ${CMAKE_SOURCE_DIR}/src/secretstore.cpp ${CMAKE_SOURCE_DIR}/src/secretstore.h)
+# The keyring, shared with lookout-host, which keeps its password and the Bots' keys there too.
+add_library(lookout_secrets STATIC src/secretstore.cpp src/secretstore.h)
+target_include_directories(lookout_secrets PUBLIC src)
+target_link_libraries(lookout_secrets PUBLIC Qt6::Core PkgConfig::LIBSECRET)
 add_library(lookout_core STATIC ${lookout_sources})
 target_include_directories(lookout_core PUBLIC src)
 # sherpa-onnx's C API, for the speech model Settings › Voice downloads (the library itself is loaded then, not linked).
 target_include_directories(lookout_core PRIVATE third_party/sherpa-onnx)
 target_link_libraries(lookout_core PUBLIC
   Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus Qt6::WebSockets Qt6::Svg Qt6::Multimedia
-  PkgConfig::LIBSECRET ZLIB::ZLIB LibDataChannel::LibDataChannel PkgConfig::OPUS PkgConfig::SPEEXDSP ${CMAKE_DL_LIBS})
+  PkgConfig::LIBSECRET ZLIB::ZLIB LibDataChannel::LibDataChannel PkgConfig::OPUS PkgConfig::SPEEXDSP ${CMAKE_DL_LIBS} lookout_secrets)
 target_compile_options(lookout_core PUBLIC -Wall -Wextra)
 
 # Highlighted code in replies, with KDE's syntax highlighting (Arch's syntax-highlighting package).
@@ -55,7 +59,7 @@ file(GLOB lookout_host_sources CONFIGURE_DEPENDS host/*.cpp host/*.h)
 list(REMOVE_ITEM lookout_host_sources ${CMAKE_SOURCE_DIR}/host/main.cpp)
 add_library(lookout_host_core STATIC ${lookout_host_sources})
 target_include_directories(lookout_host_core PUBLIC host)
-target_link_libraries(lookout_host_core PUBLIC Qt6::Core Qt6::Network Qt6::Sql)
+target_link_libraries(lookout_host_core PUBLIC Qt6::Core Qt6::Network Qt6::Sql lookout_secrets)
 target_compile_options(lookout_host_core PUBLIC -Wall -Wextra)
 add_executable(lookout-host host/main.cpp)
 target_link_libraries(lookout-host PRIVATE lookout_host_core)

@@ -3,6 +3,7 @@
 #include "ownbots.h"
 
 #include "backend.h"
+#include "secretstore.h"
 
 #include <QCoreApplication>
 #include <QFile>
@@ -31,9 +32,13 @@ bool OwnBots::isOwn(const GatewayConfig &config) {
     return config.username == Username && config.url.host() == u"127.0.0.1" && config.url.port() == Port;
 }
 
+// The password lookout-host keeps in the keyring (never in a file), as Lookout keeps a gateway's.
 QString OwnBots::password() const {
-    QFile file(m_dir + QStringLiteral("/token"));
-    return file.open(QIODevice::ReadOnly) ? QString::fromLatin1(file.readAll()).trimmed() : QString();
+    if (!m_secrets) {
+        static KeyringSecretStore keyring;
+        return keyring.lookup(PasswordEntry).value_or(QString());
+    }
+    return m_secrets->lookup(PasswordEntry).value_or(QString());
 }
 
 void OwnBots::ensureRunning(std::function<void(const QString &)> done) {
@@ -45,6 +50,12 @@ void OwnBots::ensureRunning(std::function<void(const QString &)> done) {
     }
     if (program().isEmpty()) {
         m_error = tr("Lookout's Bots program isn't installed. Install Lookout again to run Bots on this computer.");
+        emit changed();
+        done({});
+        return;
+    }
+    if (!m_secrets && !KeyringSecretStore::available()) {
+        m_error = tr("Bots on this computer keep their password and keys in your keyring, and it can't be reached. Check that gnome-keyring is running.");
         emit changed();
         done({});
         return;

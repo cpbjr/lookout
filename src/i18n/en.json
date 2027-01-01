@@ -553,6 +553,7 @@
   "Bots on This Computer": "Bots on This Computer",
   "Bots on this computer aren't running. Open Lookout again to start them.": "Bots on this computer aren't running. Open Lookout again to start them.",
   "Bots on this computer didn't start. Another program may be using port %1.": "Bots on this computer didn't start. Another program may be using port %1.",
+  "Bots on this computer keep their password and keys in your keyring, and it can't be reached. Check that gnome-keyring is running.": "Bots on this computer keep their password and keys in your keyring, and it can't be reached. Check that gnome-keyring is running.",
   "Bots on this computer…": "Bots on this computer…",
   "Bots stop for a moment while it restarts.": "Bots stop for a moment while it restarts.",
   "Bots that use it stop working until you add it again.": "Bots that use it stop working until you add it again.",
