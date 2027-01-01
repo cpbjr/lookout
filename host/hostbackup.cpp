@@ -211,6 +211,8 @@ QString HostServer::restoreFrom(const QString &file, const QString &password, QJ
     // Now the host's rows, then the files that aren't there yet; a file that is, stays as it is.
     if (!m_store.replaceWith(staging.path() + QStringLiteral("/host.db"), &error))
         return error == u"newer" ? Words::tr("Update Lookout before opening this backup.") : Words::tr("Couldn't restore the Bots: %1").arg(error);
+    // Auto-approve all requests is a yes given on this computer; a backup never brings one back.
+    m_store.clearAutoApprovals();
     qint64 placed = 0, kept = 0;
     for (const QString &name : std::as_const(names)) {
         if (name == u"host.db" || name.endsWith(u'/'))

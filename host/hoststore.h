@@ -18,6 +18,10 @@ public:
         QJsonObject meta;            // Lookout's ui_meta['hermes-bots']: its title, face, pin, section
         QString soul, description;   // SOUL.md, its instructions; and the words under its name
         QString notes;               // what it keeps for later chats, a Markdown list
+        // What it may do without asking, as HQ 2 has it: "ask" (the default), "folder" or "full"; and Auto-approve
+        // all requests, only with Full access, which no copy or backup carries.
+        QString access = QStringLiteral("ask");
+        bool autoApprove = false;
     };
     ~HostStore();
     bool open(const QString &file, QString *error);
@@ -27,6 +31,9 @@ public:
     // Not the last one. Its chats, jobs and Always Allow rules go too.
     bool removeBot(const QString &name);
     bool setBotNotes(const QString &name, const QString &notes);
+    bool setBotAccess(const QString &name, const QString &access, bool autoApprove);
+    // After a restore: a grant to approve everything is made on this computer, by a person, never brought in.
+    void clearAutoApprovals();
     bool setBotDetails(const QString &name, const QJsonObject &meta, const QString &soul, const QString &description);
     // Its chats, jobs and rules keep with it.
     bool renameBot(const QString &from, const QString &to);
@@ -111,7 +118,7 @@ public:
     bool eraseAll();
     int storedVersion() const;
 
-    static constexpr int Version = 9;
+    static constexpr int Version = 10;
 
 private:
     QString m_name;

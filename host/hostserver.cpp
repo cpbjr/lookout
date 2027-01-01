@@ -318,6 +318,41 @@ void HostServer::http(QTcpSocket *socket, const QByteArray &method, const QStrin
         return skillsHttp(socket, method, path, query);
     if (path == u"/api/profiles" || (path.startsWith(u"/api/profiles/") && !path.startsWith(u"/api/profiles/sessions")))
         return profileHttp(socket, method, path, json);
+    // What a Bot may do without asking. Full access, and Auto-approve all requests on top of it, each take a yes of their
+    // own that Lookout asks in its own dialog; a lower level takes the grant away at once, also from a reply under way.
+    if (path == u"/api/host/bot/access") {
+        if (method != "POST")
+            return respond(socket, 405, {{"detail", "Method not allowed"}});
+        const QString name = json.value("name").toString().trimmed();
+        const auto b = m_store.bot(name.isEmpty() ? defaultBot() : name);
+        if (!b)
+            return respond(socket, 404, {{"detail", Words::tr("This Bot is gone.")}});
+        const QString access = json.value("access").toString();
+        const bool autoApprove = json.value("auto_approve").toBool();
+        if (access != u"ask" && access != u"folder" && access != u"full")
+            return respond(socket, 422, {{"detail", Words::tr("Choose what this Bot may do.")}});
+        if (autoApprove && access != u"full")
+            return respond(socket, 422, {{"detail", Words::tr("Auto-approval requires Full access.")}});
+        if ((access == u"full" && b->access != u"full" && !json.value("confirm_full").toBool())
+            || (autoApprove && !b->autoApprove && !json.value("confirm_auto_approve").toBool()))
+            return respond(socket, 403, {{"detail", Words::tr("Full access wasn't given, so nothing changed.")}});
+        if (!m_store.setBotAccess(b->name, access, autoApprove))
+            return respond(socket, 500, {{"detail", Words::tr("Couldn't save the Bot. Check that the disk has room.")}});
+        // Turning it on again mid-reply never brings back a grant that reply lost.
+        if (!autoApprove)
+            for (auto it = m_runs.begin(); it != m_runs.end(); ++it)
+                if (it->bot == b->name)
+                    it->autoApprove = false;
+        // Allow for this chat was said about the old arrangement.
+        if (access != b->access || autoApprove != b->autoApprove)
+            for (const bool hidden : {false, true})
+                for (const QJsonValue &chat : m_store.chats(b->name, hidden)) {
+                    const QString prefix = chat.toObject().value("id").toString() + u'\x1F';
+                    m_allowed.removeIf([&](const QString &key) { return key.startsWith(prefix); });
+                }
+        emitEvent(QStringLiteral("profiles.changed"), QString());
+        return respond(socket, 200, {{"ok", true}, {"name", b->name}, {"access", access}, {"auto_approve", autoApprove}});
+    }
     // A Bot's model and key, from Lookout's Bots on this computer sheet. The key is never sent back.
     if (path == u"/api/host/bot") {
         const QString name = (method == "GET" ? query.queryItemValue(QStringLiteral("name")) : json.value("name").toString()).trimmed();
@@ -328,6 +363,7 @@ void HostServer::http(QTcpSocket *socket, const QByteArray &method, const QStrin
                 return respond(socket, 404, {{"detail", "This Bot is gone."}});
             return respond(socket, 200, {{"name", b->name}, {"display_name", b->displayName}, {"provider", b->provider},
                                          {"base_url", b->baseUrl}, {"model", b->model}, {"has_key", !keyFor(b->name).isEmpty()},
+                                         {"access", b->access}, {"auto_approve", b->autoApprove},
                                          {"apps", QJsonObject{{"claude-code", !appProgram(QStringLiteral("claude-code")).isEmpty()},
                                                               {"codex", !appProgram(QStringLiteral("codex")).isEmpty()}}}});
         }
@@ -605,7 +641,7 @@ QJsonObject HostServer::call(const QString &method, const QJsonObject &params, i
             m_runs[id].waiting << text;
             receipt.insert("status", "queued");
         } else {
-            m_runs.insert(id, Run{nullptr, chat.value("profile").toString(), {}, {}, 0, false, nullptr});
+            m_runs.insert(id, newRun(chat.value("profile").toString()));
             QMetaObject::invokeMethod(this, [this, id] { answer(id); }, Qt::QueuedConnection);
         }
         m_receipts.insert(submission, receipt);
@@ -768,7 +804,7 @@ void HostServer::answer(const QString &chat) {
         }
         // What was sent meanwhile is saved already: one more reply answers it.
         const QString bot = m_runs[chat].bot;
-        m_runs[chat] = Run{nullptr, bot, {}, {}, 0, false, nullptr};
+        m_runs[chat] = newRun(bot);
         answer(chat);
     });
     connect(run, &ModelRun::failed, this, [this, chat, run, spend](const QString &words) {
@@ -784,10 +820,8 @@ void HostServer::answer(const QString &chat) {
     // Its SOUL.md first, then how this computer works.
     const QString soul = b->soul.trimmed().isEmpty() ? QString() : b->soul.trimmed() + QStringLiteral("\n\n");
     run->start({b->provider, b->baseUrl, b->model, keyFor(bot)},
-               soul + Words::tr("You are %1, a helpful assistant running on this computer through Lookout. You work in the folder %2. "
-                                "Reading files there needs no permission; writing a file, running a command or fetching a page asks the "
-                                "person first, and a no is final: don't try another way.")
-                          .arg(displayName(*b), folder(bot))
+               soul + Words::tr("You are %1, a helpful assistant running on this computer through Lookout. You work in the folder %2.")
+                          .arg(displayName(*b), folder(bot)) + u' ' + accessWords(*b)
                    + QStringLiteral("\n\n") + notesAndSkills(*b),
                messages, HostTools::definitions());
 }
@@ -824,8 +858,9 @@ void HostServer::step(const QString &chat, const QJsonArray &calls, int at) {
         return go();
     const QString what = HostTools::context(name, args), bot = m_runs.value(chat).bot;
     const QString key = chat + u'\x1F' + name + u'\x1F' + what;
-    // Allowed for this chat, or always for this Bot: the same tool and the exact same command, file or page.
-    if (m_allowed.contains(key) || m_store.isAllowed(bot, name, what))
+    // Its access level lets it, or it's allowed for this chat, or always for this Bot: the same tool and the exact same
+    // command, file or page.
+    if (withoutAsking(bot, name, args) || m_allowed.contains(key) || m_store.isAllowed(bot, name, what))
         return go();
     askFirst(chat, name, args, [this, key, bot, name, what, go, finish, started](const QString &choice) {
         if (choice == u"once" || choice == u"session" || choice == u"always") {
@@ -847,6 +882,9 @@ void HostServer::askFirst(const QString &chat, const QString &name, const QJsonO
 }
 
 void HostServer::askFirstWith(const QString &chat, const QString &name, const QJsonObject &words, std::function<void(const QString &)> done) {
+    // Auto-approve all requests: this once, never remembered for the chat; a question still waits for the person.
+    if (autoApproves(chat))
+        return done(QStringLiteral("once"));
     const QString requestId = token(12), srq = QStringLiteral("srq-") + token(9);
     // Some asks are only ever for this once: a skill, say, which every Bot follows afterwards.
     const bool once = words.value("once_only").toBool();
@@ -948,7 +986,7 @@ void HostServer::answerWithApp(const QString &chat, const HostStore::Bot &bot, q
             emitEvent(QStringLiteral("session.info"), chat, {{"running", false}});
             return;
         }
-        m_runs[chat] = Run{nullptr, bot, {}, {}, 0, false, nullptr};
+        m_runs[chat] = newRun(bot);
         answer(chat);
     });
     connect(run, &AppRun::failed, this, [this, chat, run, spend](const QString &words) {
@@ -963,11 +1001,16 @@ void HostServer::answerWithApp(const QString &chat, const HostStore::Bot &bot, q
     const QString where = folder(bot.name);
     run->start(where, bot.model, token, said.join(QStringLiteral("\n\n")),
                (bot.soul.trimmed().isEmpty() ? QString() : bot.soul.trimmed() + QStringLiteral("\n\n"))
-                   + Words::tr("You are %1, running on this computer through Lookout, in the folder %2. Anything that changes a file or runs a "
-                               "command is asked first; a no is final: don't try another way.")
-                         .arg(displayName(bot), where),
+                   + (bot.access == u"full" ? Words::tr("You are %1, running on this computer through Lookout, in the folder %2.").arg(displayName(bot), where)
+                                                  + u' ' + accessWords(bot)
+                                            : Words::tr("You are %1, running on this computer through Lookout, in the folder %2. Anything that changes a file or runs a "
+                                                        "command is asked first; a no is final: don't try another way.")
+                                                  .arg(displayName(bot), where)),
                [this, chat, botName = bot.name](const QString &tool, const QJsonObject &words, std::function<void(const QString &)> answer) {
         const QString what = words.value("command").toString(), key = chat + u'\x1F' + tool + u'\x1F' + what;
+        // With Full access the app asks nothing of the person; Lookout answers for it.
+        if (accessOf(botName) == u"full")
+            return answer(QStringLiteral("once"));
         if (m_allowed.contains(key) || m_store.isAllowed(botName, tool, what))
             return answer(QStringLiteral("session"));
         askFirstWith(chat, tool, words, [this, key, botName, tool, what, answer](const QString &choice) {

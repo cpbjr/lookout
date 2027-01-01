@@ -139,6 +139,11 @@ Dialog {
                                                                          : qsTr("Claude Code isn't installed on this computer. Install it and sign in first."))
                   : qsTr("It runs in the Bot's own folder, signed in as you. Each command and each change to a file asks you first.")
         }
+        OwnBotsAccess {
+            Layout.fillWidth: true
+            Layout.topMargin: 8
+            own: sheet.own
+        }
         // Its notes: what it keeps for every later chat, as it saved them with remember; yours to change.
         Label {
             Layout.topMargin: 8

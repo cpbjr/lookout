@@ -84,6 +84,9 @@ public:
     // Ends the program (teardown, tests).
     void quit();
     Q_INVOKABLE void saveBot(const QString &provider, const QString &address, const QString &model, const QString &key, bool clearKey);
+    // What it may do: "ask", "folder" or "full", and Auto-approve all requests, which needs "full". confirmFull and
+    // confirmAuto are the person's yes in Lookout's dialog for raising to Full access and for turning Auto-approve on.
+    Q_INVOKABLE void saveAccess(const QString &access, bool autoApprove, bool confirmFull, bool confirmAuto);
 
 signals:
     void changed();

@@ -188,6 +188,20 @@ bool HostStore::open(const QString &file, QString *error) {
             }
         d.commit();
     }
+    if (version < 10) {
+        if (version == 9 && QFileInfo(file).size() > 0)
+            QFile::copy(file, file + QStringLiteral(".v9"));
+        d.transaction();
+        for (const QString &s : {QStringLiteral("ALTER TABLE bots ADD COLUMN access TEXT NOT NULL DEFAULT 'ask'"),
+                                 QStringLiteral("ALTER TABLE bots ADD COLUMN auto_approve INTEGER NOT NULL DEFAULT 0"),
+                                 QStringLiteral("PRAGMA user_version = 10")})
+            if (!q.exec(s)) {
+                *error = q.lastError().text();
+                d.rollback();
+                return false;
+            }
+        d.commit();
+    }
     // A request cut off when the host stopped may have been charged: it counts as unknown, never as free.
     q.exec(QStringLiteral("UPDATE spend SET source = 'unknown' WHERE source = 'pending'"));
     return true;
@@ -327,11 +341,18 @@ void HostStore::setAppToken(const QString &chat, const QString &token) {
 QList<HostStore::Bot> HostStore::bots() const {
     QList<Bot> out;
     QSqlQuery q(db());
-    q.exec(QStringLiteral("SELECT name, display_name, provider, base_url, model, meta, soul, description, notes FROM bots ORDER BY created, name"));
-    while (q.next())
-        out << Bot{q.value(0).toString(), q.value(1).toString(), q.value(2).toString(), q.value(3).toString(), q.value(4).toString(),
-                   QJsonDocument::fromJson(q.value(5).toString().toUtf8()).object(), q.value(6).toString(), q.value(7).toString(),
-                   q.value(8).toString()};
+    q.exec(QStringLiteral("SELECT name, display_name, provider, base_url, model, meta, soul, description, notes, access, auto_approve "
+                          "FROM bots ORDER BY created, name"));
+    while (q.next()) {
+        Bot b{q.value(0).toString(), q.value(1).toString(), q.value(2).toString(), q.value(3).toString(), q.value(4).toString(),
+              QJsonDocument::fromJson(q.value(5).toString().toUtf8()).object(), q.value(6).toString(), q.value(7).toString(),
+              q.value(8).toString()};
+        const QString access = q.value(9).toString();
+        b.access = access == u"folder" || access == u"full" ? access : QStringLiteral("ask");
+        // A grant stands only beside Full access.
+        b.autoApprove = b.access == u"full" && q.value(10).toInt() == 1;
+        out << b;
+    }
     return out;
 }
 
@@ -391,6 +412,22 @@ bool HostStore::setBotDetails(const QString &name, const QJsonObject &meta, cons
     q.addBindValue(description);
     q.addBindValue(name);
     return q.exec() && q.numRowsAffected() > 0;
+}
+
+bool HostStore::setBotAccess(const QString &name, const QString &access, bool autoApprove) {
+    if (access != u"ask" && access != u"folder" && access != u"full")
+        return false;
+    QSqlQuery q(db());
+    q.prepare(QStringLiteral("UPDATE bots SET access = ?, auto_approve = ? WHERE name = ?"));
+    q.addBindValue(access);
+    q.addBindValue(autoApprove && access == u"full" ? 1 : 0);
+    q.addBindValue(name);
+    return q.exec() && q.numRowsAffected() > 0;
+}
+
+void HostStore::clearAutoApprovals() {
+    QSqlQuery q(db());
+    q.exec(QStringLiteral("UPDATE bots SET auto_approve = 0"));
 }
 
 bool HostStore::setBotNotes(const QString &name, const QString &notes) {

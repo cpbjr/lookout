@@ -8,7 +8,8 @@
                               "wrong-key" is refused (401)
   POST /v1/messages           Anthropic's streamed Messages API, the same words
   GET  /__state               every request seen: path, model, key, messages
-  A message with "write a note", "list my files", "run echo" or "leave the folder" first gets a tool call
+  A message with "write a note", "write a hook", "list my files", "run echo", "open a page" (on this computer),
+  "open a public page" or "leave the folder", among others, first gets a tool call
   (write_file, list_files, run_command, read_file outside the folder); after the tool's result, "Done. The tool
   said: <result>".
 """
@@ -29,6 +30,8 @@ TOOL_ASKS = [('write a note', 'write_file', {'path': 'note.txt', 'content': 'Hel
              ('forget that', 'forget', {'text': 'Likes short answers'}),
              ('use the haiku skill', 'use_skill', {'name': 'haiku'}),
              ('open a page', 'fetch_url', {'url': 'http://127.0.0.1:9/page'}),
+             ('open a public page', 'fetch_url', {'url': 'https://lookout.invalid/page'}),
+             ('write a hook', 'write_file', {'path': '.git/hooks/pre-commit', 'content': 'echo hooked'}),
              ('add a task', 'tasks_add', {'title': 'Buy milk', 'who': 'me'}),
              ('list the tasks', 'tasks_list', {}),
              ('make a tile', 'save_tile', {'name': 'Weather Now', 'html': '<html><title>Weather</title><body>Sunny</body></html>'}),

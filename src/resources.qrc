@@ -100,6 +100,7 @@
         <file alias="GBrainAsk.qml">GBrainAsk.qml</file>
         <file alias="OwnBotsSheet.qml">OwnBotsSheet.qml</file>
         <file alias="OwnBotsSpending.qml">OwnBotsSpending.qml</file>
+        <file alias="OwnBotsAccess.qml">OwnBotsAccess.qml</file>
         <file alias="OwnBotsBackup.qml">OwnBotsBackup.qml</file>
         <file alias="MarketplaceView.qml">MarketplaceView.qml</file>
         <file alias="ChatTabsBar.qml">ChatTabsBar.qml</file>

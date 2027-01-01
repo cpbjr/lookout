@@ -211,7 +211,7 @@ void HostServer::runJob(const QString &id) {
     m_jobRuns.insert(chat, j->id);
     j->last = double(QDateTime::currentSecsSinceEpoch());
     m_store.saveJob(*j);
-    m_runs.insert(chat, Run{nullptr, j->bot, {}, {}, 0, false, nullptr});
+    m_runs.insert(chat, newRun(j->bot));
     emitEvent(QStringLiteral("cron.changed"), QString());
     QMetaObject::invokeMethod(this, [this, chat] { answer(chat); }, Qt::QueuedConnection);
 }

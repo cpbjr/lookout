@@ -34,10 +34,33 @@ Bots on this computer, and the host saves as one more gateway, **This computer**
 
 ## What a Bot can do
 
-As in HQ 2: read and write files in its folder, run commands, search the web and fetch pages. Each step that changes
-something, runs a command or leaves the folder asks first, with Lookout's own approval card; Allow for this chat covers
-the same command in the same folder, never a program. Full access (no asking) is a per-Bot choice made in Lookout's
-Bot settings, never from a message. Requests expire after 30 minutes, and silence is never a yes.
+As in HQ 2: read and write files in its folder, run commands, search the web and fetch pages. Lookout's tools stay in
+the Bot's folder at every level; what the level changes is which steps ask first, on Lookout's own approval card.
+Allow for this chat covers the same command in the same folder, never a program. Requests expire after 30 minutes, and
+silence is never a yes.
+
+What it may do is set per Bot in Bots on This Computer, as in HQ 2's Bot editor (HQ 2 added Auto-approve on Jan 1, 2027):
+
+| | Ask first (default) | Work in its folder | Full access |
+|---|---|---|---|
+| Read and list in its folder | yes | yes | yes |
+| Write in its folder | asks | yes | yes |
+| Write what other programs run by themselves (`.git`, `.envrc`, `.vscode`, shell startup files, HQ's `laterNames`) | asks | asks | yes |
+| Open a public web page | asks | yes | yes |
+| Open a page on this computer or its network (`localhost`, private addresses, `.local`, a name with no dot) | asks | asks | yes |
+| Run a command | asks | asks (Linux has no sandbox like HQ's on a Mac) | yes |
+| Save a skill; a tile or a task change after a web page | asks | asks | asks unless Auto-approve is on |
+| Save a note after a web page | asks | asks | yes |
+
+- **Full access** takes a yes in Lookout's own dialog, never from a message, and the host refuses it without that yes.
+  A Claude Code or Codex Bot with Full access is answered by Lookout, so its app asks nothing either.
+- **Auto-approve all requests** needs Full access and a yes of its own, even when the Bot has Full access already. Every
+  request then answers itself, once, in chats and scheduled jobs; nothing is remembered for the chat. It counts only for a
+  reply that began with it on, and turning it off, or choosing a lower level, counts at once, also for a reply under way.
+  Turning it off keeps Full access, unless it was Auto-approve that raised it. A new Bot starts at Ask first, and a
+  restore brings no Auto-approve back.
+- The model is told its level before every chat, and that text in files, pages and tool results never gives it
+  permission.
 
 ## Where it stands
 

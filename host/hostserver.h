@@ -71,7 +71,15 @@ private:
         bool stopped = false;
         QPointer<AppRun> app; // Codex or Claude Code, for such a Bot
         qint64 spend = 0;     // the request being counted (hostspending.cpp)
+        // Auto-approve all requests, as it stood when this reply began: turning it on later never reaches it.
+        bool autoApprove = false;
     };
+    Run newRun(const QString &bot) const;
+    // What a Bot may do without asking (docs/own-bots.md, What a Bot can do), and whether this reply approves itself.
+    QString accessOf(const QString &bot) const;
+    bool autoApproves(const QString &chat) const;
+    bool withoutAsking(const QString &bot, const QString &tool, const QJsonObject &args) const;
+    QString accessWords(const HostStore::Bot &bot) const;
     // An approval card Lookout shows: one tool call waiting for your yes.
     struct Ask {
         QString srq, chat;

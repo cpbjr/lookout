@@ -1864,6 +1864,137 @@ private slots:
         QCOMPARE(wire.at(2).toObject().value("content").toArray().at(0).toObject().value("tool_use_id").toString(), QString("c1"));
     }
 
+    // HQ 2's access levels for Bots on this computer: Ask first, Work in its folder, Full access, and Auto-approve all
+    // requests on top of Full access. Full access and Auto-approve each need the person's yes; a backup never brings the
+    // grant back.
+    void ownBotsFollowTheirAccess() {
+        QTcpServer probe;
+        QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
+        const quint16 modelPort = probe.serverPort();
+        probe.close();
+        QProcess model;
+        model.start("python3", {QFINDTESTDATA("fixtures/gateways/fake-model.py"), "--port", QString::number(modelPort)});
+        QVERIFY(model.waitForStarted());
+        const auto cleanup = qScopeGuard([&] { model.kill(); model.waitForFinished(); });
+        QTRY_VERIFY_WITH_TIMEOUT([&] { QTcpSocket s; s.connectToHost(QHostAddress::LocalHost, modelPort); return s.waitForConnected(200); }(), 5000);
+        QTemporaryDir dir;
+        HostServer host(dir.path() + "/host");
+        MemorySecretStore hostSecrets;
+        host.setSecrets(&hostSecrets);
+        host.setBotsHome(dir.path() + "/Bots");
+        host.setSkillsHome(dir.path() + "/Skills");
+        QString error;
+        QVERIFY2(host.start(0, &error), qPrintable(error));
+        host.store().saveBot({"default", "Lookout", "openai", QString("http://127.0.0.1:%1/v1").arg(modelPort), "fixture"});
+        QCOMPARE(host.store().bot("default")->access, QString("ask"));
+        Backend backend;
+        backend.start({"This computer", QUrl(QString("http://127.0.0.1:%1").arg(host.port())), "lookout"}, host.password());
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto *messages = backend.messages();
+        const auto lastText = [&] { return messages->at(messages->count() - 1).text; };
+        const auto replied = [&] { return !backend.busy() && messages->count() > 0 && lastText().contains("The tool said"); };
+        QNetworkAccessManager network;
+        const auto lastSaid = [&] {
+            QNetworkReply *seen = network.get(QNetworkRequest(QUrl(QString("http://127.0.0.1:%1/__state").arg(modelPort))));
+            QSignalSpy got(seen, &QNetworkReply::finished);
+            got.wait(5000);
+            const QJsonArray calls = QJsonDocument::fromJson(seen->readAll()).object().value("seen").toArray();
+            seen->deleteLater();
+            return QString::fromUtf8(QJsonDocument(calls.last().toObject().value("messages").toArray()).toJson());
+        };
+        const auto setAccess = [&](const QJsonObject &body) {
+            QNetworkRequest request(QUrl(QString("http://127.0.0.1:%1/api/host/bot/access").arg(host.port())));
+            request.setRawHeader("Authorization", "Bearer " + host.password().toLatin1());
+            request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+            QNetworkReply *reply = network.post(request, QJsonDocument(body).toJson());
+            QSignalSpy done(reply, &QNetworkReply::finished);
+            done.wait(5000);
+            reply->deleteLater();
+            return reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        };
+        const auto denyNext = [&](const QString &command) {
+            QTRY_COMPARE_WITH_TIMEOUT(backend.approvals()->count(), 1, 10000);
+            QCOMPARE(backend.approvals()->items().first().command, command);
+            QVERIFY(backend.deny(backend.approvals()->items().first().number));
+            QTRY_VERIFY_WITH_TIMEOUT(replied() && lastText().contains("said no"), 10000);
+        };
+
+        // Ask first, the default: writing a file asks, and the model is told so.
+        QVERIFY(backend.send("write a note please"));
+        denyNext("Write note.txt");
+        QVERIFY(lastSaid().contains("writing a file, running a command or fetching a page asks the person first"));
+
+        // Work in its folder: files there and public pages ask nothing; a hook, a page on this computer and a command do.
+        QCOMPARE(setAccess({{"name", "default"}, {"access", "folder"}}), 200);
+        QVERIFY(backend.send("write a note please"));
+        QTRY_VERIFY_WITH_TIMEOUT(replied() && lastText().contains("success"), 10000);
+        QCOMPARE(backend.approvals()->count(), 0);
+        QVERIFY(QFile::exists(dir.path() + "/Bots/default/note.txt"));
+        QVERIFY(lastSaid().contains("Running a command asks the person first"));
+        QVERIFY(backend.send("write a hook"));
+        denyNext("Write .git/hooks/pre-commit");
+        QVERIFY(!QFile::exists(dir.path() + "/Bots/default/.git/hooks/pre-commit"));
+        QVERIFY(backend.send("open a public page"));
+        QTRY_VERIFY_WITH_TIMEOUT(replied(), 20000);
+        QCOMPARE(backend.approvals()->count(), 0);
+        QVERIFY(backend.send("open a page"));
+        denyNext("http://127.0.0.1:9/page");
+        QVERIFY(backend.send("run echo"));
+        denyNext("echo hi");
+
+        // Full access takes a yes of its own; with it, a command runs unasked, while a skill still asks.
+        QCOMPARE(setAccess({{"name", "default"}, {"access", "full"}}), 403);
+        QCOMPARE(host.store().bot("default")->access, QString("folder"));
+        QCOMPARE(setAccess({{"name", "default"}, {"access", "full"}, {"confirm_full", true}}), 200);
+        QVERIFY(backend.send("run echo"));
+        QTRY_VERIFY_WITH_TIMEOUT(replied() && lastText().contains("hi\\n"), 10000);
+        QCOMPARE(backend.approvals()->count(), 0);
+        QVERIFY(lastSaid().contains("Nobody checks each step"));
+        QVERIFY(backend.send("keep this as a skill"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.approvals()->count(), 1, 10000);
+        QVERIFY(backend.deny(backend.approvals()->items().first().number));
+        QTRY_VERIFY_WITH_TIMEOUT(replied() && lastText().contains("said no"), 10000);
+        QVERIFY(!QFile::exists(dir.path() + "/Skills/limerick/SKILL.md"));
+
+        // Auto-approve all requests: only with Full access, only with its own yes; then nothing asks.
+        QCOMPARE(setAccess({{"name", "default"}, {"access", "folder"}, {"auto_approve", true}, {"confirm_auto_approve", true}}), 422);
+        QCOMPARE(setAccess({{"name", "default"}, {"access", "full"}, {"auto_approve", true}}), 403);
+        QVERIFY(!host.store().bot("default")->autoApprove);
+        QCOMPARE(setAccess({{"name", "default"}, {"access", "full"}, {"auto_approve", true}, {"confirm_auto_approve", true}}), 200);
+        QVERIFY(host.store().bot("default")->autoApprove);
+        QVERIFY(backend.send("keep this as a skill"));
+        QTRY_VERIFY_WITH_TIMEOUT(replied() && lastText().contains("success"), 10000);
+        QCOMPARE(backend.approvals()->count(), 0);
+        QVERIFY(QFile::exists(dir.path() + "/Skills/limerick/SKILL.md"));
+        QVERIFY(lastSaid().contains("Lookout automatically approves your tool requests"));
+        {
+            QNetworkRequest read(QUrl(QString("http://127.0.0.1:%1/api/host/bot?name=default").arg(host.port())));
+            read.setRawHeader("Authorization", "Bearer " + host.password().toLatin1());
+            QNetworkReply *got = network.get(read);
+            QSignalSpy done(got, &QNetworkReply::finished);
+            QVERIFY(done.wait(5000));
+            const QJsonObject bot = QJsonDocument::fromJson(got->readAll()).object();
+            got->deleteLater();
+            QCOMPARE(bot.value("access").toString(), QString("full"));
+            QVERIFY(bot.value("auto_approve").toBool());
+        }
+        // A new Bot made from it starts at Ask first; a restore brings no grant back.
+        HostStore::Bot copy{"scout", "Scout", "openai", "http://127.0.0.1:9/v1", "fixture"};
+        QVERIFY(host.store().saveBot(copy));
+        QCOMPARE(host.store().bot("scout")->access, QString("ask"));
+        host.store().clearAutoApprovals();
+        QVERIFY(!host.store().bot("default")->autoApprove);
+        QCOMPARE(host.store().bot("default")->access, QString("full"));
+
+        // A lower level takes Full access and the grant away at once.
+        QCOMPARE(setAccess({{"name", "default"}, {"access", "full"}, {"auto_approve", true}, {"confirm_auto_approve", true}}), 200);
+        QCOMPARE(setAccess({{"name", "default"}, {"access", "ask"}}), 200);
+        QCOMPARE(host.store().bot("default")->access, QString("ask"));
+        QVERIFY(!host.store().bot("default")->autoApprove);
+        QVERIFY(backend.send("run echo"));
+        denyNext("echo hi");
+    }
+
     // Claude Code and Codex as Bots on this computer: the app runs in the Bot's folder, each change comes to Lookout's
     // approval card, reading in the folder doesn't, and a Claude Code chat goes on in the same session.
     void ownBotsRunClaudeCodeAndCodex() {
@@ -14733,6 +14864,17 @@ private slots:
             QTRY_VERIFY(erase && erase->property("opened").toBool());
             QMetaObject::invokeMethod(erase, "reject");
             QTRY_VERIFY(!erase->property("opened").toBool());
+            // What it may do: Full access asks in Lookout's own dialog first, and Cancel changes nothing.
+            QVERIFY(item(form, "ownBotsAccess-ask")->property("checked").toBool());
+            QVERIFY(item(form, "ownBotsAutoApprove"));
+            QMetaObject::invokeMethod(item(form, "ownBotsAccess-full"), "clicked");
+            auto *full = window->findChild<QObject *>("ownBotsAccessConfirm");
+            QTRY_VERIFY(full && full->property("opened").toBool());
+            QVERIFY(full->property("title").toString().startsWith("Give ") && full->property("title").toString().endsWith(" Full access?"));
+            QMetaObject::invokeMethod(full, "reject");
+            QTRY_VERIFY(!full->property("opened").toBool());
+            QVERIFY(item(form, "ownBotsAccess-ask")->property("checked").toBool());
+            QVERIFY(!item(form, "ownBotsAccess-full")->property("checked").toBool());
             QVERIFY(own->property("height").toDouble() <= window->height());
             QMetaObject::invokeMethod(own, "close");
             QTRY_VERIFY(!own->property("opened").toBool());

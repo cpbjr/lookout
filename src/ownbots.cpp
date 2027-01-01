@@ -141,6 +141,33 @@ void OwnBots::saveBot(const QString &provider, const QString &address, const QSt
     });
 }
 
+void OwnBots::saveAccess(const QString &access, bool autoApprove, bool confirmFull, bool confirmAuto) {
+    QNetworkRequest request(QUrl(url().toString() + QStringLiteral("/api/host/bot/access")));
+    request.setRawHeader("Authorization", "Bearer " + password().toLatin1());
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    m_busy = true;
+    emit changed();
+    const QJsonObject body{{"name", m_botName}, {"access", access}, {"auto_approve", autoApprove}, {"confirm_full", confirmFull},
+                           {"confirm_auto_approve", confirmAuto}};
+    QNetworkReply *reply = m_network.post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        m_busy = false;
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QString said = QJsonDocument::fromJson(reply->readAll()).object().value("detail").toString();
+        if (status == 200) {
+            m_error.clear();
+            loadBot();
+            emit saved(true, tr("Saved. It counts from its next request."));
+        } else {
+            m_error = status == 0 ? tr("Bots on this computer aren't running. Open Lookout again to start them.")
+                                  : said.isEmpty() ? tr("Couldn't save this Bot.") : said;
+            emit changed();
+            emit saved(false, m_error);
+        }
+    });
+}
+
 void OwnBots::loadAllowed() {
     QNetworkRequest request(QUrl(url().toString() + QStringLiteral("/api/host/allowed")));
     request.setRawHeader("Authorization", "Bearer " + password().toLatin1());

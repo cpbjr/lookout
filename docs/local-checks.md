@@ -1230,3 +1230,11 @@ Open Settings. Under Tool calls, Show tool steps is on, Live tool calls reads On
 5. Change the face in HQ on your phone, then without reopening the sheet in Lookout, try saving another face for the same bot. Lookout says it couldn't save the face and shows the phone's.
 6. Open Edit Face… again and press Use Default. The bot goes back to the face HQ picks from its name.
 
+## O85: What a Bot on this computer may do (Phase 7)
+
+1. Open Settings › Gateways › Bots on This Computer for a Bot on this computer. Under What it may do, Ask first is chosen, and Auto-approve all requests is off.
+2. Ask the Bot to write a file in its folder. The approval card shows. Say no.
+3. Choose Work in its folder and ask again. The file is written with no card. Ask it to run `ls`: the card shows.
+4. Choose Full access. Lookout asks "Give … Full access?" first; press Cancel and Work in its folder stays chosen. Choose it again and press Give Full Access. Ask it to run `ls`: it runs with no card. Ask it to save a skill: the card still shows.
+5. Turn on Auto-approve all requests. Lookout asks first; press Auto-Approve. Ask it to save a skill: it's saved with no card, and shows in Capabilities.
+6. Turn Auto-approve off: Full access stays chosen. Choose Ask first and ask it to run `ls`: the card shows again.

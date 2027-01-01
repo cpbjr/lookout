@@ -136,7 +136,7 @@ bool HostServer::ownTool(const QString &chat, const QString &name, const QJsonOb
             done({{"success", true}, {"note", line}});
         };
         // After a web page, a note waits for the person: it goes into every later chat.
-        if (name == u"remember" && m_webChats.contains(chat)) {
+        if (name == u"remember" && m_webChats.contains(chat) && accessOf(bot) != u"full") {
             askFirstWith(chat, name, {{"command", Words::tr("Save a note: %1").arg(line.left(500))},
                                       {"description", Words::tr("This chat opened a web page; the note goes into every later chat")}},
                          [save, done](const QString &choice) {
