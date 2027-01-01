@@ -3,6 +3,7 @@
         <file alias="Main.qml">Main.qml</file>
         <file alias="WorkspaceRail.qml">WorkspaceRail.qml</file>
         <file alias="InspectorPane.qml">InspectorPane.qml</file>
+        <file alias="heads/hq-art.json">../third_party/hermes-hq/hq-art.json</file>
         <file alias="icons/panel-right.svg">../third_party/lucide/icons/panel-right.svg</file>
         <file alias="icons/wrench.svg">../third_party/lucide/icons/wrench.svg</file>
         <file alias="icons/file.svg">../third_party/lucide/icons/file.svg</file>

@@ -5,9 +5,15 @@
 #include <QHash>
 #include <QPainter>
 #include <QSvgRenderer>
+#include <QPainterPath>
+#include <QRegularExpression>
+#include <QTextBoundaryFinder>
+#include <QTextDocumentFragment>
 #include <QtMath>
 #include <algorithm>
+#include <charconv>
 #include <functional>
+#include <string>
 
 namespace Heads {
 
@@ -194,11 +200,44 @@ const char *Panel = "M322 54h380c77 0 116 0 157 13 46 17 81 52 98 98 13 41 13 80
 } // namespace
 
 QString js(double value) {
+    // Number.prototype.toString: the shortest digits that read back the same, fixed between 1e-7 and 1e21.
+    if (std::isnan(value))
+        return QStringLiteral("NaN");
     if (value == 0)
         return QStringLiteral("0");
-    if (value == std::round(value) && std::abs(value) < 1e15)
-        return QString::number(qint64(value));
-    return QString::number(value, 'g', 15);
+    if (std::isinf(value))
+        return value > 0 ? QStringLiteral("Infinity") : QStringLiteral("-Infinity");
+    char buffer[64];
+    const auto result = std::to_chars(buffer, buffer + sizeof buffer, std::abs(value), std::chars_format::scientific);
+    const std::string text(buffer, result.ptr);
+    const auto e = text.find('e');
+    std::string digits = text.substr(0, e);
+    digits.erase(std::remove(digits.begin(), digits.end(), '.'), digits.end());
+    const int exponent = std::stoi(text.substr(e + 1));
+    const int k = int(digits.size()), n = exponent + 1;
+    std::string out;
+    if (k <= n && n <= 21)
+        out = digits + std::string(size_t(n - k), '0');
+    else if (0 < n && n <= 21)
+        out = digits.substr(0, size_t(n)) + '.' + digits.substr(size_t(n));
+    else if (-6 < n && n <= 0)
+        out = "0." + std::string(size_t(-n), '0') + digits;
+    else {
+        out = digits.substr(0, 1);
+        if (k > 1)
+            out += '.' + digits.substr(1);
+        out += 'e';
+        out += n - 1 >= 0 ? '+' : '-';
+        out += std::to_string(std::abs(n - 1));
+    }
+    return (value < 0 ? QStringLiteral("-") : QString()) + QString::fromStdString(out);
+}
+
+double Random::next() {
+    state += 0x6D2B79F5u;
+    quint32 t = (state ^ (state >> 15)) * (1u | state);
+    t = (t + (t ^ (t >> 7)) * (61u | t)) ^ t;
+    return double(t ^ (t >> 14)) / 4294967296.0;
 }
 
 quint32 nameHash(const QString &profile) {
@@ -213,54 +252,178 @@ quint32 nameHash(const QString &profile) {
     return h ? h : 1;
 }
 
-Head defaultHead(const QString &profile) {
+Head defaultShapeHead(const QString &profile) {
     static const QStringList colours{"red", "coral", "peach", "butter", "lime", "grass", "mint", "teal", "sky", "cobalt", "lilac",
                                      "grape", "rose", "pink", "magenta", "plum", "denim", "forest", "wine", "cocoa", "caramel"};
     const quint32 hash = nameHash(profile);
     // HQ's mulberry32: the first number picks the form.
-    quint32 state = hash;
-    state += 0x6D2B79F5u;
-    quint32 t = (state ^ (state >> 15)) * (1u | state);
-    t = (t + (t ^ (t >> 7)) * (61u | t)) ^ t;
-    const double rand = double(t ^ (t >> 14)) / 4294967296.0;
+    Random random(hash);
     static const QStringList forms{"round", "blob", "square", "pill", "hex", "cloud"};
     Head head;
     head.color = colours.at(int(hash % 21));
     head.seed = int(hash % 2147483647u);
     if (head.seed == 0)
         head.seed = 1;
-    head.form = forms.at(int(std::floor(rand * 6)));
+    head.form = forms.at(int(std::floor(random.next() * 6)));
+    return head;
+}
+
+namespace {
+const QStringList Themes{"hq", "shape", "matrix", "robot", "dots", "orb", "pixel", "glyph", "persona"};
+const QStringList Colors{"ink", "mint", "teal", "sky", "lilac", "pink", "coral", "peach", "butter", "lime", "paper", "red", "grass", "forest",
+                         "cobalt", "denim", "grape", "plum", "magenta", "rose", "wine", "caramel", "cocoa", "slate"};
+const QStringList HqColors{"lilac", "sky", "teal", "grass", "peach", "pink", "ink"};
+const QStringList DefaultHqForms{"cloud", "pill", "round", "square", "hex", "drop", "flower", "sparkle", "clover", "heart", "sun", "triangle", "house"};
+const QStringList HqForms = DefaultHqForms + QStringList{"cat", "bear", "bunny", "ghost", "crown", "flame", "leaf", "mushroom", "blob", "star"};
+const QStringList Outlines{"round", "square", "tall", "wide", "pebble", "cloud", "arch", "shield", "drop", "leaf", "hex", "octagon", "heart"};
+const QStringList RobotShapes{"dome", "blob", "puff", "pebble", "shield", "diamond", "cat", "ghost", "cloud", "heart", "star", "drop"};
+const QStringList Faces{"visor", "pill", "dots", "surprised", "happy", "content", "wink", "sleepy", "bars", "side", "angry", "worried", "heart", "sparkle", "dizzy", "scanner"};
+const QStringList Visors{"band", "goggles", "screen", "none"};
+const QStringList Shells{"ink", "color", "duo", "chrome"};
+const QStringList Antennas{"none", "bulb", "twin", "bolt", "ring"};
+const QStringList Ears{"none", "headset", "bolts", "fins"};
+const QStringList Hairs{"bob", "long", "twin", "pixie", "buns", "pony"};
+const QStringList Patterns{"face", "grid", "bloom", "ring", "spark", "wave"};
+const QStringList Hats{"none", "crown", "halo", "sprout", "party", "bow", "beanie"};
+
+QString matrixOutline(const QString &value) {
+    if (value == u"pill")
+        return QStringLiteral("tall");
+    if (value == u"blob")
+        return QStringLiteral("pebble");
+    if (value == u"triangle")
+        return QStringLiteral("drop");
+    if (value == u"star")
+        return QStringLiteral("octagon");
+    return Outlines.contains(value) ? value : QStringLiteral("round");
+}
+
+bool pictographic(char32_t c) {
+    return (c >= 0x1F000 && c <= 0x1FAFF) || (c >= 0x2600 && c <= 0x27BF) || (c >= 0x2300 && c <= 0x23FF) || (c >= 0x2B00 && c <= 0x2BFF)
+        || (c >= 0x1F1E6 && c <= 0x1F1FF) || (c >= 0x2194 && c <= 0x21AA) || (c >= 0x25AA && c <= 0x25FE) || (c >= 0x2934 && c <= 0x2935)
+        || c == 0x00A9 || c == 0x00AE || c == 0x203C || c == 0x2049 || c == 0x2122 || c == 0x2139 || c == 0x24C2 || c == 0x3030
+        || c == 0x303D || c == 0x3297 || c == 0x3299;
+}
+} // namespace
+
+bool isEmoji(const QString &text) {
+    const auto codes = text.toUcs4();
+    return std::any_of(codes.begin(), codes.end(), pictographic);
+}
+
+QString cleanGlyph(const QString &text) {
+    const QString trimmed = text.trimmed().left(64);
+    QStringList parts;
+    QTextBoundaryFinder finder(QTextBoundaryFinder::Grapheme, trimmed);
+    int from = 0;
+    while (finder.toNextBoundary() != -1) {
+        parts << trimmed.mid(from, finder.position() - from);
+        from = finder.position();
+    }
+    for (const QString &part : std::as_const(parts))
+        if (isEmoji(part))
+            return part;
+    QString letters;
+    for (const QString &part : std::as_const(parts)) {
+        const auto codes = part.toUcs4();
+        if (codes.size() == 1 && QChar::isLetterOrNumber(codes.at(0)) && letters.size() < 4 && letters.toUcs4().size() < 2)
+            letters += part;
+    }
+    return letters.isEmpty() ? QStringLiteral("✨") : letters;
+}
+
+Head defaultHead(const QString &profile) {
+    QString key = profile.trimmed().toLower();
+    if (key.isEmpty())
+        key = QStringLiteral("default");
+    const quint32 hash = nameHash(key);
+    Random random(hash);
+    Head head;
+    head.theme = QStringLiteral("hq");
+    head.shape = QStringLiteral("dome");
+    head.face = QStringLiteral("visor");
+    head.antenna = QStringLiteral("bulb");
+    head.ears = QStringLiteral("headset");
+    head.color = key == u"default" ? QStringLiteral("lilac") : HqColors.at(int(hash % quint32(HqColors.size())));
+    head.seed = int(hash % 2147483647u);
+    if (head.seed == 0)
+        head.seed = 1;
+    head.form = key == u"default" ? QStringLiteral("cloud") : DefaultHqForms.at(int(std::floor(random.next() * DefaultHqForms.size())));
+    head.accentDot = key == u"default";
     return head;
 }
 
 std::optional<Head> parse(const QJsonObject &raw) {
-    const QString theme = raw.value("theme").toString();
-    if (theme != QLatin1String("shape"))
+    const auto known = [&raw](const QStringList &list, const char *key) {
+        const QJsonValue value = raw.value(QLatin1String(key));
+        return value.isString() && list.contains(value.toString());
+    };
+    if (!known(Themes, "theme") && !known(RobotShapes, "shape") && !known(Faces, "face"))
         return std::nullopt;
     const auto pick = [&raw](const char *key, const QStringList &allowed, const QString &fallback) {
-        const QString value = raw.value(QLatin1String(key)).toString();
-        return allowed.contains(value) ? value : fallback;
+        const QJsonValue value = raw.value(QLatin1String(key));
+        return value.isString() && allowed.contains(value.toString()) ? value.toString() : fallback;
     };
+    const QJsonValue seedValue = raw.value("seed");
+    const double seed = seedValue.toDouble(0.5);
+    const bool whole = seedValue.isDouble() && std::isfinite(seed) && seed == std::floor(seed);
+    const QJsonValue versionValue = raw.value("v");
+    const double version = versionValue.isDouble() ? versionValue.toDouble() : 0;
     Head head;
-    const QString colour = raw.value("color").toString();
-    head.color = tones().contains(colour) ? colour : QStringLiteral("mint");
-    head.form = pick("form", Forms, QStringLiteral("round"));
+    head.theme = pick("theme", Themes, QStringLiteral("robot"));
+    head.color = pick("color", Colors, QStringLiteral("mint"));
+    head.seed = whole ? int(std::clamp(seed, 1.0, 2147483647.0)) : 1;
+    head.shape = pick("shape", RobotShapes, QStringLiteral("blob"));
+    head.face = pick("face", Faces, QStringLiteral("pill"));
+    head.visor = pick("visor", Visors, QStringLiteral("band"));
+    head.shell = pick("shell", Shells, QStringLiteral("ink"));
+    head.antenna = pick("antenna", Antennas, QStringLiteral("none"));
+    head.ears = pick("ears", Ears, raw.value("headset") == QJsonValue(true) ? QStringLiteral("headset") : QStringLiteral("none"));
+    head.mouth = pick("mouth", Mouths, QStringLiteral("none"));
+    head.blush = raw.value("blush") == QJsonValue(true);
+    head.hair = pick("hair", Hairs, QStringLiteral("bob"));
+    head.pattern = pick("pattern", Patterns, QStringLiteral("face"));
+    head.tile = head.theme == u"hq" ? QStringLiteral("none") : pick("tile", Tiles, QStringLiteral("dark"));
+    head.eyes = raw.value("eyes") != QJsonValue(false);
+    head.glyph = raw.value("glyph").isString() ? cleanGlyph(raw.value("glyph").toString()) : QStringLiteral("✨");
+    head.form = head.theme == u"matrix" ? matrixOutline(raw.value("form").toString())
+              : head.theme == u"hq"     ? pick("form", HqForms, QStringLiteral("cloud"))
+                                        : pick("form", Forms, QStringLiteral("round"));
+    head.accentDot = head.theme == u"hq" && raw.value("accentDot") == QJsonValue(true);
     head.look = pick("look", Looks, QStringLiteral("slits"));
     head.specs = pick("specs", Specs, QStringLiteral("none"));
-    head.mouth = pick("mouth", Mouths, QStringLiteral("none"));
-    head.tile = pick("tile", Tiles, QStringLiteral("dark"));
-    head.blush = raw.value("blush").toBool() && raw.value("blush").isBool();
-    const double seed = raw.value("seed").toDouble(1);
-    head.seed = int(std::clamp(std::floor(seed), 1.0, 2147483647.0));
-    // Older saved heads: no mouth or blush before v5, no board before v6.
-    const int version = raw.value("v").toInt(0);
-    if (version < 5) {
+    head.hat = pick("hat", Hats, QStringLiteral("none"));
+    // An older Dots face picked one of six faces from its seed; it keeps the same one.
+    if (head.theme == u"dots" && head.pattern == u"face" && !(version >= 4)) {
+        static const QList<std::pair<const char *, const char *>> seeded{{"pill", "smile"}, {"happy", "smile"}, {"surprised", "open"},
+                                                                          {"wink", "smile"}, {"sleepy", "grille"}, {"pill", "cat"}};
+        Random random(quint32(head.seed));
+        random.next();
+        const auto &face = seeded.at(int(std::floor(random.next() * seeded.size())));
+        head.face = QLatin1String(face.first);
+        head.mouth = QLatin1String(face.second);
+    }
+    // Older saved Shapes heads: no mouth or blush before v5, no board before v6.
+    if (head.theme == u"shape" && !(version >= 5)) {
         head.mouth = QStringLiteral("none");
         head.blush = false;
     }
-    if (version < 6)
+    if (head.theme == u"shape" && !(version >= 6))
         head.tile = QStringLiteral("none");
     return head;
+}
+
+bool Head::operator==(const Head &other) const { return toJson(*this) == toJson(other); }
+
+QJsonObject toJson(const Head &head) {
+    QJsonObject out{{"v", 6}, {"theme", head.theme}, {"color", head.color}, {"seed", head.seed}, {"shape", head.shape}, {"face", head.face},
+                    {"visor", head.visor}, {"shell", head.shell}, {"antenna", head.antenna}, {"ears", head.ears}, {"mouth", head.mouth},
+                    {"blush", head.blush}, {"hair", head.hair}, {"pattern", head.pattern}, {"tile", head.tile}, {"eyes", head.eyes},
+                    {"glyph", head.glyph}, {"form", head.form}, {"look", head.look}, {"specs", head.specs}, {"hat", head.hat},
+                    {"headset", head.ears == u"headset"}};
+    if (head.theme == u"hq")
+        out.insert("accentDot", head.accentDot);
+    return out;
 }
 
 Head forProfile(const QString &profile, const QJsonObject &uiMeta) {
@@ -405,14 +568,68 @@ Picture draw(const Head &head, const QString &state, bool compact, std::optional
     return picture;
 }
 
+QString poseFor(const QString &state) {
+    if (state == u"thinking")
+        return QStringLiteral("thinking");
+    if (state == u"speaking")
+        return QStringLiteral("replying");
+    if (state == u"done")
+        return QStringLiteral("success");
+    if (state == u"offline")
+        return QStringLiteral("failure");
+    return {};
+}
+
 QImage render(const Head &head, int side, const QString &state, bool dark) {
     side = std::clamp(side, 8, 1024);
     QImage image(side, side, QImage::Format_ARGB32_Premultiplied);
     image.fill(Qt::transparent);
-    QSvgRenderer renderer(draw(head, state, side < 64, dark).svg.toUtf8());
     QPainter painter(&image);
     painter.setRenderHint(QPainter::Antialiasing);
+    if (head.theme == u"shape") {
+        QSvgRenderer renderer(draw(head, state, side < 64, dark).svg.toUtf8());
+        renderer.render(&painter, QRectF(0, 0, side, side));
+        return image;
+    }
+    QString svg = resolveColors(markup(head, QStringLiteral("p"), side, poseFor(state)), dark);
+    // An Emoji head's text is drawn here: an SVG renderer doesn't set text on its middle line as a browser does.
+    static const QRegularExpression text(QStringLiteral("<text ([^>]*)>([^<]*)</text>"));
+    const QRegularExpressionMatch found = text.match(svg);
+    svg.remove(text);
+    QSvgRenderer renderer(QStringLiteral("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1024 1024\">%1</svg>").arg(svg).toUtf8());
     renderer.render(&painter, QRectF(0, 0, side, side));
+    if (found.hasMatch()) {
+        const QString attributes = found.captured(1);
+        const auto attribute = [&attributes](const QString &name) {
+            static QHash<QString, QRegularExpression> patterns;
+            auto it = patterns.find(name);
+            if (it == patterns.end())
+                it = patterns.insert(name, QRegularExpression(QStringLiteral("(?:^| )%1=\"([^\"]*)\"").arg(name)));
+            return it->match(attributes).captured(1);
+        };
+        const QString glyph = QTextDocumentFragment::fromHtml(found.captured(2)).toPlainText();
+        const double scale = side / 1024.0;
+        QFont font;
+        font.setPixelSize(std::max(1, int(attribute(QStringLiteral("font-size")).toDouble() * scale)));
+        if (!attribute(QStringLiteral("font-weight")).isEmpty())
+            font.setWeight(QFont::ExtraBold);
+        if (!isEmoji(glyph))
+            font.setLetterSpacing(QFont::AbsoluteSpacing, attribute(QStringLiteral("letter-spacing")).toDouble() * scale);
+        painter.setFont(font);
+        const QString fill = attribute(QStringLiteral("fill"));
+        painter.setPen(fill.isEmpty() ? QColor(Qt::black) : QColor(fill));
+        const double y = attribute(QStringLiteral("y")).toDouble() * scale;
+        painter.save();
+        painter.setClipPath([&] {
+            QPainterPath clip;
+            clip.addRoundedRect(QRectF(54, 54, 916, 916), 268, 268);
+            QTransform to;
+            to.scale(scale, scale);
+            return to.map(clip);
+        }());
+        painter.drawText(QRectF(0, y - side, side, 2 * side), Qt::AlignCenter, glyph);
+        painter.restore();
+    }
     return image;
 }
 

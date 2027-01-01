@@ -768,28 +768,19 @@ void BotModel::setPresence(const QHash<QString, QString> &lines, const QSet<QStr
 
 namespace Heads {
 QString source(const Head &head, const QString &state) {
+    // The whole head rides in the address, so a change to any part of it draws anew.
     QUrlQuery query;
-    query.addQueryItem(QStringLiteral("color"), head.color);
-    query.addQueryItem(QStringLiteral("form"), head.form);
-    query.addQueryItem(QStringLiteral("look"), head.look);
-    query.addQueryItem(QStringLiteral("specs"), head.specs);
-    query.addQueryItem(QStringLiteral("mouth"), head.mouth);
-    query.addQueryItem(QStringLiteral("tile"), head.tile);
-    query.addQueryItem(QStringLiteral("blush"), head.blush ? QStringLiteral("1") : QStringLiteral("0"));
-    query.addQueryItem(QStringLiteral("seed"), QString::number(head.seed));
+    query.addQueryItem(QStringLiteral("h"), QString::fromLatin1(QJsonDocument(toJson(head)).toJson(QJsonDocument::Compact).toBase64(
+                                                 QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals)));
     query.addQueryItem(QStringLiteral("state"), state);
-    return QStringLiteral("image://head/shape?") + query.toString(QUrl::FullyEncoded);
+    return QStringLiteral("image://head/") + head.theme + u'?' + query.toString(QUrl::FullyEncoded);
 }
 
 Head fromSource(const QString &id, QString *state) {
     const QUrlQuery query(id.section(QLatin1Char('?'), 1));
-    QJsonObject raw{{"theme", "shape"}, {"v", 6}};
-    for (const char *key : {"color", "form", "look", "specs", "mouth", "tile"})
-        raw.insert(QLatin1String(key), query.queryItemValue(QLatin1String(key), QUrl::FullyDecoded));
-    raw.insert("blush", query.queryItemValue(QStringLiteral("blush")) == QLatin1String("1"));
-    raw.insert("seed", query.queryItemValue(QStringLiteral("seed")).toDouble());
+    const QByteArray packed = QByteArray::fromBase64(query.queryItemValue(QStringLiteral("h")).toLatin1(), QByteArray::Base64UrlEncoding);
     if (state)
         *state = query.queryItemValue(QStringLiteral("state"));
-    return parse(raw).value_or(Head{});
+    return parse(QJsonDocument::fromJson(packed).object()).value_or(Head{});
 }
 } // namespace Heads

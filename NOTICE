@@ -18,8 +18,15 @@ attribution note at the top, from Hermes HQ's
 windows/ci/fixtures/native-startup/fake-gateway.py at commit
 83273eb88c52e84c0de11e681126796bf1a56a96. Hermes HQ is licensed under the GNU
 GPL v3, the same license as Lookout. Lookout's gateway client follows the
-Hermes gateway protocol as HQ's fixtures and specs describe it; no other HQ
-source is copied.
+Hermes gateway protocol as HQ's fixtures and specs describe it.
+
+third_party/hermes-hq/hq-art.json is copied unchanged from Hermes HQ's
+v2/src/hq/heads/hq-art.json at commit
+8319056dce23c689ee037285fe9d6790e2a9cb81. src/headthemes.cpp ports HQ's
+v2/src/hq/heads (render.ts, hq.ts, robot.ts, parts.ts and matrix.ts) at that
+commit to C++, so that Lookout draws bot heads as HQ does, and
+tests/fixtures/heads/reference.json holds pictures drawn by that code. No
+other HQ source is copied.
 
 -------------------------------------------------------------------------------
 Starter files from Omarchy's app template (MIT)

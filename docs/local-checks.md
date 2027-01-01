@@ -242,7 +242,7 @@ Your chats are listed on the left when the window is wide enough. With the fake 
 
 The fake gateway has one bot, Hermes. On your own gateway, every bot shows.
 
-1. The top of the chats list shows each bot with its head: a coloured shape with two eyes, the same shape and colour HQ draws for it. The window's header shows the open chat's bot's head beside its name.
+1. The top of the chats list shows each bot with its head: a coloured shape with two eyes, the same shape and colour HQ 2 draws for it (a bot you never gave a face wears HQ 2's default, a soft shape in one of the More icon colours; the default bot's has a small dot by it). The window's header shows the open chat's bot's head beside its name.
 2. Press another bot. Its own chat opens and the header shows its name and head. A bot that never had a chat gets one, and it doesn't show among your chats.
 3. Send a message. While the reply runs, that bot's head breathes and its row says "Working…".
 4. Switch Omarchy's theme between a light and a dark one. The heads are drawn again for the page, the way HQ draws them on each.
@@ -1200,3 +1200,11 @@ xargs rm < build/install_manifest.txt
 
 Then stop the fake gateway with Ctrl+C.
 
+## O82: Faces in every theme (Phase 7)
+
+Give a bot a face in HQ 2 on another computer or phone, in each theme in turn: HQ, Shapes, Matrix, Robot, Dots, Orb, Pixel and Emoji.
+
+1. A moment after HQ saves it, the bot's head in Lookout's chats list, in the header and on the Jobs and Kanban rows is the same picture HQ shows: the same shape, colour, eyes and parts.
+2. Switch Omarchy between a light and a dark theme. An HQ head's colours and eyes change with the page as HQ's do; Matrix lamps are brighter on dark, and a Robot, Dots, Orb, Pixel or Emoji head sits on its own tile either way.
+3. Send a message to a bot with a Matrix or Dots face. While it replies, its eyes look up and its lamps change as HQ's do at rest with no motion.
+4. An Emoji face shows its emoji (or its one or two letters) in the middle of its tile.

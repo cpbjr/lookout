@@ -3398,15 +3398,15 @@ private slots:
                                   {"otto", 501755363u, "grape", "square", 501755363}};
         for (const Vector &v : vectors) {
             QCOMPARE(Heads::nameHash(v.profile), v.hash);
-            const Heads::Head head = Heads::defaultHead(v.profile);
+            const Heads::Head head = Heads::defaultShapeHead(v.profile);
             QCOMPARE(head.color, QString(v.color));
             QCOMPARE(head.form, QString(v.form));
             QCOMPARE(head.seed, v.seed);
         }
         QCOMPARE(Heads::nameHash("  Default "), Heads::nameHash("default"));
-        QCOMPARE(Heads::defaultHead("finance").color, QString("butter"));
-        QCOMPARE(Heads::defaultHead("finance").form, QString("square"));
-        QCOMPARE(Heads::defaultHead("maple-revenue-operator").form, QString("hex"));
+        QCOMPARE(Heads::defaultShapeHead("finance").color, QString("butter"));
+        QCOMPARE(Heads::defaultShapeHead("finance").form, QString("square"));
+        QCOMPARE(Heads::defaultShapeHead("maple-revenue-operator").form, QString("hex"));
 
         // Placement and eyes per form (spec §10.4.9: compact, light page, idle, grass; blob seed 416723).
         struct Form { const char *form, *matrix, *eye; };
@@ -3466,17 +3466,121 @@ private slots:
         QCOMPARE(odd->color, QString("mint"));
         QCOMPARE(odd->form, QString("round"));
         QCOMPARE(odd->tile, QString("dark"));
-        QVERIFY(!Heads::parse(QJsonObject{{"theme", "robot"}}));
-        QCOMPARE(Heads::forProfile("otto", {}).form, QString("square"));
+        QCOMPARE(Heads::parse(QJsonObject{{"theme", "robot"}})->theme, QString("robot"));
+        QCOMPARE(Heads::forProfile("otto", {}).theme, QString("hq"));
         // A board draws its frame and panel, and the picture comes out at the size asked.
         Heads::Head boarded;
         boarded.tile = "light";
         QVERIFY(Heads::draw(boarded).placement.isEmpty());
         QVERIFY(Heads::draw(boarded).svg.contains("fill=\"#F7F5F0\""));
-        const QImage image = Heads::render(Heads::defaultHead("default"), 48, "idle", false);
+        const QImage image = Heads::render(Heads::defaultShapeHead("default"), 48, "idle", false);
         QCOMPARE(image.size(), QSize(48, 48));
         QCOMPARE(qAlpha(image.pixel(0, 0)), 0);                    // transparent round a bare head
         QCOMPARE(QColor(image.pixel(24, 38)).name(), QString("#b03055")); // wine, below the eyes
+    }
+
+    void headThemesAreDrawnAsHQ2DrawsThem() {
+        // HQ 2's own pictures (tests/fixtures/heads/make-reference.mjs), markup for markup.
+        QFile file(QFINDTESTDATA("fixtures/heads/reference.json"));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QJsonObject reference = QJsonDocument::fromJson(file.readAll()).object();
+        const QJsonArray cases = reference.value("cases").toArray();
+        QVERIFY(cases.size() > 70);
+        QSet<QString> themes;
+        for (const QJsonValue &value : cases) {
+            const QJsonObject c = value.toObject();
+            const auto head = Heads::parse(c.value("head").toObject());
+            QVERIFY(head);
+            themes.insert(head->theme);
+            const QString drawn = Heads::markup(*head, "p", c.value("size").toInt(), c.value("pose").toString(), c.value("front").toBool());
+            const QString expected = c.value("svg").toString();
+            if (drawn != expected) {
+                int at = 0;
+                while (at < drawn.size() && at < expected.size() && drawn.at(at) == expected.at(at))
+                    ++at;
+                QFAIL(qPrintable(QString("%1 differs at %2:\n ours %3\n HQ's %4").arg(QString::fromUtf8(QJsonDocument(c.value("head").toObject()).toJson(QJsonDocument::Compact)))
+                                     .arg(at).arg(drawn.mid(std::max(0, at - 40), 120), expected.mid(std::max(0, at - 40), 120))));
+            }
+        }
+        QCOMPARE(themes, (QSet<QString>{"hq", "robot", "matrix", "dots", "orb", "pixel", "glyph"}));
+
+        // Default heads are HQ heads from the name, the main one with its accent dot; stored heads read as HQ 2 reads them.
+        for (const QJsonValue &value : reference.value("defaults").toArray()) {
+            const QJsonObject d = value.toObject();
+            const QString profile = d.value("profile").toString();
+            QCOMPARE(Heads::nameHash(profile), quint32(d.value("hash").toDouble()));
+            const QJsonObject expected = d.value("head").toObject();
+            const QJsonObject ours = Heads::toJson(Heads::defaultHead(profile));
+            for (const QString &key : expected.keys())
+                QVERIFY2(ours.value(key) == expected.value(key), qPrintable(profile + ": " + key));
+        }
+        for (const QJsonValue &value : reference.value("stored").toArray()) {
+            const QJsonObject s = value.toObject();
+            const auto head = Heads::parse(s.value("raw").toObject());
+            if (s.value("head").isNull()) {
+                QVERIFY(!head);
+                continue;
+            }
+            QVERIFY(head);
+            const QJsonObject expected = s.value("head").toObject();
+            const QJsonObject ours = Heads::toJson(*head);
+            for (const QString &key : expected.keys())
+                QVERIFY2(ours.value(key) == expected.value(key), qPrintable(QJsonDocument(s.value("raw").toObject()).toJson(QJsonDocument::Compact) + ": " + key.toUtf8()));
+        }
+        QCOMPARE(Heads::cleanGlyph("  hi there 🦊 "), QString("🦊"));
+        QCOMPARE(Heads::cleanGlyph("x7z"), QString("x7"));
+        QCOMPARE(Heads::cleanGlyph("..."), QString("✨"));
+        QCOMPARE(Heads::js(1024.0 / 638), QString("1.6050156739811912"));
+        QCOMPARE(Heads::js(0.1 + 0.2), QString("0.30000000000000004"));
+        QCOMPARE(Heads::js(-0.5), QString("-0.5"));
+        QCOMPARE(Heads::js(1e21), QString("1e+21"));
+        QCOMPARE(Heads::js(1.5e-7), QString("1.5e-7"));
+        QCOMPARE(Heads::js(0.000001), QString("0.000001"));
+
+        // HQ's colours worked out for a light or a dark page: no CSS function is left for the SVG renderer.
+        QCOMPARE(Heads::resolveColors("<a fill=\"light-dark(#ffffff, #171520)\"/>", false), QString("<a fill=\"#ffffff\"/>"));
+        QCOMPARE(Heads::resolveColors("<a fill=\"light-dark(#ffffff, #171520)\"/>", true), QString("<a fill=\"#171520\"/>"));
+        QCOMPARE(Heads::resolveColors("<a opacity=\"var(--matrix-glow,0)\"/>", true), QString("<a opacity=\"0\"/>"));
+        QCOMPARE(Heads::resolveColors("<s stop-color=\"color-mix(in srgb, var(--blue, light-dark(#8987bc, #cac7fe)) 88%, var(--text, light-dark(#8987bc, #cac7fe)))\"/>", true),
+                 QString("<s stop-color=\"#cac7fe\"/>"));
+        QCOMPARE(Heads::resolveColors("<a fill=\"color-mix(in srgb, #000000 50%, #ffffff)\"/>", false), QString("<a fill=\"#808080\"/>"));
+        QCOMPARE(Heads::resolveColors("<a fill=\"light-dark(#1b1b23,transparent)\"/>", true), QString("<a fill=\"none\"/>"));
+        // Relative oklch: #2770D9's lightness is about 0.56 and its chroma 0.17, so a light page keeps it and white lifts it.
+        QCOMPARE(Heads::resolveColors("<a fill=\"oklch(from #2770D9 clamp(.55,l,.64) max(.11,c) h)\"/>", false), QString("<a fill=\"#2770d9\"/>"));
+        const QString lifted = Heads::resolveColors("<a fill=\"color-mix(in oklab,#2770D9 70%,white)\"/>", false);
+        QVERIFY2(QColor(lifted.section('"', 1, 1)).lightness() > QColor("#2770D9").lightness(), qPrintable(lifted));
+        for (const QJsonValue &value : cases) {
+            const QJsonObject c = value.toObject();
+            for (const bool dark : {false, true}) {
+                const QString resolved = Heads::resolveColors(c.value("svg").toString(), dark);
+                QVERIFY2(!resolved.contains("light-dark(") && !resolved.contains("color-mix(") && !resolved.contains("oklch(") && !resolved.contains("var("),
+                         qPrintable(resolved.left(200)));
+            }
+        }
+
+        // Every theme draws at the size asked, something solid in the middle of it.
+        for (const QString &theme : {"hq", "robot", "matrix", "dots", "orb", "pixel", "glyph"}) {
+            Heads::Head head = *Heads::parse(QJsonObject{{"theme", theme}, {"v", 6}, {"color", "sky"}, {"seed", 42}, {"glyph", "AB"}, {"tile", "color"}});
+            for (const int side : {24, 96}) {
+                const QImage image = Heads::render(head, side, "idle", true);
+                QCOMPARE(image.size(), QSize(side, side));
+                int solid = 0;
+                for (int y = side / 4; y < side * 3 / 4; ++y)
+                    for (int x = side / 4; x < side * 3 / 4; ++x)
+                        solid += qAlpha(image.pixel(x, y)) > 200;
+#if QT_VERSION < QT_VERSION_CHECK(6, 7, 0)
+                if (theme == u"matrix")
+                    continue; // drawn through masks, which QtSvg reads from 6.7 on
+#endif
+                QVERIFY2(solid > side * side / 8, qPrintable(QString("%1 at %2: %3").arg(theme).arg(side).arg(solid)));
+            }
+        }
+        // The address a head is drawn from carries all of it.
+        Heads::Head robot = *Heads::parse(QJsonObject{{"theme", "robot"}, {"v", 6}, {"shape", "cat"}, {"antenna", "twin"}, {"seed", 77}});
+        QString state;
+        QCOMPARE(Heads::fromSource(Heads::source(robot, "thinking"), &state), robot);
+        QCOMPARE(state, QString("thinking"));
+        QVERIFY(Heads::source(Heads::defaultHead("ivy")).startsWith("image://head/hq?"));
     }
 
     void botsAreListedWithTheirHeadsAndOpen() {
@@ -3496,12 +3600,15 @@ private slots:
         const auto at = [bots](int row, int role) { return bots->data(bots->index(row), role); };
         QCOMPARE(at(0, BotModel::NameRole).toString(), QString("Hermes"));
         QVERIFY(at(0, BotModel::CurrentRole).toBool());
-        QVERIFY(at(0, BotModel::HeadRole).toString().contains("color=wine")); // no saved head: its default
+        QString state;
+        // No saved head: its default, HQ 2's, in the main bot's lilac cloud with its accent dot.
+        const Heads::Head hermes = Heads::fromSource(at(0, BotModel::HeadRole).toString(), &state);
+        QCOMPARE(hermes, Heads::defaultHead("default"));
+        QVERIFY(hermes.accentDot);
         QCOMPARE(at(1, BotModel::NameRole).toString(), QString("Book Club"));
         QCOMPARE(at(1, BotModel::LineRole).toString(), QString("No messages yet"));
         QCOMPARE(at(2, BotModel::NameRole).toString(), QString("Research"));
         QCOMPARE(at(2, BotModel::LineRole).toString(), QString("Looks things up"));
-        QString state;
         const Heads::Head saved = Heads::fromSource(at(2, BotModel::HeadRole).toString().mid(QString("image://head/").size()), &state);
         QCOMPARE(saved.color, QString("sky"));
         QCOMPARE(saved.form, QString("hex"));
