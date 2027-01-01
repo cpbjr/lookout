@@ -26,6 +26,7 @@
 #include "jobspage.h"
 #include "artifactspage.h"
 #include "capabilities.h"
+#include "marketplace.h"
 #include "connectapps.h"
 #include "diagnostics.h"
 #include "statuspages.h"
@@ -332,6 +333,7 @@ class Backend : public QObject {
     Q_PROPERTY(ArtifactsPage *artifacts READ artifacts CONSTANT)
     Q_PROPERTY(ProjectList *projects READ projects CONSTANT)
     Q_PROPERTY(CapabilitiesPage *capabilities READ capabilities CONSTANT)
+    Q_PROPERTY(MarketplacePage *marketplace READ marketplace CONSTANT)
     Q_PROPERTY(ConnectAppsPage *connectApps READ connectApps CONSTANT)
     Q_PROPERTY(BrowserPage *browser READ browser CONSTANT)
     Q_PROPERTY(BrowserWatchPage *browserWatch READ browserWatch CONSTANT)
@@ -653,6 +655,7 @@ public:
     ArtifactsPage *artifacts() { return &m_artifacts; }
     ProjectList *projects() { return &m_projects; }
     CapabilitiesPage *capabilities() { return &m_capabilities; }
+    MarketplacePage *marketplace() { return &m_marketplace; }
     ConnectAppsPage *connectApps() { return &m_connectApps; }
     BrowserPage *browser() { return &m_browser; }
     BrowserWatchPage *browserWatch() { return &m_browserWatch; }
@@ -1269,6 +1272,7 @@ private:
     ArtifactsPage m_artifacts{&m_client, &m_botModel};
     ProjectList m_projects{&m_client, &m_botModel};
     CapabilitiesPage m_capabilities{&m_client, &m_botModel};
+    MarketplacePage m_marketplace;
     ConnectAppsPage m_connectApps{&m_client, &m_botModel};
     BrowserPage m_browser;
     BrowserWatchPage m_browserWatch;

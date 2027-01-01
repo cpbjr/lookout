@@ -1508,6 +1508,20 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     connect(&m_briefs, &BriefsPage::openChat, this, [this](const QString &profile, const QString &id) { openChat(profile, id); });
     // A save from a message's menu says how it went, where you are.
     connect(&m_gbrain, &GBrainPage::saved, this, [this](bool, const QString &words) { emit notice(words); });
+    // The Marketplace installs through Capabilities, for the bot it shows: a skill as any official one, a plugin in
+    // Install from Git with the commit Nous reviewed.
+    m_marketplace.setInstallers(
+        [this](const QString &identifier, const QString &name) {
+            m_capabilities.pickTab(QStringLiteral("skills"));
+            m_capabilities.installSkill(identifier, name);
+        },
+        [this](const QString &repo, const QString &sha) {
+            m_capabilities.pickTab(QStringLiteral("plugins"));
+            m_capabilities.openPluginInstall();
+            m_capabilities.setPluginInstallRepo(repo);
+            if (!sha.isEmpty())
+                m_capabilities.setPluginInstallRef(sha);
+        });
     // GBrain takes the chat's place as Briefs does.
     connect(&m_gbrain, &GBrainPage::shownChanged, this, [this] {
         if (m_gbrain.shown()) {
@@ -9500,7 +9514,7 @@ void Backend::toggleSidebarSection(const QString &section) {
 }
 
 QStringList Backend::railPlaces() {
-    return {"kanban", "jobs", "artifacts", "tasks", "tiles", "briefs", "gbrain", "capabilities"};
+    return {"kanban", "jobs", "artifacts", "tasks", "tiles", "briefs", "gbrain", "capabilities", "marketplace"};
 }
 
 void Backend::pinPlace(const QString &place, bool pinned) {

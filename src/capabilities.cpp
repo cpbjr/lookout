@@ -1275,7 +1275,7 @@ void CapabilitiesPage::pickBot(const QString &bot) {
 }
 
 void CapabilitiesPage::pickTab(const QString &tab) {
-    static const QStringList known{"skills", "tools", "connectors", "plugins", "connect"};
+    static const QStringList known{"skills", "tools", "connectors", "plugins", "connect", "marketplace"};
     if (!known.contains(tab) || tab == m_tab)
         return;
     if (m_connectorOpen && connectorToolsDirty()) {
@@ -1299,7 +1299,7 @@ void CapabilitiesPage::pickTab(const QString &tab) {
         closeConnectorAdd();
     m_pendingConnectorName.clear();
     m_tab = tab;
-    if (tab == QLatin1String("connect")) {
+    if (tab == QLatin1String("connect") || tab == QLatin1String("marketplace")) {
         show_();
         return;
     }
@@ -1378,7 +1378,7 @@ void CapabilitiesPage::loadOfficial(const QString &bot) {
 }
 
 void CapabilitiesPage::load(const QString &bot, const QString &tab) {
-    if (tab == QLatin1String("connect"))
+    if (tab == QLatin1String("connect") || tab == QLatin1String("marketplace"))
         return;
     if (m_client->status() != GatewayClient::Status::Connected || bot.isEmpty())
         return;

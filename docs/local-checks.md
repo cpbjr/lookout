@@ -1168,6 +1168,18 @@ Needs a bot with three or more chats besides its own.
 5. Quit and start Lookout again: the panel is open on the same tab. Open Jobs: the panel hides, and comes back with the
    chat. Ctrl+I hides it; the × does too.
 
+## O81: The Nous Marketplace (Phase 7)
+
+1. Open the Marketplace on the rail (in More, if it isn't pinned), or Capabilities › Marketplace. It reads Nous
+   Research's skill and plugin catalogs: Featured first, then a shelf for each category, each with See All.
+2. Type "arxiv" in the search: the list narrows, with a count. Choose Plugins, then a tier, then Stars: each narrows or
+   reorders it. Clear Filters brings the shelves back.
+3. Open a skill: its name, who publishes it, its tier and category, and its SKILL.md under it. Install for your bot:
+   Capabilities › Skills opens and installs it as any official skill.
+4. Open a plugin: it says whether Nous pinned a reviewed commit. Install opens Install from Git with its repository and,
+   when there is one, that commit filled in; nothing installs until you confirm there.
+5. Turn off the network and press Refresh: the Marketplace keeps what it read and says it's using a copy read earlier.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

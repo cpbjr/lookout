@@ -1512,6 +1512,117 @@ private slots:
         QVERIFY(QFile::exists(dir.path() + "/b/Bots/default/work/list.txt"));
     }
 
+    // The Nous Marketplace, as HQ 2 reads it: Nous's public catalogs, cleaned; shelves, search, filters and sorts; a
+    // README only from a host Lookout may read; Install handed to Capabilities.
+    void marketplaceReadsNousCatalogs() {
+        QCOMPARE(Market::skillFile("official/research/arxiv"),
+                 QString("https://raw.githubusercontent.com/NousResearch/hermes-agent/HEAD/optional-skills/research/arxiv/SKILL.md"));
+        QCOMPARE(Market::skillFile("arxiv"), QString());
+        QVERIFY(Market::readable(QUrl("https://raw.githubusercontent.com/a/b/HEAD/README.md")));
+        QVERIFY(!Market::readable(QUrl("https://evil.example/readme.md")));
+        QVERIFY(!Market::readable(QUrl("http://github.com/a/b")));
+        QVERIFY(!Market::readable(QUrl("https://github.com:8443/a/b")));
+
+        QTcpServer probe;
+        QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
+        const quint16 port = probe.serverPort();
+        probe.close();
+        QTemporaryDir dir;
+        const QString base = QString("http://127.0.0.1:%1").arg(port);
+        const QJsonArray skills{
+            QJsonObject{{"name", "Arxiv"}, {"installIdentifier", "official/research/arxiv"}, {"source", "optional"}, {"featured", 1},
+                        {"description", "Search papers\nand more"}, {"categoryLabel", "Research"}, {"tags", QJsonArray{"papers"}}},
+            QJsonObject{{"name", "Sketchy"}, {"installIdentifier", "x/y/z"}, {"source", "some-site"}},
+            QJsonObject{{"name", "Again"}, {"installIdentifier", "official/research/arxiv"}, {"source", "optional"}},
+            QJsonObject{{"name", "Poems"}, {"installIdentifier", "anthropic/skills/poems"}, {"source", "Anthropic"}, {"categoryLabel", "Writing"},
+                        {"addedAt", "2026-12-01T00:00:00Z"}}};
+        const QJsonArray plugins{
+            QJsonObject{{"name", "memory-plus"}, {"repo", "https://github.com/example/memory-plus"}, {"category", "memory"}, {"tier", "official"},
+                        {"maintainer", "Example"}, {"description", "Better memory"}, {"readmeUrl", base + "/README.md"}, {"sha", "abcdef1234567"},
+                        {"featured", 2}, {"stars", 40}, {"capabilities", QJsonObject{{"providesTools", QJsonArray{"recall"}}, {"requiresEnv", QJsonArray{"MEM_KEY"}}}}},
+            QJsonObject{{"name", "bad name"}, {"repo", "https://github.com/x/y"}},
+            QJsonObject{{"name", "plain-http"}, {"repo", "http://example.com/x"}},
+            QJsonObject{{"name", "elsewhere"}, {"repo", "https://github.com/e/e"}, {"readmeUrl", "https://evil.example/readme.md"},
+                        {"category", "tools"}, {"tier", "community"}, {"stars", 90}}};
+        QVERIFY(write(dir.path() + "/skills.json", QJsonDocument(skills).toJson()));
+        QVERIFY(write(dir.path() + "/plugins.json", QJsonDocument(plugins).toJson()));
+        QVERIFY(write(dir.path() + "/README.md", "# Memory Plus\n\nRemembers **more**."));
+        QProcess server;
+        server.start("python3", {"-m", "http.server", QString::number(port), "--bind", "127.0.0.1", "--directory", dir.path()});
+        QVERIFY(server.waitForStarted());
+        const auto stop = qScopeGuard([&] { server.kill(); server.waitForFinished(); });
+        QTRY_VERIFY_WITH_TIMEOUT([&] { QTcpSocket s; s.connectToHost(QHostAddress::LocalHost, port); return s.waitForConnected(200); }(), 5000);
+
+        MarketplacePage market;
+        market.setCatalogs({base + "/missing.json", base + "/skills.json"}, {base + "/plugins.json"});
+        market.setReadHosts({QString("127.0.0.1:%1").arg(port)});
+        QString skillInstalled, pluginRepo, pluginSha;
+        market.setInstallers([&](const QString &id, const QString &) { skillInstalled = id; },
+                             [&](const QString &repo, const QString &sha) { pluginRepo = repo, pluginSha = sha; });
+        market.load();
+        QTRY_VERIFY_WITH_TIMEOUT(!market.loading(), 10000);
+        QVERIFY2(market.error().isEmpty(), qPrintable(market.error()));
+        QCOMPARE(market.all().size(), 4);
+        QVERIFY(market.unavailable().isEmpty());
+        // Browsing: Featured first, in its order, then a shelf per category.
+        QVERIFY(market.browsing());
+        const QVariantList shelves = market.shelves();
+        QCOMPARE(shelves.first().toMap().value("title").toString(), QString("Featured"));
+        const QVariantList featured = shelves.first().toMap().value("rows").toList();
+        QCOMPARE(featured.size(), 2);
+        QCOMPARE(featured.at(0).toMap().value("name").toString(), QString("Arxiv"));
+        QCOMPARE(featured.at(0).toMap().value("line").toString(), QString("Search papers"));
+        QCOMPARE(featured.at(0).toMap().value("author").toString(), QString("Nous"));
+        QCOMPARE(market.categories(), (QStringList{"Memory", "Research", "Tools", "Writing"}));
+        // Search, kind, tier and sort.
+        market.setQuery("paper");
+        QCOMPARE(market.total(), 1);
+        QVERIFY(!market.browsing());
+        market.setQuery("");
+        market.setKind("Plugin");
+        QCOMPARE(market.total(), 2);
+        market.setSort("Stars");
+        QCOMPARE(market.rows().first().toMap().value("name").toString(), QString("elsewhere"));
+        market.setTier("Official");
+        QCOMPARE(market.total(), 1);
+        market.clearFilters();
+        QVERIFY(market.browsing());
+        market.seeAll("Writing");
+        QCOMPARE(market.total(), 1);
+        QCOMPARE(market.rows().first().toMap().value("name").toString(), QString("Poems"));
+        market.setSort("Newest");
+        market.clearFilters();
+
+        // A listing: its README from a host it may read; none from anywhere else.
+        market.open("Plugin:memory-plus");
+        QCOMPARE(market.detail().value("name").toString(), QString("memory-plus"));
+        QCOMPARE(market.detail().value("requirements").toStringList(), QStringList{"MEM_KEY"});
+        QVERIFY(market.detail().value("reviewed").toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(market.detail().value("readme").toString().contains("Remembers **more**."), 5000);
+        market.install();
+        QCOMPARE(pluginRepo, QString("https://github.com/example/memory-plus"));
+        QCOMPARE(pluginSha, QString("abcdef1234567"));
+        market.open("Plugin:elsewhere");
+        QTRY_VERIFY(!market.detail().value("readmeLoading").toBool());
+        QVERIFY(market.detail().value("readme").toString().isEmpty());
+        QCOMPARE(market.detail().value("readmeError").toString(), QString("Couldn't load this page."));
+        market.open("Skill:official/research/arxiv");
+        market.install();
+        QCOMPARE(skillInstalled, QString("official/research/arxiv"));
+        market.close();
+        QVERIFY(market.detail().isEmpty());
+
+        // With the catalogs gone, a refresh keeps the copy read before and says so.
+        server.kill();
+        server.waitForFinished();
+        market.load(true);
+        QTRY_VERIFY_WITH_TIMEOUT(!market.loading(), 10000);
+        QCOMPARE(market.all().size(), 4);
+        QStringList said = market.unavailable();
+        said.sort();
+        QCOMPARE(said, (QStringList{"The plugins catalog is using a copy read earlier.", "The skills catalog is using a copy read earlier."}));
+    }
+
     void ownBotsKeepNotesAndSkills() {
         QTcpServer probe;
         QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
@@ -13874,6 +13985,42 @@ private slots:
         QVERIFY(backend.capabilities()->availableSkills()->count() == 1);
         QMetaObject::invokeMethod(item(view, "skillInstallNotice"), "clicked");
         QTRY_VERIFY(!item(view, "skillInstallNotice")->isVisible());
+
+        // The Marketplace tab: its own page, no list; a listing opens and goes back.
+        {
+            QTemporaryDir market;
+            QTcpServer probe;
+            QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
+            const quint16 port = probe.serverPort();
+            probe.close();
+            QVERIFY(write(market.path() + "/skills.json", QJsonDocument(QJsonArray{QJsonObject{
+                {"name", "Arxiv"}, {"installIdentifier", "official/research/arxiv"}, {"source", "optional"}, {"featured", 1},
+                {"description", "Search papers"}, {"categoryLabel", "Research"}}}).toJson()));
+            QVERIFY(write(market.path() + "/plugins.json", "[]"));
+            QProcess server;
+            server.start("python3", {"-m", "http.server", QString::number(port), "--bind", "127.0.0.1", "--directory", market.path()});
+            QVERIFY(server.waitForStarted());
+            const auto stop = qScopeGuard([&] { server.kill(); server.waitForFinished(); });
+            QTRY_VERIFY_WITH_TIMEOUT([&] { QTcpSocket s; s.connectToHost(QHostAddress::LocalHost, port); return s.waitForConnected(200); }(), 5000);
+            const QString base = QString("http://127.0.0.1:%1").arg(port);
+            backend.marketplace()->setCatalogs({base + "/skills.json"}, {base + "/plugins.json"});
+            QMetaObject::invokeMethod(item(window->contentItem(), "capabilitiesTab-marketplace"), "clicked");
+            QTRY_COMPARE(backend.capabilities()->tab(), QString("marketplace"));
+            auto *marketView = item(window->contentItem(), "marketplaceView");
+            QTRY_VERIFY(marketView && marketView->isVisible());
+            QTRY_VERIFY_WITH_TIMEOUT(item(marketView, "market-Skill:official/research/arxiv"), 10000);
+            QVERIFY(!item(window->contentItem(), "capabilitiesEmpty")->isVisible());
+            QMetaObject::invokeMethod(item(marketView, "market-Skill:official/research/arxiv"), "clicked");
+            QTRY_VERIFY(item(marketView, "marketDetail")->isVisible());
+            QCOMPARE(item(marketView, "marketDetailName")->property("text").toString(), QString("Arxiv"));
+            QVERIFY(item(marketView, "marketInstall")->property("text").toString().startsWith("Install for "));
+            QMetaObject::invokeMethod(item(marketView, "marketBack"), "clicked");
+            QTRY_VERIFY(!item(marketView, "marketDetail")->isVisible());
+            item(marketView, "marketSearch")->setProperty("text", "nothing like it");
+            backend.marketplace()->setQuery("nothing like it");
+            QTRY_COMPARE(item(marketView, "marketCount")->property("text").toString(), QString("Nothing in the Marketplace matches."));
+            backend.marketplace()->clearFilters();
+        }
 
         QMetaObject::invokeMethod(item(window->contentItem(), "capabilitiesTab-plugins"), "clicked");
         QTRY_COMPARE(backend.capabilities()->tab(), QString("plugins"));

@@ -37,7 +37,9 @@ Rectangle {
           available: backend.gbrain.available || backend.gbrain.shown, shown: backend.gbrain.shown,
           enabled: backend.status === "connected", count: 0 },
         { key: "capabilities", name: "capabilitiesPlace", icon: "puzzle", label: qsTr("Capabilities"), available: true,
-          shown: backend.capabilities.shown, enabled: backend.status === "connected", count: 0 }
+          shown: backend.capabilities.shown && backend.capabilities.tab !== "marketplace", enabled: backend.status === "connected", count: 0 },
+        { key: "marketplace", name: "marketplacePlace", icon: "store", label: qsTr("Marketplace"), available: true,
+          shown: backend.capabilities.shown && backend.capabilities.tab === "marketplace", enabled: backend.status === "connected", count: 0 }
     ]
     function show(key) {
         switch (key) {
@@ -49,6 +51,11 @@ Rectangle {
         case "briefs": backend.briefs.show(); break
         case "gbrain": backend.gbrain.show(backend.botProfile); break
         case "capabilities": backend.capabilities.show(backend.botProfile); break
+        case "marketplace":
+            backend.capabilities.show(backend.botProfile)
+            backend.capabilities.pickTab("marketplace")
+            backend.marketplace.load()
+            break
         case "settings": backend.settings.show(); break
         }
         rail.opened()

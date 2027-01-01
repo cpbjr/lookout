@@ -30,6 +30,7 @@
         <file alias="icons/pin-off.svg">../third_party/lucide/icons/pin-off.svg</file>
         <file alias="icons/pin.svg">../third_party/lucide/icons/pin.svg</file>
         <file alias="icons/puzzle.svg">../third_party/lucide/icons/puzzle.svg</file>
+        <file alias="icons/store.svg">../third_party/lucide/icons/store.svg</file>
         <file alias="icons/settings.svg">../third_party/lucide/icons/settings.svg</file>
         <file alias="icons/square-check-big.svg">../third_party/lucide/icons/square-check-big.svg</file>
         <file alias="icons/square-kanban.svg">../third_party/lucide/icons/square-kanban.svg</file>
@@ -96,6 +97,7 @@
         <file alias="OwnBotsSheet.qml">OwnBotsSheet.qml</file>
         <file alias="OwnBotsSpending.qml">OwnBotsSpending.qml</file>
         <file alias="OwnBotsBackup.qml">OwnBotsBackup.qml</file>
+        <file alias="MarketplaceView.qml">MarketplaceView.qml</file>
         <file alias="ChatTabsBar.qml">ChatTabsBar.qml</file>
         <file alias="UsageLimitsSheet.qml">UsageLimitsSheet.qml</file>
         <file alias="lookout.svg">../share/lookout.svg</file>

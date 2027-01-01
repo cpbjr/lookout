@@ -12,6 +12,8 @@ Item {
     readonly property var caps: backend.capabilities
     readonly property bool hasOfficialSection: page.caps.tab === "skills"
         && (page.caps.availableSkills.count > 0 || page.caps.installing || page.caps.installNoticeTitle.length > 0)
+    // Connect Apps and the Marketplace are pages of their own inside Capabilities, without its list.
+    readonly property bool ownView: page.caps.tab === "connect" || page.caps.tab === "marketplace"
     property var pluginSettingsDraft: ({})
     property int pluginSettingsVersion: -1
     property string pluginSettingsError: ""
@@ -106,7 +108,7 @@ Item {
         spacing: 8
 
         RowLayout {
-            visible: page.caps.tab !== "connect"
+            visible: !page.ownView
             Layout.fillWidth: true
             Layout.leftMargin: 16
             Layout.rightMargin: 8
@@ -194,7 +196,8 @@ Item {
                     { key: "tools", label: qsTr("Tools") },
                     { key: "connectors", label: qsTr("Connectors") },
                     { key: "plugins", label: qsTr("Plugins") },
-                    { key: "connect", label: qsTr("Connect Apps") }
+                    { key: "connect", label: qsTr("Connect Apps") },
+                    { key: "marketplace", label: qsTr("Marketplace") }
                 ]
                 delegate: AbstractButton {
                     id: tabButton
@@ -214,6 +217,8 @@ Item {
                             if (page.caps.tab === "connect")
                                 backend.connectApps.leave()
                             page.caps.pickTab(modelData.key)
+                            if (modelData.key === "marketplace")
+                                backend.marketplace.load()
                         }
                     }
                     background: Rectangle {
@@ -236,6 +241,12 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             onVisibleChanged: if (visible) backend.connectApps.start()
+        }
+        MarketplaceView {
+            visible: page.caps.tab === "marketplace"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            onVisibleChanged: if (visible) backend.marketplace.load()
         }
 
         // The result of the last Install from Git on the Plugins tab, until refreshed or dismissed.
@@ -327,14 +338,14 @@ Item {
             objectName: "capabilitiesLoading"
             Layout.alignment: Qt.AlignHCenter
             Layout.topMargin: 40
-            visible: page.caps.tab !== "connect" && page.caps.loading && list.count === 0
+            visible: !page.ownView && page.caps.loading && list.count === 0
             running: visible
         }
         ColumnLayout {
             objectName: "capabilitiesError"
             Layout.alignment: Qt.AlignHCenter
             Layout.topMargin: 40
-            visible: page.caps.tab !== "connect" && !page.caps.loading && list.count === 0 && page.caps.error.length > 0
+            visible: !page.ownView && !page.caps.loading && list.count === 0 && page.caps.error.length > 0
             Label {
                 Layout.alignment: Qt.AlignHCenter
                 font.bold: true
@@ -362,7 +373,7 @@ Item {
             objectName: "capabilitiesEmpty"
             Layout.alignment: Qt.AlignHCenter
             Layout.topMargin: 40
-            visible: page.caps.tab !== "connect" && !page.caps.loading && list.count === 0 && page.caps.error.length === 0 && !page.hasOfficialSection
+            visible: !page.ownView && !page.caps.loading && list.count === 0 && page.caps.error.length === 0 && !page.hasOfficialSection
             color: theme.colors.muted
             text: page.caps.emptyText
         }
@@ -381,7 +392,7 @@ Item {
             objectName: "capabilitiesList"
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: page.caps.tab !== "connect" && (count > 0 || page.hasOfficialSection)
+            visible: !page.ownView && (count > 0 || page.hasOfficialSection)
             clip: true
             model: page.caps.items
             ScrollBar.vertical: ScrollBar {}
