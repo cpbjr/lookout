@@ -51,7 +51,17 @@ Bot settings, never from a message. Requests expire after 30 minutes, and silenc
   with Allow once, Allow for this chat (the same command, file or page) and Deny. A no, or nobody answering in 30
   minutes, is final and the model hears so. A path out of the folder, links included, is refused. A reply stops after
   25 steps. Stop ends a waiting card as a no. `ownBotsUseToolsAndAsk` covers it.
-- Next: the systemd unit beside Lookout's, so jobs run with Lookout closed; then step 3.
+- Step 3 is in: Claude Code on this computer and Codex on this computer are Bot providers, as HQ 2 drives them. Lookout
+  runs the app you installed and signed in to, in the Bot's folder. Claude Code runs in stream-json mode with its
+  questions sent to Lookout (`--permission-prompt-tool stdio`), its own settings for this run only (hooks, auto mode and
+  bypassing questions off, every tool set to ask, no MCP servers, no slash commands, no Chrome), and the tools Read,
+  Edit, Write, Glob, Grep, Bash, WebFetch, WebSearch and TodoWrite; reading in the folder needs no card, and the chat
+  resumes its session. Codex runs `codex app-server` with an ephemeral thread, asking for anything untrusted, in a
+  sandbox that writes only in the Bot's folder with no network; its command and file-change questions come to the
+  card, and its other questions are refused as HQ 2 refuses them. Its thread ends with its process, so each turn hands
+  it the recent chat, as does a chat that moves between providers. Not installed is said in words.
+  `ownBotsRunClaudeCodeAndCodex` covers both with stand-ins for the two apps.
+- Next: the systemd unit beside Lookout's, so jobs run with Lookout closed; then step 4.
 
 ## Order of work
 

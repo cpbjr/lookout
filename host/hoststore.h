@@ -32,8 +32,11 @@ public:
     // `extra` may hold tool_calls (an assistant's), tool_call_id and tool_name (a tool's result).
     qint64 addRow(const QString &chat, const QString &role, const QString &content, const QJsonObject &extra = {});
     int rowCount(const QString &chat) const;
+    // What Codex or Claude Code gave the chat to go on with (its thread or session).
+    QString appToken(const QString &chat) const;
+    void setAppToken(const QString &chat, const QString &token);
 
-    static constexpr int Version = 2;
+    static constexpr int Version = 3;
 
 private:
     QString m_name;

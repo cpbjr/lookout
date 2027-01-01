@@ -1084,6 +1084,8 @@ Needs a model: Ollama running on this computer (`ollama serve`, with a model pul
 4. Quit Lookout and open it again: it starts the Bots again by itself and the chat is still there.
 5. Settings: Bots on this computer… shows the model; a saved key is never shown again.
 6. With a model that uses tools (most do), ask: "make a file called hello.txt saying hi". An approval card asks first; after Allow, ~/Lookout/Bots/default/hello.txt holds it. Ask it to run `ls`: Deny, and it says it didn't.
+7. If Claude Code is installed and signed in: Settings: Bots on this computer…, pick Claude Code on this computer and Save. Ask it to make hello2.txt: an approval card shows the file's path; after Allow, the file is in ~/Lookout/Bots/default. Ask "what does hello2.txt say?": it reads it with no card. Its chat doesn't show in Claude Code's own list of recent sessions as one you started by hand; that's fine either way, tell me which.
+8. If Codex is installed and signed in: pick Codex on this computer and Save. Ask it to run `ls`: a card shows the command; Allow, and it answers with the files. It knows what was said earlier in the chat.
 
 ## What to send back
 

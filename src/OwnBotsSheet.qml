@@ -5,7 +5,8 @@ import QtQuick.Controls
 import QtQuick.Layouts
 
 // Bots on this computer (docs/own-bots.md): which model the Bot asks, and its key. Ollama on this computer needs
-// no key; any other provider takes the key you paste, kept on this computer only and never shown again.
+// no key; any other provider takes the key you paste, kept on this computer only and never shown again. Claude Code and
+// Codex are the apps you installed and signed in to: they need no address or key, and the model is their own default.
 Dialog {
     id: sheet
     objectName: "ownBotsSheet"
@@ -20,7 +21,10 @@ Dialog {
         { provider: "openai", name: qsTr("OpenAI"), address: "https://api.openai.com/v1", model: "gpt-5", key: true },
         { provider: "anthropic", name: qsTr("Anthropic"), address: "", model: "claude-sonnet-5", key: true },
         { provider: "openai", name: qsTr("OpenRouter"), address: "https://openrouter.ai/api/v1", model: "", key: true },
-        { provider: "openai", name: qsTr("Another address"), address: "", model: "", key: true }]
+        { provider: "openai", name: qsTr("Another address"), address: "", model: "", key: true },
+        { provider: "claude-code", name: qsTr("Claude Code on this computer"), address: "", model: "", key: false, app: true },
+        { provider: "codex", name: qsTr("Codex on this computer"), address: "", model: "", key: false, app: true }]
+    readonly property bool installed: !choice.app || !own.bot || !own.bot.apps || own.bot.apps[choice.provider] !== false
     readonly property var choice: choices[pick.currentIndex] || choices[0]
     property string said: ""
 
@@ -37,10 +41,10 @@ Dialog {
             return
         let at = choices.findIndex(c => c.provider === b.provider && c.address === (b.base_url || ""))
         if (at < 0)
-            at = b.provider === "anthropic" ? 2 : 4
+            at = b.provider === "anthropic" ? 2 : b.provider === "claude-code" ? 5 : b.provider === "codex" ? 6 : 4
         pick.currentIndex = at
         address.text = b.base_url || ""
-        model.text = b.model || ""
+        model.text = b.model === "default" ? "" : (b.model || "")
     }
     Connections {
         target: sheet.own
@@ -61,8 +65,8 @@ Dialog {
             objectName: "ownBotsSave"
             text: qsTr("Save")
             highlighted: true
-            enabled: !sheet.own.busy && model.text.trim().length > 0
-                     && (sheet.choice.provider === "anthropic" || address.text.trim().length > 0)
+            enabled: !sheet.own.busy && (sheet.choice.app ? sheet.installed
+                     : model.text.trim().length > 0 && (sheet.choice.provider === "anthropic" || address.text.trim().length > 0))
             onClicked: sheet.own.saveBot(sheet.choice.provider, address.text, model.text, key.text, false)
         }
     }
@@ -83,7 +87,7 @@ Dialog {
             model: sheet.choices.map(c => c.name)
             onActivated: {
                 address.text = sheet.choice.address
-                if (sheet.choice.model.length > 0)
+                if (sheet.choice.model.length > 0 || sheet.choice.app)
                     model.text = sheet.choice.model
             }
         }
@@ -91,7 +95,7 @@ Dialog {
             id: address
             objectName: "ownBotsAddress"
             Layout.fillWidth: true
-            visible: sheet.choice.provider !== "anthropic"
+            visible: sheet.choice.provider !== "anthropic" && !sheet.choice.app
             placeholderText: qsTr("Address, like https://example.com/v1")
             selectByMouse: true
         }
@@ -99,7 +103,7 @@ Dialog {
             id: model
             objectName: "ownBotsModel"
             Layout.fillWidth: true
-            placeholderText: qsTr("Model")
+            placeholderText: sheet.choice.app ? qsTr("Model (leave empty for its own default)") : qsTr("Model")
             selectByMouse: true
         }
         TextField {
@@ -109,6 +113,16 @@ Dialog {
             visible: sheet.choice.key
             echoMode: TextInput.Password
             placeholderText: sheet.own.bot && sheet.own.bot.has_key ? qsTr("Key saved. Paste a new one to change it.") : qsTr("API key")
+        }
+        Label {
+            objectName: "ownBotsApp"
+            Layout.fillWidth: true
+            visible: sheet.choice.app === true
+            wrapMode: Text.Wrap
+            color: sheet.installed ? theme.colors.muted : theme.colors.red
+            text: !sheet.installed ? (sheet.choice.provider === "codex" ? qsTr("Codex isn't installed on this computer. Install it and sign in first.")
+                                                                         : qsTr("Claude Code isn't installed on this computer. Install it and sign in first."))
+                  : qsTr("It runs in the Bot's own folder, signed in as you. Each command and each change to a file asks you first.")
         }
         Label {
             objectName: "ownBotsSaid"

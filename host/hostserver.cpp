@@ -14,6 +14,7 @@
 #include <QRandomGenerator>
 #include <QTimer>
 #include <QSaveFile>
+#include <QStandardPaths>
 #include <QTcpSocket>
 #include <QUrl>
 #include <QUrlQuery>
@@ -255,18 +256,22 @@ void HostServer::http(QTcpSocket *socket, const QByteArray &method, const QStrin
             if (!b)
                 return respond(socket, 404, {{"detail", "This Bot is gone."}});
             return respond(socket, 200, {{"name", b->name}, {"display_name", b->displayName}, {"provider", b->provider},
-                                         {"base_url", b->baseUrl}, {"model", b->model}, {"has_key", !keyFor(b->name).isEmpty()}});
+                                         {"base_url", b->baseUrl}, {"model", b->model}, {"has_key", !keyFor(b->name).isEmpty()},
+                                         {"apps", QJsonObject{{"claude-code", !appProgram(QStringLiteral("claude-code")).isEmpty()},
+                                                              {"codex", !appProgram(QStringLiteral("codex")).isEmpty()}}}});
         }
         if (method == "POST") {
             const QString provider = json.value("provider").toString();
             const QString base = json.value("base_url").toString().trimmed();
             const QString model = json.value("model").toString().trimmed();
             const QUrl address(base);
-            if ((provider != u"openai" && provider != u"anthropic") || model.isEmpty() || model.size() > 200
+            const bool app = AppRun::kindOf(provider).has_value();
+            if ((provider != u"openai" && provider != u"anthropic" && !app) || (model.isEmpty() && !app) || model.size() > 200
                 || (!base.isEmpty() && (!address.isValid() || (address.scheme() != u"https" && address.scheme() != u"http") || address.host().isEmpty())))
                 return respond(socket, 422, {{"detail", "Choose a provider, a model and an http or https address."}});
             const auto old = m_store.bot(bot);
-            HostStore::Bot b{bot, json.value("display_name").toString().trimmed().left(80), provider, base, model};
+            HostStore::Bot b{bot, json.value("display_name").toString().trimmed().left(80), provider, app ? QString() : base,
+                             model.isEmpty() ? QStringLiteral("default") : model};
             if (b.displayName.isEmpty())
                 b.displayName = old ? old->displayName : QStringLiteral("Lookout");
             if (!m_store.saveBot(b))
@@ -519,7 +524,7 @@ QJsonObject HostServer::call(const QString &method, const QJsonObject &params, i
             m_runs[id].waiting << text;
             receipt.insert("status", "queued");
         } else {
-            m_runs.insert(id, Run{nullptr, chat.value("profile").toString(), {}, {}, 0, false});
+            m_runs.insert(id, Run{nullptr, chat.value("profile").toString(), {}, {}, 0, false, nullptr});
             QMetaObject::invokeMethod(this, [this, id] { answer(id); }, Qt::QueuedConnection);
         }
         m_receipts.insert(submission, receipt);
@@ -531,9 +536,11 @@ QJsonObject HostServer::call(const QString &method, const QJsonObject &params, i
             Run &run = m_runs[id];
             run.waiting.clear();
             run.stopped = true;
-            const QString partial = run.model ? run.model->text() : QString();
+            const QString partial = run.model ? run.model->text() : run.app ? run.app->text() : QString();
             if (run.model)
                 run.model->stop();
+            if (run.app)
+                run.app->stop();
             if (!partial.isEmpty())
                 m_store.addRow(id, QStringLiteral("assistant"), partial);
             const QString said = run.text + partial;
@@ -592,6 +599,8 @@ void HostServer::answer(const QString &chat) {
         emitEvent(QStringLiteral("error"), chat, {{"message", Words::tr("This Bot is gone.")}});
         return;
     }
+    if (AppRun::kindOf(b->provider))
+        return answerWithApp(chat, *b);
     // The chat so far, tool steps included, as the model heard it.
     QJsonArray messages;
     for (const QJsonValue &v : m_store.rows(chat, 400, 0, true)) {
@@ -656,7 +665,7 @@ void HostServer::answer(const QString &chat) {
         }
         // What was sent meanwhile is saved already: one more reply answers it.
         const QString bot = m_runs[chat].bot;
-        m_runs[chat] = Run{nullptr, bot, {}, {}, 0, false};
+        m_runs[chat] = Run{nullptr, bot, {}, {}, 0, false, nullptr};
         answer(chat);
     });
     connect(run, &ModelRun::failed, this, [this, chat, run](const QString &words) {
@@ -718,8 +727,11 @@ void HostServer::step(const QString &chat, const QJsonArray &calls, int at) {
 }
 
 void HostServer::askFirst(const QString &chat, const QString &name, const QJsonObject &args, std::function<void(const QString &)> done) {
+    askFirstWith(chat, name, HostTools::request(name, args), std::move(done));
+}
+
+void HostServer::askFirstWith(const QString &chat, const QString &name, const QJsonObject &words, std::function<void(const QString &)> done) {
     const QString requestId = token(12), srq = QStringLiteral("srq-") + token(9);
-    const QJsonObject words = HostTools::request(name, args);
     const QJsonObject params{{"session_id", chat}, {"request_id", requestId}, {"command", words.value("command")},
                              {"description", words.value("description")}, {"pattern_key", name}, {"allow_permanent", false},
                              {"allow_session", true}, {"smart_denied", false}, {"choices", QJsonArray{"once", "session", "deny"}},
@@ -741,4 +753,104 @@ void HostServer::settle(const QString &requestId, const QString &choice, const Q
     emitEvent(QStringLiteral("request.cancel"), ask.chat, {{"id", ask.srq}, {"method", "approval"}, {"reason", reason}});
     if (ask.done)
         ask.done(choice == u"once" || choice == u"session" || choice == u"timeout" ? choice : QStringLiteral("deny"));
+}
+
+QString HostServer::appProgram(const QString &provider) const {
+    if (m_apps.contains(provider))
+        return m_apps.value(provider);
+    return QStandardPaths::findExecutable(provider == u"codex" ? QStringLiteral("codex") : QStringLiteral("claude"));
+}
+
+// Codex or Claude Code answers: the app keeps the chat's thread or session itself, and hears only what is new.
+void HostServer::answerWithApp(const QString &chat, const HostStore::Bot &bot) {
+    const AppRun::Kind kind = *AppRun::kindOf(bot.provider);
+    const QString program = appProgram(bot.provider);
+    if (program.isEmpty()) {
+        m_runs.remove(chat);
+        emitEvent(QStringLiteral("error"), chat, {{"message", kind == AppRun::Kind::Claude
+                                                                 ? Words::tr("Claude Code isn't installed on this computer. Install it and sign in, then try again.")
+                                                                 : Words::tr("Codex isn't installed on this computer. Install it and sign in, then try again.")}});
+        emitEvent(QStringLiteral("session.info"), chat, {{"running", false}});
+        return;
+    }
+    // What was said since the app last answered: the newest messages of yours, oldest first.
+    QStringList said;
+    const QJsonArray rows = m_store.rows(chat, 50, 0, true);
+    for (qsizetype i = rows.size() - 1; i >= 0; --i) {
+        const QJsonObject r = rows.at(i).toObject();
+        if (r.value("role").toString() != u"user")
+            break;
+        said.prepend(r.value("content").toString());
+    }
+    // The token is the app's own: a chat that Codex answered last has nothing Claude Code can resume, and the other way round.
+    const QString kept = m_store.appToken(chat), mine = bot.provider + u':';
+    QString token = kept.startsWith(mine) ? kept.mid(mine.size()) : QString();
+    // A chat that another model answered before: the app gets the recent turns first, as HQ 2 hands a chat over.
+    if (token.isEmpty() && rows.size() > said.size()) {
+        QStringList before;
+        for (qsizetype i = std::max<qsizetype>(0, rows.size() - said.size() - 20); i < rows.size() - said.size(); ++i) {
+            const QJsonObject r = rows.at(i).toObject();
+            if (r.value("role").toString() == u"user" || r.value("role").toString() == u"assistant")
+                before << (r.value("role").toString() == u"user" ? QStringLiteral("Person: ") : QStringLiteral("You: ")) + r.value("content").toString().left(4000);
+        }
+        if (!before.isEmpty())
+            said.prepend(QStringLiteral("[The chat so far]\n") + before.join(QStringLiteral("\n\n")) + QStringLiteral("\n[The new message]"));
+    }
+    auto *run = new AppRun(kind, program, this);
+    m_runs[chat].app = run;
+    ++m_runs[chat].steps;
+    emitEvent(QStringLiteral("session.info"), chat, {{"running", true}});
+    emitEvent(QStringLiteral("message.start"), chat);
+    connect(run, &AppRun::delta, this, [this, chat](const QString &text) {
+        if (!m_runs.contains(chat))
+            return;
+        m_runs[chat].text += text;
+        emitEvent(QStringLiteral("message.delta"), chat, {{"text", text}});
+    });
+    connect(run, &AppRun::toolStarted, this, [this, chat](const QString &id, const QString &name, const QString &context, const QJsonObject &args) {
+        emitEvent(QStringLiteral("tool.start"), chat, {{"tool_id", id}, {"name", name}, {"context", context}, {"args", args}});
+    });
+    connect(run, &AppRun::toolFinished, this, [this, chat](const QString &id, const QString &name, const QJsonObject &result) {
+        emitEvent(QStringLiteral("tool.complete"), chat, {{"tool_id", id}, {"name", name}, {"result", result}});
+    });
+    connect(run, &AppRun::finished, this, [this, chat, run, provider = bot.provider](const QString &text, const QString &token) {
+        run->deleteLater();
+        if (!m_runs.contains(chat) || m_runs[chat].stopped)
+            return;
+        m_store.setAppToken(chat, token.isEmpty() ? QString() : provider + u':' + token);
+        m_store.addRow(chat, QStringLiteral("assistant"), text);
+        emitEvent(QStringLiteral("message.complete"), chat, {{"text", text}});
+        const bool more = !m_runs[chat].waiting.isEmpty();
+        const QString bot = m_runs[chat].bot;
+        if (!more) {
+            m_runs.remove(chat);
+            emitEvent(QStringLiteral("session.info"), chat, {{"running", false}});
+            return;
+        }
+        m_runs[chat] = Run{nullptr, bot, {}, {}, 0, false, nullptr};
+        answer(chat);
+    });
+    connect(run, &AppRun::failed, this, [this, chat, run](const QString &words) {
+        run->deleteLater();
+        if (!m_runs.contains(chat))
+            return;
+        m_runs.remove(chat);
+        emitEvent(QStringLiteral("error"), chat, {{"message", words}});
+        emitEvent(QStringLiteral("session.info"), chat, {{"running", false}});
+    });
+    const QString where = folder(bot.name);
+    run->start(where, bot.model, token, said.join(QStringLiteral("\n\n")),
+               Words::tr("You are %1, running on this computer through Lookout, in the folder %2. Anything that changes a file or runs a "
+                         "command is asked first; a no is final: don't try another way.")
+                   .arg(bot.displayName.isEmpty() ? bot.name : bot.displayName, where),
+               [this, chat](const QString &tool, const QJsonObject &words, std::function<void(const QString &)> answer) {
+        const QString key = chat + u'\x1F' + tool + u'\x1F' + words.value("command").toString();
+        if (m_allowed.contains(key))
+            return answer(QStringLiteral("session"));
+        askFirstWith(chat, tool, words, [this, key, answer](const QString &choice) {
+            if (choice == u"session")
+                m_allowed.insert(key);
+            answer(choice);
+        });
+    });
 }

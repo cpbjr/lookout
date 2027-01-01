@@ -2,6 +2,7 @@
 // Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
 #pragma once
 
+#include "hostapps.h"
 #include "hostmodel.h"
 #include "hoststore.h"
 
@@ -35,6 +36,9 @@ public:
     QString keyFor(const QString &bot) const;
     // Where each Bot works: <home>/<bot>. ~/Lookout/Bots unless set.
     void setBotsHome(const QString &home) { m_botsHome = home; }
+    // Where Claude Code and Codex are: on PATH unless set (tests).
+    void setAppProgram(const QString &provider, const QString &program) { m_apps.insert(provider, program); }
+    QString appProgram(const QString &provider) const;
     static constexpr int MaxSteps = 25;
     static constexpr int AskMinutes = 30;
 
@@ -54,6 +58,7 @@ private:
         QString text;        // what the reply has said so far, across its steps
         int steps = 0;
         bool stopped = false;
+        QPointer<AppRun> app; // Codex or Claude Code, for such a Bot
     };
     // An approval card Lookout shows: one tool call waiting for your yes.
     struct Ask {
@@ -63,6 +68,7 @@ private:
     };
     void step(const QString &chat, const QJsonArray &calls, int at);
     void askFirst(const QString &chat, const QString &name, const QJsonObject &args, std::function<void(const QString &)> done);
+    void askFirstWith(const QString &chat, const QString &name, const QJsonObject &words, std::function<void(const QString &)> done);
     void settle(const QString &requestId, const QString &choice, const QString &reason);
     QString folder(const QString &bot) const;
     void readable(QTcpSocket *socket);
@@ -91,4 +97,6 @@ private:
     QHash<QString, Ask> m_asks;             // by request id
     QSet<QString> m_allowed;                // "chat\x1Ftool\x1Fwhat", allowed for this chat until the program ends
     QString m_botsHome;
+    QHash<QString, QString> m_apps;
+    void answerWithApp(const QString &chat, const HostStore::Bot &bot);
 };

@@ -86,7 +86,34 @@ bool HostStore::open(const QString &file, QString *error) {
             }
         d.commit();
     }
+    if (version < 3) {
+        if (version >= 1 && QFileInfo(file).size() > 0)
+            QFile::copy(file, file + QStringLiteral(".v") + QString::number(std::max(version, 2)));
+        d.transaction();
+        for (const QString &s : {QStringLiteral("ALTER TABLE chats ADD COLUMN app_token TEXT"), QStringLiteral("PRAGMA user_version = 3")})
+            if (!q.exec(s)) {
+                *error = q.lastError().text();
+                d.rollback();
+                return false;
+            }
+        d.commit();
+    }
     return true;
+}
+
+QString HostStore::appToken(const QString &chat) const {
+    QSqlQuery q(db());
+    q.prepare(QStringLiteral("SELECT app_token FROM chats WHERE id = ?"));
+    q.addBindValue(chat);
+    return q.exec() && q.next() ? q.value(0).toString() : QString();
+}
+
+void HostStore::setAppToken(const QString &chat, const QString &token) {
+    QSqlQuery q(db());
+    q.prepare(QStringLiteral("UPDATE chats SET app_token = ? WHERE id = ?"));
+    q.addBindValue(token);
+    q.addBindValue(chat);
+    q.exec();
 }
 
 QList<HostStore::Bot> HostStore::bots() const {

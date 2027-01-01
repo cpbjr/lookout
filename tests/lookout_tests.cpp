@@ -928,6 +928,102 @@ private slots:
         QCOMPARE(wire.at(2).toObject().value("content").toArray().at(0).toObject().value("tool_use_id").toString(), QString("c1"));
     }
 
+    // Claude Code and Codex as Bots on this computer: the app runs in the Bot's folder, each change comes to Lookout's
+    // approval card, reading in the folder doesn't, and a Claude Code chat goes on in the same session.
+    void ownBotsRunClaudeCodeAndCodex() {
+        QTemporaryDir dir;
+        const QString log = dir.path() + "/apps.log";
+        qputenv("LOOKOUT_FAKE_APP_LOG", log.toUtf8());
+        const auto unset = qScopeGuard([] { qunsetenv("LOOKOUT_FAKE_APP_LOG"); });
+        const auto heard = [&] {
+            QList<QJsonObject> all;
+            QFile f(log);
+            if (f.open(QIODevice::ReadOnly))
+                for (const QByteArray &l : f.readAll().split('\n'))
+                    if (!l.isEmpty())
+                        all << QJsonDocument::fromJson(l).object();
+            return all;
+        };
+        HostServer host(dir.path() + "/host");
+        host.setBotsHome(dir.path() + "/Bots");
+        host.setAppProgram("claude-code", QFINDTESTDATA("fixtures/apps/fake-claude.py"));
+        host.setAppProgram("codex", QFINDTESTDATA("fixtures/apps/fake-codex.py"));
+        QString error;
+        QVERIFY2(host.start(0, &error), qPrintable(error));
+        host.store().saveBot({"default", "Lookout", "claude-code", "", "default"});
+        Backend backend;
+        backend.start({"This computer", QUrl(QString("http://127.0.0.1:%1").arg(host.port())), "lookout"}, host.password());
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto *messages = backend.messages();
+        const auto lastText = [&] { return messages->at(messages->count() - 1).text; };
+        const QString folder = dir.path() + "/Bots/default";
+
+        // Claude Code asks before it writes, with Lookout's card.
+        QVERIFY(backend.send("write a note"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.approvals()->count(), 1, 10000);
+        QCOMPARE(backend.approvals()->items().first().command, folder + "/note.txt");
+        QVERIFY(!QFile::exists(folder + "/note.txt"));
+        QVERIFY(backend.approve(backend.approvals()->items().first().number));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && lastText() == "I wrote note.txt.", 10000);
+        QCOMPARE(QFileInfo(folder).permissions() & (QFile::ReadOther | QFile::ReadGroup), QFile::Permissions());
+        // Its safety settings go with it: every tool asks, hooks and bypassing questions are off.
+        QJsonObject first = heard().first();
+        const QStringList args = first.value("args").toVariant().toStringList();
+        QCOMPARE(first.value("cwd").toString(), QFileInfo(folder).canonicalFilePath());
+        QVERIFY(args.contains("--permission-prompt-tool") && args.contains("--strict-mcp-config") && args.contains("--safe-mode"));
+        const QJsonObject overrides = QJsonDocument::fromJson(args.at(args.indexOf("--settings") + 1).toUtf8()).object();
+        QVERIFY(overrides.value("disableAllHooks").toBool());
+        QCOMPARE(overrides.value("permissions").toObject().value("disableBypassPermissionsMode").toString(), QString("disable"));
+        const QString session = args.at(args.indexOf("--session-id") + 1);
+
+        // Reading in its folder asks nothing, and the chat resumes Claude Code's session.
+        QVERIFY(backend.send("read it back"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && lastText() == "It says: Hello from Claude Code", 10000);
+        QCOMPARE(backend.approvals()->count(), 0);
+        const QStringList again = heard().last().value("args").toVariant().toStringList();
+        QCOMPARE(again.at(again.indexOf("--resume") + 1), session);
+        QCOMPARE(heard().last().value("text").toString(), QString("read it back"));
+
+        // A no goes back to Claude Code as a no.
+        QVERIFY(backend.send("write it again"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.approvals()->count(), 1, 10000);
+        QVERIFY(backend.deny(backend.approvals()->items().first().number));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && lastText().startsWith("I didn't write it: The person said no."), 10000);
+
+        // The same chat moved to Codex: it hears the chat so far, in a sandbox that writes only in the Bot's folder.
+        host.store().saveBot({"default", "Lookout", "codex", "", "default"});
+        QVERIFY(backend.send("run something"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.approvals()->count(), 1, 10000);
+        QCOMPARE(backend.approvals()->items().first().command, QString("echo hi"));
+        QVERIFY(backend.approve(backend.approvals()->items().first().number));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && lastText() == "It printed hi.", 10000);
+        QJsonObject turn, thread;
+        for (const QJsonObject &h : heard()) {
+            if (h.contains("turn"))
+                turn = h;
+            if (h.contains("thread"))
+                thread = h.value("thread").toObject();
+        }
+        QVERIFY(thread.value("ephemeral").toBool());
+        QCOMPARE(thread.value("approvalPolicy").toString(), QString("untrusted"));
+        QVERIFY(turn.value("text").toString().contains("[The chat so far]"));
+        QVERIFY(turn.value("text").toString().contains("Person: write a note"));
+        QVERIFY(turn.value("text").toString().endsWith("run something"));
+        const QJsonObject sandbox = turn.value("turn").toObject().value("sandboxPolicy").toObject();
+        QCOMPARE(sandbox.value("writableRoots").toArray().first().toString(), folder);
+        QVERIFY(!sandbox.value("networkAccess").toBool());
+        QVERIFY(backend.send("run it once more"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.approvals()->count(), 1, 10000);
+        QVERIFY(backend.deny(backend.approvals()->items().first().number));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && lastText() == "You declined, so I didn't run it.", 10000);
+
+        // Not installed is said in words.
+        host.setAppProgram("codex", "");
+        QVERIFY(backend.send("run"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy() && messages->at(messages->count() - 1).kind == "error", 10000);
+        QCOMPARE(lastText(), QString("Codex isn't installed on this computer. Install it and sign in, then try again."));
+    }
+
     // Run Bots on this computer from Lookout: it starts the program, saves "This computer" and sets the model.
     void runsBotsOnThisComputer() {
         const QString program = QStandardPaths::findExecutable("lookout-host", {QCoreApplication::applicationDirPath()});
