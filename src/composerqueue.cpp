@@ -92,6 +92,17 @@ void QueueModel::moveToFront(const QString &id) {
     emit changed();
 }
 
+void QueueModel::move(int from, int to) {
+    if (from < 0 || to < 0 || from >= m_items.size() || to >= m_items.size() || from == to)
+        return;
+    const int destination = to > from ? to + 1 : to;
+    if (!beginMoveRows({}, from, from, {}, destination))
+        return;
+    m_items.move(from, to);
+    endMoveRows();
+    emit changed();
+}
+
 void QueueModel::setText(const QString &id, const QString &text) {
     const int row = indexOf(id);
     if (row < 0 || m_items.at(row).text == text)

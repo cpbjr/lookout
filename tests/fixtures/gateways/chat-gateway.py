@@ -161,7 +161,7 @@ PROFILE_NAME = re.compile(r'^[a-z0-9][a-z0-9_-]*$')
 # Hermes 0.22.3's revision fence on session edits, off unless POST /__fixture/fence turns it on: every PATCH and
 # DELETE then needs the revision GET …/mutation-snapshot gave, and a fresh request id. "conflict" refuses the next
 # fenced edit once with revision_conflict, as if another app changed the chat first.
-FENCE = {'on': False, 'conflict': 0, 'refused': 0, 'accepted': 0}
+FENCE = {'on': False, 'conflict': 0, 'refused': 0, 'accepted': 0, 'generation': 1}
 ROW_SEQ = [0]    # the last row id handed out
 TURN = {'cancel': threading.Event(), 'partial': '', 'unwind': 0.3, 'redirect': None}   # the turn in flight, as far as it has streamed
 RUNNING = threading.Event()   # a turn is running
@@ -3139,7 +3139,7 @@ def rpc(sock, method, params):
             revision = chat.get('revision', 0)
             if params['expected_revision'] != revision:
                 raise RpcError(4001, 'revision_conflict', {'reason': 'revision_conflict'})
-            if params['expected_generation'] != 1:
+            if params['expected_generation'] != FENCE['generation']:
                 raise RpcError(4001, 'stale_generation', {'reason': 'stale_generation'})
             if 'opus' in model and payload.get('confirm') != 'opus-token':
                 # Nothing is written: the token said in payload.confirm is the only yes taken.
@@ -3153,7 +3153,8 @@ def rpc(sock, method, params):
         emit('session.info', info)
         return {'session_id': params['session_id'], 'operation': operation,
                 'status': 'deferred' if RUNNING.is_set() else 'applied',
-                'model': model, 'provider': provider, 'revision': revision + 1, 'execution_generation': 1}
+                'model': model, 'provider': provider, 'revision': revision + 1,
+                'execution_generation': FENCE['generation']}
     if method in ('image.attach', 'file.attach', 'image.detach'):
         with LOCK:
             path = params.get('path') or ''
@@ -6012,7 +6013,8 @@ def handler(gateway):
                         return self.reply(404, {'detail': 'Not Found'})
                     chat = CHATS.get(wanted)
                     return self.reply(200, {'session_id': wanted, 'exists': chat is not None,
-                                            'runtime_revision': chat.get('revision', 0) if chat else 0, 'runtime_generation': 1})
+                                            'runtime_revision': chat.get('revision', 0) if chat else 0,
+                                            'runtime_generation': FENCE['generation']})
             if path.startswith('/api/sessions/') and path.endswith('/messages'):
                 if not self.session():
                     return self.reply(401, {'detail': 'unauthorized'})

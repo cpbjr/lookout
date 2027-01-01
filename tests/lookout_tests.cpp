@@ -8989,6 +8989,16 @@ private slots:
         QVERIFY(!ControlServer::ask(dir.path() + "/nothing.sock", {{"command", "status"}}, 200));
     }
 
+    void openRequestAnswersBeforeOpeningTheWindow() {
+        Backend backend;
+        QSignalSpy opened(&backend, &Backend::openRequested);
+        QCOMPARE(backend.control({{"command", "open"}}).value("ok").toBool(), true);
+        // The control socket gets its answer before the window loads QML, so a slow first open
+        // never times the caller out into starting a second Lookout.
+        QCOMPARE(opened.count(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(), 1, 1000);
+    }
+
     void notifierKeepsTheCommandAsPlainText() {
         // A command can look like an option; it must stay the body, never a button's words.
         const QStringList arguments = Notifier::approvalArguments("/usr/bin/lookout", 3, "--exec rm -rf ~", "Approve once",
@@ -13803,6 +13813,91 @@ private slots:
         QCOMPARE(messages->at(messages->count() - 1).kind, QString("slash"));
     }
 
+    void queueSlashCommandManagesTheQueue() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto *messages = backend.messages();
+        auto *queue = backend.queue();
+        const auto row = [&] { return messages->at(messages->count() - 1); };
+        const auto lastSlash = [&](const QString &expected) {
+            return row().kind == QStringLiteral("slash") && row().text == expected;
+        };
+
+        // /queue is the app's own: it manages the queue Lookout shows, with no gateway command.
+        QVERIFY(backend.send("/queue"));
+        QVERIFY(lastSlash("/queue\nThe queue is empty."));
+        QVERIFY(backend.send("/queue add"));
+        QVERIFY(lastSlash("/queue\nUse /queue add <prompt>."));
+        QVERIFY(backend.send("/queue edit"));
+        QVERIFY(lastSlash("/queue\nUse /queue edit N <prompt>."));
+        QVERIFY(backend.send("/queue rm"));
+        QVERIFY(lastSlash("/queue\nUse /queue rm N."));
+        QVERIFY(backend.send("/queue move 1"));
+        QVERIFY(lastSlash("/queue\nUse /queue move A B."));
+
+        // While a reply runs, prompts queue up in order.
+        QVERIFY(backend.send("slow reply"));
+        QTRY_VERIFY_WITH_TIMEOUT(backend.busy(), 3000);
+        QVERIFY(backend.send("/queue first queued prompt"));
+        QVERIFY(lastSlash("/queue\nQueued: first queued prompt"));
+        QVERIFY(backend.send("/queue second queued prompt"));
+        QVERIFY(backend.send("/queue add third"));
+        QCOMPARE(queue->count(), 3);
+        QCOMPARE(queue->items().at(0).text, QString("first queued prompt"));
+        QCOMPARE(queue->items().at(1).text, QString("second queued prompt"));
+        QCOMPARE(queue->items().at(2).text, QString("third"));
+
+        // List, edit, move, remove and misusing an index.
+        QVERIFY(backend.send("/queue list"));
+        QVERIFY(lastSlash("/queue\n1. first queued prompt\n2. second queued prompt\n3. third"));
+        QVERIFY(backend.send("/queue edit 2 second edited"));
+        QVERIFY(lastSlash("/queue\nUpdated 2: second edited"));
+        QCOMPARE(queue->items().at(1).text, QString("second edited"));
+        QVERIFY(backend.send("/queue move 3 1"));
+        QVERIFY(lastSlash("/queue\nMoved 3 to 1."));
+        QCOMPARE(queue->items().at(0).text, QString("third"));
+        QCOMPARE(queue->items().at(1).text, QString("first queued prompt"));
+        QCOMPARE(queue->items().at(2).text, QString("second edited"));
+        QVERIFY(backend.send("/queue rm 2"));
+        QVERIFY(lastSlash("/queue\nRemoved 2: first queued prompt"));
+        QCOMPARE(queue->count(), 2);
+        QVERIFY(backend.send("/queue rm 9"));
+        QVERIFY(lastSlash("/queue\nThere is no queued message 9."));
+        QVERIFY(backend.send("/queue move 1 9"));
+        QVERIFY(lastSlash("/queue\nCan’t move message 1 to 9."));
+
+        // "clear the logs" isn't the clear verb: it queues a prompt, as /q does too.
+        QVERIFY(backend.send("/queue clear the logs"));
+        QVERIFY(lastSlash("/queue\nQueued: clear the logs"));
+        QCOMPARE(queue->count(), 3);
+        QVERIFY(backend.send("/q ls"));
+        QVERIFY(lastSlash("/q\n1. third\n2. second edited\n3. clear the logs"));
+        QVERIFY(backend.send("/queue clear"));
+        QVERIFY(lastSlash("/queue\nCleared the queue (3)."));
+        QCOMPARE(queue->count(), 0);
+        QVERIFY(backend.stop());
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+
+        // Idle, /queue <prompt> sends the prompt as the next turn.
+        const int prompts = gateway.state().value("prompts").toArray().size();
+        const int beforeIdle = messages->count();
+        QVERIFY(backend.send("/queue hello idle"));
+        QTRY_COMPARE_WITH_TIMEOUT(gateway.state().value("prompts").toArray().size(), prompts + 1, 5000);
+        bool queuedRow = false;
+        for (int i = beforeIdle; i < messages->count(); ++i)
+            queuedRow = queuedRow || (messages->at(i).kind == QStringLiteral("slash")
+                                      && messages->at(i).text == QStringLiteral("/queue\nQueued: hello idle"));
+        QVERIFY(queuedRow);
+        QCOMPARE(gateway.state().value("prompts").toArray().last().toObject().value("text").toString(), QString("hello idle"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 10000);
+
+        QVERIFY(gateway.state().value("slash_execs").toArray().isEmpty());
+        QVERIFY(gateway.state().value("dispatches").toArray().isEmpty());
+    }
+
     void branchAndCompressSlashCommands() {
         Gateway gateway;
         QVERIFY(gateway.running());
@@ -14138,6 +14233,25 @@ private slots:
         QTRY_VERIFY(!sheet->property("opened").toBool());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
+    }
+
+    void modelPickInANewChatSendsGenerationZero() {
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        gateway.post("/__fixture/fence", {{"on", true}, {"generation", 0}});
+        Backend backend;
+        QSignalSpy notices(&backend, &Backend::notice);
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QVERIFY(backend.newChat());
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 5000);
+        QVERIFY(backend.switchModel("gpt-5.5", "openai-codex"));
+        QTRY_VERIFY_WITH_TIMEOUT(notices.count() >= 2, 5000);
+        QCOMPARE(notices.last().first().toString(), QString("Model changed to GPT-5.5."));
+        const QJsonObject pick = gateway.state().value("mutates").toArray().last().toObject();
+        QVERIFY(pick.contains("expected_generation"));
+        QCOMPARE(pick.value("expected_generation").toInt(), 0);
+        QCOMPARE(backend.model(), QString("gpt-5.5"));
     }
 
     void windowShowsModelPrices() {

@@ -550,7 +550,7 @@ int main(int argc, char *argv[]) {
         QObject::connect(quitting, &QSocketNotifier::activated, &app, &QCoreApplication::quit);
     }
     // A Lookout already running gets the window instead.
-    if (!background && ControlServer::ask(ControlServer::defaultPath(), {{"command", "open"}}, 500))
+    if (!background && ControlServer::ask(ControlServer::defaultPath(), {{"command", "open"}}, 3000))
         return 0;
     app.setApplicationName("lookout");
     app.setApplicationVersion(Version);
@@ -582,9 +582,20 @@ int main(int argc, char *argv[]) {
 
     ControlServer control([&backend](const QJsonObject &request) { return backend.control(request); });
     QString error;
-    if (!control.listen(ControlServer::defaultPath(), &error))
+    if (!control.listen(ControlServer::defaultPath(), &error)) {
+        // Another Lookout won the socket while this one was starting: hand it the open request and
+        // leave, so there is one window and one backend, not two.
+        if (error == QLatin1String("another Lookout is already running")) {
+            if (background)
+                return 0;
+            if (ControlServer::ask(ControlServer::defaultPath(), {{"command", "open"}}, 3000))
+                return 0;
+            err() << "lookout: another Lookout is already running, and it didn't answer\n" << Qt::flush;
+            return 1;
+        }
         err() << "lookout: no control socket (" << error << "), so notification buttons and `lookout approve` won't reach this window\n"
               << Qt::flush;
+    }
 
     error.clear();
     const QList<GatewayConfig> gateways = Backend::readGateways(Backend::configPath(), &error);

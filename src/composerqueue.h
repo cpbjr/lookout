@@ -44,6 +44,7 @@ public:
     Item takeFirst();
     const Item *item(const QString &id) const;
     void moveToFront(const QString &id);
+    void move(int from, int to);
     void setText(const QString &id, const QString &text);
     // Pausing an empty queue does nothing: there's nothing to hold back.
     void setPaused(bool paused);

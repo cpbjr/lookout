@@ -1368,6 +1368,7 @@ private:
     void runBranchSlash(const QString &name, const QString &title, bool shown);
     void runCompressSlash(const QString &name, const QString &topic, bool shown);
     void runSideSlash(const QString &name, const QString &kind, const QString &text, bool shown);
+    void runQueueSlash(const QString &name, const QString &arg, bool shown);
     QSet<QString> m_compressing;
     int m_compressTimeoutMs = 660000;
     bool m_rootRetried = false;
