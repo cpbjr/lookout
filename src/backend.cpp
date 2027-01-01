@@ -3795,7 +3795,9 @@ bool Backend::answer(int number, const QString &choice) {
 QJsonObject Backend::control(const QJsonObject &request) {
     const QString command = request.value("command").toString();
     if (command == QLatin1String("open")) {
-        emit openRequested();
+        // Answer the control socket first: opening the window loads QML, which can take longer than
+        // `lookout` waits for the answer, and a timed-out launch must not start a second Lookout.
+        QMetaObject::invokeMethod(this, [this] { emit openRequested(); }, Qt::QueuedConnection);
         return {{"ok", true}};
     }
     if (command == QLatin1String("approve") || command == QLatin1String("deny")) {
