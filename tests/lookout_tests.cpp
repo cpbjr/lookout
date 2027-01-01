@@ -10094,6 +10094,100 @@ private slots:
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
+    // HQ's inspector on the right: Activity, Library (the chat's files and links), Tool Calls (its steps, newest first)
+    // and Sessions (the bot's other chats); Ctrl+I shows and hides it, and it stays as you left it.
+    void windowShowsTheInspector() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        const auto uninstall = qScopeGuard([&] { QCoreApplication::removeTranslator(&translator); });
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double now = double(QDateTime::currentSecsSinceEpoch());
+        gateway.post("/__fixture/chats", {
+            {"report", QJsonObject{{"title", "Quarter report"}, {"last_active", now - 60}, {"messages", QJsonArray{
+                QJsonObject{{"role", "user"}, {"content", "What's in out/?"}},
+                QJsonObject{{"role", "assistant"}, {"content", ""}, {"tool_calls", QJsonArray{QJsonObject{{"id", "c1"}, {"type", "function"},
+                    {"function", QJsonObject{{"name", "terminal"}, {"arguments", "{\"command\":\"ls out\"}"}}}}}}},
+                QJsonObject{{"role", "tool"}, {"tool_call_id", "c1"}, {"content", "{\"output\":\"report.md\"}"}},
+                QJsonObject{{"role", "assistant"}, {"content", "I wrote /home/u/out/report.md, as https://example.com/docs/q4 asks."}}}}}},
+            {"ink", QJsonObject{{"title", "Ink samples"}, {"last_active", now - 120}, {"unread", true},
+                                {"messages", QJsonArray{QJsonObject{{"role", "user"}, {"content", "About ink"}}}}}}});
+        Backend backend;
+        backend.setSettingsPath(dir.path() + "/settings.json");
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1300, 820);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QVERIFY(backend.openChat("default", "report"));
+        QTRY_VERIFY_WITH_TIMEOUT(backend.chatId() == "report" && backend.ready() && backend.messages()->count() >= 2, 5000);
+
+        auto *pane = item(window->contentItem(), "inspector");
+        QVERIFY(pane && !pane->isVisible());
+        QVERIFY(item(window->contentItem(), "inspectorButton")->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "inspectorButton"), "clicked"));
+        QTRY_VERIFY(pane->isVisible() && backend.inspectorOpen());
+        // The chat's room leaves the inspector's.
+        QVERIFY(item(window->contentItem(), "chat")->mapToItem(nullptr, QPointF(item(window->contentItem(), "chat")->width(), 0)).x()
+                <= pane->mapToItem(nullptr, QPointF(0, 0)).x());
+        QCOMPARE(item(pane, "inspectorTitle")->property("text").toString(), backend.botName());
+        // Activity: Steps and Files and Links, each opening its tab.
+        QTRY_VERIFY(item(pane, "inspectorSteps")->isVisible());
+        QVERIFY(item(pane, "inspectorSteps")->property("text").toString().endsWith("1"));
+        QVERIFY(QMetaObject::invokeMethod(item(pane, "inspectorSteps"), "clicked"));
+        QTRY_COMPARE(backend.inspectorTab(), QString("tools"));
+        QTRY_VERIFY(item(pane, "inspectorTool-0") && item(pane, "inspectorTool-0")->isVisible());
+        QVERIFY(!item(pane, "inspectorToolsEmpty")->isVisible());
+        // Library: the file and the link, each to its message.
+        QVERIFY(QMetaObject::invokeMethod(item(pane, "inspectorTab-library"), "clicked"));
+        QTRY_VERIFY(item(pane, "inspectorFile-0") && item(pane, "inspectorFile-0")->isVisible());
+        QCOMPARE(item(pane, "inspectorFile-0")->property("text").toString(), QString("report.md"));
+        QCOMPARE(item(pane, "inspectorLink-0")->property("text").toString(), QString("example.com"));
+        QCOMPARE(item(pane, "inspectorLink-0")->property("detail").toString(), QString("https://example.com/docs/q4"));
+        QVERIFY(QMetaObject::invokeMethod(item(pane, "inspectorFile-0"), "clicked"));
+        // Sessions: the bot's other chats; one opens.
+        QVERIFY(QMetaObject::invokeMethod(item(pane, "inspectorTab-sessions"), "clicked"));
+        QTRY_VERIFY(item(pane, "inspectorChat-0") && item(pane, "inspectorChat-0")->isVisible());
+        QCOMPARE(item(pane, "inspectorChat-0")->property("text").toString(), QString("Ink samples"));
+        QVERIFY(QMetaObject::invokeMethod(item(pane, "inspectorChat-0"), "clicked"));
+        QTRY_VERIFY_WITH_TIMEOUT(backend.chatId() == "ink", 5000);
+        QTRY_VERIFY(item(pane, "inspectorChat-0") && item(pane, "inspectorChat-0")->property("text").toString() == "Quarter report");
+        // Kept in settings.json; Ctrl+I hides it, and a page does too.
+        {
+            Backend again;
+            again.setSettingsPath(dir.path() + "/settings.json");
+            QVERIFY(again.inspectorOpen());
+            QCOMPARE(again.inspectorTab(), QString("sessions"));
+        }
+        window->requestActivate();
+        QTest::keyClick(window, Qt::Key_I, Qt::ControlModifier);
+        QTRY_VERIFY(!pane->isVisible() && !backend.inspectorOpen());
+        QTest::keyClick(window, Qt::Key_I, Qt::ControlModifier);
+        QTRY_VERIFY(pane->isVisible());
+        backend.jobs()->show();
+        QTRY_VERIFY(!pane->isVisible());
+        backend.jobs()->hide();
+        QTRY_VERIFY(pane->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(item(pane, "inspectorClose"), "clicked"));
+        QTRY_VERIFY(!pane->isVisible());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
     void windowShowsChatTabs() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");

@@ -340,6 +340,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+F"; onActivated: win.openFind() }
     Shortcut { sequence: "Ctrl+B"; onActivated: win.toggleSidebar() }
     Shortcut { sequence: "Ctrl+N"; onActivated: backend.newChat() }
+    Shortcut { sequence: "Ctrl+I"; enabled: win.connected && win.inspectorRoom; onActivated: backend.inspectorOpen = !backend.inspectorOpen }
     // Back and Forward through the chats you've been in (HQ 2's window tabs).
     Shortcut { sequences: ["Alt+Left", "Ctrl+["]; enabled: backend.windowTabs.canGoBack; onActivated: { win.closePages(); backend.goBack() } }
     Shortcut { sequences: ["Alt+Right", "Ctrl+]"]; enabled: backend.windowTabs.canGoForward; onActivated: { win.closePages(); backend.goForward() } }
@@ -657,6 +658,16 @@ ApplicationWindow {
     readonly property bool pageOpen: jobsOpen || briefsOpen || gbrainOpen || kanbanOpen || tasksOpen || tilesOpen || artifactsOpen || capabilitiesOpen || settingsOpen
     readonly property bool sidebarOver: width < 760
     function toggleSidebar() { sidebarOpen = !sidebarOpen }
+    // The inspector needs room beside the chat.
+    readonly property bool inspectorRoom: width >= 900
+    // A message in the chat, by its key, brought into view (the inspector's files, links and steps).
+    function showMessageKey(key) {
+        const row = backend.messages.rowOfKey(key)
+        if (row < 0)
+            return
+        chat.following = false
+        chat.positionViewAtIndex(row, ListView.Center)
+    }
     // Every page closes, for the chat.
     function closePages() {
         backend.jobs.hide(); backend.briefs.hide(); backend.gbrain.hide(); backend.kanban.hide(); backend.tasks.hide()
@@ -740,9 +751,22 @@ ApplicationWindow {
                 qsTr("Delete"), () => backend.groups.remove(roomKey))
         }
 
+        // HQ's inspector, on the right of the chat.
+        InspectorPane {
+            id: inspector
+            visible: backend.inspectorOpen && win.inspectorRoom && win.connected && !win.pageOpen && !win.roomOpen && !win.watchOpen
+            width: 300
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            anchors.right: parent.right
+            onShowMessage: key => win.showMessageKey(key)
+            onChatsAsked: win.showChats("chats")
+        }
+
         ColumnLayout {
             anchors.fill: parent
             anchors.margins: 16
+            anchors.rightMargin: inspector.visible ? inspector.width + 16 : 16
             anchors.leftMargin: rail.width + (sessionsPane.visible && !win.sidebarOver ? sessionsPane.width + 16 : 16)
             spacing: 12
 
@@ -894,6 +918,20 @@ ApplicationWindow {
                             onObjectRemoved: (index, object) => gatewayMenu.removeItem(object)
                         }
                     }
+                }
+                ToolButton {
+                    objectName: "inspectorButton"
+                    visible: win.connected && win.inspectorRoom && !win.pageOpen && !win.roomOpen && !win.watchOpen
+                    focusPolicy: Qt.NoFocus
+                    checkable: true
+                    checked: backend.inspectorOpen
+                    icon.source: theme.icon("panel-right", checked ? theme.accent : theme.foreground)
+                    icon.width: 18
+                    icon.height: 18
+                    Accessible.name: qsTr("Details")
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Show or hide the details (Ctrl+I)")
+                    onClicked: backend.inspectorOpen = !backend.inspectorOpen
                 }
                 Button {
                     objectName: "retryButton"
@@ -3422,6 +3460,7 @@ ApplicationWindow {
                     { keys: "Ctrl+K", action: qsTr("Search chats, pages, bots and actions") },
                     { keys: "Ctrl+N", action: qsTr("Start a new chat") },
                     { keys: "Alt+Left", action: qsTr("Go back to the chat before") },
+                    { keys: "Ctrl+I", action: qsTr("Show or hide the details") },
                     { keys: "Alt+Right", action: qsTr("Go forward again") },
                     { keys: "Ctrl+Shift+A", action: qsTr("Approve the oldest command once") },
                     { keys: "Ctrl+Shift+D", action: qsTr("Deny the oldest command") },

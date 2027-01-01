@@ -1144,6 +1144,21 @@ Needs a bot with three or more chats besides its own.
    it closes. Right-click › Close Other Tabs: only it and the pinned ones stay.
 7. Quit Lookout and start it again: the tabs are back as you left them. Switch to another gateway: its own tabs show.
 
+## O80: The inspector (Phase 7)
+
+1. With Lookout at least 900 px wide, open a chat where the bot ran a command and named a file or a link. Press the
+   panel button at the right of the chat's title (or Ctrl+I): a panel opens on the right with the bot's name and four
+   tabs, Activity, Library, Tool Calls and Sessions. The chat narrows beside it.
+2. Activity: under In This Chat, Steps with a count and Files and Links with a count; press each and its tab opens.
+   Under Bot, Jobs and Chat History; under Computer, Watch Browser, Bot Screen and Terminal. Ask the bot something long:
+   In Progress shows what it's doing.
+3. Library: the files (hover one for its full path) and the links (the site, with the address on hover). Press one:
+   the chat scrolls to the message that named it.
+4. Tool Calls: every step of the chat, newest first. Sessions: the bot's other chats; press one and it opens, and the
+   list now shows the chat you came from.
+5. Quit and start Lookout again: the panel is open on the same tab. Open Jobs: the panel hides, and comes back with the
+   chat. Ctrl+I hides it; the × does too.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

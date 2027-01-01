@@ -139,7 +139,7 @@ public:
     const QList<Message> &all() const { return m_messages; }
     // A row as a voice chat's record sees it when it folds its heard turns (VoiceRecord::foldedRows).
     static VoiceRecord::Row foldRow(const Message &message);
-    int rowOfKey(int key) const;
+    Q_INVOKABLE int rowOfKey(int key) const;
     void setRowId(int row, qint64 rowId);
     void setReactions(int row, const QJsonArray &reactions);
     void setSide(int row, const QString &body, bool open);
@@ -394,6 +394,9 @@ class Backend : public QObject {
     Q_PROPERTY(ChatTabModel *chatTabs READ chatTabs CONSTANT)
     // HQ 2's window tabs: every chat you opened, across bots, with Back and Forward.
     Q_PROPERTY(WindowTabModel *windowTabs READ windowTabs CONSTANT)
+    // HQ's inspector on the right of the chat: open or not, and which tab (activity, library, tools or sessions).
+    Q_PROPERTY(bool inspectorOpen READ inspectorOpen WRITE setInspectorOpen NOTIFY inspectorChanged)
+    Q_PROPERTY(QString inspectorTab READ inspectorTab WRITE setInspectorTab NOTIFY inspectorChanged)
     Q_PROPERTY(bool chatTabsOn READ chatTabsOn WRITE setChatTabsOn NOTIFY chatTabsOnChanged)
     // Starred models, "provider::model", kept on this computer: they only order the list.
     Q_PROPERTY(QStringList favoriteModels READ favoriteModels NOTIFY favoriteModelsChanged)
@@ -762,6 +765,14 @@ public:
     bool onBotChat() const { return m_storedId.isEmpty() || m_storedId == m_botChatId; }
     ChatTabModel *chatTabs() { return &m_chatTabs; }
     WindowTabModel *windowTabs() { return &m_windowTabModel; }
+    bool inspectorOpen() const { return m_inspectorOpen; }
+    void setInspectorOpen(bool open);
+    QString inspectorTab() const { return m_inspectorTab; }
+    void setInspectorTab(const QString &tab);
+    // What the inspector shows for the chat on show: {working, activity, tools: [{title, running, failed, key}],
+    // files: [{name, path, key}], links: [{url, host, key}], chats: [{id, title, when, unread, pinned}]} (this bot's other
+    // chats, newest first). `key` is the message's, to scroll to it.
+    Q_INVOKABLE QVariantMap chatDetails() const;
     Q_INVOKABLE bool openWindowTab(const QString &key);
     // "one", "others" (all but this and the pinned), "right" (after this, but the pinned), "inactive" (all but the
     // one on show and the pinned) or "all" (every unpinned tab).
@@ -855,6 +866,7 @@ public:
 signals:
     void chatTabsOnChanged();
     void sidebarFoldedChanged();
+    void inspectorChanged();
     void railPinsChanged();
     // All N asks the window to show the Chats side.
     void botChatsAsked();
@@ -1023,6 +1035,8 @@ private:
     };
     ChatTabModel m_chatTabs;
     WindowTabModel m_windowTabModel;
+    bool m_inspectorOpen = false;
+    QString m_inspectorTab = QStringLiteral("activity");
     QList<WindowTabs::Tab> m_windowTabs;
     WindowTabs::History m_tabHistory;
     QString m_windowRoute;      // the chat on show, as a tab key

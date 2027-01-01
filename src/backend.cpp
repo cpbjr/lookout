@@ -4709,6 +4709,18 @@ void Backend::readSettings() {
     const QJsonObject settings = QJsonDocument::fromJson(file.readAll()).object();
     const QString mode = normalMode(settings.value("send_while_replying").toString());
     m_chatTabsOn = settings.value("chat_tabs").toBool(true);
+    {
+        const QJsonObject inspector = settings.value("inspector").toObject();
+        const bool open = inspector.value("open").toBool();
+        QString tab = inspector.value("tab").toString();
+        if (!QStringList{"activity", "library", "tools", "sessions"}.contains(tab))
+            tab = QStringLiteral("activity");
+        if (open != m_inspectorOpen || tab != m_inspectorTab) {
+            m_inspectorOpen = open;
+            m_inspectorTab = tab;
+            emit inspectorChanged();
+        }
+    }
     m_autoNoted.clear();
     for (const QJsonValue &chat : settings.value("auto_noted").toArray())
         m_autoNoted.append(chat.toString());
@@ -5257,6 +5269,7 @@ void Backend::writeSettings() {
     else
         settings.insert("sidebar_folded", QJsonArray::fromStringList(m_sidebarFolded));
     settings.insert("rail_pins", QJsonArray::fromStringList(m_railPins));
+    settings.insert("inspector", QJsonObject{{"open", m_inspectorOpen}, {"tab", m_inspectorTab}});
     settings.insert("starmap_mode", m_starMap.mode());
     QDir().mkpath(QFileInfo(m_settingsPath).absolutePath());
     QSaveFile file(m_settingsPath);
@@ -9530,4 +9543,84 @@ QString Backend::chatStatusWords(const Sessions::Row &row) const {
     if (!here && (row.unread || m_tabUnread.contains(profile + u'\n' + row.id)))
         return tr("Unread");
     return tr("Idle");
+}
+
+void Backend::setInspectorOpen(bool open) {
+    if (open == m_inspectorOpen)
+        return;
+    m_inspectorOpen = open;
+    writeSettings();
+    emit inspectorChanged();
+}
+
+void Backend::setInspectorTab(const QString &tab) {
+    if (tab == m_inspectorTab || !QStringList{"activity", "library", "tools", "sessions"}.contains(tab))
+        return;
+    m_inspectorTab = tab;
+    writeSettings();
+    emit inspectorChanged();
+}
+
+QVariantMap Backend::chatDetails() const {
+    QVariantList tools, files, links, chats;
+    QSet<QString> seenFiles, seenLinks;
+    static const QRegularExpression url(QStringLiteral(R"(https?://[^\s<>()\[\]"'`]+[^\s<>()\[\]"'`.,;:!?])"));
+    static const QRegularExpression path(QStringLiteral(R"((?:^|[\s`(])((?:~|/)[\w.\-/~]*[\w\-]\.[A-Za-z0-9]{1,8})(?=$|[\s`),.;:]))"));
+    QString activity;
+    for (const MessageModel::Message &m : m_messages.all()) {
+        if (m.kind != u"assistant" && m.kind != u"user")
+            continue;
+        for (const QJsonValue &a : m.attachments) {
+            const QJsonObject o = a.toObject();
+            const QString where = o.value("path").toString().isEmpty() ? o.value("local").toString() : o.value("path").toString();
+            const QString name = o.value("name").toString().isEmpty() ? QFileInfo(where).fileName() : o.value("name").toString();
+            if (name.isEmpty() || seenFiles.contains(where + u'\n' + name))
+                continue;
+            seenFiles.insert(where + u'\n' + name);
+            files << QVariantMap{{"name", name}, {"path", where}, {"key", m.key}};
+        }
+        if (m.kind == u"assistant") {
+            for (const QVariant &part : Steps::parts(m.text, m.steps, m.streaming)) {
+                const QVariantMap p = part.toMap();
+                if (p.value("kind").toString() != u"run")
+                    continue;
+                for (const QVariant &s : p.value("steps").toList()) {
+                    const QVariantMap step = s.toMap();
+                    tools << QVariantMap{{"title", step.value("title")}, {"running", step.value("running")},
+                                         {"failed", step.value("failed")}, {"key", m.key}};
+                    if (step.value("running").toBool())
+                        activity = step.value("title").toString();
+                }
+            }
+            for (auto it = path.globalMatch(m.text); it.hasNext();) {
+                const QString found = it.next().captured(1);
+                if (seenFiles.contains(found + u'\n' + QFileInfo(found).fileName()))
+                    continue;
+                seenFiles.insert(found + u'\n' + QFileInfo(found).fileName());
+                files << QVariantMap{{"name", QFileInfo(found).fileName()}, {"path", found}, {"key", m.key}};
+            }
+        }
+        for (auto it = url.globalMatch(m.text); it.hasNext();) {
+            const QString found = it.next().captured(0);
+            if (seenLinks.contains(found))
+                continue;
+            seenLinks.insert(found);
+            links << QVariantMap{{"url", found}, {"host", QUrl(found).host()}, {"key", m.key}};
+        }
+    }
+    // Newest first, as HQ's lists are.
+    std::reverse(tools.begin(), tools.end());
+    std::reverse(files.begin(), files.end());
+    std::reverse(links.begin(), links.end());
+    const QString profile = m_profile.isEmpty() ? QStringLiteral("default") : m_profile;
+    QList<const Sessions::Row *> mine;
+    for (const Sessions::Row &row : m_sessionRows)
+        if ((row.profile.isEmpty() ? QStringLiteral("default") : row.profile) == profile && row.id != m_botChatId
+            && row.id != m_storedId && !row.archived)
+            mine << &row;
+    std::stable_sort(mine.begin(), mine.end(), [](const Sessions::Row *a, const Sessions::Row *b) { return a->lastActive > b->lastActive; });
+    for (const Sessions::Row *row : std::as_const(mine))
+        chats << QVariantMap{{"id", row->id}, {"title", Sessions::titleOf(*row)}, {"when", row->lastActive},
+                             {"unread", row->unread}, {"pinned", row->pinned}};
+    return {{"working", m_busy}, {"activity", activity}, {"tools", tools}, {"files", files}, {"links", links}, {"chats", chats}};
 }
