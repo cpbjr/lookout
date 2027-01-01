@@ -62,6 +62,7 @@
         <file alias="GBrainSave.qml">GBrainSave.qml</file>
         <file alias="GBrainAsk.qml">GBrainAsk.qml</file>
         <file alias="OwnBotsSheet.qml">OwnBotsSheet.qml</file>
+        <file alias="ChatTabsBar.qml">ChatTabsBar.qml</file>
         <file alias="UsageLimitsSheet.qml">UsageLimitsSheet.qml</file>
         <file alias="lookout.svg">../share/lookout.svg</file>
         <file alias="i18n/en.json">i18n/en.json</file>

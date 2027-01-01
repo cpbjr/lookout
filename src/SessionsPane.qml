@@ -1285,6 +1285,14 @@ Rectangle {
                     if (row)
                         renameDialog.ask(row.profile, row.sessionId, row.title)
                 }
+                // HQ's chat tabs: this chat in its bot's strip, and on show.
+                MenuItem {
+                    objectName: "sessionOpenInTab"
+                    text: qsTr("Open in New Tab")
+                    enabled: rowMenu.row !== null && !rowMenu.row.archived && backend.status === "connected"
+                    onTriggered: backend.openInNewTab(rowMenu.row.profile, rowMenu.row.sessionId)
+                }
+                MenuSeparator {}
                 MenuItem {
                     objectName: "sessionPin"
                     text: rowMenu.row && rowMenu.row.pinned

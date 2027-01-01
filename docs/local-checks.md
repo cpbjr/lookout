@@ -1087,6 +1087,19 @@ Needs a model: Ollama running on this computer (`ollama serve`, with a model pul
 7. If Claude Code is installed and signed in: Settings: Bots on this computer…, pick Claude Code on this computer and Save. Ask it to make hello2.txt: an approval card shows the file's path; after Allow, the file is in ~/Lookout/Bots/default. Ask "what does hello2.txt say?": it reads it with no card. Its chat doesn't show in Claude Code's own list of recent sessions as one you started by hand; that's fine either way, tell me which.
 8. If Codex is installed and signed in: pick Codex on this computer and Save. Ask it to run `ls`: a card shows the command; Allow, and it answers with the files. It knows what was said earlier in the chat.
 
+## O76: Chat tabs (Phase 7)
+
+Needs a bot with three or more chats besides its own.
+
+1. Open the bot. A strip over its chat reads Bot Chat, then its other chats, then All N → and +. An unread chat has a dot.
+2. Press one tab: its chat opens and its tab is marked. Press Bot Chat: back to the bot's own.
+3. Ctrl+Tab goes to the next tab and round to Bot Chat; Ctrl+Shift+Tab goes back.
+4. Right-click a tab you're not on: Pin Chat, Mark as Read (or Unread), Archive Chat, Remove from Tabs. Remove from Tabs takes it out of the strip; on the tab you're on it's greyed out.
+5. In the Chats list, right-click that chat: Open in New Tab is first. Press it: the chat opens and its tab is back in the strip.
+6. Send a message that takes a while, then press another tab while it answers. The first tab shows a green dot, then an unread dot when the reply is done.
+7. All N → shows only this bot's chats on the Chats side.
+8. Settings › Chats: turn off Chat tabs over each bot's chat. The strip goes; turn it back on.
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

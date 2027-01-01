@@ -9492,6 +9492,170 @@ private slots:
         QCoreApplication::removeTranslator(&translator);
     }
 
+    // HQ's chat tabs (SessionStrip): which chats fit, in what order, and that a tab keeps its place.
+    void chatTabsPickAndKeepTheirPlace() {
+        using ChatTabs::Tab;
+        const auto tab = [](const QString &id, double at, bool working = false, bool unread = false, bool pinned = false) {
+            Tab t;
+            t.id = id;
+            t.title = id;
+            t.at = at;
+            t.working = working;
+            t.unread = unread;
+            t.pinned = pinned;
+            return t;
+        };
+        const auto ids = [](const ChatTabs::Selection &s) {
+            QStringList out;
+            for (const Tab &t : s.tabs)
+                out << t.id;
+            return out;
+        };
+        ChatTabs::Order order;
+        QList<Tab> chats;
+        for (int i = 0; i < 10; ++i)
+            chats << tab(QString("c%1").arg(i), 100 - i);
+        chats[8].unread = true;
+        chats[9].working = true;
+        // Seven fit: the one on show, the working one, the unread one, then the newest; working and unread lead.
+        auto picked = ChatTabs::select(chats, "c5", order);
+        QCOMPARE(ids(picked), (QStringList{"c9", "c8", "c0", "c1", "c2", "c3", "c5"}));
+        ChatTabs::remember(order, picked);
+        QVERIFY(order.kept.contains("c5") && order.kept.contains("c9"));
+        // A reply landing doesn't move the tabs round.
+        chats[9].working = false;
+        chats[9].unread = true;
+        QCOMPARE(ids(ChatTabs::select(chats, "c5", order)), ids(picked));
+        // Remove from Tabs is for quiet tabs only; a removed one stays out while nothing calls it back.
+        QVERIFY(!ChatTabs::removable(chats[5], "c5"));
+        QVERIFY(!ChatTabs::removable(chats[8], "c5"));
+        QVERIFY(ChatTabs::removable(chats[1], "c5"));
+        ChatTabs::dismiss(order, "c1");
+        picked = ChatTabs::select(chats, "c5", order);
+        QVERIFY(!ids(picked).contains("c1"));
+        QVERIFY(ids(picked).contains("c4"));
+        // Open in New Tab brings it back, and it stays even when older chats would fill the strip.
+        ChatTabs::keep(order, "c7");
+        picked = ChatTabs::select(chats, "c5", order);
+        QVERIFY(ids(picked).contains("c7"));
+        QCOMPARE(picked.tabs.size(), 7);
+        QCOMPARE(ChatTabs::tooltip(chats[8]), QString("c8\nUnread"));
+    }
+
+    // The strip over a bot's chat: Bot Chat, its other chats with their dots, a tab opening its chat, Ctrl+Tab round
+    // the strip, a tab's menu, and Open in New Tab from a chat's menu.
+    void windowShowsChatTabs() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        const auto uninstall = qScopeGuard([&] { QCoreApplication::removeTranslator(&translator); });
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double now = double(QDateTime::currentSecsSinceEpoch());
+        const auto chat = [&](const QString &title, double ago, bool unread = false) {
+            return QJsonObject{{"title", title}, {"last_active", now - ago}, {"unread", unread},
+                               {"messages", QJsonArray{QJsonObject{{"role", "user"}, {"content", "About " + title}},
+                                                       QJsonObject{{"role", "assistant"}, {"content", "A note on " + title + "."}}}}};
+        };
+        gateway.post("/__fixture/chats", {{"paper", chat("Paper stock", 60)}, {"ink", chat("Ink samples", 120, true)},
+                                          {"board", chat("Linen board", 180)},
+                                          {"other", QJsonObject{{"profile", "research"}, {"title", "Private choice"}, {"last_active", now - 30},
+                                                                {"messages", QJsonArray{QJsonObject{{"role", "user"}, {"content", "x"}}}}}}});
+        Backend backend;
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto *bar = item(window->contentItem(), "chatTabs");
+        QVERIFY(bar);
+        QTRY_VERIFY_WITH_TIMEOUT(bar->isVisible() && backend.chatTabs()->count() == 3, 5000);
+        // Only this bot's chats, the unread one first with its dot, and Bot Chat on show.
+        QCOMPARE(backend.chatTabs()->tabs().first().id, QString("ink"));
+        QVERIFY(backend.chatTabs()->tabs().first().unread);
+        QVERIFY(!backend.chatTabs()->find("other"));
+        QVERIFY(item(window->contentItem(), "chatTabMain")->property("highlighted").toBool());
+        QCOMPARE(item(window->contentItem(), "chatTabsAll")->property("text").toString(), QString("All 3 →"));
+
+        // A tab opens its chat, and is the one on show.
+        QTRY_VERIFY(item(window->contentItem(), "chatTab-paper"));
+        QMetaObject::invokeMethod(item(window->contentItem(), "chatTab-paper"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(backend.chatId() == "paper" && backend.ready(), 5000);
+        QTRY_VERIFY(item(window->contentItem(), "chatTab-paper") && item(window->contentItem(), "chatTab-paper")->property("highlighted").toBool());
+        QVERIFY(!item(window->contentItem(), "chatTabMain")->property("highlighted").toBool());
+        const QStringList before = [&] { QStringList o; for (const auto &t : backend.chatTabs()->tabs()) o << t.id; return o; }();
+
+        // Ctrl+Tab goes to the next tab, round to Bot Chat; Ctrl+Shift+Tab back.
+        const int at = int(before.indexOf("paper"));
+        QTest::keyClick(window, Qt::Key_Tab, Qt::ControlModifier);
+        const QString next = at + 1 < before.size() ? before.at(at + 1) : QString();
+        QTRY_VERIFY_WITH_TIMEOUT(next.isEmpty() ? backend.onBotChat() : backend.chatId() == next, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready(), 5000);
+        QTest::keyClick(window, Qt::Key_Backtab, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.chatId() == "paper" && backend.ready(), 5000);
+
+        // A tab's menu: Remove from Tabs takes a quiet tab out; Open in New Tab on its row brings it back and opens it.
+        auto *menu = window->findChild<QObject *>("chatTabMenu");
+        QVERIFY(menu);
+        auto *board = item(window->contentItem(), "chatTab-board");
+        QVERIFY(board);
+        QVERIFY(QMetaObject::invokeMethod(bar, "openMenu", Q_ARG(QVariant, QVariant::fromValue(board)), Q_ARG(QVariant, QPointF(10, 10))));
+        QTRY_VERIFY(menu->property("opened").toBool());
+        auto *remove = menu->findChild<QQuickItem *>("chatTabRemove");
+        QVERIFY(remove && remove->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(remove, "triggered"));
+        QTRY_VERIFY(!backend.chatTabs()->find("board"));
+        QCOMPARE(item(window->contentItem(), "chatTabsAll")->property("text").toString(), QString("All 3 →"));
+        QMetaObject::invokeMethod(menu, "close");
+        // The one on show can't be taken out.
+        auto *paper = item(window->contentItem(), "chatTab-paper");
+        QVERIFY(QMetaObject::invokeMethod(bar, "openMenu", Q_ARG(QVariant, QVariant::fromValue(paper)), Q_ARG(QVariant, QPointF(10, 10))));
+        QTRY_VERIFY(menu->property("opened").toBool());
+        QVERIFY(!remove->isEnabled());
+        QMetaObject::invokeMethod(menu, "close");
+        QTRY_VERIFY(!menu->property("opened").toBool());
+
+        QVERIFY(backend.openInNewTab("default", "board"));
+        QTRY_VERIFY_WITH_TIMEOUT(backend.chatId() == "board" && backend.ready() && backend.chatTabs()->find("board"), 5000);
+        QVERIFY(backend.chatTabs()->find("paper"));
+        // Its place in a chat's own menu.
+        QTRY_VERIFY(item(window->contentItem(), "sessionRow-0"));
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "sessionRow-0"), "showMenu", Q_ARG(QVariant, 10), Q_ARG(QVariant, 10)));
+        auto *rowMenu = window->findChild<QObject *>("sessionMenu");
+        QTRY_VERIFY(rowMenu && rowMenu->property("opened").toBool());
+        auto *openInTab = rowMenu->findChild<QQuickItem *>("sessionOpenInTab");
+        QVERIFY(openInTab && openInTab->isEnabled());
+        QCOMPARE(openInTab->property("text").toString(), QString("Open in New Tab"));
+        QMetaObject::invokeMethod(rowMenu, "close");
+
+        // Bot Chat goes back to the bot's own; All N shows this bot's chats on the Chats side.
+        QMetaObject::invokeMethod(item(window->contentItem(), "chatTabMain"), "clicked");
+        QTRY_VERIFY_WITH_TIMEOUT(backend.onBotChat() && backend.ready(), 5000);
+        QMetaObject::invokeMethod(item(window->contentItem(), "chatTabsAll"), "clicked");
+        QTRY_COMPARE(backend.sessionBotFilter(), QString("default"));
+        // Off in Settings, the strip goes.
+        backend.setChatTabsOn(false);
+        QTRY_VERIFY(!bar->isVisible());
+        backend.setChatTabsOn(true);
+        QTRY_VERIFY(bar->isVisible());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
     void windowListsSearchesAndOpensChats() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");

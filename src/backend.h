@@ -17,6 +17,7 @@
 #include <QTimer>
 #include <QUrl>
 
+#include "chattabs.h"
 #include "attachments.h"
 #include "browser.h"
 #include "browserwatch.h"
@@ -376,6 +377,9 @@ class Backend : public QObject {
     Q_PROPERTY(QString chatTitle READ chatTitle NOTIFY chatChanged)
     Q_PROPERTY(bool onBotChat READ onBotChat NOTIFY chatChanged)
     Q_PROPERTY(QString chatId READ chatId NOTIFY chatChanged)
+    // Chat tabs over a bot's chat (HQ's SessionStrip, chattabs.h), and whether they show (Settings, on unless off).
+    Q_PROPERTY(ChatTabModel *chatTabs READ chatTabs CONSTANT)
+    Q_PROPERTY(bool chatTabsOn READ chatTabsOn WRITE setChatTabsOn NOTIFY chatTabsOnChanged)
     // Starred models, "provider::model", kept on this computer: they only order the list.
     Q_PROPERTY(QStringList favoriteModels READ favoriteModels NOTIFY favoriteModelsChanged)
 
@@ -691,6 +695,15 @@ public:
     Q_INVOKABLE bool canStartHere() const;
     // A chat's row: pinned first, named, marked unread, archived or deleted, here at once and on the gateway.
     Q_INVOKABLE void setSessionPinned(const QString &profile, const QString &id, bool pinned);
+    // A tab in the strip: its chat opened (empty for the bot's own), kept in the strip (Open in New Tab, from any
+    // chat's menu, which opens its bot's chat view), or taken out of it when it is quiet.
+    Q_INVOKABLE bool openChatTab(const QString &id);
+    Q_INVOKABLE bool openInNewTab(const QString &profile, const QString &id);
+    Q_INVOKABLE void removeChatTab(const QString &id);
+    // Ctrl+Tab and Ctrl+Shift+Tab: the next or previous tab, the bot's own chat included, round the strip.
+    Q_INVOKABLE bool nextChatTab(int step);
+    // All N: every chat of this bot on the Chats side.
+    Q_INVOKABLE void showBotChats();
     // More › Color: a chat's swatch (HQ's 0 to 11; -1 for No Color), kept here and in HQ's sessions document.
     Q_INVOKABLE void setSessionColor(const QString &profile, const QString &id, int color);
     Q_INVOKABLE QStringList chatColorNames() const;
@@ -721,6 +734,9 @@ public:
     QString sessionQuery() const { return m_sessionQuery; }
     QString chatTitle() const;
     bool onBotChat() const { return m_storedId.isEmpty() || m_storedId == m_botChatId; }
+    ChatTabModel *chatTabs() { return &m_chatTabs; }
+    bool chatTabsOn() const { return m_chatTabsOn; }
+    void setChatTabsOn(bool on);
     QString chatId() const { return m_storedId; }
     // A picture from the gateway (GET /api/fs/download), at most 32 MB, for the chat's images.
     void fetchMedia(const QString &path, std::function<void(const QByteArray &data, const QString &error)> done);
@@ -797,6 +813,9 @@ public:
     void setCompressTimeout(int ms) { m_compressTimeoutMs = ms; }
 
 signals:
+    void chatTabsOnChanged();
+    // All N asks the window to show the Chats side.
+    void botChatsAsked();
     void pipelineChanged();
     void statusChanged();
     void presenceChanged();
@@ -954,6 +973,19 @@ private:
     bool m_loadingOlder = false;
     QString m_botName;
     bool m_busy = false;
+    // Chat tabs: each bot's strip order, the chats left while they answered (by their runtime id), and the chats
+    // whose reply landed while away ("profile\nid").
+    struct Away {
+        QString profile, id;
+        bool working = true;
+    };
+    ChatTabModel m_chatTabs;
+    QHash<QString, ChatTabs::Order> m_tabOrders;
+    QHash<QString, Away> m_away;
+    QSet<QString> m_tabUnread;
+    bool m_chatTabsOn = true;
+    void paintChatTabs();
+    void leaveWhileBusy();
     // A stop was asked for: this turn's frames are dropped until it ends (HQ's spec 04, §5.1).
     bool m_interrupted = false;
     // The gateway was still starting the agent, so the stop has to be asked for again.

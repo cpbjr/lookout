@@ -340,6 +340,16 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+F"; onActivated: win.openFind() }
     Shortcut { sequence: "Ctrl+B"; onActivated: win.toggleSidebar() }
     Shortcut { sequence: "Ctrl+N"; onActivated: backend.newChat() }
+    // The next and previous chat tab, round the strip.
+    Shortcut { sequences: ["Ctrl+Tab", "Ctrl+PgDown"]; enabled: !win.pageOpen && !win.roomOpen; onActivated: backend.nextChatTab(1) }
+    Shortcut { sequences: ["Ctrl+Shift+Tab", "Ctrl+Backtab", "Ctrl+PgUp"]; enabled: !win.pageOpen && !win.roomOpen; onActivated: backend.nextChatTab(-1) }
+    Connections {
+        target: backend
+        function onBotChatsAsked() {
+            win.sidebarOpen = true
+            sessionsPane.side = "chats"
+        }
+    }
     Shortcut {
         objectName: "paletteShortcut"
         sequence: "Ctrl+K"
@@ -856,6 +866,11 @@ ApplicationWindow {
                     flat: true
                     onClicked: backend.reconnect()
                 }
+            }
+
+            ChatTabsBar {
+                Layout.fillWidth: true
+                visible: win.connected && backend.chatTabs.shown && !win.roomOpen && !win.pageOpen && !win.watchOpen
             }
 
             // What waits on you comes first.
@@ -3340,6 +3355,7 @@ ApplicationWindow {
                     { keys: "Ctrl+L", action: qsTr("Go to the message box") },
                     { keys: "Ctrl+F", action: qsTr("Find in the chat") },
                     { keys: "Ctrl+B", action: qsTr("Show or hide your chats") },
+                    { keys: "Ctrl+Tab", action: qsTr("Next chat tab (Ctrl+Shift+Tab for the one before)") },
                     { keys: "Ctrl+K", action: qsTr("Search chats, pages, bots and actions") },
                     { keys: "Ctrl+N", action: qsTr("Start a new chat") },
                     { keys: "Ctrl+Shift+A", action: qsTr("Approve the oldest command once") },

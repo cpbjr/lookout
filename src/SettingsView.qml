@@ -580,6 +580,23 @@ Item {
             Label {
                 Layout.leftMargin: 16
                 Layout.topMargin: 12
+                text: qsTr("Chats")
+                color: theme.colors.muted
+                font.pixelSize: 12
+                font.bold: true
+            }
+            // HQ's Session Strip switch.
+            Switch {
+                objectName: "settingsChatTabs"
+                Layout.leftMargin: 8
+                text: qsTr("Chat tabs over each bot's chat")
+                checked: backend.chatTabsOn
+                onToggled: backend.chatTabsOn = checked
+            }
+
+            Label {
+                Layout.leftMargin: 16
+                Layout.topMargin: 12
                 text: qsTr("About")
                 color: theme.colors.muted
                 font.pixelSize: 12

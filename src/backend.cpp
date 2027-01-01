@@ -1636,6 +1636,10 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     connect(this, &Backend::gatewaysChanged, &m_barTimer, qOverload<>(&QTimer::start));
     // Whatever takes an approval or a prompt away, an answer here or elsewhere or a withdrawal, takes its
     // notification too.
+    // The strip follows the chat on show, a reply starting or ending, and what waits on you.
+    connect(this, &Backend::chatChanged, this, &Backend::paintChatTabs);
+    connect(this, &Backend::busyChanged, this, &Backend::paintChatTabs);
+    connect(&m_approvals, &ApprovalModel::countChanged, this, [this] { QMetaObject::invokeMethod(this, &Backend::paintChatTabs, Qt::QueuedConnection); });
     connect(&m_approvals, &QAbstractItemModel::rowsAboutToBeRemoved, this, [this](const QModelIndex &, int first, int last) {
         for (int row = first; m_notifier && row <= last; ++row)
             m_notifier->clear(QStringLiteral("approval:%1").arg(m_approvals[row].number));
@@ -2959,6 +2963,21 @@ void Backend::onEvent(const QString &type, const QString &sessionId, const QJson
             else
                 m_presence.replyFinished(owner);
         }
+    }
+    // A chat left while it answered goes on answering: its tab shows it working, then unread.
+    if (!sessionId.isEmpty() && sessionId != m_sessionId && m_away.contains(sessionId)) {
+        Away &away = m_away[sessionId];
+        const bool was = away.working;
+        if (type == QLatin1String("message.complete") || type == QLatin1String("error")
+            || (type == QLatin1String("session.info") && !payload.value("running").toBool(true)))
+            away.working = false;
+        else if (type == QLatin1String("message.start") || type == QLatin1String("tool.start")
+                 || (type == QLatin1String("session.info") && payload.value("running").toBool(false)))
+            away.working = true;
+        if (was && !away.working)
+            m_tabUnread.insert(away.profile + u'\n' + away.id);
+        if (was != away.working)
+            paintChatTabs();
     }
     if (!sessionId.isEmpty() && sessionId != m_sessionId && threadEvent(type, sessionId, payload))
         return; // a thread's reply, running beside this chat
@@ -4486,6 +4505,7 @@ void Backend::readSettings() {
         return;
     const QJsonObject settings = QJsonDocument::fromJson(file.readAll()).object();
     const QString mode = normalMode(settings.value("send_while_replying").toString());
+    m_chatTabsOn = settings.value("chat_tabs").toBool(true);
     m_autoNoted.clear();
     for (const QJsonValue &chat : settings.value("auto_noted").toArray())
         m_autoNoted.append(chat.toString());
@@ -4890,6 +4910,10 @@ void Backend::writeSettings() {
         settings = QJsonDocument::fromJson(current.readAll()).object(); // what this version doesn't know stays
     current.close();
     settings.insert("send_while_replying", m_sendMode);
+    if (m_chatTabsOn)
+        settings.remove("chat_tabs");
+    else
+        settings.insert("chat_tabs", false);
     settings.insert("auto_noted", QJsonArray::fromStringList(m_autoNoted));
     if (m_favorites.isEmpty())
         settings.remove("favorite_models");
@@ -7147,6 +7171,7 @@ void Backend::paintSessions() {
         m_sessionModel.setChatOrder(chatsManual() ? std::optional<QStringList>(chatOrder()) : std::nullopt);
         m_sessionModel.set(listed, m_botNames, current, QDateTime::currentDateTime(), groupOf, groupOrder, flat,
                            m_expandedGroups, m_groupByProject && selected.isEmpty() ? 5 : 0);
+        paintChatTabs();
         return;
     }
     // What's listed first, as you type; then what was said, from the gateway.
@@ -7162,6 +7187,7 @@ void Backend::paintSessions() {
         rows.append(hit);
     }
     m_sessionModel.set(rows, m_botNames, current);
+    paintChatTabs();
 }
 
 void Backend::searchSessions(const QString &query) {
@@ -7201,6 +7227,7 @@ void Backend::searchSessions(const QString &query) {
 }
 
 void Backend::leaveChat() {
+    leaveWhileBusy();
     // The queue is saved with the transcript, so it goes before the turn is let go, and doesn't drain.
     m_queue.clear();
     m_resyncAfterTurn = false;
@@ -7278,6 +7305,9 @@ bool Backend::openChat(const QString &profile, const QString &id) {
         }
     }
     m_storedId = id;
+    m_tabUnread.remove(m_profile + u'\n' + id);
+    for (auto it = m_away.begin(); it != m_away.end();)
+        it = it.value().profile == m_profile && it.value().id == id ? m_away.erase(it) : std::next(it);
     m_browser.setChat(m_config.name, m_profile, id);
     m_chatTitle = id == m_botChatId ? QString() : title;
     m_sessionModel.setCurrent(id == m_botChatId ? QString() : id);
@@ -8868,4 +8898,126 @@ void Backend::stageMemo(const MemoRecorder::File &file, const QString &typed) {
         run->root = root;
         upload();
     });
+}
+
+// ---- Chat tabs (HQ's SessionStrip, chattabs.h) ----
+
+void Backend::leaveWhileBusy() {
+    if (m_busy && !m_sessionId.isEmpty() && !m_storedId.isEmpty())
+        m_away.insert(m_sessionId, Away{m_profile, m_storedId, true});
+}
+
+void Backend::setChatTabsOn(bool on) {
+    if (on == m_chatTabsOn)
+        return;
+    m_chatTabsOn = on;
+    writeSettings();
+    emit chatTabsOnChanged();
+    paintChatTabs();
+}
+
+void Backend::paintChatTabs() {
+    const QString profile = m_profile.isEmpty() ? QStringLiteral("default") : m_profile;
+    const QString current = onBotChat() ? QString() : m_storedId;
+    // What waits on you, and what answers out of view, by chat.
+    QSet<QString> needs, working;
+    for (const ApprovalModel::Approval &a : m_approvals.items()) {
+        if (!m_sessionId.isEmpty() && a.sessionId == m_sessionId)
+            needs.insert(m_storedId);
+        else if (m_away.contains(a.sessionId))
+            needs.insert(m_away.value(a.sessionId).id);
+    }
+    for (const Away &away : std::as_const(m_away))
+        if (away.profile == profile && away.working)
+            working.insert(away.id);
+    if (m_busy && !m_storedId.isEmpty())
+        working.insert(m_storedId);
+    const auto ordinary = [](const Sessions::Row &row) {
+        const QString source = row.source.trimmed().toLower();
+        static const QSet<QString> runs{QStringLiteral("cron"), QStringLiteral("cron_inbox"), QStringLiteral("cron_output"), QStringLiteral("oneshot"),
+                                        QStringLiteral("tool"), QStringLiteral("subagent"), QStringLiteral("kanban"), QStringLiteral("automation"),
+                                        QStringLiteral("scheduled"), QStringLiteral("job"), QStringLiteral("system"), QStringLiteral("internal")};
+        return !runs.contains(source) && !row.id.startsWith(u"cron_") && !Sessions::isHiddenHit(row);
+    };
+    QList<ChatTabs::Tab> all;
+    QSet<QString> listed;
+    for (const Sessions::Row &row : std::as_const(m_sessionRows)) {
+        const QString owner = row.profile.isEmpty() ? QStringLiteral("default") : row.profile;
+        if (owner != profile || row.archived || row.id == m_botChatId || !ordinary(row) || listed.contains(row.id))
+            continue;
+        listed.insert(row.id);
+        ChatTabs::Tab tab;
+        tab.id = row.id;
+        tab.title = Sessions::titleOf(row);
+        tab.detail = row.preview.left(120);
+        tab.working = working.contains(row.id);
+        tab.needs = needs.contains(row.id);
+        tab.unread = row.id != current && (row.unread || m_tabUnread.contains(profile + u'\n' + row.id));
+        tab.pinned = row.pinned;
+        tab.at = row.lastActive;
+        all << tab;
+    }
+    // The chat on show may be newer than the list, or older than its first page.
+    if (!current.isEmpty() && !listed.contains(current)) {
+        ChatTabs::Tab tab;
+        tab.id = current;
+        tab.title = m_chatTitle.isEmpty() ? tr("New chat") : m_chatTitle;
+        tab.working = m_busy;
+        tab.needs = needs.contains(current);
+        tab.at = double(QDateTime::currentSecsSinceEpoch());
+        all << tab;
+    }
+    ChatTabs::Order &order = m_tabOrders[profile];
+    const ChatTabs::Selection selection = ChatTabs::select(all, current, order);
+    if (m_client.status() == GatewayClient::Status::Connected)
+        ChatTabs::remember(order, selection);
+    ChatTabs::Tab main;
+    main.working = onBotChat() && m_busy;
+    main.needs = onBotChat() && needs.contains(m_storedId);
+    for (const Away &away : std::as_const(m_away))
+        if (away.profile == profile && away.id == m_botChatId && away.working)
+            main.working = true;
+    main.unread = !onBotChat() && m_tabUnread.contains(profile + u'\n' + m_botChatId);
+    m_chatTabs.set(selection.tabs, int(all.size() - (!current.isEmpty() && !listed.contains(current) ? 1 : 0)), false, current, main,
+                   m_chatTabsOn);
+}
+
+bool Backend::openChatTab(const QString &id) {
+    if (id.isEmpty())
+        return openBotChat();
+    return openChat(m_profile.isEmpty() ? QStringLiteral("default") : m_profile, id);
+}
+
+bool Backend::openInNewTab(const QString &profile, const QString &id) {
+    const QString owner = profile.isEmpty() ? QStringLiteral("default") : profile;
+    ChatTabs::keep(m_tabOrders[owner], id);
+    if (!m_chatTabsOn)
+        setChatTabsOn(true);
+    const bool opened = openChat(owner, id);
+    paintChatTabs();
+    return opened;
+}
+
+void Backend::removeChatTab(const QString &id) {
+    const ChatTabs::Tab *tab = m_chatTabs.find(id);
+    if (!tab || !ChatTabs::removable(*tab, m_chatTabs.current()))
+        return;
+    ChatTabs::dismiss(m_tabOrders[m_profile.isEmpty() ? QStringLiteral("default") : m_profile], id);
+    paintChatTabs();
+}
+
+bool Backend::nextChatTab(int step) {
+    if (!m_chatTabs.shown())
+        return false;
+    QStringList ids{QString()};
+    for (const ChatTabs::Tab &t : m_chatTabs.tabs())
+        ids << t.id;
+    const int at = int(ids.indexOf(m_chatTabs.current()));
+    const int next = int(((at < 0 ? 0 : at) + step + ids.size() * 4) % ids.size());
+    return openChatTab(ids.at(next));
+}
+
+void Backend::showBotChats() {
+    setSessionBotFilter(m_profile.isEmpty() ? QStringLiteral("default") : m_profile);
+    emit botChatsAsked();
 }
