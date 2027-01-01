@@ -67,3 +67,11 @@ Corporation, licensed under the Apache License, Version 2.0
 sherpa-onnx library that Settings › Voice downloads; the library and the
 Parakeet model are not part of Lookout and are downloaded only when the person
 chooses to. Parakeet TDT 0.6B v2 is NVIDIA's, under CC BY 4.0.
+
+-------------------------------------------------------------------------------
+Lucide icons (ISC)
+-------------------------------------------------------------------------------
+
+third_party/lucide/icons holds icons from Lucide (https://lucide.dev),
+lucide-static 0.469.0, unchanged. Lucide is under the ISC license, with
+portions from Feather under the MIT license; see third_party/lucide/LICENSE.

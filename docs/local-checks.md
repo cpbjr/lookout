@@ -1105,12 +1105,28 @@ Needs a bot with three or more chats besides its own.
 
 ## O77: Sidebar sections and chat sorting (Phase 7)
 
-1. In the sidebar, press the Pages heading: Jobs to Settings fold away; press it again and they're back. Do the same with Bots, Group chats and Chats.
-2. Fold Pages and Bots, then quit Lookout and open it again: they're still folded.
+1. In the sidebar, press the Bots heading: the bots fold away; press it again and they're back. Do the same with Group chats and Chats. (The pages are on the rail now; see O78.)
+2. Fold Bots and Chats, then quit Lookout and open it again: they're still folded.
 3. Press ⇅ beside the Chats heading. Group By › Bot: each bot's chats under its name, pinned chats still first.
 4. Group By › Status: chats waiting on you, then working, then unread, then the rest. Group By › Project and Flat List work too.
 5. Group By › Recent, then Sort By › Created: the chats you started last come first, in one list. Sort By › Status and Manual work too; Updated puts the date headings back.
 6. If you use HQ too, its chat list takes the same Group By and Sort By after a minute (Flat List stays on this computer).
+
+## O78: HQ's rail (Phase 7)
+
+1. Start Lookout on a gateway. Down the left edge is a narrow rail: a chat bubble (Chats) at the top, lit; under a
+   line, Kanban (when the gateway has it), Jobs and Artifacts; a ⋯ (More); and the gear (Settings) at the foot. The
+   chats list is beside the rail. Hover each icon: its name shows. The icons follow the Omarchy theme's colours; switch
+   themes and they follow.
+2. Press Jobs. The Jobs page fills the window and the chats list goes; Jobs is lit on the rail, Chats isn't. Press the
+   chat bubble: the page closes and the chats list is back.
+3. Press ⋯. A list of every page shows, each with a pin. Press Briefs: it opens, and ⋯ is lit. Open ⋯ again and press
+   Briefs' pin: Briefs joins the rail under Artifacts.
+4. Right-click Briefs on the rail: Move Up, Move Down and Unpin. Move Up: it goes above Artifacts. Quit and start
+   Lookout again: the rail is as you left it. Right-click Briefs › Unpin: it leaves the rail and stays in ⋯.
+5. Press the gear: Settings opens, and the chats list goes. Press the chat bubble: back to the chat.
+6. Make the window narrow (under 760 px wide). The rail stays; Ctrl+B shows the chats list over the chat, beside the
+   rail.
 
 ## What to send back
 
@@ -1130,3 +1146,4 @@ xargs rm < build/install_manifest.txt
 ```
 
 Then stop the fake gateway with Ctrl+C.
+

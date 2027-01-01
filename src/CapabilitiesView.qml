@@ -1734,6 +1734,8 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
+            // The words wrap at the view's width, so its width doesn't wait on theirs.
+            contentWidth: availableWidth
             TextArea {
                 objectName: "skillContent"
                 readOnly: true
@@ -2031,6 +2033,7 @@ Item {
                             Layout.fillWidth: true
                             implicitHeight: 90
                             clip: true
+                            contentWidth: availableWidth
                             TextArea {
                                 objectName: settingRow.fieldType === "json" ? "pluginSetting-" + settingRow.fieldKey : ""
                                 enabled: settingRow.editable

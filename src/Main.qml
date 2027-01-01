@@ -655,6 +655,15 @@ ApplicationWindow {
     readonly property bool pageOpen: jobsOpen || briefsOpen || gbrainOpen || kanbanOpen || tasksOpen || tilesOpen || artifactsOpen || capabilitiesOpen || settingsOpen
     readonly property bool sidebarOver: width < 760
     function toggleSidebar() { sidebarOpen = !sidebarOpen }
+    // The rail's Chats: every page closes, and the chats show beside the chat.
+    function showChats() {
+        backend.jobs.hide(); backend.briefs.hide(); backend.gbrain.hide(); backend.kanban.hide(); backend.tasks.hide()
+        backend.tiles.hide(); backend.artifacts.hide(); backend.capabilities.hide(); backend.settings.hide()
+        sessionsPane.showSide("chats")
+        sidebarOpen = true
+        if (!sidebarOver)
+            composer.forceActiveFocus()
+    }
     Connections {
         target: backend.groups
         // The composer takes the keyboard when a room opens, not each time the open room updates (a poll, a
@@ -689,14 +698,30 @@ ApplicationWindow {
         LayoutMirroring.enabled: win.rightToLeft
         LayoutMirroring.childrenInherit: true
 
-        SessionsPane {
-            id: sessionsPane
-            visible: win.sidebarOpen
-            z: win.sidebarOver ? 5 : 0
-            width: Math.min(300, win.width - 40)
+        // HQ's rail, always there; the chats beside it while no page is open.
+        WorkspaceRail {
+            id: rail
+            z: 6
             anchors.top: parent.top
             anchors.bottom: parent.bottom
             anchors.left: parent.left
+            width: implicitWidth
+            onChatsAsked: win.showChats()
+            onOpened: {
+                if (win.sidebarOver)
+                    win.sidebarOpen = false
+                composer.forceActiveFocus()
+            }
+        }
+
+        SessionsPane {
+            id: sessionsPane
+            visible: win.sidebarOpen && !win.pageOpen
+            z: win.sidebarOver ? 5 : 0
+            width: Math.min(300, win.width - 40 - rail.width)
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            anchors.left: rail.right
             onOpened: {
                 if (win.sidebarOver)
                     win.sidebarOpen = false
@@ -713,7 +738,7 @@ ApplicationWindow {
         ColumnLayout {
             anchors.fill: parent
             anchors.margins: 16
-            anchors.leftMargin: win.sidebarOpen && !win.sidebarOver ? sessionsPane.width + 16 : 16
+            anchors.leftMargin: rail.width + (sessionsPane.visible && !win.sidebarOver ? sessionsPane.width + 16 : 16)
             spacing: 12
 
             RowLayout {

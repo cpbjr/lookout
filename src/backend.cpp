@@ -4729,11 +4729,21 @@ void Backend::readSettings() {
     m_chatsSort = sort == u"created" || sort == u"status" ? sort : QStringLiteral("updated");
     QStringList folded;
     for (const QJsonValue &v : settings.value("sidebar_folded").toArray())
-        if (QStringList{"places", "bots", "groups", "chats"}.contains(v.toString()) && !folded.contains(v.toString()))
+        if (QStringList{"bots", "groups", "chats"}.contains(v.toString()) && !folded.contains(v.toString()))
             folded << v.toString();
     if (folded != m_sidebarFolded) {
         m_sidebarFolded = folded;
         emit sidebarFoldedChanged();
+    }
+    if (settings.contains("rail_pins")) {
+        QStringList pins;
+        for (const QJsonValue &v : settings.value("rail_pins").toArray())
+            if (railPlaces().contains(v.toString()) && !pins.contains(v.toString()))
+                pins << v.toString();
+        if (pins != m_railPins) {
+            m_railPins = pins;
+            emit railPinsChanged();
+        }
     }
     m_readingSettings = true;
     m_projects.setSaved(settings.value("projects").toObject());
@@ -5237,6 +5247,7 @@ void Backend::writeSettings() {
         settings.remove("sidebar_folded");
     else
         settings.insert("sidebar_folded", QJsonArray::fromStringList(m_sidebarFolded));
+    settings.insert("rail_pins", QJsonArray::fromStringList(m_railPins));
     settings.insert("starmap_mode", m_starMap.mode());
     QDir().mkpath(QFileInfo(m_settingsPath).absolutePath());
     QSaveFile file(m_settingsPath);
@@ -9290,12 +9301,37 @@ void Backend::setChatsSort(const QString &sort) {
 }
 
 void Backend::toggleSidebarSection(const QString &section) {
-    if (!QStringList{"places", "bots", "groups", "chats"}.contains(section))
+    if (!QStringList{"bots", "groups", "chats"}.contains(section))
         return;
     if (!m_sidebarFolded.removeAll(section))
         m_sidebarFolded << section;
     writeSettings();
     emit sidebarFoldedChanged();
+}
+
+QStringList Backend::railPlaces() {
+    return {"kanban", "jobs", "artifacts", "tasks", "tiles", "briefs", "gbrain", "capabilities"};
+}
+
+void Backend::pinPlace(const QString &place, bool pinned) {
+    if (!railPlaces().contains(place) || pinned == m_railPins.contains(place))
+        return;
+    if (pinned)
+        m_railPins << place;
+    else
+        m_railPins.removeAll(place);
+    writeSettings();
+    emit railPinsChanged();
+}
+
+void Backend::movePin(const QString &place, int by) {
+    const qsizetype at = m_railPins.indexOf(place);
+    const qsizetype to = at + by;
+    if (at < 0 || to < 0 || to >= m_railPins.size())
+        return;
+    m_railPins.move(at, to);
+    writeSettings();
+    emit railPinsChanged();
 }
 
 QStringList Backend::chatStatusOrder() const {

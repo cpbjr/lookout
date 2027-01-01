@@ -21,7 +21,7 @@ Rectangle {
         backend.projects.selected
         return backend.projects.resolvedDefaultBot(backend.projects.selected)
     }
-    // The sidebar's sections fold away (kept in settings.json): the pages, the bots, the group chats and the chats.
+    // The sidebar's sections fold away (kept in settings.json): the bots, the group chats and the chats.
     function folded(section) { return backend.sidebarFolded.indexOf(section) >= 0 }
     component FoldHeading: AbstractButton {
         id: heading
@@ -161,7 +161,7 @@ Rectangle {
             }
         }
 
-        // The Chats side: places, bots and group chats, over every chat.
+        // The Chats side: bots and group chats, over every chat. The pages are on the rail beside it.
         Flickable {
             id: sideScroll
             objectName: "chatsSideScroll"
@@ -180,153 +180,6 @@ Rectangle {
             objectName: "chatsSide"
             width: sideScroll.width
             spacing: 8
-        FoldHeading {
-            objectName: "foldPlaces"
-            section: "places"
-            label: qsTr("Pages")
-        }
-        ColumnLayout {
-            objectName: "placesSection"
-            Layout.fillWidth: true
-            visible: !pane.folded("places")
-            spacing: 8
-        // HQ's places above the bots: Jobs, Kanban, Artifacts and Capabilities, for now.
-        ItemDelegate {
-            objectName: "jobsPlace"
-            Layout.fillWidth: true
-            highlighted: backend.jobs.shown
-            enabled: backend.status === "connected" || backend.jobs.total > 0
-            topPadding: 6
-            bottomPadding: 6
-            text: "🕑  " + qsTr("Jobs")
-            onClicked: {
-                const list = pane
-                backend.jobs.show()
-                list.opened()
-            }
-        }
-        // Briefs: what the scheduled jobs reported, with the runs not yet opened counted.
-        ItemDelegate {
-            objectName: "briefsPlace"
-            Layout.fillWidth: true
-            highlighted: backend.briefs.shown
-            enabled: backend.status === "connected" || backend.briefs.groups.length > 0
-            topPadding: 6
-            bottomPadding: 6
-            text: "📰  " + qsTr("Briefs") + (backend.briefs.unread > 0 ? "  ·  " + backend.briefs.unread : "")
-            onClicked: {
-                const list = pane
-                backend.briefs.show()
-                list.opened()
-            }
-        }
-        // GBrain: the bot's knowledge base, when the bot has HQ's GBrain add-on (as HQ 2 shows it).
-        ItemDelegate {
-            objectName: "gbrainPlace"
-            Layout.fillWidth: true
-            visible: backend.gbrain.available || backend.gbrain.shown
-            highlighted: backend.gbrain.shown
-            enabled: backend.status === "connected"
-            topPadding: 6
-            bottomPadding: 6
-            text: "🧠  " + qsTr("GBrain")
-            onClicked: {
-                const list = pane
-                backend.gbrain.show(backend.botProfile)
-                list.opened()
-            }
-        }
-        // Tasks and Goals, when the gateway has HQ's push add-on.
-        ItemDelegate {
-            objectName: "tasksPlace"
-            Layout.fillWidth: true
-            visible: backend.tasks.available
-            highlighted: backend.tasks.shown
-            topPadding: 6
-            bottomPadding: 6
-            text: "✓  " + qsTr("Tasks")
-            onClicked: {
-                const list = pane
-                backend.tasks.show()
-                list.opened()
-            }
-        }
-        // Kanban, when the gateway has its plugin.
-        ItemDelegate {
-            objectName: "kanbanPlace"
-            Layout.fillWidth: true
-            visible: backend.kanban.available
-            highlighted: backend.kanban.shown
-            topPadding: 6
-            bottomPadding: 6
-            text: "▦  " + qsTr("Kanban")
-            onClicked: {
-                const list = pane
-                backend.kanban.show()
-                list.opened()
-            }
-        }
-        // Tiles: the files, pictures and links you pinned, on pages of their own.
-        ItemDelegate {
-            objectName: "tilesPlace"
-            Layout.fillWidth: true
-            highlighted: backend.tiles.shown
-            topPadding: 6
-            bottomPadding: 6
-            text: "▣  " + qsTr("Tiles") + (backend.tiles.count > 0 ? "  " + backend.tiles.count : "")
-            onClicked: {
-                const list = pane
-                backend.tiles.show()
-                list.opened()
-            }
-        }
-        // What the bots made or shared, found in their recent chats.
-        ItemDelegate {
-            objectName: "artifactsPlace"
-            Layout.fillWidth: true
-            highlighted: backend.artifacts.shown
-            enabled: backend.status === "connected" || backend.artifacts.total > 0
-            topPadding: 6
-            bottomPadding: 6
-            text: "🗂  " + qsTr("Artifacts")
-            onClicked: {
-                const list = pane
-                backend.artifacts.show()
-                list.opened()
-            }
-        }
-        // What each bot can do: its skills, tools, connectors and plugins.
-        ItemDelegate {
-            objectName: "capabilitiesPlace"
-            Layout.fillWidth: true
-            highlighted: backend.capabilities.shown
-            enabled: backend.status === "connected"
-            topPadding: 6
-            bottomPadding: 6
-            text: "🧩  " + qsTr("Capabilities")
-            onClicked: {
-                const list = pane
-                backend.capabilities.show(backend.botProfile)
-                list.opened()
-            }
-        }
-        // The gateway, your bots' names and New Bot.
-        ItemDelegate {
-            objectName: "settingsPlace"
-            Layout.fillWidth: true
-            highlighted: backend.settings.shown
-            topPadding: 6
-            bottomPadding: 6
-            text: "⚙  " + qsTr("Settings")
-            onClicked: {
-                const list = pane
-                backend.settings.show()
-                list.opened()
-            }
-        }
-
-        }
-
         FoldHeading {
             objectName: "foldBots"
             section: "bots"

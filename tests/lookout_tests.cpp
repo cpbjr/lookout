@@ -146,6 +146,14 @@ QQuickItem *item(QQuickItem *from, const QString &name) {
     return nullptr;
 }
 
+// Opens a page from the rail's More, where a page that isn't pinned is.
+void openFromMore(QQuickWindow *window, const QString &key) {
+    QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "railMore"), "clicked"));
+    QTRY_VERIFY(item(window->contentItem(), "more-" + key) && item(window->contentItem(), "more-" + key)->isVisible());
+    QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "more-" + key), "clicked"));
+    QTRY_VERIFY(!item(window->contentItem(), "railMorePopup") || !item(window->contentItem(), "more-" + key) || !item(window->contentItem(), "more-" + key)->isVisible());
+}
+
 // A hyprctl that answers with response.json beside it and counts its calls.
 QString fakeHyprctl(const QString &directory) {
     const QString command = directory + "/hyprctl";
@@ -4410,7 +4418,7 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(window));
         backend.start(gateway.config(), gateway.password);
         QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
-        QMetaObject::invokeMethod(item(window->contentItem(), "briefsPlace"), "clicked");
+        openFromMore(window, "briefs");
         QTRY_VERIFY(item(window->contentItem(), "briefsView")->isVisible());
         QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Briefs"));
         QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "brief-0-0-0"), 5000);
@@ -4484,7 +4492,7 @@ private slots:
         QCOMPARE(item(window->contentItem(), "composer")->property("text").toString(),
                  QString::fromUtf8("Ask GBrain · Ana\nPlease link the GBrain sources you used."));
         // Save to GBrain, from GBrain's Facts: reviewed, kept Private unless shared.
-        QMetaObject::invokeMethod(item(window->contentItem(), "gbrainPlace"), "clicked");
+        openFromMore(window, "gbrain");
         QTRY_VERIFY(item(window->contentItem(), "gbrainView")->isVisible());
         backend.gbrain()->setScope("facts");
         QTRY_VERIFY(item(window->contentItem(), "gbrainAddFact")->isVisible());
@@ -4517,7 +4525,7 @@ private slots:
         QMetaObject::invokeMethod(item(window->contentItem(), "gbrainBack"), "clicked");
         QTRY_VERIFY(item(window->contentItem(), "gbrainList")->isVisible());
         // Opening Briefs leaves GBrain.
-        QMetaObject::invokeMethod(item(window->contentItem(), "briefsPlace"), "clicked");
+        openFromMore(window, "briefs");
         QTRY_VERIFY(!item(window->contentItem(), "gbrainView")->isVisible());
         QVERIFY(!backend.gbrain()->shown());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
@@ -9706,6 +9714,94 @@ private slots:
 
     // The sidebar's sections fold away and stay folded; the Chats list takes HQ's Group By and Sort By, with pinned
     // chats first under each.
+    // HQ's rail: Chats, then the pins (Kanban, Jobs and Files to start), More with every page and a pin for each,
+    // and Settings at the foot. A page hides the chats beside it; Chats brings them back.
+    void windowShowsHQsRail() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        const auto uninstall = qScopeGuard([&] { QCoreApplication::removeTranslator(&translator); });
+        Theme theme(dir.path());
+        QVERIFY(theme.icon("settings", Qt::red).startsWith("data:image/svg+xml;base64,"));
+        QVERIFY(QByteArray::fromBase64(theme.icon("settings", Qt::red).section(',', 1).toLatin1()).contains("#ff0000"));
+        QVERIFY(theme.icon("no-such-icon", Qt::red).isEmpty());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        Backend backend;
+        backend.setSettingsPath(dir.path() + "/settings.json");
+        QCOMPARE(backend.railPins(), (QStringList{"kanban", "jobs", "artifacts"}));
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(1200, 800);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+
+        auto *rail = item(window->contentItem(), "workspaceRail");
+        auto *pane = item(window->contentItem(), "sessionsPane");
+        QVERIFY(rail && rail->isVisible() && pane->isVisible());
+        QVERIFY(pane->x() >= rail->width());
+        QVERIFY(item(window->contentItem(), "railChats")->property("highlighted").toBool());
+        QVERIFY(item(window->contentItem(), "jobsPlace")->isVisible() && item(window->contentItem(), "artifactsPlace")->isVisible());
+        QVERIFY(!item(window->contentItem(), "briefsPlace"));
+        QVERIFY(item(window->contentItem(), "settingsPlace")->y() > item(window->contentItem(), "railMore")->y());
+
+        // A page takes the chats' place too; Chats closes it.
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "jobsPlace"), "clicked"));
+        QTRY_VERIFY(backend.jobs()->shown());
+        QTRY_VERIFY(!pane->isVisible());
+        QVERIFY(item(window->contentItem(), "jobsPlace")->property("highlighted").toBool());
+        QVERIFY(!item(window->contentItem(), "railChats")->property("highlighted").toBool());
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "railChats"), "clicked"));
+        QTRY_VERIFY(!backend.jobs()->shown() && pane->isVisible());
+
+        // More lists every page with a pin; pinned, Briefs joins the rail after Files and stays in settings.json.
+        openFromMore(window, "briefs");
+        QTRY_VERIFY(backend.briefs()->shown());
+        QVERIFY(item(window->contentItem(), "railMore")->property("highlighted").toBool());
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "railMore"), "clicked"));
+        QTRY_VERIFY(item(window->contentItem(), "morePin-briefs") && item(window->contentItem(), "morePin-briefs")->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "morePin-briefs"), "clicked"));
+        QTRY_COMPARE(backend.railPins(), (QStringList{"kanban", "jobs", "artifacts", "briefs"}));
+        QTRY_VERIFY(item(window->contentItem(), "briefsPlace"));
+        QVERIFY(item(window->contentItem(), "briefsPlace")->property("highlighted").toBool());
+        {
+            QFile settings(dir.path() + "/settings.json");
+            QVERIFY(settings.open(QIODevice::ReadOnly));
+            QCOMPARE(QJsonDocument::fromJson(settings.readAll()).object().value("rail_pins").toArray().size(), 4);
+        }
+        // Right-click: Move Up, Move Down and Unpin.
+        backend.movePin("briefs", -1);
+        QCOMPARE(backend.railPins(), (QStringList{"kanban", "jobs", "briefs", "artifacts"}));
+        backend.movePin("kanban", -1);
+        QCOMPARE(backend.railPins().first(), QString("kanban"));
+        backend.pinPlace("briefs", false);
+        QTRY_VERIFY(!item(window->contentItem(), "briefsPlace"));
+        // Unpinned, nothing comes back from settings on the next run.
+        backend.pinPlace("jobs", false);
+        Backend again;
+        again.setSettingsPath(dir.path() + "/settings.json");
+        QCOMPARE(again.railPins(), (QStringList{"kanban", "artifacts"}));
+
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "settingsPlace"), "clicked"));
+        QTRY_VERIFY(backend.settings()->shown() && !pane->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "railChats"), "clicked"));
+        QTRY_VERIFY(!backend.settings()->shown() && pane->isVisible());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
     void windowFoldsSidebarAndGroupsChats() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
@@ -9754,24 +9850,20 @@ private slots:
             return out;
         };
 
-        // Pages, Bots, Group chats and Chats each fold away, and stay folded in settings.json.
-        auto *places = item(window->contentItem(), "placesSection");
-        QVERIFY(places && places->isVisible());
-        QMetaObject::invokeMethod(item(window->contentItem(), "foldPlaces"), "clicked");
-        QTRY_VERIFY(!places->isVisible());
-        QVERIFY(!item(window->contentItem(), "jobsPlace")->isVisible());
+        // Bots, Group chats and Chats each fold away, and stay folded in settings.json. The pages are on the rail.
+        QVERIFY(!item(window->contentItem(), "placesSection"));
+        QVERIFY(item(window->contentItem(), "jobsPlace")->isVisible());
         QMetaObject::invokeMethod(item(window->contentItem(), "foldChats"), "clicked");
         QTRY_VERIFY(!item(window->contentItem(), "sessionList")->isVisible());
         QVERIFY(!item(window->contentItem(), "sessionSearch")->isVisible());
-        QCOMPARE(backend.sidebarFolded(), (QStringList{"places", "chats"}));
+        QCOMPARE(backend.sidebarFolded(), (QStringList{"chats"}));
         {
             QFile settings(dir.path() + "/settings.json");
             QVERIFY(settings.open(QIODevice::ReadOnly));
-            QCOMPARE(QJsonDocument::fromJson(settings.readAll()).object().value("sidebar_folded").toArray().size(), 2);
+            QCOMPARE(QJsonDocument::fromJson(settings.readAll()).object().value("sidebar_folded").toArray().size(), 1);
         }
         QMetaObject::invokeMethod(item(window->contentItem(), "foldChats"), "clicked");
-        QMetaObject::invokeMethod(item(window->contentItem(), "foldPlaces"), "clicked");
-        QTRY_VERIFY(places->isVisible() && item(window->contentItem(), "sessionList")->isVisible());
+        QTRY_VERIFY(item(window->contentItem(), "sessionList")->isVisible());
         QMetaObject::invokeMethod(item(window->contentItem(), "foldBots"), "clicked");
         QTRY_VERIFY(!item(window->contentItem(), "botsSection")->isVisible());
         QMetaObject::invokeMethod(item(window->contentItem(), "foldBots"), "clicked");
@@ -12497,7 +12589,7 @@ private slots:
         backend.start(gateway.config(), gateway.password);
         QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
         auto *view = item(window->contentItem(), "capabilitiesView");
-        QMetaObject::invokeMethod(item(window->contentItem(), "capabilitiesPlace"), "clicked");
+        openFromMore(window, "capabilities");
         QTRY_VERIFY(view->isVisible());
         QMetaObject::invokeMethod(item(window->contentItem(), "capabilitiesTab-tools"), "clicked");
         QTRY_COMPARE(backend.capabilities()->tab(), QString("tools"));
@@ -12580,7 +12672,7 @@ private slots:
         backend.start(gateway.config(), gateway.password);
         QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
         auto *view = item(window->contentItem(), "capabilitiesView");
-        QMetaObject::invokeMethod(item(window->contentItem(), "capabilitiesPlace"), "clicked");
+        openFromMore(window, "capabilities");
         QTRY_VERIFY(view->isVisible());
         QMetaObject::invokeMethod(item(window->contentItem(), "capabilitiesTab-connectors"), "clicked");
         QTRY_COMPARE(backend.capabilities()->tab(), QString("connectors"));
@@ -12676,7 +12768,7 @@ private slots:
 
         auto *view = item(window->contentItem(), "capabilitiesView");
         QVERIFY(view && !view->isVisible());
-        QMetaObject::invokeMethod(item(window->contentItem(), "capabilitiesPlace"), "clicked");
+        openFromMore(window, "capabilities");
         QTRY_VERIFY(view->isVisible());
         QCOMPARE(item(window->contentItem(), "botName")->property("text").toString(), QString("Capabilities"));
         QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "capabilityRow-0"), 5000);
@@ -12963,7 +13055,7 @@ private slots:
         backend.start(gateway.config(), gateway.password);
         QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
 
-        QMetaObject::invokeMethod(item(window->contentItem(), "capabilitiesPlace"), "clicked");
+        openFromMore(window, "capabilities");
         QTRY_VERIFY_WITH_TIMEOUT(item(window->contentItem(), "capabilityRow-0"), 5000);
         QPointer<QQuickItem> notice = item(window->contentItem(), "pageNotice");
         QVERIFY(notice);
@@ -20468,7 +20560,9 @@ private slots:
         backend.start(gateway.config(), gateway.password);
         QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
 
-        // Tasks shows in the chats list once the gateway has HQ's push add-on, and takes the chat's place.
+        // Tasks shows on the rail, once pinned, when the gateway has HQ's push add-on, and takes the chat's place.
+        backend.pinPlace("tasks", true);
+        QTRY_VERIFY(item(window->contentItem(), "tasksPlace"));
         auto *place = item(window->contentItem(), "tasksPlace");
         QTRY_VERIFY_WITH_TIMEOUT(place && place->isVisible(), 5000);
         auto *view = item(window->contentItem(), "tasksView");
@@ -20995,7 +21089,9 @@ private slots:
         backend.start(gateway.config(), gateway.password);
         QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
 
-        // Tiles is a place in the chats list; with nothing pinned it says how a tile is made.
+        // Tiles is a page on the rail, once pinned; with nothing pinned it says how a tile is made.
+        backend.pinPlace("tiles", true);
+        QTRY_VERIFY(item(window->contentItem(), "tilesPlace"));
         auto *place = item(window->contentItem(), "tilesPlace");
         QVERIFY(place && place->isVisible());
         QMetaObject::invokeMethod(place, "clicked");
@@ -21007,7 +21103,7 @@ private slots:
         backend.tiles()->pin({{"kind", "link"}, {"value", "https://example.com/q4"}, {"label", "Q4 report"}, {"profile", "default"}});
         QTRY_VERIFY(item(view, "tile-0"));
         QCOMPARE(item(view, "tileName-0")->property("text").toString(), QString("Q4 report"));
-        QCOMPARE(place->property("text").toString(), QString("▣  Tiles  1"));
+        QCOMPARE(place->property("text").toString(), QString("Tiles  ·  1"));
         QVERIFY(!item(view, "tilesEmpty")->isVisible());
         QCOMPARE(item(view, "tilesPage-main")->property("text").toString(), QString("Main  1"));
 
@@ -22691,7 +22787,7 @@ private slots:
 
         auto *view = item(window->contentItem(), "capabilitiesView");
         QVERIFY(view && !view->isVisible());
-        QMetaObject::invokeMethod(item(window->contentItem(), "capabilitiesPlace"), "clicked");
+        openFromMore(window, "capabilities");
         QTRY_VERIFY(view->isVisible());
         auto *tab = item(window->contentItem(), "capabilitiesTab-connect");
         QVERIFY(tab);

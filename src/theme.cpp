@@ -7,6 +7,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QByteArray>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -247,4 +248,20 @@ void Theme::styleReply(QObject *textDocument) const {
         return;
     ::styleReply(document, colors, 8);
     document->setProperty("lookoutStyled", key);
+}
+
+QString Theme::icon(const QString &name, const QColor &color) const {
+    const QString key = name + u' ' + color.name(QColor::HexArgb);
+    if (const auto found = m_icons.constFind(key); found != m_icons.constEnd())
+        return *found;
+    QFile file(QStringLiteral(":/icons/%1.svg").arg(name));
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    QByteArray svg = file.readAll();
+    svg.replace("currentColor", color.name(QColor::HexRgb).toLatin1());
+    if (color.alpha() < 255)
+        svg.replace("<svg", "<svg opacity=\"" + QByteArray::number(color.alphaF(), 'f', 3) + "\"");
+    const QString url = QStringLiteral("data:image/svg+xml;base64,") + QString::fromLatin1(svg.toBase64());
+    m_icons.insert(key, url);
+    return url;
 }

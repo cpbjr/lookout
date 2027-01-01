@@ -381,6 +381,8 @@ class Backend : public QObject {
     Q_PROPERTY(QString chatsSort READ chatsSort WRITE setChatsSort NOTIFY sessionsChanged)
     // The sidebar's sections folded away ("places", "bots", "groups", "chats"), kept in settings.json.
     Q_PROPERTY(QStringList sidebarFolded READ sidebarFolded NOTIFY sidebarFoldedChanged)
+    // HQ's rail: the pages pinned beside Chats, in order (kept in settings.json). Kanban, Jobs and Files to start, as HQ has.
+    Q_PROPERTY(QStringList railPins READ railPins NOTIFY railPinsChanged)
     // Only this bot's chats on the Chats side, or every bot's when empty.
     Q_PROPERTY(QString sessionBotFilter READ sessionBotFilter WRITE setSessionBotFilter NOTIFY sessionsChanged)
     // The chat in the window: its name, unless it's the bot's own chat.
@@ -715,6 +717,10 @@ public:
     // All N: every chat of this bot on the Chats side.
     Q_INVOKABLE void showBotChats();
     Q_INVOKABLE void toggleSidebarSection(const QString &section);
+    Q_INVOKABLE void pinPlace(const QString &place, bool pinned);
+    // Up (-1) or down (+1) among the pins.
+    Q_INVOKABLE void movePin(const QString &place, int by);
+    static QStringList railPlaces();
     // More › Color: a chat's swatch (HQ's 0 to 11; -1 for No Color), kept here and in HQ's sessions document.
     Q_INVOKABLE void setSessionColor(const QString &profile, const QString &id, int color);
     Q_INVOKABLE QStringList chatColorNames() const;
@@ -739,6 +745,7 @@ public:
     QString chatsSort() const { return chatsManual() ? QStringLiteral("manual") : m_chatsSort; }
     void setChatsSort(const QString &sort);
     QStringList sidebarFolded() const { return m_sidebarFolded; }
+    QStringList railPins() const { return m_railPins; }
     bool chatsManual() const;
     void setChatsManual(bool manual);
     void setGroupByProject(bool group);
@@ -833,6 +840,7 @@ public:
 signals:
     void chatTabsOnChanged();
     void sidebarFoldedChanged();
+    void railPinsChanged();
     // All N asks the window to show the Chats side.
     void botChatsAsked();
     void pipelineChanged();
@@ -1305,6 +1313,7 @@ private:
     QString m_chatsGroup = QStringLiteral("date");
     QString m_chatsSort = QStringLiteral("updated");
     QStringList m_sidebarFolded;
+    QStringList m_railPins{"kanban", "jobs", "artifacts"};
     // Coding chats' pull requests (coding.h), by "<profile>\n<id>"; the add-on that answers them may be missing.
     QHash<QString, Coding::PR> m_pullRequests;
     bool m_prUnsupported = false;

@@ -43,6 +43,8 @@ public:
 
     // Sets a reply drawn from Markdown in this theme: block gaps, accent links, code on a panel.
     Q_INVOKABLE void styleReply(QObject *textDocument) const;
+    // One of the Lucide icons Lookout carries (third_party/lucide), drawn in `color`: a data URL for an Image.
+    Q_INVOKABLE QString icon(const QString &name, const QColor &color) const;
 
 signals:
     void changed();
@@ -52,6 +54,7 @@ private:
     void reload();
     void refreshRounding();
 
+    mutable QHash<QString, QString> m_icons;
     QString m_directory;
     QHash<QString, QColor> m_colors;
     bool m_light = false;

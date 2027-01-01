@@ -1,6 +1,20 @@
 <RCC>
     <qresource prefix="/">
         <file alias="Main.qml">Main.qml</file>
+        <file alias="WorkspaceRail.qml">WorkspaceRail.qml</file>
+        <file alias="icons/alarm-clock.svg">../third_party/lucide/icons/alarm-clock.svg</file>
+        <file alias="icons/brain.svg">../third_party/lucide/icons/brain.svg</file>
+        <file alias="icons/ellipsis.svg">../third_party/lucide/icons/ellipsis.svg</file>
+        <file alias="icons/folder-open.svg">../third_party/lucide/icons/folder-open.svg</file>
+        <file alias="icons/layout-grid.svg">../third_party/lucide/icons/layout-grid.svg</file>
+        <file alias="icons/message-circle.svg">../third_party/lucide/icons/message-circle.svg</file>
+        <file alias="icons/newspaper.svg">../third_party/lucide/icons/newspaper.svg</file>
+        <file alias="icons/pin-off.svg">../third_party/lucide/icons/pin-off.svg</file>
+        <file alias="icons/pin.svg">../third_party/lucide/icons/pin.svg</file>
+        <file alias="icons/puzzle.svg">../third_party/lucide/icons/puzzle.svg</file>
+        <file alias="icons/settings.svg">../third_party/lucide/icons/settings.svg</file>
+        <file alias="icons/square-check-big.svg">../third_party/lucide/icons/square-check-big.svg</file>
+        <file alias="icons/square-kanban.svg">../third_party/lucide/icons/square-kanban.svg</file>
         <file alias="AccentButton.qml">AccentButton.qml</file>
         <file alias="PromptCard.qml">PromptCard.qml</file>
         <file alias="StepRun.qml">StepRun.qml</file>
