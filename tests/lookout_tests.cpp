@@ -1234,6 +1234,116 @@ private slots:
         QVERIFY(call("GET", "/api/host/spending").second.value("scope").toObject().value("month").toDouble() > 0.02);
     }
 
+    // Step 4c: one list of tasks and goals for you and your Bots, as HQ 2's host shares it: the Tasks page reads it as
+    // it reads HQ's add-on, and the Bot reads and changes it with tasks_list, tasks_add and tasks_update.
+    void ownBotsShareTasks() {
+        QTcpServer probe;
+        QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
+        const quint16 modelPort = probe.serverPort();
+        probe.close();
+        QProcess model;
+        model.start("python3", {QFINDTESTDATA("fixtures/gateways/fake-model.py"), "--port", QString::number(modelPort)});
+        QVERIFY(model.waitForStarted());
+        const auto cleanup = qScopeGuard([&] { model.kill(); model.waitForFinished(); });
+        QTRY_VERIFY_WITH_TIMEOUT([&] { QTcpSocket s; s.connectToHost(QHostAddress::LocalHost, modelPort); return s.waitForConnected(200); }(), 5000);
+        QTemporaryDir dir;
+        HostServer host(dir.path() + "/host");
+        MemorySecretStore hostSecrets;
+        host.setSecrets(&hostSecrets);
+        host.setBotsHome(dir.path() + "/Bots");
+        QString error;
+        QVERIFY2(host.start(0, &error), qPrintable(error));
+        host.store().saveBot({"default", "Lookout", "openai", QString("http://127.0.0.1:%1/v1").arg(modelPort), "fixture"});
+        Backend backend;
+        backend.start({"This computer", QUrl(QString("http://127.0.0.1:%1").arg(host.port())), "lookout"}, host.password());
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        TasksPage *page = backend.tasks();
+        QTRY_VERIFY_WITH_TIMEOUT(page->available(), 5000);
+        auto *messages = backend.messages();
+        const auto lastText = [&] { return messages->at(messages->count() - 1).text; };
+        const auto replied = [&] { return !backend.busy() && messages->count() > 0 && lastText().contains("The tool said"); };
+        const auto tasks = [&] { return host.store().taskDocs("task"); };
+        const auto byTitle = [&](const QString &title) {
+            for (const QJsonObject &t : host.store().taskDocs("task"))
+                if (t.value("title").toString() == title)
+                    return t;
+            return QJsonObject();
+        };
+        QNetworkAccessManager network;
+        const auto call = [&](const QByteArray &method, const QString &path, const QJsonObject &body = {}) {
+            QNetworkRequest request(QUrl(QString("http://127.0.0.1:%1%2").arg(host.port()).arg(path)));
+            request.setRawHeader("Authorization", "Bearer " + host.password().toLatin1());
+            request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+            QNetworkReply *reply = network.sendCustomRequest(request, method, body.isEmpty() ? QByteArray() : QJsonDocument(body).toJson());
+            QSignalSpy done(reply, &QNetworkReply::finished);
+            done.wait(5000);
+            const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            const QJsonObject answer = QJsonDocument::fromJson(reply->readAll()).object();
+            reply->deleteLater();
+            return std::make_pair(status, answer);
+        };
+
+        // The Bot adds one, with no card: it's your list, and the Bot offered first.
+        QVERIFY(backend.send("add a task please"));
+        QTRY_VERIFY_WITH_TIMEOUT(replied() && lastText().contains("success"), 10000);
+        QCOMPARE(backend.approvals()->count(), 0);
+        QCOMPARE(tasks().size(), 1);
+        QJsonObject milk = byTitle("Buy milk");
+        QCOMPARE(milk.value("created_by").toString(), QString("default"));
+        QCOMPARE(milk.value("who").toString(), QString("me"));
+        QCOMPARE(milk.value("chat").toObject().value("session_id").toString(), backend.chatId());
+        // The Tasks page shows it, and adds one of yours.
+        page->show();
+        QTRY_VERIFY_WITH_TIMEOUT(page->loaded(), 5000);
+        QVERIFY(std::any_of(page->book().tasks.cbegin(), page->book().tasks.cend(), [](const Todo::Task &t) { return t.title == "Buy milk"; }));
+        page->setView("inbox");
+        QTRY_VERIFY(QJsonDocument::fromVariant(page->groups()).toJson().contains("Buy milk"));
+        QVERIFY(page->addTask("Call mom"));
+        QTRY_COMPARE_WITH_TIMEOUT(tasks().size(), 2, 5000);
+        QCOMPARE(byTitle("Call mom").value("created_by").toString(), QString("you"));
+
+        // It keeps its own task true; yours is yours to change.
+        QVERIFY(backend.send("mark it ready"));
+        QTRY_VERIFY_WITH_TIMEOUT(replied() && lastText().contains("success"), 10000);
+        QCOMPARE(byTitle("Buy milk").value("status").toString(), QString("ready"));
+        QCOMPARE(byTitle("Buy milk").value("status_note").toString(), QString("Have a look"));
+        QVERIFY(backend.send("list the tasks"));
+        QTRY_VERIFY_WITH_TIMEOUT(replied() && lastText().contains("tasks"), 10000);
+        QVERIFY(QJsonDocument(host.store().rows(backend.chatId(), 50, 0, true)).toJson().contains("Call mom"));
+        QVERIFY(backend.send("finish call mom"));
+        QTRY_VERIFY_WITH_TIMEOUT(replied() && lastText().contains("isn't yours"), 10000);
+        QCOMPARE(byTitle("Call mom").value("status").toString(), QString("open"));
+
+        // As HQ's add-on answers: a change over one made meanwhile comes back to merge; since= says nothing changed.
+        const QJsonObject mom = byTitle("Call mom");
+        QCOMPARE(call("PATCH", "/api/plugins/hermes-hq-push/tasks/" + mom.value("id").toString(), {{"rev", 99}, {"title", "x"}}).first, 409);
+        const auto patched = call("PATCH", "/api/plugins/hermes-hq-push/tasks/" + mom.value("id").toString(), {{"rev", mom.value("rev")}, {"status", "done"}});
+        QCOMPARE(patched.first, 200);
+        QVERIFY(!patched.second.value("done_at").isNull());
+        const int rev = call("GET", "/api/plugins/hermes-hq-push/tasks").second.value("rev").toInt();
+        QVERIFY(call("GET", QString("/api/plugins/hermes-hq-push/tasks?since=%1").arg(rev)).second.value("unchanged").toBool());
+        // A goal, and a task in it let go when the goal goes.
+        const auto goal = call("POST", "/api/plugins/hermes-hq-push/goals", {{"title", "Run a 10K"}, {"milestones", QJsonArray{QJsonObject{{"title", "5K"}}}}});
+        QCOMPARE(goal.first, 200);
+        QCOMPARE(goal.second.value("milestones").toArray().first().toObject().value("id").toString().size(), 12);
+        QVERIFY(call("PATCH", "/api/plugins/hermes-hq-push/tasks/" + milk.value("id").toString(),
+                     {{"rev", byTitle("Buy milk").value("rev")}, {"goal", goal.second.value("id")}}).first == 200);
+        QCOMPARE(call("DELETE", "/api/plugins/hermes-hq-push/goals/" + goal.second.value("id").toString()).first, 200);
+        QVERIFY(byTitle("Buy milk").value("goal").isNull());
+
+        // After a web page in the chat, a change waits for your yes; a no changes nothing.
+        QVERIFY(backend.send("open a page"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.approvals()->count(), 1, 10000);
+        QVERIFY(backend.deny(backend.approvals()->items().first().number));
+        QTRY_VERIFY_WITH_TIMEOUT(replied(), 10000);
+        QVERIFY(backend.send("add a task please"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.approvals()->count(), 1, 10000);
+        QVERIFY(backend.approvals()->items().first().command.contains("Add a task: Buy milk"));
+        QVERIFY(backend.deny(backend.approvals()->items().first().number));
+        QTRY_VERIFY_WITH_TIMEOUT(replied(), 10000);
+        QCOMPARE(tasks().size(), 2);
+    }
+
     void ownBotsKeepNotesAndSkills() {
         QTcpServer probe;
         QVERIFY(probe.listen(QHostAddress::LocalHost, 0));

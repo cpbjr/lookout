@@ -99,7 +99,14 @@ Bot settings, never from a message. Requests expire after 30 minutes, and silenc
   (stopped, cut off, or uncounted) holding the next until you press Go On. A deleted Bot's spending counts for all,
   never for a new Bot with its name. Bots on This Computer › Spending shows today and this month, the limits and the
   prices; `/api/analytics/usage` answers the Usage page from the same rows. `ownBotsKeepSpendingLimits` covers it.
-- Next: Tasks and Tiles for these Bots, and backups, as upstream HQ has them now; making a skill from Lookout.
+- Step 4c's second part is in: Tasks and Goals, one list for you and all your Bots, as HQ 2's host shares it
+  (`host/hosttasks.cpp`, store version 9). The host answers as HQ's hermes-hq-push add-on does
+  (`/api/plugins/hermes-hq-push/status`, `/tasks`, `/goals`), so Lookout's Tasks page reads it unchanged: revisions,
+  `since=`, and a change over one made meanwhile coming back to merge. The Bot is told how the list works and uses
+  `tasks_list`, `tasks_add` (after you agree) and `tasks_update` on its own tasks only: one it made, one it was given,
+  one from its chat. After a web page in the chat, a change asks first. `ownBotsShareTasks` covers it.
+- Next: Tiles for these Bots and opening their files, and backups, as upstream HQ has them now; making a skill from
+  Lookout.
 
 ## Order of work
 

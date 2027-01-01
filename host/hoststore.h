@@ -95,7 +95,15 @@ public:
     QJsonObject analytics(int days, qint64 nowMs) const;
     static QString modelId(const QString &provider, const QString &model);
 
-    static constexpr int Version = 8;
+    // The shared list of tasks and goals (docs/own-bots.md, step 4c), each kept whole as the Tasks page reads it, and
+    // small documents such as the list's revision and sections.
+    QList<QJsonObject> taskDocs(const QString &kind) const; // "task" or "goal", oldest first
+    bool putTaskDoc(const QString &kind, const QJsonObject &doc);
+    bool removeTaskDoc(const QString &id);
+    QJsonObject document(const QString &name) const;
+    bool setDocument(const QString &name, const QJsonObject &value);
+
+    static constexpr int Version = 9;
 
 private:
     QString m_name;

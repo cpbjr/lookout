@@ -173,6 +173,21 @@ bool HostStore::open(const QString &file, QString *error) {
             }
         d.commit();
     }
+    if (version < 9) {
+        if (version == 8 && QFileInfo(file).size() > 0)
+            QFile::copy(file, file + QStringLiteral(".v8"));
+        d.transaction();
+        for (const QString &s : {QStringLiteral("CREATE TABLE IF NOT EXISTS taskdocs (id TEXT PRIMARY KEY, kind TEXT NOT NULL, data TEXT NOT NULL, "
+                                                "created INTEGER NOT NULL)"),
+                                 QStringLiteral("CREATE TABLE IF NOT EXISTS documents (name TEXT PRIMARY KEY, value TEXT NOT NULL)"),
+                                 QStringLiteral("PRAGMA user_version = 9")})
+            if (!q.exec(s)) {
+                *error = q.lastError().text();
+                d.rollback();
+                return false;
+            }
+        d.commit();
+    }
     // A request cut off when the host stopped may have been charged: it counts as unknown, never as free.
     q.exec(QStringLiteral("UPDATE spend SET source = 'unknown' WHERE source = 'pending'"));
     return true;
@@ -528,4 +543,48 @@ int HostStore::rowCount(const QString &chat) const {
     q.prepare(QStringLiteral("SELECT COUNT(*) FROM rows WHERE chat_id = ?"));
     q.addBindValue(chat);
     return q.exec() && q.next() ? q.value(0).toInt() : 0;
+}
+
+QList<QJsonObject> HostStore::taskDocs(const QString &kind) const {
+    QSqlQuery q(db());
+    q.prepare(QStringLiteral("SELECT data FROM taskdocs WHERE kind = ? ORDER BY created, rowid"));
+    q.addBindValue(kind);
+    QList<QJsonObject> out;
+    if (q.exec())
+        while (q.next())
+            out << QJsonDocument::fromJson(q.value(0).toString().toUtf8()).object();
+    return out;
+}
+
+bool HostStore::putTaskDoc(const QString &kind, const QJsonObject &doc) {
+    QSqlQuery q(db());
+    q.prepare(QStringLiteral("INSERT INTO taskdocs (id, kind, data, created) VALUES (?, ?, ?, ?) "
+                             "ON CONFLICT(id) DO UPDATE SET data = excluded.data"));
+    q.addBindValue(doc.value("id").toString());
+    q.addBindValue(kind);
+    q.addBindValue(QString::fromUtf8(QJsonDocument(doc).toJson(QJsonDocument::Compact)));
+    q.addBindValue(QDateTime::currentMSecsSinceEpoch());
+    return q.exec();
+}
+
+bool HostStore::removeTaskDoc(const QString &id) {
+    QSqlQuery q(db());
+    q.prepare(QStringLiteral("DELETE FROM taskdocs WHERE id = ?"));
+    q.addBindValue(id);
+    return q.exec() && q.numRowsAffected() > 0;
+}
+
+QJsonObject HostStore::document(const QString &name) const {
+    QSqlQuery q(db());
+    q.prepare(QStringLiteral("SELECT value FROM documents WHERE name = ?"));
+    q.addBindValue(name);
+    return q.exec() && q.next() ? QJsonDocument::fromJson(q.value(0).toString().toUtf8()).object() : QJsonObject();
+}
+
+bool HostStore::setDocument(const QString &name, const QJsonObject &value) {
+    QSqlQuery q(db());
+    q.prepare(QStringLiteral("INSERT OR REPLACE INTO documents (name, value) VALUES (?, ?)"));
+    q.addBindValue(name);
+    q.addBindValue(QString::fromUtf8(QJsonDocument(value).toJson(QJsonDocument::Compact)));
+    return q.exec();
 }

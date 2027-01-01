@@ -47,7 +47,24 @@ QJsonArray definitions() {
                  {{"name", text(QStringLiteral("The skill's name."))}}, {"name"}),
             tool(QStringLiteral("read_skill_file"), QStringLiteral("Read one file of a skill."),
                  {{"name", text(QStringLiteral("The skill's name."))}, {"path", text(QStringLiteral("The file, relative to the skill's folder."))}},
-                 {"name", "path"})};
+                 {"name", "path"}),
+            tool(QStringLiteral("tasks_list"), QStringLiteral("List the tasks you share with the person, not done ones unless asked."),
+                 {{"include_done", QJsonObject{{"type", "boolean"}, {"description", QStringLiteral("Also list done tasks.")}}}}, {}),
+            tool(QStringLiteral("tasks_add"), QStringLiteral("Add a task to the list you share with the person, once they agree."),
+                 {{"title", text(QStringLiteral("What to do, in a few words."))},
+                  {"notes", text(QStringLiteral("More about it, if needed."))},
+                  {"who", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"me", "bot"}},
+                                      {"description", QStringLiteral("\"me\" for the person's task, \"bot\" for yours.")}}},
+                  {"due", text(QStringLiteral("When it's due, as 2028-06-04 or 2028-06-04T17:00."))}},
+                 {"title"}),
+            tool(QStringLiteral("tasks_update"), QStringLiteral("Change one of your tasks: its status, a short note about it, its title, notes or due date."),
+                 {{"id", text(QStringLiteral("The task's id, from tasks_list."))},
+                  {"status", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"open", "working", "ready", "needs_you", "done"}}}},
+                  {"status_note", text(QStringLiteral("A few words on where it stands, or the question for the person."))},
+                  {"title", text(QStringLiteral("A new title."))},
+                  {"notes", text(QStringLiteral("New notes."))},
+                  {"due", text(QStringLiteral("A new due date."))}},
+                 {"id"})};
 }
 
 QJsonArray anthropic(const QJsonArray &openai) {
@@ -66,6 +83,10 @@ QString context(const QString &name, const QJsonObject &args) {
         return args.value("text").toString().left(300);
     if (name == u"use_skill")
         return args.value("name").toString().left(300);
+    if (name == u"tasks_add" || name == u"tasks_update")
+        return (args.value("title").toString().isEmpty() ? args.value("status").toString() : args.value("title").toString()).left(300);
+    if (name == u"tasks_list")
+        return QString();
     if (name == u"read_skill_file")
         return args.value("name").toString().left(100) + u'/' + args.value("path").toString().left(200);
     if (name == u"run_command")

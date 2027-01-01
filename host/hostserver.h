@@ -131,6 +131,13 @@ private:
     void endSpend(qint64 id, const ModelRun::Usage &usage, double cost, SpendEnd how);
     void spendingHttp(QTcpSocket *socket, const QByteArray &method, const QString &path, const QUrlQuery &query, const QJsonObject &json);
     QHash<qint64, QString> m_pendingSpend; // requests not yet counted, by Bot
+    // Tasks (hosttasks.cpp): HQ's hermes-hq-push tasks and goals, and the Bots' tasks_ tools.
+    void tasksHttp(QTcpSocket *socket, const QByteArray &method, const QString &path, const QUrlQuery &query, const QJsonObject &json);
+    bool taskTool(const QString &chat, const QString &name, const QJsonObject &args, std::function<void(const QJsonObject &result)> done);
+    QString taskWords() const;
+    int taskRev() const;
+    void bumpTasks();
+    std::optional<QJsonObject> findTaskDoc(const QString &kind, const QString &id) const;
     void notesHttp(QTcpSocket *socket, const QByteArray &method, const QUrlQuery &query, const QJsonObject &json);
     void skillsHttp(QTcpSocket *socket, const QByteArray &method, const QString &path, const QUrlQuery &query);
     QString m_skillsHome;

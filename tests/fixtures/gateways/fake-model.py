@@ -14,6 +14,7 @@
 """
 import argparse
 import json
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,7 +28,13 @@ TOOL_ASKS = [('write a note', 'write_file', {'path': 'note.txt', 'content': 'Hel
              ('remember that', 'remember', {'text': 'Likes short answers'}),
              ('forget that', 'forget', {'text': 'Likes short answers'}),
              ('use the haiku skill', 'use_skill', {'name': 'haiku'}),
-             ('open a page', 'fetch_url', {'url': 'http://127.0.0.1:9/page'})]
+             ('open a page', 'fetch_url', {'url': 'http://127.0.0.1:9/page'}),
+             ('add a task', 'tasks_add', {'title': 'Buy milk', 'who': 'me'}),
+             ('list the tasks', 'tasks_list', {})]
+# Changing a task takes its id from what a tool said earlier in the chat: "mark it ready" the first task seen,
+# "finish call mom" the one called Call mom.
+TASK_CHANGES = [('mark it ready', None, {'status': 'ready', 'status_note': 'Have a look'}),
+                ('finish call mom', 'Call mom', {'status': 'done'})]
 LOCK = threading.Lock()
 
 
@@ -78,6 +85,13 @@ class Handler(BaseHTTPRequestHandler):
             for words, name, args in TOOL_ASKS:
                 if words in (last or ''):
                     call = (name, args)
+            said = json.dumps(messages)
+            for words, title, args in TASK_CHANGES:
+                if words in (last or ''):
+                    pattern = (r'\\"id\\":\s*\\"([0-9a-f]{32})\\"' if title is None else
+                               r'\\"id\\":\s*\\"([0-9a-f]{32})\\"[^}]*?\\"title\\":\s*\\"' + re.escape(title) + r'\\"')
+                    found = re.search(pattern, said)
+                    call = ('tasks_update', dict(args, id=found.group(1) if found else 'none'))
         if result is not None:
             text = f'Done. The tool said: {result[:80]}'
         else:

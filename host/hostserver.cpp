@@ -304,6 +304,8 @@ void HostServer::http(QTcpSocket *socket, const QByteArray &method, const QStrin
     }
     if (path.startsWith(u"/api/cron/"))
         return cron(socket, method, path, query, json);
+    if (path.startsWith(u"/api/plugins/hermes-hq-push/"))
+        return tasksHttp(socket, method, path, query, json);
     if (path == u"/api/host/spending" || path == u"/api/analytics/usage")
         return spendingHttp(socket, method, path, query, json);
     if (path == u"/api/host/notes")
