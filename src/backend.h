@@ -371,6 +371,12 @@ class Backend : public QObject {
     Q_PROPERTY(bool groupByProject READ groupByProject WRITE setGroupByProject NOTIFY sessionsChanged)
     // Sort Chats By › Manual: the chats in your own order (HQ's chatOrder), else Recent Activity.
     Q_PROPERTY(bool chatsManual READ chatsManual WRITE setChatsManual NOTIFY sessionsChanged)
+    // HQ's Group By and Sort By for the Chats list: "date", "bot", "project", "status" or "flat"; "updated", "created",
+    // "status" or "manual".
+    Q_PROPERTY(QString chatsGroup READ chatsGroup WRITE setChatsGroup NOTIFY sessionsChanged)
+    Q_PROPERTY(QString chatsSort READ chatsSort WRITE setChatsSort NOTIFY sessionsChanged)
+    // The sidebar's sections folded away ("places", "bots", "groups", "chats"), kept in settings.json.
+    Q_PROPERTY(QStringList sidebarFolded READ sidebarFolded NOTIFY sidebarFoldedChanged)
     // Only this bot's chats on the Chats side, or every bot's when empty.
     Q_PROPERTY(QString sessionBotFilter READ sessionBotFilter WRITE setSessionBotFilter NOTIFY sessionsChanged)
     // The chat in the window: its name, unless it's the bot's own chat.
@@ -704,6 +710,7 @@ public:
     Q_INVOKABLE bool nextChatTab(int step);
     // All N: every chat of this bot on the Chats side.
     Q_INVOKABLE void showBotChats();
+    Q_INVOKABLE void toggleSidebarSection(const QString &section);
     // More › Color: a chat's swatch (HQ's 0 to 11; -1 for No Color), kept here and in HQ's sessions document.
     Q_INVOKABLE void setSessionColor(const QString &profile, const QString &id, int color);
     Q_INVOKABLE QStringList chatColorNames() const;
@@ -722,7 +729,12 @@ public:
     Q_INVOKABLE bool branchFrom(int key);
     bool showArchived() const { return m_showArchived; }
     void setShowArchived(bool show);
-    bool groupByProject() const { return m_groupByProject; }
+    bool groupByProject() const { return m_chatsGroup == u"project"; }
+    QString chatsGroup() const { return m_chatsGroup; }
+    void setChatsGroup(const QString &group);
+    QString chatsSort() const { return chatsManual() ? QStringLiteral("manual") : m_chatsSort; }
+    void setChatsSort(const QString &sort);
+    QStringList sidebarFolded() const { return m_sidebarFolded; }
     bool chatsManual() const;
     void setChatsManual(bool manual);
     void setGroupByProject(bool group);
@@ -814,6 +826,7 @@ public:
 
 signals:
     void chatTabsOnChanged();
+    void sidebarFoldedChanged();
     // All N asks the window to show the Chats side.
     void botChatsAsked();
     void pipelineChanged();
@@ -985,6 +998,8 @@ private:
     QSet<QString> m_tabUnread;
     bool m_chatTabsOn = true;
     void paintChatTabs();
+    QStringList chatStatusOrder() const;
+    QString chatStatusWords(const Sessions::Row &row) const;
     void leaveWhileBusy();
     // A stop was asked for: this turn's frames are dropped until it ends (HQ's spec 04, §5.1).
     bool m_interrupted = false;
@@ -1279,7 +1294,11 @@ private:
     void refreshBots(const QString &renamedFrom = {}, const QString &renamedTo = {});
     // Sets the session list from what is already loaded: projects, sort, pins and kept chats applied.
     void paintSessions();
-    bool m_groupByProject = false;
+    // The Chats list's Group By (HQ's date, bot, project, status, and Flat list) and Sort By (updated, created, status;
+    // Manual is kept with the chat order), and the sidebar sections folded away.
+    QString m_chatsGroup = QStringLiteral("date");
+    QString m_chatsSort = QStringLiteral("updated");
+    QStringList m_sidebarFolded;
     // Coding chats' pull requests (coding.h), by "<profile>\n<id>"; the add-on that answers them may be missing.
     QHash<QString, Coding::PR> m_pullRequests;
     bool m_prUnsupported = false;

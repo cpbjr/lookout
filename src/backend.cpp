@@ -1016,27 +1016,35 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     m_sync.add({QStringLiteral("sessions"), [this] {
                     QJsonObject doc = m_projects.syncDocument(m_sessionsSynced);
                     const QString remote = m_sessionsSynced.value("groupBy").toString();
-                    if (m_groupByProject)
-                        doc.insert("groupBy", QStringLiteral("project"));
-                    else if (remote.isEmpty() || remote == u"project")
+                    // Flat List is this computer's own, as HQ keeps it; the document keeps its grouping then.
+                    if (m_chatsGroup != u"flat")
+                        doc.insert("groupBy", m_chatsGroup);
+                    else if (remote.isEmpty())
                         doc.insert("groupBy", QStringLiteral("date"));
                     doc.insert("colors", chatColors());
                     if (const QStringList order = chatOrder(); !order.isEmpty() || doc.contains("chatOrder"))
                         doc.insert("chatOrder", QJsonArray::fromStringList(order));
                     // HQ's Sort By: Manual is HQ's "manual"; HQ's other sorts read here as Recent Activity.
                     const QString sort = m_sessionsSynced.value("sortBy").toString();
-                    if (chatsManual())
-                        doc.insert("sortBy", QStringLiteral("manual"));
-                    else if (sort.isEmpty() || sort == u"manual")
-                        doc.insert("sortBy", QStringLiteral("updated"));
+                    const QString mine = chatsSort();
+                    if (mine != u"updated" || sort.isEmpty() || sort == u"manual" || sort == u"created" || sort == u"status")
+                        doc.insert("sortBy", mine);
                     return QJsonValue(doc);
                 },
                 [this](const QJsonValue &data, GatewaySync::Merge merge, const QJsonValue &) {
                     m_sessionsSynced = data.toObject();
                     m_adoptingSessions = true;
                     m_projects.adoptSynced(m_sessionsSynced, int(merge));
-                    if (merge != GatewaySync::Merge::Rebase && m_sessionsSynced.value("groupBy").isString())
-                        setGroupByProject(m_sessionsSynced.value("groupBy").toString() == u"project");
+                    if (merge != GatewaySync::Merge::Rebase && m_sessionsSynced.value("groupBy").isString()) {
+                        const QString group = m_sessionsSynced.value("groupBy").toString();
+                        if (m_chatsGroup != u"flat" || group != u"date")
+                            setChatsGroup(group);
+                    }
+                    if (merge != GatewaySync::Merge::Rebase) {
+                        const QString sort = m_sessionsSynced.value("sortBy").toString();
+                        if (sort == u"updated" || sort == u"created" || sort == u"status")
+                            m_chatsSort = sort;
+                    }
                     // Colours as HQ merges them: a rebase takes only those set elsewhere meanwhile; a first contact
                     // adds the gateway's to this computer's; a replace takes the gateway's.
                     QJsonObject colors = merge == GatewaySync::Merge::Replace ? QJsonObject() : chatColors();
@@ -1065,7 +1073,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
                     m_adoptingSessions = false;
                 },
                 [this](const QJsonValue &) {
-                    return !m_projects.hasSyncedChoices() && !m_groupByProject && chatColors().isEmpty() && !chatsManual()
+                    return !m_projects.hasSyncedChoices() && m_chatsGroup == u"date" && m_chatsSort == u"updated" && chatColors().isEmpty() && !chatsManual()
                         && chatOrder().isEmpty()
                         && m_sessionsSynced.isEmpty();
                 }});
@@ -1446,7 +1454,7 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
         emit sessionsChanged();
     });
     connect(&m_projects, &ProjectList::changed, this, [this] {
-        if (m_sessionQuery.isEmpty() && (!m_projects.selected().isEmpty() || m_groupByProject || m_projects.anyKeepChats()))
+        if (m_sessionQuery.isEmpty() && (!m_projects.selected().isEmpty() || groupByProject() || m_projects.anyKeepChats()))
             paintSessions();
     });
     connect(&m_projects, &ProjectList::settingsChanged, this, [this] {
@@ -1638,8 +1646,15 @@ Backend::Backend(SecretStore *secrets, Notifier *notifier, QObject *parent)
     // notification too.
     // The strip follows the chat on show, a reply starting or ending, and what waits on you.
     connect(this, &Backend::chatChanged, this, &Backend::paintChatTabs);
-    connect(this, &Backend::busyChanged, this, &Backend::paintChatTabs);
-    connect(&m_approvals, &ApprovalModel::countChanged, this, [this] { QMetaObject::invokeMethod(this, &Backend::paintChatTabs, Qt::QueuedConnection); });
+    // By Status moves a chat when it starts working, waits on you or finishes.
+    const auto repaint = [this] {
+        if (m_chatsGroup == u"status" || m_chatsSort == u"status")
+            paintSessions();
+        else
+            paintChatTabs();
+    };
+    connect(this, &Backend::busyChanged, this, repaint);
+    connect(&m_approvals, &ApprovalModel::countChanged, this, [this, repaint] { QMetaObject::invokeMethod(this, repaint, Qt::QueuedConnection); });
     connect(&m_approvals, &QAbstractItemModel::rowsAboutToBeRemoved, this, [this](const QModelIndex &, int first, int last) {
         for (int row = first; m_notifier && row <= last; ++row)
             m_notifier->clear(QStringLiteral("approval:%1").arg(m_approvals[row].number));
@@ -2976,8 +2991,12 @@ void Backend::onEvent(const QString &type, const QString &sessionId, const QJson
             away.working = true;
         if (was && !away.working)
             m_tabUnread.insert(away.profile + u'\n' + away.id);
-        if (was != away.working)
-            paintChatTabs();
+        if (was != away.working) {
+            if (m_chatsGroup == u"status" || m_chatsSort == u"status")
+                paintSessions();
+            else
+                paintChatTabs();
+        }
     }
     if (!sessionId.isEmpty() && sessionId != m_sessionId && threadEvent(type, sessionId, payload))
         return; // a thread's reply, running beside this chat
@@ -4521,9 +4540,21 @@ void Backend::readSettings() {
         m_sendMode = mode;
         emit sendModeChanged();
     }
-    const bool grouped = settings.value("group_by_project").toBool();
-    const bool groupingMoved = grouped != m_groupByProject;
-    m_groupByProject = grouped;
+    QString group = settings.value("chats_group").toString();
+    if (!QStringList{"date", "bot", "project", "status", "flat"}.contains(group))
+        group = settings.value("group_by_project").toBool() ? QStringLiteral("project") : QStringLiteral("date");
+    const bool groupingMoved = group != m_chatsGroup;
+    m_chatsGroup = group;
+    const QString sort = settings.value("chats_sort").toString();
+    m_chatsSort = sort == u"created" || sort == u"status" ? sort : QStringLiteral("updated");
+    QStringList folded;
+    for (const QJsonValue &v : settings.value("sidebar_folded").toArray())
+        if (QStringList{"places", "bots", "groups", "chats"}.contains(v.toString()) && !folded.contains(v.toString()))
+            folded << v.toString();
+    if (folded != m_sidebarFolded) {
+        m_sidebarFolded = folded;
+        emit sidebarFoldedChanged();
+    }
     m_readingSettings = true;
     m_projects.setSaved(settings.value("projects").toObject());
     m_botOrders = settings.value("bot_orders").toObject();
@@ -5019,7 +5050,13 @@ void Backend::writeSettings() {
         settings.remove("terminal");
     else
         settings.insert("terminal", terminal);
-    settings.insert("group_by_project", m_groupByProject);
+    settings.insert("group_by_project", groupByProject());
+    settings.insert("chats_group", m_chatsGroup);
+    settings.insert("chats_sort", m_chatsSort);
+    if (m_sidebarFolded.isEmpty())
+        settings.remove("sidebar_folded");
+    else
+        settings.insert("sidebar_folded", QJsonArray::fromStringList(m_sidebarFolded));
     settings.insert("starmap_mode", m_starMap.mode());
     QDir().mkpath(QFileInfo(m_settingsPath).absolutePath());
     QSaveFile file(m_settingsPath);
@@ -7117,7 +7154,7 @@ void Backend::paintSessions() {
             listed.erase(std::remove_if(listed.begin(), listed.end(), [this](const Sessions::Row &row) {
                 return m_projects.keepChatOf(row.profile, row.id);
             }), listed.end());
-            if (m_groupByProject) {
+            if (groupByProject()) {
                 const QString home = tr("Home");
                 // One group per project folder. Where two would read the same (two folders of one name, or a
                 // project called Home), each such project's heading adds its folder.
@@ -7159,6 +7196,24 @@ void Backend::paintSessions() {
                     return Projects::lessByLabel(a, b);
                 });
             }
+            // Date headings follow the last activity, so another order draws the chats in one run, as HQ's Recent.
+            if (m_chatsGroup == u"flat" || (m_chatsGroup == u"date" && m_chatsSort != u"updated" && !chatsManual())) {
+                flat = true;
+            } else if (m_chatsGroup == u"bot") {
+                // By Bot: each bot's chats under its name, in the Bots list's order.
+                for (const Sessions::Row &row : std::as_const(listed))
+                    if (!row.archived && !row.hit)
+                        groupOf.insert(row.profile + '\n' + row.id, m_botNames.value(row.profile, row.profile));
+                for (const BotModel::Bot &bot : m_botModel.bots())
+                    if (!groupOrder.contains(bot.name))
+                        groupOrder << bot.name;
+            } else if (m_chatsGroup == u"status") {
+                // By Status: Needs You, Working, Unread, then the rest, as HQ's list groups them.
+                for (const Sessions::Row &row : std::as_const(listed))
+                    if (!row.archived && !row.hit)
+                        groupOf.insert(row.profile + '\n' + row.id, chatStatusWords(row));
+                groupOrder = chatStatusOrder();
+            }
         } else if (selected != Projects::HomeKey && m_projects.sort(selected) == QLatin1String("newest")) {
             flat = true;
         } else if (selected != Projects::HomeKey && m_projects.sort(selected) == QLatin1String("status")) {
@@ -7169,8 +7224,17 @@ void Backend::paintSessions() {
                           Coding::title(Coding::Bucket::Active), Coding::title(Coding::Bucket::Done)};
         }
         m_sessionModel.setChatOrder(chatsManual() ? std::optional<QStringList>(chatOrder()) : std::nullopt);
+        {
+            // Sort By › Created or Status; Updated is the model's own.
+            QHash<QString, int> rank;
+            if (m_chatsSort == u"status")
+                for (const Sessions::Row &row : std::as_const(listed))
+                    rank.insert(row.profile + u'\n' + row.id, int(chatStatusOrder().indexOf(chatStatusWords(row))));
+            m_sessionModel.setSort(m_chatsSort == u"created" ? SessionModel::Sort::Created
+                                   : m_chatsSort == u"status" ? SessionModel::Sort::Status : SessionModel::Sort::Updated, rank);
+        }
         m_sessionModel.set(listed, m_botNames, current, QDateTime::currentDateTime(), groupOf, groupOrder, flat,
-                           m_expandedGroups, m_groupByProject && selected.isEmpty() ? 5 : 0);
+                           m_expandedGroups, groupByProject() && selected.isEmpty() ? 5 : 0);
         paintChatTabs();
         return;
     }
@@ -7644,10 +7708,16 @@ void Backend::setShowArchived(bool show) {
 }
 
 void Backend::setGroupByProject(bool group) {
-    if (group == m_groupByProject)
+    if (group == groupByProject())
         return;
-    m_groupByProject = group;
-    if (!group)
+    setChatsGroup(group ? QStringLiteral("project") : QStringLiteral("date"));
+}
+
+void Backend::setChatsGroup(const QString &group) {
+    if (group == m_chatsGroup || !QStringList{"date", "bot", "project", "status", "flat"}.contains(group))
+        return;
+    m_chatsGroup = group;
+    if (group != u"project")
         m_expandedGroups.clear();
     if (!m_adoptingSessions)
         m_sync.changed(QStringLiteral("sessions"));
@@ -7670,7 +7740,7 @@ void Backend::setSessionBotFilter(const QString &profile) {
 }
 
 void Backend::showMoreInGroup(const QString &group) {
-    if (group.isEmpty() || !m_groupByProject || !m_projects.selected().isEmpty() || !m_sessionQuery.isEmpty())
+    if (group.isEmpty() || !groupByProject() || !m_projects.selected().isEmpty() || !m_sessionQuery.isEmpty())
         return;
     if (m_expandedGroups.contains(group))
         return;
@@ -9020,4 +9090,51 @@ bool Backend::nextChatTab(int step) {
 void Backend::showBotChats() {
     setSessionBotFilter(m_profile.isEmpty() ? QStringLiteral("default") : m_profile);
     emit botChatsAsked();
+}
+
+void Backend::setChatsSort(const QString &sort) {
+    if (sort == chatsSort() || !QStringList{"updated", "created", "status", "manual"}.contains(sort))
+        return;
+    if (sort == u"manual") {
+        setChatsManual(true);
+    } else {
+        m_chatsSort = sort;
+        if (chatsManual())
+            setChatsManual(false);
+        if (!m_adoptingSessions)
+            m_sync.changed(QStringLiteral("sessions"));
+        writeSettings();
+        paintSessions();
+    }
+    emit sessionsChanged();
+}
+
+void Backend::toggleSidebarSection(const QString &section) {
+    if (!QStringList{"places", "bots", "groups", "chats"}.contains(section))
+        return;
+    if (!m_sidebarFolded.removeAll(section))
+        m_sidebarFolded << section;
+    writeSettings();
+    emit sidebarFoldedChanged();
+}
+
+QStringList Backend::chatStatusOrder() const {
+    return {tr("Needs you"), tr("Working"), tr("Unread"), tr("Idle")};
+}
+
+QString Backend::chatStatusWords(const Sessions::Row &row) const {
+    const QString profile = row.profile.isEmpty() ? QStringLiteral("default") : row.profile;
+    const bool here = profile == (m_profile.isEmpty() ? QStringLiteral("default") : m_profile) && row.id == m_storedId;
+    for (const ApprovalModel::Approval &a : m_approvals.items())
+        if ((here && !m_sessionId.isEmpty() && a.sessionId == m_sessionId)
+            || (m_away.contains(a.sessionId) && m_away.value(a.sessionId).profile == profile && m_away.value(a.sessionId).id == row.id))
+            return tr("Needs you");
+    if (here && m_busy)
+        return tr("Working");
+    for (const Away &away : std::as_const(m_away))
+        if (away.working && away.profile == profile && away.id == row.id)
+            return tr("Working");
+    if (!here && (row.unread || m_tabUnread.contains(profile + u'\n' + row.id)))
+        return tr("Unread");
+    return tr("Idle");
 }

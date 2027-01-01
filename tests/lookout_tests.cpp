@@ -9542,6 +9542,117 @@ private slots:
         QCOMPARE(ChatTabs::tooltip(chats[8]), QString("c8\nUnread"));
     }
 
+    // The sidebar's sections fold away and stay folded; the Chats list takes HQ's Group By and Sort By, with pinned
+    // chats first under each.
+    void windowFoldsSidebarAndGroupsChats() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        const auto uninstall = qScopeGuard([&] { QCoreApplication::removeTranslator(&translator); });
+        Theme theme(dir.path());
+        Gateway gateway;
+        QVERIFY(gateway.running());
+        const double now = double(QDateTime::currentSecsSinceEpoch());
+        const auto chat = [&](const QString &title, double ago, double started, const QString &profile = "default") {
+            return QJsonObject{{"title", title}, {"profile", profile}, {"last_active", now - ago}, {"started", now - started},
+                               {"messages", QJsonArray{QJsonObject{{"role", "user"}, {"content", "About " + title}}}}};
+        };
+        QJsonObject ink = chat("Ink samples", 120, 100);
+        ink.insert("unread", true);
+        QJsonObject plan = chat("Launch plan", 30, 9000);
+        plan.insert("pinned", true);
+        gateway.post("/__fixture/chats", {{"paper", chat("Paper stock", 60, 5000)}, {"ink", ink}, {"plan", plan},
+                                          {"garden", chat("Shade garden", 90, 50, "research")}});
+        Backend backend;
+        backend.setSettingsPath(dir.path() + "/settings.json");
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("gateway", new MediaProvider(&backend));
+        engine.addImageProvider("head", new HeadProvider);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start(gateway.config(), gateway.password);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.sessions()->count(), 4, 5000);
+        auto *model = qobject_cast<QAbstractItemModel *>(backend.sessions());
+        const int sectionRole = model->roleNames().key("section"), idRole = model->roleNames().key("sessionId");
+        const auto drawn = [&] {
+            QStringList out;
+            for (int i = 0; i < model->rowCount(); ++i)
+                out << model->data(model->index(i, 0), sectionRole).toString() + ":" + model->data(model->index(i, 0), idRole).toString();
+            return out;
+        };
+
+        // Pages, Bots, Group chats and Chats each fold away, and stay folded in settings.json.
+        auto *places = item(window->contentItem(), "placesSection");
+        QVERIFY(places && places->isVisible());
+        QMetaObject::invokeMethod(item(window->contentItem(), "foldPlaces"), "clicked");
+        QTRY_VERIFY(!places->isVisible());
+        QVERIFY(!item(window->contentItem(), "jobsPlace")->isVisible());
+        QMetaObject::invokeMethod(item(window->contentItem(), "foldChats"), "clicked");
+        QTRY_VERIFY(!item(window->contentItem(), "sessionList")->isVisible());
+        QVERIFY(!item(window->contentItem(), "sessionSearch")->isVisible());
+        QCOMPARE(backend.sidebarFolded(), (QStringList{"places", "chats"}));
+        {
+            QFile settings(dir.path() + "/settings.json");
+            QVERIFY(settings.open(QIODevice::ReadOnly));
+            QCOMPARE(QJsonDocument::fromJson(settings.readAll()).object().value("sidebar_folded").toArray().size(), 2);
+        }
+        QMetaObject::invokeMethod(item(window->contentItem(), "foldChats"), "clicked");
+        QMetaObject::invokeMethod(item(window->contentItem(), "foldPlaces"), "clicked");
+        QTRY_VERIFY(places->isVisible() && item(window->contentItem(), "sessionList")->isVisible());
+        QMetaObject::invokeMethod(item(window->contentItem(), "foldBots"), "clicked");
+        QTRY_VERIFY(!item(window->contentItem(), "botsSection")->isVisible());
+        QMetaObject::invokeMethod(item(window->contentItem(), "foldBots"), "clicked");
+
+        // Recent: the pinned chat first, then by date.
+        QCOMPARE(drawn().first(), QString("Pinned:plan"));
+        // Group By › Bot, from the menu: each bot's chats under its name.
+        QMetaObject::invokeMethod(item(window->contentItem(), "chatsViewButton"), "clicked");
+        QObject *byBot = nullptr;
+        QTRY_VERIFY((byBot = window->findChild<QObject *>("chatsGroup-bot")));
+        QVERIFY(QMetaObject::invokeMethod(byBot, "triggered"));
+        QTRY_COMPARE(backend.chatsGroup(), QString("bot"));
+        QTRY_VERIFY(drawn().contains("Research:garden") || drawn().contains("research:garden"));
+        QVERIFY(drawn().first().startsWith("Pinned:"));
+        // By Status: Unread before the rest.
+        backend.setChatsGroup("status");
+        QTRY_VERIFY(drawn().contains("Unread:ink"));
+        QVERIFY(drawn().indexOf("Unread:ink") < drawn().indexOf("Idle:paper"));
+        // Flat list: one run with no headings under the pinned chats.
+        backend.setChatsGroup("flat");
+        QTRY_VERIFY(drawn().contains(":paper") && drawn().contains(":garden"));
+        // Sort By › Created: the newest started first.
+        backend.setChatsSort("created");
+        QTRY_COMPARE(drawn().mid(1), (QStringList{":garden", ":ink", ":paper"}));
+        // Sort By › Status with Recent: one run, unread first, as HQ's Recent.
+        backend.setChatsGroup("date");
+        backend.setChatsSort("status");
+        QTRY_COMPARE(drawn().value(1), QString(":ink"));
+        // Both are kept, and written for HQ in the sessions document's own words.
+        {
+            QFile settings(dir.path() + "/settings.json");
+            QVERIFY(settings.open(QIODevice::ReadOnly));
+            const QJsonObject saved = QJsonDocument::fromJson(settings.readAll()).object();
+            QCOMPARE(saved.value("chats_group").toString(), QString("date"));
+            QCOMPARE(saved.value("chats_sort").toString(), QString("status"));
+        }
+        backend.setChatsSort("manual");
+        QTRY_VERIFY(backend.chatsManual());
+        backend.setChatsSort("updated");
+        QTRY_VERIFY(!backend.chatsManual());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
     // The strip over a bot's chat: Bot Chat, its other chats with their dots, a tab opening its chat, Ctrl+Tab round
     // the strip, a tab's menu, and Open in New Tab from a chat's menu.
     void windowShowsChatTabs() {
@@ -9622,6 +9733,7 @@ private slots:
         QTRY_VERIFY(!backend.chatTabs()->find("board"));
         QCOMPARE(item(window->contentItem(), "chatTabsAll")->property("text").toString(), QString("All 3 →"));
         QMetaObject::invokeMethod(menu, "close");
+        QTRY_VERIFY(!menu->property("opened").toBool() && !menu->property("visible").toBool());
         // The one on show can't be taken out.
         auto *paper = item(window->contentItem(), "chatTab-paper");
         QVERIFY(QMetaObject::invokeMethod(bar, "openMenu", Q_ARG(QVariant, QVariant::fromValue(paper)), Q_ARG(QVariant, QPointF(10, 10))));

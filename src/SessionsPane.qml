@@ -21,6 +21,36 @@ Rectangle {
         backend.projects.selected
         return backend.projects.resolvedDefaultBot(backend.projects.selected)
     }
+    // The sidebar's sections fold away (kept in settings.json): the pages, the bots, the group chats and the chats.
+    function folded(section) { return backend.sidebarFolded.indexOf(section) >= 0 }
+    component FoldHeading: AbstractButton {
+        id: heading
+        property string section: ""
+        property string label: ""
+        readonly property bool open: backend.sidebarFolded.indexOf(section) < 0
+        Layout.fillWidth: true
+        implicitHeight: 24
+        focusPolicy: Qt.TabFocus
+        Accessible.name: label
+        Accessible.description: open ? qsTr("Shown. Press to fold it away.") : qsTr("Folded. Press to show it.")
+        onClicked: backend.toggleSidebarSection(section)
+        background: null
+        contentItem: RowLayout {
+            spacing: 6
+            Label {
+                text: heading.open ? "▾" : "▸"
+                color: theme.colors.muted
+                font.pixelSize: 11
+            }
+            Label {
+                Layout.fillWidth: true
+                text: heading.label
+                color: heading.hovered || heading.activeFocus ? theme.accent : theme.colors.muted
+                font.pixelSize: 12
+                font.bold: true
+            }
+        }
+    }
     function showSide(key) {
         side = key
         // Chats lists every chat; a project opened on the Projects side stays for when it comes back.
@@ -136,6 +166,16 @@ Rectangle {
             objectName: "chatsSide"
             Layout.fillWidth: true
             visible: pane.side === "chats"
+            spacing: 8
+        FoldHeading {
+            objectName: "foldPlaces"
+            section: "places"
+            label: qsTr("Pages")
+        }
+        ColumnLayout {
+            objectName: "placesSection"
+            Layout.fillWidth: true
+            visible: !pane.folded("places")
             spacing: 8
         // HQ's places above the bots: Jobs, Kanban, Artifacts and Capabilities, for now.
         ItemDelegate {
@@ -272,6 +312,19 @@ Rectangle {
             }
         }
 
+        }
+
+        FoldHeading {
+            objectName: "foldBots"
+            section: "bots"
+            label: qsTr("Bots")
+            visible: backend.bots.count > 0
+        }
+        ColumnLayout {
+            objectName: "botsSection"
+            Layout.fillWidth: true
+            visible: !pane.folded("bots")
+            spacing: 8
         // Each bot, with its head; a press opens its own chat (HQ's Bots list): pinned bots as tiles first, then the
         // rows under their headings, hidden bots folded away at the bottom. Right-click one to pin or hide it.
         Flow {
@@ -458,17 +511,16 @@ Rectangle {
                 }
             }
         }
+        }
         // Group chats (HQ's spec 3x-groups, §7.1): rooms Hermes runs on the gateway, newest first, each with two or three
         // of its bots' heads. + makes a new one with 2 to 6 bots.
         RowLayout {
             Layout.fillWidth: true
             visible: backend.status === "connected" || backend.groups.rooms.count > 0
-            Label {
-                Layout.fillWidth: true
-                text: qsTr("Group chats")
-                color: theme.colors.muted
-                font.pixelSize: 12
-                font.bold: true
+            FoldHeading {
+                objectName: "foldGroups"
+                section: "groups"
+                label: qsTr("Group chats")
             }
             Button {
                 objectName: "newGroupButton"
@@ -486,6 +538,7 @@ Rectangle {
             id: groupColumn
             objectName: "groupList"
             Layout.fillWidth: true
+            visible: !pane.folded("groups")
             spacing: 2
             Repeater {
                 model: backend.groups.rooms
@@ -981,11 +1034,89 @@ Rectangle {
             }
         }
 
+        // The chats, with HQ's Sort By and Group By; pinned chats come first under any of them.
+        RowLayout {
+            Layout.fillWidth: true
+            visible: pane.side === "chats"
+            FoldHeading {
+                objectName: "foldChats"
+                section: "chats"
+                label: qsTr("Chats")
+            }
+            Button {
+                objectName: "chatsViewButton"
+                flat: true
+                focusPolicy: Qt.NoFocus
+                text: "⇅"
+                Accessible.name: qsTr("Sort and group chats")
+                ToolTip.visible: hovered
+                ToolTip.text: qsTr("Sort and group chats")
+                onClicked: viewMenu.popup(this, 0, height)
+                Menu {
+                    id: viewMenu
+                    objectName: "chatsViewMenu"
+                    Menu {
+                        id: sortMenu
+                        objectName: "chatsSortMenu"
+                        title: qsTr("Sort By")
+                        Instantiator {
+                            model: [{ key: "updated", label: qsTr("Updated") }, { key: "created", label: qsTr("Created") },
+                                    { key: "status", label: qsTr("Status") }, { key: "manual", label: qsTr("Manual") }]
+                            delegate: MenuItem {
+                                required property var modelData
+                                objectName: "chatsSort-" + modelData.key
+                                text: modelData.label
+                                checkable: true
+                                checked: backend.chatsSort === modelData.key
+                                onTriggered: {
+                                    backend.chatsSort = modelData.key
+                                    checked = Qt.binding(() => backend.chatsSort === modelData.key)
+                                }
+                            }
+                            onObjectAdded: (index, object) => sortMenu.insertItem(index, object)
+                            onObjectRemoved: (index, object) => sortMenu.removeItem(object)
+                        }
+                    }
+                    Menu {
+                        id: groupMenuBy
+                        objectName: "chatsGroupMenu"
+                        title: qsTr("Group By")
+                        Instantiator {
+                            model: [{ key: "date", label: qsTr("Recent") }, { key: "bot", label: qsTr("Bot") },
+                                    { key: "project", label: qsTr("Project") }, { key: "status", label: qsTr("Status") },
+                                    { key: "flat", label: qsTr("Flat list") }]
+                            delegate: MenuItem {
+                                required property var modelData
+                                objectName: "chatsGroup-" + modelData.key
+                                text: modelData.label
+                                checkable: true
+                                checked: backend.chatsGroup === modelData.key
+                                onTriggered: {
+                                    backend.chatsGroup = modelData.key
+                                    checked = Qt.binding(() => backend.chatsGroup === modelData.key)
+                                }
+                            }
+                            onObjectAdded: (index, object) => groupMenuBy.insertItem(index, object)
+                            onObjectRemoved: (index, object) => groupMenuBy.removeItem(object)
+                        }
+                    }
+                    MenuSeparator {}
+                    MenuItem {
+                        objectName: "chatsShowArchived"
+                        text: qsTr("Show archived chats")
+                        checkable: true
+                        checked: backend.showArchived
+                        onTriggered: backend.showArchived = checked
+                    }
+                }
+            }
+        }
+
         TextField {
             id: search
             objectName: "sessionSearch"
             Layout.fillWidth: true
-            visible: pane.side === "chats" || backend.projects.selected.length > 0
+            visible: (pane.side === "chats" && !pane.folded("chats")) || backend.projects.selected.length > 0
             placeholderText: qsTr("Search chats")
             selectByMouse: true
             onTextChanged: searchSoon.restart()
@@ -1011,7 +1142,7 @@ Rectangle {
             objectName: "sessionBotChips"
             Layout.fillWidth: true
             Layout.preferredHeight: 54
-            visible: pane.side === "chats" && (backend.bots.count - backend.bots.hiddenCount) >= 2
+            visible: pane.side === "chats" && !pane.folded("chats") && (backend.bots.count - backend.bots.hiddenCount) >= 2
             contentWidth: chipRow.width
             contentHeight: height
             clip: true
@@ -1132,7 +1263,7 @@ Rectangle {
             id: list
             objectName: "sessionList"
             Layout.fillWidth: true
-            visible: pane.side === "chats" || backend.projects.selected.length > 0
+            visible: (pane.side === "chats" && !pane.folded("chats")) || backend.projects.selected.length > 0
             Layout.fillHeight: true
             clip: true
             model: backend.sessions

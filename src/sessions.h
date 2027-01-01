@@ -103,6 +103,10 @@ public:
     // Sort By › Manual (HQ's chatOrder, "profile\x1Fid" keys, top first): each group draws its chats in that order;
     // nullopt is Recent Activity. Takes effect at the next set().
     void setChatOrder(const std::optional<QStringList> &order) { m_chatOrder = order; }
+    // Sort By › Updated (newest activity first), Created (newest first) or Status (`rank`, by "profile\nid", then
+    // newest); takes effect at the next set().
+    enum class Sort { Updated, Created, Status };
+    void setSort(Sort sort, const QHash<QString, int> &rank = {}) { m_sort = sort; m_rank = rank; }
     static QString orderKey(const Sessions::Row &row) { return row.profile + QChar(0x1F) + row.id; }
     // Every chat on the list as drawn, for Manual to start from.
     QStringList drawnOrder() const;
@@ -120,6 +124,8 @@ signals:
 
 private:
     std::optional<QStringList> m_chatOrder;
+    Sort m_sort = Sort::Updated;
+    QHash<QString, int> m_rank;
     QList<Sessions::Row> m_rows;
     QStringList m_sections;
     QHash<QString, QString> m_botNames;

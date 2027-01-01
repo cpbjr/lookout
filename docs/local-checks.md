@@ -1100,6 +1100,15 @@ Needs a bot with three or more chats besides its own.
 7. All N → shows only this bot's chats on the Chats side.
 8. Settings › Chats: turn off Chat tabs over each bot's chat. The strip goes; turn it back on.
 
+## O77: Sidebar sections and chat sorting (Phase 7)
+
+1. In the sidebar, press the Pages heading: Jobs to Settings fold away; press it again and they're back. Do the same with Bots, Group chats and Chats.
+2. Fold Pages and Bots, then quit Lookout and open it again: they're still folded.
+3. Press ⇅ beside the Chats heading. Group By › Bot: each bot's chats under its name, pinned chats still first.
+4. Group By › Status: chats waiting on you, then working, then unread, then the rest. Group By › Project and Flat List work too.
+5. Group By › Recent, then Sort By › Created: the chats you started last come first, in one list. Sort By › Status and Manual work too; Updated puts the date headings back.
+6. If you use HQ too, its chat list takes the same Group By and Sort By after a minute (Flat List stays on this computer).
+
 ## What to send back
 
 For each check, pass or fail, and for any failure what you saw. The `hyprctl clients` lines for Lookout help with O1.

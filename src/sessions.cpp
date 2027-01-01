@@ -249,8 +249,17 @@ void SessionModel::set(const QList<Sessions::Row> &rows, const QHash<QString, QS
     QList<Sessions::Row> pinned, dated, archived, hits;
     for (const Sessions::Row &row : rows)
         (row.hit ? hits : row.archived ? archived : row.pinned ? pinned : dated).append(row);
-    const auto newest = [](const Sessions::Row &a, const Sessions::Row &b) { return a.lastActive > b.lastActive; };
     const auto chatKey = [](const Sessions::Row &row) { return row.profile + QLatin1Char('\n') + row.id; };
+    const auto newest = [this, chatKey](const Sessions::Row &a, const Sessions::Row &b) {
+        if (m_sort == Sort::Status) {
+            const int x = m_rank.value(chatKey(a), 99), y = m_rank.value(chatKey(b), 99);
+            if (x != y)
+                return x < y;
+        }
+        if (m_sort == Sort::Created && a.started != b.started)
+            return a.started > b.started;
+        return a.lastActive > b.lastActive;
+    };
     std::stable_sort(pinned.begin(), pinned.end(), newest);
     if (!groupOf.isEmpty()) {
         // One run per project, in the order the groups hold their newest chat; chats in the same group newest first.
