@@ -304,6 +304,8 @@ void HostServer::http(QTcpSocket *socket, const QByteArray &method, const QStrin
     }
     if (path.startsWith(u"/api/cron/"))
         return cron(socket, method, path, query, json);
+    if (path == u"/api/host/spending" || path == u"/api/analytics/usage")
+        return spendingHttp(socket, method, path, query, json);
     if (path == u"/api/host/notes")
         return notesHttp(socket, method, query, json);
     if (path == u"/api/skills" || path == u"/api/skills/content")
@@ -391,8 +393,10 @@ void HostServer::http(QTcpSocket *socket, const QByteArray &method, const QStrin
             return respond(socket, 200, m_store.chat(rest));
         }
         if (method == "DELETE") {
-            if (m_runs.contains(rest) && m_runs.value(rest).model)
+            if (m_runs.contains(rest) && m_runs.value(rest).model) {
                 m_runs.value(rest).model->stop();
+                endSpend(m_runs.value(rest).spend, m_runs.value(rest).model->usage(), -1, SpendEnd::Stopped);
+            }
             m_runs.remove(rest);
             m_store.removeChat(rest);
             return respond(socket, 200, {{"ok", true}});
@@ -608,10 +612,15 @@ QJsonObject HostServer::call(const QString &method, const QJsonObject &params, i
             run.waiting.clear();
             run.stopped = true;
             const QString partial = run.model ? run.model->text() : run.app ? run.app->text() : QString();
-            if (run.model)
+            if (run.model) {
                 run.model->stop();
-            if (run.app)
+                endSpend(run.spend, run.model->usage(), -1, SpendEnd::Stopped);
+                run.model->deleteLater();
+            }
+            if (run.app) {
                 run.app->stop();
+                endSpend(run.spend, run.app->usage(), -1, SpendEnd::Stopped);
+            }
             if (!partial.isEmpty())
                 m_store.addRow(id, QStringLiteral("assistant"), partial);
             const QString said = run.text + partial;
@@ -661,7 +670,7 @@ QString HostServer::folder(const QString &bot) const {
 }
 
 void HostServer::answer(const QString &chat) {
-    if (!m_runs.contains(chat))
+    if (!m_runs.contains(chat) || m_runs.value(chat).stopped)
         return;
     const QString bot = m_runs.value(chat).bot;
     const auto b = m_store.bot(bot);
@@ -670,8 +679,23 @@ void HostServer::answer(const QString &chat) {
         emitEvent(QStringLiteral("error"), chat, {{"message", Words::tr("This Bot is gone.")}});
         return;
     }
+    // Under a spending limit, each request is let through only while there's room, and counted when it ends.
+    qint64 spend = 0;
+    bool wait = false;
+    if (const auto no = admitSpend(bot, chat, HostStore::modelId(b->provider, b->model), &spend, &wait)) {
+        const bool first = m_runs.value(chat).steps == 0;
+        m_runs.remove(chat);
+        emitEvent(QStringLiteral("error"), chat, {{"message", *no}, {"kind", "budget"}});
+        if (!first)
+            emitEvent(QStringLiteral("session.info"), chat, {{"running", false}});
+        return;
+    }
+    if (wait) {
+        QTimer::singleShot(300, this, [this, chat] { answer(chat); });
+        return;
+    }
     if (AppRun::kindOf(b->provider))
-        return answerWithApp(chat, *b);
+        return answerWithApp(chat, *b, spend);
     // The chat so far, tool steps included, as the model heard it.
     QJsonArray messages;
     for (const QJsonValue &v : m_store.rows(chat, 400, 0, true)) {
@@ -689,6 +713,7 @@ void HostServer::answer(const QString &chat) {
     auto *run = new ModelRun(&m_network, this);
     Run &state = m_runs[chat];
     state.model = run;
+    state.spend = spend;
     const bool first = state.steps == 0;
     ++state.steps;
     if (first) {
@@ -707,8 +732,9 @@ void HostServer::answer(const QString &chat) {
         m_runs[chat].text += piece;
         emitEvent(QStringLiteral("message.delta"), chat, {{"text", piece}});
     });
-    connect(run, &ModelRun::finished, this, [this, chat, run](const QString &text) {
+    connect(run, &ModelRun::finished, this, [this, chat, run, spend](const QString &text) {
         run->deleteLater();
+        endSpend(spend, run->usage(), -1, SpendEnd::Done);
         if (!m_runs.contains(chat) || m_runs[chat].stopped)
             return;
         const QJsonArray calls = run->toolCalls();
@@ -739,8 +765,10 @@ void HostServer::answer(const QString &chat) {
         m_runs[chat] = Run{nullptr, bot, {}, {}, 0, false, nullptr};
         answer(chat);
     });
-    connect(run, &ModelRun::failed, this, [this, chat, run](const QString &words) {
+    connect(run, &ModelRun::failed, this, [this, chat, run, spend](const QString &words) {
         run->deleteLater();
+        // Refused with nothing said: not charged. Cut off midway: what was counted, and perhaps more.
+        endSpend(spend, run->usage(), -1, run->text().isEmpty() ? SpendEnd::Refused : SpendEnd::Cut);
         if (!m_runs.contains(chat))
             return;
         m_runs.remove(chat);
@@ -844,10 +872,11 @@ QString HostServer::appProgram(const QString &provider) const {
 }
 
 // Codex or Claude Code answers: the app keeps the chat's thread or session itself, and hears only what is new.
-void HostServer::answerWithApp(const QString &chat, const HostStore::Bot &bot) {
+void HostServer::answerWithApp(const QString &chat, const HostStore::Bot &bot, qint64 spend) {
     const AppRun::Kind kind = *AppRun::kindOf(bot.provider);
     const QString program = appProgram(bot.provider);
     if (program.isEmpty()) {
+        endSpend(spend, {}, -1, SpendEnd::Refused);
         m_runs.remove(chat);
         emitEvent(QStringLiteral("error"), chat, {{"message", kind == AppRun::Kind::Claude
                                                                  ? Words::tr("Claude Code isn't installed on this computer. Install it and sign in, then try again.")
@@ -880,6 +909,7 @@ void HostServer::answerWithApp(const QString &chat, const HostStore::Bot &bot) {
     }
     auto *run = new AppRun(kind, program, this);
     m_runs[chat].app = run;
+    m_runs[chat].spend = spend;
     ++m_runs[chat].steps;
     emitEvent(QStringLiteral("session.info"), chat, {{"running", true}});
     emitEvent(QStringLiteral("message.start"), chat);
@@ -895,8 +925,9 @@ void HostServer::answerWithApp(const QString &chat, const HostStore::Bot &bot) {
     connect(run, &AppRun::toolFinished, this, [this, chat](const QString &id, const QString &name, const QJsonObject &result) {
         emitEvent(QStringLiteral("tool.complete"), chat, {{"tool_id", id}, {"name", name}, {"result", result}});
     });
-    connect(run, &AppRun::finished, this, [this, chat, run, provider = bot.provider](const QString &text, const QString &token) {
+    connect(run, &AppRun::finished, this, [this, chat, run, spend, provider = bot.provider](const QString &text, const QString &token) {
         run->deleteLater();
+        endSpend(spend, run->usage(), run->cost(), SpendEnd::Done);
         if (!m_runs.contains(chat) || m_runs[chat].stopped)
             return;
         m_store.setAppToken(chat, token.isEmpty() ? QString() : provider + u':' + token);
@@ -912,8 +943,9 @@ void HostServer::answerWithApp(const QString &chat, const HostStore::Bot &bot) {
         m_runs[chat] = Run{nullptr, bot, {}, {}, 0, false, nullptr};
         answer(chat);
     });
-    connect(run, &AppRun::failed, this, [this, chat, run](const QString &words) {
+    connect(run, &AppRun::failed, this, [this, chat, run, spend](const QString &words) {
         run->deleteLater();
+        endSpend(spend, run->usage(), run->cost(), run->text().isEmpty() && !run->usage().known() ? SpendEnd::Refused : SpendEnd::Cut);
         if (!m_runs.contains(chat))
             return;
         m_runs.remove(chat);

@@ -70,6 +70,7 @@ private:
         int steps = 0;
         bool stopped = false;
         QPointer<AppRun> app; // Codex or Claude Code, for such a Bot
+        qint64 spend = 0;     // the request being counted (hostspending.cpp)
     };
     // An approval card Lookout shows: one tool call waiting for your yes.
     struct Ask {
@@ -113,7 +114,7 @@ private:
     QSet<QString> m_allowed;                // "chat\x1Ftool\x1Fwhat", allowed for this chat until the program ends
     QString m_botsHome;
     QHash<QString, QString> m_apps;
-    void answerWithApp(const QString &chat, const HostStore::Bot &bot);
+    void answerWithApp(const QString &chat, const HostStore::Bot &bot, qint64 spend);
 
     // Notes and skills (hostnotes.cpp).
     struct Skill {
@@ -124,6 +125,12 @@ private:
     QString notesAndSkills(const HostStore::Bot &bot) const;
     // remember, forget, use_skill and read_skill_file, which the host answers itself; false for any other tool.
     bool ownTool(const QString &chat, const QString &name, const QJsonObject &args, std::function<void(const QJsonObject &result)> done);
+    // Spending (hostspending.cpp): a refusal's words, or a wait while another request under the same limit is counted.
+    enum class SpendEnd { Done, Refused, Stopped, Cut };
+    std::optional<QString> admitSpend(const QString &bot, const QString &chat, const QString &model, qint64 *id, bool *wait);
+    void endSpend(qint64 id, const ModelRun::Usage &usage, double cost, SpendEnd how);
+    void spendingHttp(QTcpSocket *socket, const QByteArray &method, const QString &path, const QUrlQuery &query, const QJsonObject &json);
+    QHash<qint64, QString> m_pendingSpend; // requests not yet counted, by Bot
     void notesHttp(QTcpSocket *socket, const QByteArray &method, const QUrlQuery &query, const QJsonObject &json);
     void skillsHttp(QTcpSocket *socket, const QByteArray &method, const QString &path, const QUrlQuery &query);
     QString m_skillsHome;

@@ -290,6 +290,14 @@ void AppRun::claudeLine(const QJsonObject &m) {
         return;
     }
     if (type == u"result") {
+        // The whole run's tokens. A plan isn't charged by the message, so its price is left to the one you set.
+        const QJsonObject used = m.value("usage").toObject();
+        if (!used.isEmpty()) {
+            const qint64 read = used.value("cache_read_input_tokens").toInteger();
+            m_usage.input = used.value("input_tokens").toInteger() + read + used.value("cache_creation_input_tokens").toInteger();
+            m_usage.cached = read;
+            m_usage.output = used.value("output_tokens").toInteger();
+        }
         if (m.value("is_error").toBool() || m.value("subtype").toString() != u"success")
             return end(m.value("result").toString().isEmpty() ? Words::tr("Claude Code couldn't answer.") : m.value("result").toString().left(500));
         if (m_text.isEmpty())
@@ -355,6 +363,16 @@ void AppRun::codexLine(const QJsonObject &m) {
             emit toolFinished(item.value("id").toString(), name,
                               {{"output", item.value("aggregatedOutput").toString().left(20000)}, {"exit_code", item.value("exitCode")},
                                {"status", item.value("status")}});
+    } else if (method == u"thread/tokenUsage/updated") {
+        // The thread's totals: what came before this reply was counted then.
+        const QJsonObject usage = params.value("tokenUsage").toObject(), total = usage.value("total").toObject(), last = usage.value("last").toObject();
+        if (m_before.isEmpty())
+            for (const QString &key : total.keys())
+                m_before.insert(key, total.value(key).toInteger() - last.value(key).toInteger());
+        const auto since = [&](const char *key) { return total.value(QLatin1String(key)).toInteger() - m_before.value(QLatin1String(key)).toInteger(); };
+        m_usage.input = since("inputTokens");
+        m_usage.cached = since("cachedInputTokens");
+        m_usage.output = since("outputTokens");
     } else if (method == u"turn/completed") {
         const QJsonObject turn = params.value("turn").toObject();
         if (turn.value("status").toString() == u"failed")

@@ -96,6 +96,8 @@ void ModelRun::start(const Spec &spec, const QString &system, const QJsonArray &
         body.insert("messages", all);
         if (!tools.isEmpty())
             body.insert("tools", tools);
+        // The last chunk then carries the tokens counted, for Usage and spending limits.
+        body.insert("stream_options", QJsonObject{{"include_usage", true}});
     }
     request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     request.setRawHeader("Accept", "text/event-stream");
@@ -170,9 +172,24 @@ void ModelRun::line(const QByteArray &data) {
             m_calls[index].arguments += delta.value("partial_json").toString();
         else if (type == u"error")
             m_failure = event.value("error").toObject().value("message").toString();
+        // message_start counts what went in; message_delta what came out.
+        const QJsonObject used = type == u"message_start" ? event.value("message").toObject().value("usage").toObject()
+                                                          : event.value("usage").toObject();
+        if (used.contains("input_tokens")) {
+            const qint64 read = used.value("cache_read_input_tokens").toInteger(), made = used.value("cache_creation_input_tokens").toInteger();
+            m_usage.input = used.value("input_tokens").toInteger() + read + made;
+            m_usage.cached = read;
+        }
+        if (used.contains("output_tokens"))
+            m_usage.output = used.value("output_tokens").toInteger();
     } else {
         if (event.contains("error"))
             m_failure = event.value("error").toObject().value("message").toString();
+        if (const QJsonObject used = event.value("usage").toObject(); !used.isEmpty()) {
+            m_usage.input = used.value("prompt_tokens").toInteger(-1);
+            m_usage.output = used.value("completion_tokens").toInteger(-1);
+            m_usage.cached = used.value("prompt_tokens_details").toObject().value("cached_tokens").toInteger(-1);
+        }
         const QJsonArray choices = event.value("choices").toArray();
         if (!choices.isEmpty()) {
             const QJsonObject delta = choices.first().toObject().value("delta").toObject();

@@ -83,13 +83,21 @@ class Handler(BaseHTTPRequestHandler):
         else:
             text = f'Hi from your own Bot. You said: {last}.'
         slow = 'slow reply' in (last or '')
+        # Each reply counts 1,000 tokens in (200 of them cached) and 500 out, where the client asks; "uncounted" says none.
+        counted = 'uncounted' not in (last or '')
+        usage = (b'data: ' + json.dumps({'choices': [], 'usage': {'prompt_tokens': 1000, 'completion_tokens': 500,
+                 'prompt_tokens_details': {'cached_tokens': 200}}}).encode() + b'\n\n'
+                 if counted and not anthropic and (body.get('stream_options') or {}).get('include_usage') else b'')
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
         self.send_header('Connection', 'close')
         self.end_headers()
         try:
             if anthropic:
-                self.wfile.write(b'event: message_start\ndata: {"type":"message_start"}\n\n')
+                self.wfile.write(b'event: message_start\ndata: ' + json.dumps({'type': 'message_start', 'message': {'usage':
+                                 {'input_tokens': 800, 'cache_read_input_tokens': 200} if counted else {}}}).encode() + b'\n\n')
+                if counted:
+                    self.wfile.write(b'data: {"type":"message_delta","usage":{"output_tokens":500}}\n\n')
             if call is not None:
                 name, args = call
                 raw = json.dumps(args)
@@ -106,7 +114,7 @@ class Handler(BaseHTTPRequestHandler):
                     for i in range(0, len(raw), 10):
                         self.wfile.write(b'data: ' + json.dumps({'choices': [{'index': 0, 'delta': {'tool_calls': [
                             {'index': 0, 'function': {'arguments': raw[i:i + 10]}}]}}]}).encode() + b'\n\n')
-                    self.wfile.write(b'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n')
+                    self.wfile.write(b'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}\n\n' + usage + b'data: [DONE]\n\n')
                 self.wfile.flush()
                 self.close_connection = True
                 return
@@ -117,7 +125,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(b'data: ' + json.dumps(event).encode() + b'\n\n')
                 self.wfile.flush()
                 time.sleep(0.25 if slow else 0.01)
-            self.wfile.write(b'data: {"type":"message_stop"}\n\n' if anthropic else b'data: [DONE]\n\n')
+            self.wfile.write(b'data: {"type":"message_stop"}\n\n' if anthropic else usage + b'data: [DONE]\n\n')
         except (BrokenPipeError, ConnectionResetError):
             pass
         self.close_connection = True

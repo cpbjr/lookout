@@ -2,6 +2,8 @@
 // Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
 #include "ownbots.h"
 
+#include <cmath>
+
 #include <QUrlQuery>
 
 #include "backend.h"
@@ -219,4 +221,106 @@ void OwnBots::saveNotes(const QString &notes) {
         emit changed();
         emit saved(false, answer.value("detail").toString().isEmpty() ? tr("Couldn't save the notes.") : answer.value("detail").toString());
     });
+}
+
+double OwnBots::amount(const QString &text) {
+    QString t = text.trimmed();
+    if (t.isEmpty())
+        return -1;
+    if (t.startsWith(u'$'))
+        t.remove(0, 1);
+    t.remove(u',');
+    bool ok = false;
+    const double n = t.toDouble(&ok);
+    return ok && std::isfinite(n) && n >= 0 && n <= 1e6 ? n : -2;
+}
+
+void OwnBots::loadSpending() {
+    QUrl address(url().toString() + QStringLiteral("/api/host/spending"));
+    address.setQuery(QUrlQuery{{QStringLiteral("bot"), m_botName}});
+    QNetworkRequest request(address);
+    request.setRawHeader("Authorization", "Bearer " + password().toLatin1());
+    QNetworkReply *reply = m_network.get(request);
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200)
+            return;
+        QVariantMap s = QJsonDocument::fromJson(reply->readAll()).object().toVariantMap();
+        const auto money = [](const QVariant &v) { return v.isNull() ? QString() : QStringLiteral("$") + QString::number(v.toDouble(), 'f', 2); };
+        const auto words = [&](const QVariantMap &b, bool shared) {
+            QString line = shared ? tr("All Bots: %1 today, %2 this month").arg(money(b.value("today")), money(b.value("month")))
+                                  : tr("%1 today, %2 this month").arg(money(b.value("today")), money(b.value("month")));
+            QStringList caps;
+            if (!b.value("daily").isNull())
+                caps << tr("daily limit %1").arg(money(b.value("daily")));
+            if (!b.value("monthly").isNull())
+                caps << tr("monthly limit %1").arg(money(b.value("monthly")));
+            return caps.isEmpty() ? line : line + QStringLiteral(" · ") + caps.join(QStringLiteral(", "));
+        };
+        const QVariantMap scope = s.value("scope").toMap();
+        s.insert("line", words(scope, false));
+        s.insert("sharedLine", s.contains("shared") ? words(s.value("shared").toMap(), true) : QString());
+        s.insert("daily", scope.value("daily").isNull() ? QString() : QString::number(scope.value("daily").toDouble()));
+        s.insert("monthly", scope.value("monthly").isNull() ? QString() : QString::number(scope.value("monthly").toDouble()));
+        s.insert("review", scope.contains("review") || s.value("shared").toMap().contains("review"));
+        QVariantList models;
+        for (const QVariant &v : s.value("models").toList()) {
+            QVariantMap m = v.toMap();
+            const QVariantMap price = m.value("price").toMap();
+            m.insert("input", price.contains("input") ? QString::number(price.value("input").toDouble()) : QString());
+            m.insert("output", price.contains("output") ? QString::number(price.value("output").toDouble()) : QString());
+            m.insert("cached", price.contains("cached") ? QString::number(price.value("cached").toDouble()) : QString());
+            const double spent = m.value("reported").toDouble() + m.value("estimated").toDouble();
+            m.insert("used", m.value("requests").toLongLong() == 0 ? tr("Not used yet")
+                             : m.value("unknown").toLongLong() > 0 ? tr("%1, %n without a price", "", m.value("unknown").toInt()).arg(money(spent))
+                                                                   : money(spent));
+            models << m;
+        }
+        s.insert("models", models);
+        m_spending = s;
+        emit changed();
+    });
+}
+
+void OwnBots::putSpending(const QJsonObject &change, const QString &done) {
+    QJsonObject body = change;
+    body.insert("revision", m_spending.value("revision").toInt());
+    QNetworkRequest request(QUrl(url().toString() + QStringLiteral("/api/host/spending")));
+    request.setRawHeader("Authorization", "Bearer " + password().toLatin1());
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    QNetworkReply *reply = m_network.sendCustomRequest(request, "PUT", QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, done] {
+        reply->deleteLater();
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QString detail = QJsonDocument::fromJson(reply->readAll()).object().value("detail").toString();
+        loadSpending();
+        emit saved(status == 200, status == 200 ? done : detail.isEmpty() ? tr("Couldn't save the spending settings.") : detail);
+    });
+}
+
+void OwnBots::saveLimits(bool shared, const QString &daily, const QString &monthly) {
+    const double d = amount(daily), m = amount(monthly);
+    if (d == -2 || m == -2 || (d >= 0 && d < 0.01) || (m >= 0 && m < 0.01))
+        return emit saved(false, tr("Type an amount in dollars, at least $0.01, or leave it empty for no limit."));
+    putSpending({{"kind", "limits"}, {"bot", shared ? QString() : m_botName}, {"daily", d < 0 ? QJsonValue() : QJsonValue(d)},
+                 {"monthly", m < 0 ? QJsonValue() : QJsonValue(m)}},
+                tr("Limits saved."));
+}
+
+void OwnBots::savePrice(const QString &model, const QString &input, const QString &output, const QString &cached) {
+    const double i = amount(input), o = amount(output), c = amount(cached);
+    if (i == -1 && o == -1 && c == -1)
+        return putSpending({{"kind", "price"}, {"model", model}, {"price", QJsonValue()}}, tr("Price taken away."));
+    if (i < 0 || o < 0 || c == -2)
+        return emit saved(false, tr("Type what a million tokens in and out cost, in dollars."));
+    QJsonObject price{{"input", i}, {"output", o}};
+    if (c >= 0)
+        price.insert("cached", c);
+    putSpending({{"kind", "price"}, {"model", model}, {"price", price}}, tr("Price saved."));
+}
+
+void OwnBots::reviewSpending(bool shared) {
+    const QVariantMap scope = (shared ? m_spending.value("shared") : m_spending.value("scope")).toMap();
+    putSpending({{"kind", "review"}, {"bot", shared ? QString() : m_botName}, {"through", scope.value("review").toLongLong()}},
+                tr("Requests can go on."));
 }

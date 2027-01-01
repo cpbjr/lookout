@@ -2,6 +2,8 @@
 // Copyright (C) 2026 The Lookout authors. Licensed under the GNU GPL v3 or later; see LICENSE.
 #pragma once
 
+#include "hostmodel.h"
+
 #include <QHash>
 #include <QJsonObject>
 #include <QObject>
@@ -27,6 +29,9 @@ public:
     void start(const QString &folder, const QString &model, const QString &token, const QString &text, const QString &instructions, Ask ask);
     void stop();
     QString text() const { return m_text; }
+    // The tokens the app counted for this reply, and for Claude Code with an API key, what it charged (-1: nothing said).
+    ModelRun::Usage usage() const { return m_usage; }
+    double cost() const { return m_cost; }
     // Claude Code's settings for this process only: hooks, auto mode and bypassing questions off; every tool asks.
     static QString claudeOverrides();
 
@@ -48,6 +53,9 @@ private:
     bool readOnly(const QString &tool, const QJsonObject &input) const;
 
     Kind m_kind;
+    ModelRun::Usage m_usage;
+    double m_cost = -1;
+    QJsonObject m_before; // Codex's thread totals before this reply
     QString m_program, m_folder, m_model, m_text, m_token, m_prompt, m_instructions, m_turn, m_errors;
     Ask m_ask;
     QProcess m_process;

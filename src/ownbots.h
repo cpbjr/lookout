@@ -26,6 +26,9 @@ class OwnBots : public QObject {
     // Which Bot the sheet shows ("default" unless another is picked), and its notes as the host keeps them.
     Q_PROPERTY(QString botName READ botName WRITE setBotName NOTIFY changed)
     Q_PROPERTY(QString notes READ notes NOTIFY changed)
+    // What this Bot spent (the host's /api/host/spending): {scope: {today, month, daily, monthly, review}, shared,
+    // models: [{model, input, output, reported, estimated, unknown, requests, price}], revision}, plus lines to show.
+    Q_PROPERTY(QVariantMap spending READ spending NOTIFY changed)
 
 public:
     static constexpr quint16 Port = 18942;
@@ -50,6 +53,16 @@ public:
     void setBotName(const QString &name);
     QString notes() const { return m_notes; }
     Q_INVOKABLE void loadNotes();
+    QVariantMap spending() const { return m_spending; }
+    Q_INVOKABLE void loadSpending();
+    // Dollar amounts as typed ("5", "$12.50"); empty for none. shared: the limits for all Bots on this computer.
+    Q_INVOKABLE void saveLimits(bool shared, const QString &daily, const QString &monthly);
+    // USD per million tokens; empty cached: as input. All empty takes the price away.
+    Q_INVOKABLE void savePrice(const QString &model, const QString &input, const QString &output, const QString &cached);
+    // Lets requests go on after one whose charge nobody knows.
+    Q_INVOKABLE void reviewSpending(bool shared);
+    // "$12.50" as 12.5; -1 empty; -2 not an amount.
+    static double amount(const QString &text);
     // Over the notes as they were shown: a note the Bot saved since isn't lost (saved(false) says so).
     Q_INVOKABLE void saveNotes(const QString &notes);
     // Takes one back: the next time, the Bot asks again.
@@ -81,5 +94,7 @@ private:
     QVariantList m_allowed;
     QString m_botName = QStringLiteral("default");
     QString m_notes;
+    QVariantMap m_spending;
+    void putSpending(const QJsonObject &change, const QString &done);
     bool m_busy = false;
 };

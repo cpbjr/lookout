@@ -1110,6 +1110,130 @@ private slots:
 
     // Notes and skills for Bots on this computer, as HQ 2's host keeps them: remember and forget, said to the model in
     // every later chat, edited in Lookout; a note after a web page asks first; skills from ~/Lookout/Skills.
+    // Step 4c: every model request is counted; a price estimates what it cost; a daily or monthly limit, for one Bot
+    // or for all, stops the next request once reached; under a limit a model needs a price, and a request nobody
+    // counted stops the next until you go on.
+    void ownBotsKeepSpendingLimits() {
+        QCOMPARE(OwnBots::amount("$1,234.50"), 1234.5);
+        QCOMPARE(OwnBots::amount(" "), -1.0);
+        QCOMPARE(OwnBots::amount("ten"), -2.0);
+        QTcpServer probe;
+        QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
+        const quint16 modelPort = probe.serverPort();
+        probe.close();
+        QProcess model;
+        model.start("python3", {QFINDTESTDATA("fixtures/gateways/fake-model.py"), "--port", QString::number(modelPort)});
+        QVERIFY(model.waitForStarted());
+        const auto cleanup = qScopeGuard([&] { model.kill(); model.waitForFinished(); });
+        QTRY_VERIFY_WITH_TIMEOUT([&] { QTcpSocket s; s.connectToHost(QHostAddress::LocalHost, modelPort); return s.waitForConnected(200); }(), 5000);
+        QTemporaryDir dir;
+        HostServer host(dir.path() + "/host");
+        MemorySecretStore hostSecrets;
+        host.setSecrets(&hostSecrets);
+        host.setBotsHome(dir.path() + "/Bots");
+        QString error;
+        QVERIFY2(host.start(0, &error), qPrintable(error));
+        host.store().saveBot({"default", "Lookout", "openai", QString("http://127.0.0.1:%1/v1").arg(modelPort), "fixture"});
+        Backend backend;
+        backend.start({"This computer", QUrl(QString("http://127.0.0.1:%1").arg(host.port())), "lookout"}, host.password());
+        QTRY_VERIFY_WITH_TIMEOUT(backend.ready() && !backend.busy(), 10000);
+        auto *messages = backend.messages();
+        const auto lastText = [&] { return messages->at(messages->count() - 1).text; };
+        const auto lastKind = [&] { return messages->at(messages->count() - 1).kind; };
+        QNetworkAccessManager network;
+        const auto call = [&](const QByteArray &method, const QString &path, const QJsonObject &body = {}) {
+            QNetworkRequest request(QUrl(QString("http://127.0.0.1:%1%2").arg(host.port()).arg(path)));
+            request.setRawHeader("Authorization", "Bearer " + host.password().toLatin1());
+            request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+            QNetworkReply *reply = network.sendCustomRequest(request, method, body.isEmpty() ? QByteArray() : QJsonDocument(body).toJson());
+            QSignalSpy done(reply, &QNetworkReply::finished);
+            done.wait(5000);
+            const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            const QJsonObject answer = QJsonDocument::fromJson(reply->readAll()).object();
+            reply->deleteLater();
+            return std::make_pair(status, answer);
+        };
+        const auto report = [&] { return call("GET", "/api/host/spending?bot=default").second; };
+        const auto change = [&](QJsonObject body) {
+            body.insert("revision", report().value("revision"));
+            return call("PUT", "/api/host/spending", body);
+        };
+        const auto modelRow = [&] {
+            for (const QJsonValue &v : report().value("models").toArray())
+                if (v.toObject().value("model").toString() == u"openai/fixture")
+                    return v.toObject();
+            return QJsonObject();
+        };
+        const auto said = [&](const QString &words) {
+            const int before = messages->count();
+            if (!backend.send(words))
+                return false;
+            return QTest::qWaitFor([&] { return !backend.busy() && messages->count() > before + 1; }, 10000);
+        };
+
+        // Before any request, the Bot's model is listed so it can be priced.
+        QCOMPARE(modelRow().value("requests").toInt(), 0);
+        QVERIFY(said("hello"));
+        QVERIFY(lastText().contains("You said: hello"));
+        QJsonObject row = modelRow();
+        QCOMPARE(row.value("requests").toInt(), 1);
+        QCOMPARE(row.value("input").toInt(), 1000);
+        QCOMPARE(row.value("output").toInt(), 500);
+        QCOMPARE(row.value("unknown").toInt(), 1); // no price yet
+        // A price fills what nobody could price: 800 in at $2, 200 cached at $1, 500 out at $10 a million.
+        QCOMPARE(change({{"kind", "price"}, {"model", "openai/fixture"}, {"price", QJsonObject{{"input", 2}, {"output", 10}, {"cached", 1}}}}).first, 200);
+        row = modelRow();
+        QCOMPARE(row.value("unknown").toInt(), 0);
+        QVERIFY(qAbs(row.value("estimated").toDouble() - 0.0068) < 1e-9);
+        QVERIFY(qAbs(report().value("scope").toObject().value("today").toDouble() - 0.0068) < 1e-9);
+        // A form opened before another change is refused.
+        QCOMPARE(call("PUT", "/api/host/spending", {{"revision", 0}, {"kind", "limits"}, {"bot", "default"}, {"daily", 1}}).first, 409);
+        QCOMPARE(change({{"kind", "limits"}, {"bot", "default"}, {"daily", 0.001}}).first, 400); // under a cent
+        QCOMPARE(change({{"kind", "limits"}, {"bot", "default"}, {"daily", 0.01}}).first, 200);
+        QVERIFY(said("hello two"));
+        QVERIFY(lastText().contains("You said: hello two"));
+        // $0.0136 of $0.01: the next request stops before it reaches the provider.
+        QVERIFY(said("hello three"));
+        QCOMPARE(lastKind(), QString("error"));
+        QCOMPARE(lastText(), QString("This Bot reached its daily spending limit."));
+        QCOMPARE(modelRow().value("requests").toInt(), 2);
+
+        // For all Bots: a monthly limit; under it a model with no price stops.
+        QCOMPARE(change({{"kind", "limits"}, {"bot", "default"}, {"daily", QJsonValue()}}).first, 200);
+        QCOMPARE(change({{"kind", "limits"}, {"bot", ""}, {"monthly", 100}}).first, 200);
+        QCOMPARE(report().value("shared").toObject().value("monthly").toDouble(), 100.0);
+        QCOMPARE(change({{"kind", "price"}, {"model", "openai/fixture"}, {"price", QJsonValue()}}).first, 200);
+        QVERIFY(said("hello four"));
+        QCOMPARE(lastText(), QString("Set this model's prices in Spending, in Bots on This Computer, before using it with a spending limit."));
+        QCOMPARE(change({{"kind", "price"}, {"model", "openai/fixture"}, {"price", QJsonObject{{"input", 2}, {"output", 10}}}}).first, 200);
+
+        // A request the provider didn't count: the next waits until you go on.
+        QVERIFY(said("uncounted please"));
+        QVERIFY(lastText().contains("You said: uncounted please"));
+        QVERIFY(said("hello five"));
+        QCOMPARE(lastText(), QString("A provider didn't say what a request cost. Look at Spending in Bots on This Computer before going on."));
+        const QJsonObject shared = report().value("shared").toObject();
+        QVERIFY(shared.value("review").toInteger() > 0);
+        QCOMPARE(change({{"kind", "review"}, {"bot", ""}, {"through", shared.value("review").toInteger() + 1}}).first, 409);
+        QCOMPARE(change({{"kind", "review"}, {"bot", ""}, {"through", shared.value("review")}}).first, 200);
+        QVERIFY(said("hello six"));
+        QVERIFY(lastText().contains("You said: hello six"));
+
+        // The Usage page's report, from the same counts.
+        const QJsonObject usage = call("GET", "/api/analytics/usage?days=7").second;
+        QCOMPARE(usage.value("period_days").toInt(), 7);
+        QCOMPARE(usage.value("totals").toObject().value("total_input").toInt(), 3000); // the uncounted one said none
+        QCOMPARE(usage.value("by_model").toArray().first().toObject().value("model").toString(), QString("openai/fixture"));
+        QCOMPARE(usage.value("daily").toArray().size(), 1);
+
+        // A deleted Bot's spending counts for all, never for a new Bot with its name.
+        host.store().saveBot({"scout", "Scout", "openai", QString("http://127.0.0.1:%1/v1").arg(modelPort), "fixture"});
+        QVERIFY(host.store().removeBot("default"));
+        host.store().saveBot({"default", "Lookout", "openai", QString("http://127.0.0.1:%1/v1").arg(modelPort), "fixture"});
+        QCOMPARE(report().value("scope").toObject().value("month").toDouble(), 0.0);
+        QVERIFY(call("GET", "/api/host/spending").second.value("scope").toObject().value("month").toDouble() > 0.02);
+    }
+
     void ownBotsKeepNotesAndSkills() {
         QTcpServer probe;
         QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
@@ -13830,6 +13954,22 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!edit->property("opened").toBool(), 5000);
         QCOMPARE(gateway.state().value("configures").toArray().last().toObject().value("description").toString(),
                  QString("Keeps the house in order"));
+
+        // Bots on This Computer scrolls, with Spending under the notes: limits and each model's price.
+        {
+            auto *own = window->findChild<QObject *>("ownBotsSheet");
+            QVERIFY(own);
+            QVERIFY(QMetaObject::invokeMethod(own, "open"));
+            QTRY_VERIFY(own->property("opened").toBool());
+            auto *form = qvariant_cast<QQuickItem *>(own->property("contentItem"));
+            QVERIFY(item(form, "ownBotsSpending"));
+            QVERIFY(item(form, "ownBotsLimitsSave")->isVisible());
+            QVERIFY(item(form, "ownBotsDailyLimit")->isVisible());
+            QVERIFY(!item(form, "ownBotsSpendingReview")->isVisible());
+            QVERIFY(own->property("height").toDouble() <= window->height());
+            QMetaObject::invokeMethod(own, "close");
+            QTRY_VERIFY(!own->property("opened").toBool());
+        }
 
         // New Bot: a taken name says so and can't be made.
         QMetaObject::invokeMethod(item(window->contentItem(), "newBotButton"), "clicked");

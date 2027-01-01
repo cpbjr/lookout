@@ -90,7 +90,16 @@ Bot settings, never from a message. Requests expire after 30 minutes, and silenc
   `SKILL.md` (the Agent Skills format) in `~/Lookout/Skills`; every Bot is told each one's name and description,
   `use_skill` gives the instructions and the list of files, and `read_skill_file` one file. A skill widens nothing: its
   commands still ask. Capabilities › Skills lists them (`/api/skills`). `ownBotsKeepNotesAndSkills` covers it.
-- Next: Tasks, Tiles, Usage and spending limits, and backups, as upstream HQ has them now; making a skill from Lookout.
+- Step 4c's first part is in: spending, as HQ 2's host keeps it (`host/hostspending.cpp`, store version 8). Every model
+  request is a row with the Bot, the model as `provider/model`, the time and its tokens in, cached and out, and no words,
+  files or tool arguments. Its charge is what the provider reported (none does yet over these APIs), an estimate from the
+  price you set for that model in dollars per million tokens, or unknown; a price set later fills the unknown ones once.
+  Daily and monthly limits, in dollars, per Bot or for all Bots, follow this computer's calendar. Under a limit a request
+  goes only while there's room: one at a time, a model with no price refused, and a request whose charge nobody knows
+  (stopped, cut off, or uncounted) holding the next until you press Go On. A deleted Bot's spending counts for all,
+  never for a new Bot with its name. Bots on This Computer › Spending shows today and this month, the limits and the
+  prices; `/api/analytics/usage` answers the Usage page from the same rows. `ownBotsKeepSpendingLimits` covers it.
+- Next: Tasks and Tiles for these Bots, and backups, as upstream HQ has them now; making a skill from Lookout.
 
 ## Order of work
 

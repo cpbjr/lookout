@@ -32,6 +32,12 @@ public:
     static QJsonArray anthropicMessages(const QJsonArray &messages);
     void stop();
     QString text() const { return m_text; }
+    // The tokens the provider counted for this request: input (cached ones among them), output; all -1 when it said none.
+    struct Usage {
+        qint64 input = -1, cached = -1, output = -1;
+        bool known() const { return input >= 0 || output >= 0; }
+    };
+    Usage usage() const { return m_usage; }
     // Words for a failure a person can act on: a refused key, an address that doesn't answer, an unknown model.
     static QString failureWords(int status, const QByteArray &body, const QString &network);
 
@@ -41,6 +47,7 @@ signals:
     void failed(const QString &words);
 
 private:
+    Usage m_usage;
     void readLines();
     void line(const QByteArray &line);
     QNetworkAccessManager *m_network;

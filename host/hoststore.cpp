@@ -152,6 +152,29 @@ bool HostStore::open(const QString &file, QString *error) {
             }
         d.commit();
     }
+    if (version < 8) {
+        if (version == 7 && QFileInfo(file).size() > 0)
+            QFile::copy(file, file + QStringLiteral(".v7"));
+        d.transaction();
+        for (const QString &s : {QStringLiteral("CREATE TABLE IF NOT EXISTS spend (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, "
+                                                "bot TEXT NOT NULL, chat TEXT, model TEXT NOT NULL, input INTEGER NOT NULL DEFAULT 0, "
+                                                "output INTEGER NOT NULL DEFAULT 0, cached INTEGER NOT NULL DEFAULT 0, cost REAL, "
+                                                "source TEXT NOT NULL, guarded INTEGER NOT NULL DEFAULT 0)"),
+                                 QStringLiteral("CREATE INDEX IF NOT EXISTS spend_at ON spend (at)"),
+                                 QStringLiteral("CREATE TABLE IF NOT EXISTS prices (model TEXT PRIMARY KEY, input REAL NOT NULL, "
+                                                "output REAL NOT NULL, cached REAL)"),
+                                 QStringLiteral("CREATE TABLE IF NOT EXISTS limits (bot TEXT PRIMARY KEY, daily REAL, monthly REAL)"),
+                                 QStringLiteral("CREATE TABLE IF NOT EXISTS spend_meta (revision INTEGER NOT NULL)"),
+                                 QStringLiteral("INSERT INTO spend_meta VALUES (1)"), QStringLiteral("PRAGMA user_version = 8")})
+            if (!q.exec(s)) {
+                *error = q.lastError().text();
+                d.rollback();
+                return false;
+            }
+        d.commit();
+    }
+    // A request cut off when the host stopped may have been charged: it counts as unknown, never as free.
+    q.exec(QStringLiteral("UPDATE spend SET source = 'unknown' WHERE source = 'pending'"));
     return true;
 }
 
@@ -335,7 +358,9 @@ bool HostStore::removeBot(const QString &name) {
             gone << q.value(0).toString();
     for (const QString &chat : std::as_const(gone))
         removeChat(chat);
-    for (const char *sql : {"DELETE FROM jobs WHERE bot = ?", "DELETE FROM always_allowed WHERE bot = ?"}) {
+    // Its spending still counts toward the shared limits, never toward a new Bot that takes its name.
+    for (const char *sql : {"DELETE FROM jobs WHERE bot = ?", "DELETE FROM always_allowed WHERE bot = ?", "DELETE FROM limits WHERE bot = ?",
+                            "UPDATE spend SET bot = '#gone' WHERE bot = ?"}) {
         q.prepare(QLatin1String(sql));
         q.addBindValue(name);
         q.exec();
@@ -368,7 +393,8 @@ bool HostStore::renameBot(const QString &from, const QString &to) {
     d.transaction();
     QSqlQuery q(d);
     for (const char *sql : {"UPDATE bots SET name = ? WHERE name = ?", "UPDATE chats SET profile = ? WHERE profile = ?",
-                            "UPDATE jobs SET bot = ? WHERE bot = ?", "UPDATE always_allowed SET bot = ? WHERE bot = ?"}) {
+                            "UPDATE jobs SET bot = ? WHERE bot = ?", "UPDATE always_allowed SET bot = ? WHERE bot = ?",
+                            "UPDATE spend SET bot = ? WHERE bot = ?", "UPDATE limits SET bot = ? WHERE bot = ?"}) {
         q.prepare(QLatin1String(sql));
         q.addBindValue(to);
         q.addBindValue(from);

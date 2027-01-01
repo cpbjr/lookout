@@ -4,7 +4,9 @@
 
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QSet>
 #include <QSqlDatabase>
+#include <optional>
 #include <QString>
 
 // What Bots on this computer keep (docs/own-bots.md): the Bots, their chats and each chat's rows, in one SQLite
@@ -66,7 +68,34 @@ public:
     void setChatJob(const QString &chat, const QString &job);
     QJsonArray jobRuns(const QString &job, int limit) const;
 
-    static constexpr int Version = 7;
+    // Spending (docs/own-bots.md, step 4c): one row per model request, with its tokens and its charge in US dollars as
+    // the provider reported it, estimated from a price you set, or unknown. Prices are per million tokens, by
+    // "provider/model". Limits are per Bot, or for all of them under "". Days and months are this computer's.
+    struct Price {
+        double input = 0, output = 0, cached = -1; // cached -1: as input
+    };
+    struct Budget {
+        double today = 0, month = 0, daily = -1, monthly = -1;
+        qint64 review = 0; // a guarded request whose charge nobody knows: limits wait until you've looked
+    };
+    qint64 openSpend(const QString &bot, const QString &chat, const QString &model, qint64 atMs, bool guarded);
+    // What the request used; cost -1 when the provider said no price. partial: cut off, so perhaps more.
+    void settleSpend(qint64 id, qint64 input, qint64 cached, qint64 output, double cost, bool partial);
+    void dropSpend(qint64 id);       // the provider refused it: nothing was charged
+    void unknownSpend(qint64 id);    // stopped before the provider said
+    std::optional<Price> price(const QString &model) const;
+    std::pair<double, double> limits(const QString &bot) const; // daily, monthly; -1 none
+    Budget budget(const QString &bot, qint64 nowMs, const QSet<qint64> &pending = {}) const;
+    int spendRevision() const;
+    QJsonObject spendReport(const QString &bot, qint64 sinceMs, const QSet<qint64> &pending) const;
+    bool setPrice(const QString &model, const std::optional<Price> &price);
+    bool setLimits(const QString &bot, double daily, double monthly);
+    bool reviewSpend(const QString &bot, qint64 through);
+    // The answer to /api/analytics/usage: tokens and charges by day and by model.
+    QJsonObject analytics(int days, qint64 nowMs) const;
+    static QString modelId(const QString &provider, const QString &model);
+
+    static constexpr int Version = 8;
 
 private:
     QString m_name;

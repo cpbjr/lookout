@@ -36,6 +36,7 @@ Dialog {
         own.loadBot()
         own.loadAllowed()
         own.loadNotes()
+        own.loadSpending()
         notesBox.text = ""
         open()
     }
@@ -76,8 +77,17 @@ Dialog {
         }
     }
 
-    ColumnLayout {
+    // Taller than the window on a small screen: it scrolls.
+    height: Math.min(parent ? parent.height - 40 : 700, implicitHeight)
+    ScrollView {
+        id: scroller
         anchors.fill: parent
+        contentWidth: availableWidth
+        implicitHeight: column.implicitHeight
+        clip: true
+    ColumnLayout {
+        id: column
+        width: scroller.availableWidth
         spacing: 8
         Label {
             Layout.fillWidth: true
@@ -161,6 +171,11 @@ Dialog {
             enabled: notesBox.text !== sheet.own.notes
             onClicked: sheet.own.saveNotes(notesBox.text)
         }
+        OwnBotsSpending {
+            Layout.fillWidth: true
+            Layout.topMargin: 8
+            own: sheet.own
+        }
         // Always Allow's rules, each taken back with Remove; the Bot then asks again.
         Label {
             Layout.topMargin: 8
@@ -203,5 +218,6 @@ Dialog {
             color: sheet.own.error.length > 0 ? theme.colors.red : theme.colors.muted
             text: sheet.own.error.length > 0 ? sheet.own.error : sheet.said
         }
+    }
     }
 }
